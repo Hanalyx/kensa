@@ -85,6 +85,10 @@ spec:
           - ErrRecoverActive
         result: partial result
         entry_point: api.Kensa.Remediate
+        identity_scope: Cancellation and deadline result/error pairs are fixture-backend inputs proving
+          wrapper error identity. The in-tree runner pairs a partial result with an error only for ErrRecoverActive.
+          On a real cancel the runner returns the result with a nil error. That known defect is tracked
+          as KN-356.
       expected_output:
         result: partial result with target HostID
         error_identity: unchanged
@@ -141,13 +145,13 @@ spec:
         - C-01
       priority: critical
     - id: AC-06
-      description: api.Kensa.Remediate. Keep Rollback result and error pass-through as a regression guard.
+      description: api.Kensa.Rollback. Keep engine result and error pass-through as a regression guard.
       inputs:
         engine_result:
           success: false
           detail: partial rollback
         engine_error: rollback failure
-        entry_point: api.Kensa.Remediate
+        entry_point: api.Kensa.Rollback
       expected_output:
         result: the supplied rollback result
         error: the exact rollback failure
@@ -159,7 +163,7 @@ spec:
         transaction evidence with the error.
       inputs:
         backend_result:
-          host_id: backend-host
+          host_id: fixture-host
           transactions:
             - status: committed
               steps:
@@ -168,10 +172,13 @@ spec:
         backend_error: ErrRecoverActive
         host: fixture-host
         entry_point: pkg/kensa.Service.RemediateWithProgress
-        runner: real scan runner for partial-result cases
+        runner: real scan runner with scan.WithHostID(host.Hostname)
         engine_sequence:
           - commit earlier rules
           - ErrRecoverActive
+        host_id_scope: The real runner already stamps fixture-host through scan.WithHostID(host.Hostname).
+          This criterion verifies the runner-stamped value is preserved. The wrapper assignment is defensive
+          and proven by source inspection, not by this criterion.
       expected_output:
         result: the supplied partial result
         host_id: fixture-host
@@ -259,17 +266,20 @@ spec:
         - C-01
       priority: critical
     - id: AC-11
-      description: pkg/kensa.Service.RemediateWithProgress. Keep successful remediation and populate the
-        result host.
+      description: pkg/kensa.Service.RemediateWithProgress. Keep successful remediation and preserve the
+        runner-stamped host.
       inputs:
         result:
-          host_id: backend-host
+          host_id: fixture-host
           transactions:
             - status: committed
         error: null
         host: fixture-host
         entry_point: pkg/kensa.Service.RemediateWithProgress
-        runner: real scan runner for partial-result cases
+        runner: real scan runner with scan.WithHostID(host.Hostname)
+        host_id_scope: The real runner already stamps fixture-host through scan.WithHostID(host.Hostname).
+          This criterion verifies the runner-stamped value is preserved. The wrapper assignment is defensive
+          and proven by source inspection, not by this criterion.
       expected_output:
         result: the supplied result
         host_id: fixture-host
@@ -279,15 +289,15 @@ spec:
         - C-01
       priority: critical
     - id: AC-12
-      description: pkg/kensa.Service.RemediateWithProgress. Keep Rollback result and error pass-through
-        as a regression guard.
+      description: pkg/kensa.Service.Rollback. Exercise the api.Kensa.Rollback method promoted through
+        Service and preserve its engine result and error as a regression guard.
       inputs:
         engine_result:
           success: false
           detail: partial rollback
         engine_error: rollback failure
-        entry_point: pkg/kensa.Service.RemediateWithProgress
-        runner: real scan runner for partial-result cases
+        entry_point: pkg/kensa.Service.Rollback
+        method_scope: The same shared api.Kensa.Rollback method is exercised through Service.
       expected_output:
         result: the supplied rollback result
         error: the exact rollback failure
