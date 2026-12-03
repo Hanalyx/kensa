@@ -61,6 +61,10 @@ type Service struct {
 // the operation. Every non-nil result carries host.Hostname as its HostID.
 // Runner errors are returned unchanged. A runner that returns neither a
 // result nor an error produces a nil result and a non-nil error.
+//
+// Retry policy follows the error. For example, an [api.ErrRecoverActive]
+// refusal may be retried after recovery finishes. The partial result itself
+// grants no permission.
 func (s *Service) RemediateWithProgress(ctx context.Context, host api.HostConfig, rules []*api.Rule, sink progress.Sink) (*api.RemediationResult, error) {
 	transport, err := ssh.Factory{}.Connect(ctx, host)
 	if err != nil {

@@ -226,6 +226,9 @@ type DetectedPlatform struct {
 // HostID, including a partial result returned with an error. The error is
 // authoritative. Partial results record progress, not success, and give no
 // permission to replay the operation.
+// Retry policy follows the error. For example, an [ErrRecoverActive] refusal
+// may be retried after recovery finishes. The partial result itself grants
+// no permission.
 //
 // Unlike [ScanResult], this type does NOT yet expose a [RuleOutcome] surface,
 // and its already-compliant entries reuse StatusCommitted with a synthetic
@@ -322,6 +325,10 @@ func scanWithOptionalOverrides(ctx context.Context, scanner ScannerBackend, tran
 // the operation. Every non-nil result carries host.Hostname as its HostID.
 // Backend errors are returned unchanged. A backend that returns neither a
 // result nor an error produces a nil result and a non-nil error.
+//
+// Retry policy follows the error. For example, an [ErrRecoverActive] refusal
+// may be retried after recovery finishes. The partial result itself grants
+// no permission.
 //
 // Returns [ErrNotYetImplemented] when [Config.Scanner] is nil.
 func (k *Kensa) Remediate(ctx context.Context, host HostConfig, rules []*Rule, opts ...RunOption) (*RemediationResult, error) {
