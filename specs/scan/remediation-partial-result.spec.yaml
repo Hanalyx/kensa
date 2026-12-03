@@ -1,0 +1,296 @@
+spec:
+  id: remediation-partial-result
+  version: 0.1.0
+  status: draft
+  tier: 1
+  context:
+    system: kensa
+    feature: remediation result error contract
+    description: Expose completed remediation progress when a run returns an error.
+  objective:
+    summary: Both remediation entry points retain a partial result and the exact error, populate every
+      non-nil result HostID, and reject an absent result with no error.
+    scope:
+      includes:
+        - api.Kensa.Remediate result handling
+        - pkg/kensa.Service.RemediateWithProgress result handling
+        - RemediationResult documentation
+        - Rollback pass-through regression tests
+      excludes:
+        - transaction HostID wiring
+        - CLI behavior
+        - Scan behavior
+        - interface signature changes
+        - release version changes
+  constraints:
+    - id: C-01
+      description: The error is authoritative. A partial result records progress and never grants permission
+        to replay the operation. Preserve error values exactly, set HostID on every non-nil result, preserve
+        nil setup results, and turn a nil result with no error into an error without fabricating progress.
+      type: technical
+      enforcement: error
+    - id: C-02
+      description: Rollback returns its engine result and error unchanged.
+      type: technical
+      enforcement: error
+  acceptance_criteria:
+    - id: AC-01
+      description: api.Kensa.Remediate. Preserve the partial result and its completed transaction evidence
+        with the error.
+      inputs:
+        backend_result:
+          host_id: backend-host
+          transactions:
+            - status: committed
+              steps:
+                - success: true
+              evidence: committed evidence
+        backend_error: ErrRecoverActive
+        host: target
+        entry_point: api.Kensa.Remediate
+      expected_output:
+        result: the supplied partial result
+        host_id: target
+        transactions: unchanged completed steps and evidence
+        error: the exact supplied ErrRecoverActive
+      references_constraints:
+        - C-01
+      priority: critical
+    - id: AC-02
+      description: api.Kensa.Remediate. Use both the plain and capability-override paths while preserving
+        partial progress.
+      inputs:
+        host: target
+        capabilities:
+          - null
+          - {}
+          - sysctl: true
+        backend_error: ErrRecoverActive
+        entry_point: api.Kensa.Remediate
+      expected_output:
+        result: partial result
+        host_id: target
+        error: the exact supplied error
+        dispatch: the requested scanner path
+      references_constraints:
+        - C-01
+      priority: critical
+    - id: AC-03
+      description: api.Kensa.Remediate. Preserve error identity for cancellation, deadline and recovery
+        contention.
+      inputs:
+        errors:
+          - context.Canceled
+          - context.DeadlineExceeded
+          - ErrRecoverActive
+        result: partial result
+        entry_point: api.Kensa.Remediate
+      expected_output:
+        result: partial result with target HostID
+        error_identity: unchanged
+        errors_is:
+          - true
+          - true
+          - true
+      references_constraints:
+        - C-01
+      priority: critical
+    - id: AC-04
+      description: api.Kensa.Remediate. Return nil safely when there is no result. Define nil result with
+        nil error as a failure.
+      inputs:
+        backend_pairs:
+          - result: null
+            error: backend failure
+          - result: null
+            error: null
+        setup_failures:
+          - not implemented
+          - transport connection
+          - unsupported capability overrides
+        entry_point: api.Kensa.Remediate
+      expected_output:
+        backend_error_pair:
+          result: null
+          error: the exact backend failure
+        nil_nil_pair:
+          result: null
+          error: non-nil
+        applicable_setup_failure:
+          result: null
+          error: the original setup failure
+      references_constraints:
+        - C-01
+      priority: critical
+    - id: AC-05
+      description: api.Kensa.Remediate. Keep successful remediation and populate the result host.
+      inputs:
+        result:
+          host_id: backend-host
+          transactions:
+            - status: committed
+        error: null
+        host: target
+        entry_point: api.Kensa.Remediate
+      expected_output:
+        result: the supplied result
+        host_id: target
+        transactions: unchanged
+        error: null
+      references_constraints:
+        - C-01
+      priority: critical
+    - id: AC-06
+      description: api.Kensa.Remediate. Keep Rollback result and error pass-through as a regression guard.
+      inputs:
+        engine_result:
+          success: false
+          detail: partial rollback
+        engine_error: rollback failure
+        entry_point: api.Kensa.Remediate
+      expected_output:
+        result: the supplied rollback result
+        error: the exact rollback failure
+      references_constraints:
+        - C-02
+      priority: critical
+    - id: AC-07
+      description: pkg/kensa.Service.RemediateWithProgress. Preserve the partial result and its completed
+        transaction evidence with the error.
+      inputs:
+        backend_result:
+          host_id: backend-host
+          transactions:
+            - status: committed
+              steps:
+                - success: true
+              evidence: committed evidence
+        backend_error: ErrRecoverActive
+        host: fixture-host
+        entry_point: pkg/kensa.Service.RemediateWithProgress
+        runner: real scan runner for partial-result cases
+        engine_sequence:
+          - commit earlier rules
+          - ErrRecoverActive
+      expected_output:
+        result: the supplied partial result
+        host_id: fixture-host
+        transactions: unchanged completed steps and evidence
+        error: the exact supplied ErrRecoverActive
+      references_constraints:
+        - C-01
+      priority: critical
+    - id: AC-08
+      description: pkg/kensa.Service.RemediateWithProgress. Use both the plain and capability-override
+        paths while preserving partial progress.
+      inputs:
+        host: fixture-host
+        capabilities:
+          - null
+          - {}
+          - selinux: true
+        backend_error: ErrRecoverActive
+        entry_point: pkg/kensa.Service.RemediateWithProgress
+        runner: real scan runner for partial-result cases
+        engine_sequence:
+          - commit earlier rules
+          - ErrRecoverActive
+      expected_output:
+        result: partial result
+        host_id: fixture-host
+        error: the exact supplied error
+        dispatch: real RemediateWithOverrides with and without overrides
+      references_constraints:
+        - C-01
+      priority: critical
+    - id: AC-09
+      description: pkg/kensa.Service.RemediateWithProgress. Preserve error identity for cancellation,
+        deadline and recovery contention.
+      inputs:
+        errors:
+          - context.Canceled
+          - context.DeadlineExceeded
+          - ErrRecoverActive
+        result: partial result
+        entry_point: pkg/kensa.Service.RemediateWithProgress
+        runner: real scan runner for partial-result cases
+        engine_sequence:
+          - commit earlier rules
+          - ErrRecoverActive
+        host: fixture-host
+        error_composition: errors.Join(ErrRecoverActive, each errors member)
+        identity_scope: original error value; no claim that the context was canceled or expired
+      expected_output:
+        result: partial result with fixture-host HostID
+        error_identity: unchanged
+        errors_is:
+          - true
+          - true
+          - true
+      references_constraints:
+        - C-01
+      priority: critical
+    - id: AC-10
+      description: pkg/kensa.Service.RemediateWithProgress. Return nil safely when there is no result.
+        Define nil result with nil error as a failure.
+      inputs:
+        backend_pairs:
+          - result: null
+            error: ErrRecoverActive
+          - result: null
+            error: null
+        setup_failures:
+          - transport connection
+          - runner engine not wired
+        entry_point: pkg/kensa.Service.RemediateWithProgress
+        runner: real scan runner for partial-result cases
+        runner_pair_fixture: scratch compiler overlays force nil/nil and nil/ErrRecoverActive
+      expected_output:
+        backend_error_pair:
+          result: null
+          error: the exact ErrRecoverActive value
+        nil_nil_pair:
+          result: null
+          error: non-nil
+        applicable_setup_failure:
+          result: null
+          error: the original setup failure
+      references_constraints:
+        - C-01
+      priority: critical
+    - id: AC-11
+      description: pkg/kensa.Service.RemediateWithProgress. Keep successful remediation and populate the
+        result host.
+      inputs:
+        result:
+          host_id: backend-host
+          transactions:
+            - status: committed
+        error: null
+        host: fixture-host
+        entry_point: pkg/kensa.Service.RemediateWithProgress
+        runner: real scan runner for partial-result cases
+      expected_output:
+        result: the supplied result
+        host_id: fixture-host
+        transactions: unchanged
+        error: null
+      references_constraints:
+        - C-01
+      priority: critical
+    - id: AC-12
+      description: pkg/kensa.Service.RemediateWithProgress. Keep Rollback result and error pass-through
+        as a regression guard.
+      inputs:
+        engine_result:
+          success: false
+          detail: partial rollback
+        engine_error: rollback failure
+        entry_point: pkg/kensa.Service.RemediateWithProgress
+        runner: real scan runner for partial-result cases
+      expected_output:
+        result: the supplied rollback result
+        error: the exact rollback failure
+      references_constraints:
+        - C-02
+      priority: critical

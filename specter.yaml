@@ -23,6 +23,8 @@ domains:
             - engine-transaction
             - engine-event-bus
             - api-event-rule-id
+            - remediation-partial-result
+            - remediation-partial-result
             - progress-types
             - progress-emission
             - deadman-timer
