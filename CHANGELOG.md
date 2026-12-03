@@ -40,6 +40,20 @@ any pair).
 
 ### Changed
 
+- **`api.Kensa.Remediate` and `pkg/kensa.Service.RemediateWithProgress`
+  return partial progress with an error.** Completed transactions and their
+  evidence remain available, and every non-nil result carries the requested
+  `HostID`. The original error is returned unchanged and remains authoritative.
+  A partial result records progress and gives no permission to replay the
+  operation. A backend returning neither a result nor an error now returns a
+  nil result and an error instead of panicking. OpenWatch and the Kensa CLI
+  are the known consumers. Callers that check the error first and discard the
+  result see no change. Callers that assumed a nil result on error may now
+  receive a non-nil one. Compatibility for other consumers is unassessed.
+  The CLI still exits on the error, with no operator-visible change. No
+  migration is required. To use partial progress, read the result when
+  `err != nil` and keep treating the operation as failed.
+
 - **Boolean flags show `[=true|false]` in help and the man page.** The flag
   library, `spf13/pflag`, moved to v1.1.0, which prints the explicit value
   syntax it accepts, for example `--sudo[=true|false]`. Parsing is unchanged.
