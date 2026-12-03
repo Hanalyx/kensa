@@ -226,6 +226,11 @@ type DetectedPlatform struct {
 // HostID, including a partial result returned with an error. The error is
 // authoritative. Partial results record progress, not success, and give no
 // permission to replay the operation.
+//
+// During the rule loop, the shipped runner currently returns the result with
+// a nil error on cancellation or deadline expiry (KN-356), so callers should
+// inspect transaction statuses.
+//
 // Retry policy follows the error. For example, an [ErrRecoverActive] refusal
 // may be retried after recovery finishes. The partial result itself grants
 // no permission.
@@ -325,6 +330,10 @@ func scanWithOptionalOverrides(ctx context.Context, scanner ScannerBackend, tran
 // the operation. Every non-nil result carries host.Hostname as its HostID.
 // Backend errors are returned unchanged. A backend that returns neither a
 // result nor an error produces a nil result and a non-nil error.
+//
+// During the rule loop, the shipped runner currently returns the result with
+// a nil error on cancellation or deadline expiry (KN-356), so callers should
+// inspect transaction statuses.
 //
 // Retry policy follows the error. For example, an [ErrRecoverActive] refusal
 // may be retried after recovery finishes. The partial result itself grants

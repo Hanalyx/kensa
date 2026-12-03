@@ -62,6 +62,10 @@ type Service struct {
 // Runner errors are returned unchanged. A runner that returns neither a
 // result nor an error produces a nil result and a non-nil error.
 //
+// During the rule loop, the shipped runner currently returns the result with
+// a nil error on cancellation or deadline expiry (KN-356), so callers should
+// inspect transaction statuses.
+//
 // Retry policy follows the error. For example, an [api.ErrRecoverActive]
 // refusal may be retried after recovery finishes. The partial result itself
 // grants no permission.
