@@ -291,7 +291,7 @@ Current phase. Indicates:
   explicit legacy acceptance; no later removal is authorized by this exception.
   No review, verification, artifact or founder-acceptance gate is relaxed.
   This designation authorizes neither product implementation nor publication.
-- **Draft exception record for KN-359, founder-approved scope dated
+- **Draft cancellation restoration exception, founder-approved scope dated
   2026-12-04; pending implementation and release review.** This is a
   separate, change-specific pre-1.0 exception to the default MAJOR rule.
   Subject to the gates below, the four changes may ship in a pre-1.0
@@ -314,6 +314,9 @@ Current phase. Indicates:
      remain recorded without recurring recovery failure. Crash recovery
      before uncertainty is detected retains its existing behavior. Keep
      the existing recovery identity refusals and historical signed bytes.
+     ExecutePlan takes the existing shared recovery lock and returns the
+     existing transient ErrRecoverActive on contention; retry after
+     recovery finishes.
   4. Let an admitted step finish within bounded grace after caller
      cancellation or deadline expiry. Cancellation stops new work;
      restoration and recording use independently owned contexts. Cap
@@ -323,7 +326,8 @@ Current phase. Indicates:
   This scope adds no public signature or field and changes neither
   `Capturable`, the capture payload nor the evidence schema. It does not
   authorize new initial policy refusals, a remote job owner, durable
-  manual-restore identity, or KN-356's runner/detection error changes.
+  manual-restore identity, or the separate change to runner and detection
+  errors on cancellation.
   The release notes must include the consumer compatibility assessment
   (OpenWatch, the CLI and unassessed consumers), operator-visible effects
   and migration guidance, including the internal store upgrade and
