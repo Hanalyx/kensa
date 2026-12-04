@@ -61,7 +61,7 @@ func (s *SQLite) PruneSessions(ctx context.Context, cutoff time.Time) (PruneRepo
 	// sessionless-row backfill share.
 	rows, err := tx.QueryContext(ctx, `
         SELECT t.id, (t.session_id IS NULL) AS is_orphan,
-               COALESCE(m.resolved,1)=0 AS unresolved FROM transactions t
+               COALESCE((m.quiescence_unknown=1 OR (m.resolved=0 AND (m.pending_json IS NULL OR m.pending_json!='[]'))),0) AS unresolved FROM transactions t
         LEFT JOIN sessions s ON s.id = t.session_id
         LEFT JOIN transaction_resolution m ON m.txn_id = t.id
         WHERE
@@ -103,7 +103,7 @@ func (s *SQLite) PruneSessions(ctx context.Context, cutoff time.Time) (PruneRepo
 	// the terminal candidates above. No journal is pruned independently.
 	var preparedRetained int
 	err = tx.QueryRowContext(ctx, `SELECT count(*) FROM recover_journal j
-        JOIN transaction_resolution m ON m.txn_id=j.txn_id AND m.resolved=0
+        JOIN transaction_resolution m ON m.txn_id=j.txn_id AND (m.quiescence_unknown=1 OR (m.resolved=0 AND (m.pending_json IS NULL OR m.pending_json!='[]')))
         LEFT JOIN transactions t ON t.id=j.txn_id
         LEFT JOIN sessions s ON s.id=j.session_id
         WHERE t.id IS NULL AND ((j.session_id IS NOT NULL AND s.started_at < ?)
@@ -165,10 +165,10 @@ func (s *SQLite) PruneSessions(ctx context.Context, cutoff time.Time) (PruneRepo
 	// matter — we already collected the txn IDs above.
 	res, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE started_at < ?
         AND NOT EXISTS (SELECT 1 FROM transactions t
-            JOIN transaction_resolution m ON m.txn_id=t.id AND m.resolved=0
+            JOIN transaction_resolution m ON m.txn_id=t.id AND (m.quiescence_unknown=1 OR (m.resolved=0 AND (m.pending_json IS NULL OR m.pending_json!='[]')))
             WHERE t.session_id=sessions.id)
         AND NOT EXISTS (SELECT 1 FROM recover_journal j
-            JOIN transaction_resolution m ON m.txn_id=j.txn_id AND m.resolved=0
+            JOIN transaction_resolution m ON m.txn_id=j.txn_id AND (m.quiescence_unknown=1 OR (m.resolved=0 AND (m.pending_json IS NULL OR m.pending_json!='[]')))
             WHERE j.session_id=sessions.id)`, cutoffStr)
 	if err != nil {
 		return report, fmt.Errorf("delete sessions: %w", err)

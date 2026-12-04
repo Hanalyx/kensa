@@ -105,7 +105,7 @@ Output: `--format text` (default) or `json`; `-q/--quiet` suppresses it.
 
 ---
 
-## `recover`: crash recovery
+## `recover`: interrupted and unresolved transactions
 
 If a `kensa` process is interrupted mid-transaction (killed, host lost,
 power failure) **after** pre-state was persisted but **before** a
@@ -113,7 +113,9 @@ terminal record was written, the transaction is left open. `kensa
 recover` compensates those open transactions from the durable
 crash-recovery journal: each is rolled back from its captured pre-state
 and recorded as `recovered`, or as `rollback_failed` if a restoration does
-not complete cleanly.
+not complete cleanly. Newly unresolved terminal outcomes are also selected
+while supported restoration work remains. Unknown quiescence is refused by
+default; see the acknowledgment procedure below.
 
 Recovery first checks that each transaction's journal and captured
 pre-states agree step for step, and that this kensa has a handler for every
@@ -122,7 +124,8 @@ is restored for it, no result is recorded, and it stays open. Other
 transactions are still recovered, and the command exits 1, listing each
 refused transaction and why. Before recovering a refused transaction later,
 check whether the host changed since the interruption: recovery restores
-the state captured before it, over any later change to the same settings.
+the state captured before it. Newly selected terminal work refuses known
+supersession; crash-open replay retains the risk of overwriting later work.
 
 ```bash
 kensa recover -H rhel9-host.example.com -u admin --sudo
@@ -137,10 +140,13 @@ kensa recover -H rhel9-host.example.com -u admin --sudo
 | `--sudo` | Wrap commands in sudo. |
 | `--sudo-password` | Sudo password for non-NOPASSWD hosts. |
 | `--strict-host-keys` | Verify SSH host keys; reject unknown. |
+| `--txn UUID` | Select one unknown transaction; requires acknowledgment. |
+| `--acknowledge-quiescence` | Assert remote work for the selected transaction has stopped. |
 | `-q, --quiet` | Suppress default output. |
 | `-D, --db` | SQLite transaction-log path (default `.kensa/results.db`). |
 
-Run it **after a crash, when no live `kensa` is operating the host.**
+Run it **when no live `kensa` is operating the host**, after inspecting
+interrupted or unresolved outcomes.
 `recover` reverses every captured mechanism (Atomic, Reversible, or
 Best-effort); it cannot reverse a `transactional: false` step, because
 none was captured.
@@ -184,7 +190,7 @@ kensa history --stats                          # summary counts, then exit
 | `-a, --aggregate` | Aggregate key: `by_host`, `by_rule`, or `by_framework_control`. |
 | `--stats` | Print summary stats (sessions, transactions, by status / severity / host) and exit. |
 | `--format` | `table` (default), `json`, or `jsonl` (jsonl is transaction-list only). |
-| `--prune N` | Delete sessions (and cascade) older than N days. **Destructive**; long-only. |
+| `--prune N` | Delete eligible history older than N days; keep actionable recovery data and its session. **Destructive**; long-only. |
 | `--force` | Skip the `--prune` confirmation prompt (required in non-interactive runs). |
 | `-q, --quiet` | Suppress default output. |
 
@@ -196,7 +202,9 @@ kensa history -n 200 --format jsonl | jq -c .
 kensa history --prune 30 --force
 ```
 
-`--prune` cascades: deleting a session removes its transactions too. The
+`--prune` cascades only through deletable history; actionable recovery
+records and their session headers are retained. Deleting an eligible session
+removes its deletable transactions too. The
 interactive form prompts for confirmation; add `--force` for cron and CI.
 
 ---
@@ -249,3 +257,39 @@ and both `diff` arguments expect.
 [06 · Rule authoring](06-rule-authoring.md) covers writing your own
 rules; [10 · Mechanisms](10-mechanisms.md) details the reversal level you
 get from each mechanism.
+
+### Cancellation and unresolved recovery
+
+Caller cancellation stops new work. An admitted Apply can finish during grace;
+compensation retains base timing before cancellation and uses a per-step bound
+afterward. Check each transaction's status, HostUnchanged and Error even when
+the enclosing remediation call returns no error.
+
+Recovery also selects unresolved terminal transactions with pending restorable
+work. It refuses terminal work superseded by a later same-host transaction for
+the same rule or target; unknown target independence is refused conservatively.
+The original signed terminal row, error, severity and session stay intact.
+Recovery appends its outcome evidence to rollback events with the marker update.
+Crash-open entries keep the inherited replay behavior: operators must check for
+later host changes before recovery.
+
+A lost connection or expired completion wait is unknown quiescence. Both manual
+rollback (`kensa rollback --txn UUID`) and the Go Rollback method refuse it.
+After checking that remote work has stopped, acknowledge exactly one transaction:
+
+```bash
+kensa recover --host HOST --txn UUID --acknowledge-quiescence
+```
+
+The two flags must be supplied together. The acknowledgment is recorded and
+includes the captured in-flight step; it is the operator's assertion rather than
+machine proof of quiescence. Identity and supersession checks still apply. If
+nothing can be restored, the command reports that fact and retains the original
+outcome. It does not claim restoration or print that no transaction existed.
+
+Prune retains open PREPARE, unknown-quiescence and pending restorable outcomes,
+including their undo data and session headers. A known-quiescent outcome with
+nothing pending clears its journal and remains prunable as truthful history,
+including rollback_failed with HostUnchanged=false. Deleting resolved or legacy
+history removes its journal and resolution metadata in the same transaction.
+The stderr summary reports how many actionable transactions were retained.

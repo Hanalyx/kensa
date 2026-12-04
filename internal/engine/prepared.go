@@ -41,6 +41,28 @@ func (e *Engine) executePrepared(ctx context.Context, tr api.Transport, txn *api
 		defer done()
 		err := e.deadman.Cancel(owned, tr, txn.ID)
 		x.issue(err)
+		if err == nil {
+			x.mu.Lock()
+			x.firesAt = time.Time{}
+			x.timerUnsafe = false
+			x.timerPending = nil
+			x.mu.Unlock()
+			armed = false
+		} else {
+			x.mu.Lock()
+			x.timerUnsafe = true
+			for _, ps := range pre {
+				if ps.Capturable {
+					x.timerPending = append(x.timerPending, ps.StepIndex)
+				}
+			}
+			x.mu.Unlock()
+			if rs, ok := e.store.(resolutionStore); ok {
+				pc, finish := ownedPhase(ctx, persistBudget)
+				x.issue(rs.MarkQuiescenceUnknown(pc, txn.ID, x.resolution()))
+				finish()
+			}
+		}
 		return err
 	}
 	steps, ok := e.apply(ctx, tr, txn, pre)

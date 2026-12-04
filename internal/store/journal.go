@@ -141,13 +141,13 @@ func (s *SQLite) LoadOpenJournalEntries(ctx context.Context) ([]api.JournalEntry
 // Legacy entries without a marker keep their existing deletion convention.
 // Deleting a non-existent entry is not an error.
 func (s *SQLite) ClearJournalEntry(ctx context.Context, txnID uuid.UUID) error {
-	var resolved bool
-	err := s.db.QueryRowContext(ctx, "SELECT resolved FROM transaction_resolution WHERE txn_id=?", txnID.String()).Scan(&resolved)
+	var actionable bool
+	err := s.db.QueryRowContext(ctx, `SELECT (m.resolved=0 AND (m.quiescence_unknown=1 OR m.pending_json IS NULL OR m.pending_json!='[]')) FROM transaction_resolution m WHERE txn_id=?`, txnID.String()).Scan(&actionable)
 	if err != nil && err != sql.ErrNoRows {
 		return err
 	}
-	if err == nil && !resolved {
-		return fmt.Errorf("store: cannot delete unresolved intent %s", txnID)
+	if err == nil && actionable {
+		return fmt.Errorf("store: cannot delete actionable unresolved intent %s", txnID)
 	}
 	if _, err := s.db.ExecContext(ctx,
 		`DELETE FROM recover_journal WHERE txn_id = ?`, txnID.String(),

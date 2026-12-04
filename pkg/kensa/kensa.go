@@ -98,6 +98,8 @@ func (s *Service) Subscribe(ctx context.Context, filter api.EventFilter) (<-chan
 // to group. If some transactions fail to attach, the session still groups the
 // rest and an error names the count.
 func (s *Service) RecordRemediateSession(ctx context.Context, host string, result *api.RemediationResult) (uuid.UUID, error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
 	if s.store == nil || result == nil || len(result.Transactions) == 0 {
 		return uuid.Nil, nil
 	}

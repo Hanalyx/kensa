@@ -43,7 +43,8 @@ any pair).
 - **Cancellation stops new transaction work while admitted work retains a
   bounded completion and restoration interval.** A caller can wait beyond its
   cancellation or deadline while the admitted step completes. No new Apply
-  deadline is imposed while the caller remains active. Successful steps
+  or compensation deadline is imposed while the caller remains active. After
+  cancellation each inverse gets its own bound. Successful steps
   retain their existing compensation on owned contexts. Every production
   handler keeps its failed-step skip: a failed Apply remains rollback_failed
   with HostUnchanged=false. The internal failed-step restoration path is
@@ -64,17 +65,20 @@ any pair).
   Recovery also selects new unresolved terminal outcomes while they still
   contain work Kensa can restore. Unsupported remaining effects stay recorded
   as unresolved, without making every later recovery run fail. Existing
-  closed history is not reopened. History pruning retains every unresolved
-  transaction, all its recovery data and its session header, including entries
-  with no restorable work. These remain indefinitely; no dismissal command is
-  added. The stderr prune summary adds an unresolved-retained count, including
+  closed history is not reopened. New terminal recovery refuses superseding
+  same-host rule or target work; the inherited crash-open path is unchanged.
+  Recovery keeps the original signed row and session linkage and appends its
+  own evidence and marker atomically. History pruning retains only open
+  PREPARE, unknown-quiescence and pending restorable work, with their records
+  and session headers. Known-quiescent outcomes with nothing pending clear
+  their journal and stay prunable with their original truthful status. The stderr prune summary adds an unresolved-retained count, including
   under --quiet. Pruning a resolved or legacy terminal removes its journal
   and resolution marker atomically so it cannot become a fresh crash entry.
   Crash recovery before detected uncertainty
   keeps its prior behavior; this does not prove a remote writer stopped at a
-  crash. The deadman default remains 120 seconds. Owned phase budgets shrink
-  to the remaining armed window and report a shortfall without extending the
-  timer. ExecutePlan now journals its intent before mutation and takes the
+  crash. The deadman default remains 120 seconds. Canceled-phase budgets consider reachable work before timer cancellation;
+  successful cancellation clears the fire time. A shortfall is a diagnostic,
+  not a transaction error without an actual failure or cutoff. ExecutePlan now journals its intent before mutation and takes the
   existing shared recovery fence. Execute or ExecutePlan returns the temporary
   `api.ErrRecoverActive` immediately if recovery owns the store, before capture
   or mutation; retry after recovery finishes.
@@ -86,6 +90,13 @@ any pair).
   cancellation or a deadline ends its rule loop; this change does not repair
   that separate error-return behavior. Manual rollback uses owned contexts and
   surfaces recording warnings, without adding a new durable manual intent.
+  It refuses recorded unknown quiescence and names the transaction-scoped
+  recovery acknowledgment command. A successful manual restore closes its
+  recovery state atomically, preventing a later automatic replay. Acknowledgment
+  includes the captured in-flight step, as base crash recovery does; it is not
+  new inline failed-step qualification. Post-mutation session recording owns
+  its context and attaches the journal session atomically. Text output shows
+  transaction errors on rollback_failed and other valid outcome combinations.
 
   **Compatibility:** OpenWatch's Kensa database upgrade is one way. After it
   moves to a release containing this change, returning to v0.12.0 requires
@@ -96,7 +107,10 @@ any pair).
   other paths, and other consumers, are unassessed. OpenWatch has not been
   built or run against this change. Both OpenWatch and CLI callers must inspect
   transaction outcomes and can wait past their caller deadline. The new
-  Execute recovery-contention error is API-visible. Written consumer clearance
+  Execute recovery-contention error is API-visible. Rollback can also return a
+  new error for the unknown-quiescence state introduced here, including on
+  OpenWatch's library path; it directs the operator to recover acknowledgment.
+  Written consumer clearance
   and the separate release gates remain required.
 
   **Migration:** stop all Kensa processes and close old database handles, take

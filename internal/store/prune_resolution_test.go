@@ -19,7 +19,7 @@ func seedPruneJournal(t *testing.T, s *SQLite, id, sess uuid.UUID, when time.Tim
 // @ac AC-11
 func TestPruneRetainsEveryUnresolvedRecord(t *testing.T) {
 	t.Log("// @spec cli-history-prune\n// @ac AC-11")
-	for _, arm := range []string{"restorable", "unknown", "unrestorable"} {
+	for _, arm := range []string{"restorable", "unknown"} {
 		t.Run(arm, func(t *testing.T) {
 			s := openTestStore(t)
 			ctx := context.Background()

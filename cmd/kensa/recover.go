@@ -151,6 +151,12 @@ func runRecover(ctx context.Context, dbPath string, args []string) error {
 // an operator has to act on them.
 func renderRecoverReport(out, errOut io.Writer, report *engine.RecoveryReport, host string) error {
 	if len(report.Results) == 0 && len(report.Refusals) == 0 {
+		if len(report.Acknowledged) > 0 {
+			for _, id := range report.Acknowledged {
+				fmt.Fprintf(out, "kensa recover: acknowledged %s; no restorable steps remain; original outcome retained\n", id)
+			}
+			return nil
+		}
 		fmt.Fprintf(out, "kensa recover: no interrupted transactions found for %s\n", host)
 		return nil
 	}
@@ -177,16 +183,18 @@ func renderRecoverReport(out, errOut io.Writer, report *engine.RecoveryReport, h
 	}
 	fmt.Fprintln(errOut, "  Before running recovery again for a refused transaction, check whether the host")
 	fmt.Fprintln(errOut, "  changed since the interruption: recovery restores the state captured before it,")
-	fmt.Fprintln(errOut, "  over any later change to the same settings.")
-	return fmt.Errorf("refused %d interrupted transaction(s) on %s; inspect the identity or quiescence findings",
+	fmt.Fprintln(errOut, "  and crash-open replay retains that inherited risk. Terminal recovery refuses known supersession.")
+	return fmt.Errorf("refused %d interrupted transaction(s) on %s; inspect the identity, quiescence or supersession findings",
 		len(report.Refusals), host)
 }
 
 func printRecoverUsage(w io.Writer) {
 	fmt.Fprintln(w, `Usage: kensa recover [flags]
 
-Compensate transactions interrupted before they reached a terminal status,
-using the durable crash-recovery journal. Each open transaction is rolled back
+Compensate interrupted transactions and eligible unresolved terminal outcomes,
+using the durable recovery journal. Newly selected terminal entries refuse
+superseding same-host rule or target work. Original signed terminal rows are
+retained; recovery evidence is appended separately. Each open transaction is rolled back
 from its captured pre-state and recorded as recovered, or as rollback_failed
 if a restoration does not complete cleanly. Holds an exclusive recover lock so
 it never races a live kensa on the same store.
@@ -210,7 +218,9 @@ change to the same settings.
       --sudo                   wrap commands in sudo
       --sudo-password string   sudo password for non-NOPASSWD hosts
       --strict-host-keys       verify SSH host keys; reject unknown
-      --txn UUID               one unknown transaction; requires acknowledgment\n      --acknowledge-quiescence  confirm remote work has stopped for --txn\n  -q, --quiet                  suppress default output
+      --txn UUID               one unknown transaction; requires acknowledgment
+      --acknowledge-quiescence  confirm remote work has stopped for --txn
+  -q, --quiet                  suppress default output
   -D, --db string              SQLite transaction-log path (default: .kensa/results.db)
 
 Run after a crash, when no live kensa is operating the host.`)

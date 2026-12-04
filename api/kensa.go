@@ -351,6 +351,9 @@ func remediateWithOptionalOverrides(ctx context.Context, scanner ScannerBackend,
 // Rollback executes rollback for the past transaction identified by
 // txnID, using pre-state loaded from the transaction log. Returns
 // the [RollbackResult] for the operation.
+// Recorded unknown quiescence is refused until an operator checks the host
+// and uses kensa recover --host H --txn UUID --acknowledge-quiescence.
+// This refusal can return an error even when no inverse ran.
 //
 // Returns [ErrNotYetImplemented] when [Config.Log] is nil or
 // [Config.Engine] is nil.

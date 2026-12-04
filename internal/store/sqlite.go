@@ -231,7 +231,14 @@ func (s *SQLite) PersistOutcome(ctx context.Context, result *api.TransactionResu
 	return s.persistResult(ctx, result, &resolution)
 }
 
-func (s *SQLite) persistResult(ctx context.Context, result *api.TransactionResult, resolution *Resolution) error {
+// PersistRecoveryOutcome preserves an existing terminal row and appends the
+// recovery's envelope/events with its marker in one transaction. A crash-open
+// entry without a terminal row retains the original terminal-write path.
+func (s *SQLite) PersistRecoveryOutcome(ctx context.Context, result *api.TransactionResult, resolution Resolution) error {
+	return s.persistResult(ctx, result, &resolution, true)
+}
+
+func (s *SQLite) persistResult(ctx context.Context, result *api.TransactionResult, resolution *Resolution, recovery ...bool) error {
 	if result == nil || result.Envelope == nil {
 		return errors.New("store: PersistResult requires non-nil result and envelope")
 	}
@@ -258,6 +265,16 @@ func (s *SQLite) persistResult(ctx context.Context, result *api.TransactionResul
 		return s.busy(err)
 	}
 	defer func() { _ = tx.Rollback() }()
+
+	if len(recovery) > 0 && recovery[0] {
+		var exists bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM transactions WHERE id=?)`, result.TransactionID.String()).Scan(&exists); err != nil {
+			return err
+		}
+		if exists {
+			return s.persistExistingRecovery(ctx, tx, result, resolution, envJSON)
+		}
+	}
 
 	var committedAt, rolledBackAt sql.NullString
 	if result.CommittedAt != nil {
@@ -333,6 +350,9 @@ func (s *SQLite) persistResult(ctx context.Context, result *api.TransactionResul
 		if err := writeResolution(ctx, tx, result.TransactionID, *resolution); err != nil {
 			return err
 		}
+		if err := clearUnrestorableJournal(ctx, tx, result.TransactionID, *resolution); err != nil {
+			return err
+		}
 	} else {
 		// Preserve the old terminal convention only for a fresh PREPARE.
 		// A plain writer cannot clear detected uncertainty or an explicitly
@@ -363,11 +383,54 @@ func (s *SQLite) PersistRollback(ctx context.Context, txnID uuid.UUID, results [
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	var marker Resolution
+	var pending sql.NullString
+	markerErr := tx.QueryRowContext(ctx, `SELECT resolved,quiescence_unknown,pending_json,unrestorable,residual_status FROM transaction_resolution WHERE txn_id=?`, txnID.String()).Scan(&marker.Resolved, &marker.QuiescenceUnknown, &pending, &marker.Unrestorable, &marker.Residual)
+	if markerErr != nil && markerErr != sql.ErrNoRows {
+		return markerErr
+	}
+	if marker.QuiescenceUnknown {
+		return fmt.Errorf("manual rollback refused: quiescence unknown for %s; use kensa recover with --txn and --acknowledge-quiescence", txnID)
+	}
+	if pending.Valid {
+		if err := json.Unmarshal([]byte(pending.String), &marker.Pending); err != nil {
+			return err
+		}
+	}
+	if markerErr == nil {
+		for _, r := range results {
+			if !r.Success || r.PartialRestore {
+				return fmt.Errorf("store: incomplete manual rollback at step %d", r.StepIndex)
+			}
+		}
+		remaining := make([]int, 0, len(marker.Pending))
+		for _, index := range marker.Pending {
+			restored := false
+			for _, r := range results {
+				restored = restored || r.StepIndex == index
+			}
+			if !restored {
+				remaining = append(remaining, index)
+			}
+		}
+		marker.Pending = remaining
+		marker.Resolved = len(remaining) == 0 && !marker.Unrestorable
+		if err := writeResolution(ctx, tx, txnID, marker); err != nil {
+			return err
+		}
+		if marker.Resolved || (len(remaining) == 0 && !marker.QuiescenceUnknown) {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM recover_journal WHERE txn_id=?`, txnID.String()); err != nil {
+				return err
+			}
+		}
+	}
+
 	ts := rolledBackAt.UTC().Format(time.RFC3339Nano)
 
 	res, err := tx.ExecContext(ctx, `
-        UPDATE transactions SET status = 'rolled_back', rolled_back_at = ?
-        WHERE id = ?`, ts, txnID.String())
+        UPDATE transactions SET status = CASE WHEN ? THEN status ELSE 'rolled_back' END,
+        rolled_back_at = CASE WHEN ? THEN rolled_back_at ELSE ? END
+        WHERE id = ?`, marker.Unrestorable, marker.Unrestorable, ts, txnID.String())
 	if err != nil {
 		return s.busy(fmt.Errorf("store: mark transaction rolled back: %w", err))
 	}

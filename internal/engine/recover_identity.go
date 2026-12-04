@@ -16,6 +16,8 @@ type RecoveryFindingCode string
 // The identity findings. Each one means recovery refuses the whole entry
 // before any restoration is dispatched.
 const (
+	// FindingSuperseded prevents restoring terminal history over later work.
+	FindingSuperseded RecoveryFindingCode = "superseded"
 	// FindingQuiescenceUnknown refuses automatic restoration while remote work may run.
 	FindingQuiescenceUnknown RecoveryFindingCode = "quiescence_unknown"
 	// FindingResolutionInvalid refuses malformed private recovery metadata.
@@ -61,8 +63,9 @@ type RecoveryRefusal struct {
 // RecoveryReport is everything one recovery run did: the transactions it
 // compensated, and the ones it refused.
 type RecoveryReport struct {
-	Results  []*api.TransactionResult
-	Refusals []RecoveryRefusal
+	Acknowledged []uuid.UUID
+	Results      []*api.TransactionResult
+	Refusals     []RecoveryRefusal
 }
 
 // validateRecoveryIdentity decides whether recovery can establish, one to

@@ -133,7 +133,12 @@ func (s *SQLite) AttachTransaction(ctx context.Context, txnID, sessID uuid.UUID)
 	if txnID == uuid.Nil || sessID == uuid.Nil {
 		return errors.New("store: AttachTransaction requires non-nil IDs")
 	}
-	res, err := s.db.ExecContext(ctx, `
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.ExecContext(ctx, `
         UPDATE transactions SET session_id = ? WHERE id = ?`,
 		sessID.String(), txnID.String(),
 	)
@@ -147,7 +152,10 @@ func (s *SQLite) AttachTransaction(ctx context.Context, txnID, sessID uuid.UUID)
 	if n == 0 {
 		return fmt.Errorf("store: AttachTransaction: no transaction with id %s", txnID)
 	}
-	return nil
+	if _, err := tx.ExecContext(ctx, `UPDATE recover_journal SET session_id=? WHERE txn_id=?`, sessID.String(), txnID.String()); err != nil {
+		return fmt.Errorf("store: attach recovery journal: %w", err)
+	}
+	return tx.Commit()
 }
 
 // GetSession returns the session row for sessID. Returns

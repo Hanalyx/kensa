@@ -11,8 +11,6 @@ import (
 // rollback preserves base compensation for earlier successful steps. Only
 // a qualified failed step with classified acknowledgment gains compensation.
 func (e *Engine) rollback(ctx context.Context, transport api.Transport, applyResults []api.StepResult, preStates []api.PreState, sourceName string) []api.RollbackResult {
-	owned, done := ownedPhase(ctx, rollbackBudget)
-	defer done()
 	x := executionOf(ctx)
 	source := e.completionSource(transport)
 	results := make([]api.RollbackResult, 0, len(applyResults))
@@ -55,7 +53,22 @@ func (e *Engine) rollback(ctx context.Context, transport api.Transport, applyRes
 		if x != nil {
 			detect = func(err error) { x.detect(ar.StepIndex, err) }
 		}
+		if x != nil {
+			left := 0
+			for j := i; j >= 0; j-- {
+				s := applyResults[j]
+				state := x.steps[s.StepIndex]
+				if s.Capturable && (state == nil || !state.unknown) && (s.Success || (state != nil && state.qualified && state.classified && state.ack)) {
+					left++
+				}
+			}
+			x.mu.Lock()
+			x.rollbackLeft = left
+			x.mu.Unlock()
+		}
+		owned, done := compensationContext(ctx)
 		rr, ack, unknown, err := invoke(owned, source, detect, func(call context.Context) (*api.RollbackResult, error) { return rh.Rollback(call, transport, pre) })
+		done()
 		if err != nil || unknown || (!ar.Success && !ack) {
 			detail := "restoration completion was not acknowledged"
 			if err != nil {
@@ -99,6 +112,16 @@ func (e *Engine) RollbackTransaction(ctx context.Context, transport api.Transpor
 	}
 	defer recRelease()
 
+	if rs, ok := e.store.(resolutionStore); ok {
+		marker, err := rs.LoadResolution(ctx, record.ID)
+		if err != nil {
+			return nil, fmt.Errorf("load rollback safety: %w", err)
+		}
+		if marker != nil && marker.QuiescenceUnknown {
+			return nil, fmt.Errorf("manual rollback refused: remote quiescence unknown; check the host then use kensa recover --host %s --txn %s --acknowledge-quiescence", record.HostID, record.ID)
+		}
+	}
+
 	// Build a slice of StepResult from the record's step outcomes.
 	applyResults := make([]api.StepResult, len(record.Steps))
 	copy(applyResults, record.Steps)
@@ -112,7 +135,7 @@ func (e *Engine) RollbackTransaction(ctx context.Context, transport api.Transpor
 	// rollback is NOT persisted as rolled-back — the host is in a mixed
 	// state and the transaction stays committed for the operator to inspect.
 	for i := range rbResults {
-		if !rbResults[i].Success {
+		if !rbResults[i].Success || rbResults[i].PartialRestore {
 			return &rbResults[i], nil
 		}
 	}

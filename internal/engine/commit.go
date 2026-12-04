@@ -83,6 +83,11 @@ func (e *Engine) finalize(
 	// demotion-to-errored paths.
 	hostUnchanged := status == api.StatusRolledBack || status == api.StatusRecovered ||
 		(status == api.StatusErrored && len(steps) == 0)
+	if x := executionOf(ctx); x != nil {
+		x.mu.Lock()
+		hostUnchanged = hostUnchanged && !x.timerUnsafe
+		x.mu.Unlock()
+	}
 	result := &api.TransactionResult{
 		TransactionID:   txn.ID,
 		Status:          status,
@@ -160,13 +165,30 @@ func (e *Engine) finalize(
 	// caller never observes an unrecorded success. "Evidence written to the
 	// transaction log" must be a fact, not a claim.
 	resolution := store.Resolution{Resolved: physicalStatus == api.StatusCommitted || physicalStatus == api.StatusStaged || physicalStatus == api.StatusRolledBack || physicalStatus == api.StatusRecovered || (physicalStatus == api.StatusErrored && len(steps) == 0), Pending: []int{}}
+	if x := executionOf(ctx); x != nil {
+		x.mu.Lock()
+		if x.timerUnsafe {
+			resolution.Resolved = false
+		}
+		x.mu.Unlock()
+	}
 	if x := executionOf(ctx); x != nil && !resolution.Resolved {
 		resolution = x.resolution()
 	}
 	pc, persistDone := ownedPhase(ctx, persistBudget)
 	var perr error
 	if rs, ok := e.store.(resolutionStore); ok {
-		perr = rs.PersistOutcome(pc, result, resolution)
+		if x := executionOf(ctx); x != nil && x.recovery {
+			if writer, ok := e.store.(interface {
+				PersistRecoveryOutcome(context.Context, *api.TransactionResult, store.Resolution) error
+			}); ok {
+				perr = writer.PersistRecoveryOutcome(pc, result, resolution)
+			} else {
+				perr = fmt.Errorf("store cannot preserve recovery evidence")
+			}
+		} else {
+			perr = rs.PersistOutcome(pc, result, resolution)
+		}
 	} else {
 		perr = e.store.PersistResult(pc, result)
 	}

@@ -85,7 +85,7 @@ func (e *Engine) RecoverReport(ctx context.Context, transport api.Transport, hos
 // quiescence. This does not waive any identity or restoration check.
 func (e *Engine) RecoverAcknowledged(ctx context.Context, transport api.Transport, hostID string, id uuid.UUID) (*RecoveryReport, error) {
 	if hostID == "" || id == uuid.Nil {
-		return nil, fmt.Errorf("recover: acknowledgment requires one host and transaction")
+		return nil, fmt.Errorf("acknowledgment requires one host and transaction")
 	}
 	return e.recoverReport(ctx, transport, hostID, id)
 }
@@ -99,7 +99,7 @@ func (e *Engine) recoverReport(ctx context.Context, transport api.Transport, hos
 	}
 	entries, err := js.LoadOpenJournalEntries(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("recover: load open journal entries: %w", err)
+		return nil, fmt.Errorf("load open journal entries: %w", err)
 	}
 
 	report.Results = make([]*api.TransactionResult, 0, len(entries))
@@ -137,6 +137,7 @@ func (e *Engine) recoverReport(ctx context.Context, transport api.Transport, hos
 			}
 		}
 		var originalSteps []api.StepResult
+		var originalRecord *api.TransactionRecord
 		if marker != nil && marker.Pending != nil {
 			if reader, ok := e.store.(interface {
 				Get(context.Context, uuid.UUID, ...api.GetOption) (*api.TransactionRecord, error)
@@ -144,6 +145,7 @@ func (e *Engine) recoverReport(ctx context.Context, transport api.Transport, hos
 				record, readErr := reader.Get(ctx, entry.TxnID)
 				if readErr == nil {
 					originalSteps = record.Steps
+					originalRecord = record
 				} else if !errors.Is(readErr, sql.ErrNoRows) {
 					refuse([]RecoveryFinding{{Code: FindingResolutionInvalid, StepIndex: -1, Detail: readErr.Error()}})
 					continue
@@ -167,6 +169,30 @@ func (e *Engine) recoverReport(ctx context.Context, transport api.Transport, hos
 				continue
 			}
 		}
+		if originalRecord != nil {
+			guard, ok := e.store.(interface {
+				RecoverySuperseded(context.Context, uuid.UUID, []api.PreState) (string, error)
+			})
+			if !ok {
+				refuse([]RecoveryFinding{{Code: FindingResolutionInvalid, StepIndex: -1, Detail: "terminal recovery requires supersession safety"}})
+				continue
+			}
+			var restore []api.PreState
+			for _, ps := range preStates {
+				if pending[ps.StepIndex] {
+					restore = append(restore, ps)
+				}
+			}
+			conflict, err := guard.RecoverySuperseded(ctx, entry.TxnID, restore)
+			if err != nil {
+				refuse([]RecoveryFinding{{Code: FindingResolutionInvalid, StepIndex: -1, Detail: err.Error()}})
+				continue
+			}
+			if conflict != "" {
+				refuse([]RecoveryFinding{{Code: FindingSuperseded, StepIndex: -1, Detail: conflict}})
+				continue
+			}
+		}
 		if marker != nil && marker.QuiescenceUnknown {
 			if selected == uuid.Nil {
 				refuse([]RecoveryFinding{{Code: FindingQuiescenceUnknown, StepIndex: -1, Detail: "remote completion is unknown; check the host and use --txn with --acknowledge-quiescence for this transaction only"}})
@@ -179,8 +205,9 @@ func (e *Engine) recoverReport(ctx context.Context, transport api.Transport, hos
 				return nil, err
 			}
 			marker.QuiescenceUnknown = false
+			report.Acknowledged = append(report.Acknowledged, entry.TxnID)
 		} else if selected != uuid.Nil {
-			return nil, fmt.Errorf("recover: %s is not marked quiescence unknown", selected)
+			return nil, fmt.Errorf("%s is not marked quiescence unknown", selected)
 		}
 		sort.SliceStable(preStates, func(i, j int) bool { return preStates[i].StepIndex < preStates[j].StepIndex })
 		txn := &api.Transaction{ID: entry.TxnID, RuleID: entry.RuleID, HostID: entry.HostID, Transactional: entry.Transactional, Steps: entry.Intent, StartedAt: entry.CreatedAt}
@@ -205,6 +232,12 @@ func (e *Engine) recoverReport(ctx context.Context, transport api.Transport, hos
 		// A cleared mark with no supported work remains recorded as unresolved,
 		// but is no longer selected. It is never called a recovered host.
 		if len(attempted) == 0 && marker != nil && marker.Pending != nil {
+			cc, done := ownedPhase(ctx, cleanupBudget)
+			err := js.ClearJournalEntry(cc, entry.TxnID)
+			done()
+			if err != nil {
+				return nil, err
+			}
 			continue
 		}
 		rb := e.rollback(rc, transport, attempted, preStates, "recovery")
@@ -216,7 +249,7 @@ func (e *Engine) recoverReport(ctx context.Context, transport api.Transport, hos
 		report.Results = append(report.Results, result)
 	}
 	if selected != uuid.Nil && !found {
-		return nil, fmt.Errorf("recover: no unknown unresolved transaction %s for host %q", selected, hostID)
+		return nil, fmt.Errorf("no unknown unresolved transaction %s for host %q", selected, hostID)
 	}
 	return report, nil
 }
