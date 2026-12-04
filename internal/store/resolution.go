@@ -118,3 +118,47 @@ func (s *SQLite) AcknowledgeQuiescence(ctx context.Context, id uuid.UUID, host s
 	}
 	return nil
 }
+
+// clearUnrestorableJournal bounds retention of known outcomes with no inverse
+// left. The original truthful terminal row and marker remain auditable/prunable.
+func clearUnrestorableJournal(ctx context.Context, tx *sql.Tx, id uuid.UUID, r Resolution) error {
+	if !r.Resolved && !r.QuiescenceUnknown && r.Pending != nil && len(r.Pending) == 0 {
+		_, err := tx.ExecContext(ctx, `DELETE FROM recover_journal WHERE txn_id=?`, id.String())
+		return err
+	}
+	return nil
+}
+
+func (s *SQLite) persistExistingRecovery(ctx context.Context, tx *sql.Tx, result *api.TransactionResult, resolution *Resolution, envelope []byte) error {
+	text := ""
+	if result.Error != nil {
+		text = result.Error.Error()
+	}
+	summary, err := json.Marshal(struct {
+		Status   api.TransactionStatus `json:"status"`
+		Error    string                `json:"error,omitempty"`
+		Envelope json.RawMessage       `json:"envelope"`
+	}{result.Status, text, envelope})
+	if err != nil {
+		return err
+	}
+	ts := result.FinishedAt.UTC().Format(time.RFC3339Nano)
+	for _, r := range result.RollbackResults {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO rollback_events(transaction_id,step_index,source,executed_at,success,detail) VALUES(?,?,'recovery',?,?,?)`, result.TransactionID.String(), r.StepIndex, ts, boolToInt(r.Success), r.Detail); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO rollback_events(transaction_id,step_index,source,executed_at,success,detail) VALUES(?,-1,'recovery-outcome',?,?,?)`, result.TransactionID.String(), ts, boolToInt(result.HostUnchanged), string(summary)); err != nil {
+		return err
+	}
+	if resolution == nil {
+		return fmt.Errorf("store: recovery requires a resolution")
+	}
+	if err := writeResolution(ctx, tx, result.TransactionID, *resolution); err != nil {
+		return err
+	}
+	if err := clearUnrestorableJournal(ctx, tx, result.TransactionID, *resolution); err != nil {
+		return err
+	}
+	return s.busy(tx.Commit())
+}

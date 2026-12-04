@@ -80,7 +80,8 @@ type RollbackHandler interface {
 	// non-nil error indicates rollback could not complete; the
 	// transaction is recorded with the partial-restore detail in the
 	// returned result, not lost.
-	// Admitted restoration uses an independently bounded context, including
+	// Admitted restoration uses an owned context with no new deadline before
+	// caller cancellation, and a separate per-step bound afterward, including
 	// manual rollback. Caller cancellation cannot directly revoke that
 	// context. Implementations must respect its bound. Loss of remote
 	// completion is not proof that a writer stopped; the engine skips that

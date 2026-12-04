@@ -282,6 +282,8 @@ type TransactionResult struct {
 	// cleanup failed, as well as [StatusErrored]. An unknown remote completion
 	// has an explicit Error. Inspect Status, HostUnchanged, and Error together;
 	// neither a nil Error nor the enclosing call's nil error proves restoration.
+	// Budget shortfalls alone are diagnostics; Error requires an actual failure
+	// or cutoff within these documented cases.
 	Error error
 }
 

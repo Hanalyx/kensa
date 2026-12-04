@@ -19,7 +19,7 @@ func (e *Engine) qualified(mechanism string) bool {
 func (x *execution) resolution() store.Resolution {
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	r := store.Resolution{Pending: []int{}, Residual: x.residual}
+	r := store.Resolution{Pending: append([]int{}, x.timerPending...), Residual: x.residual, QuiescenceUnknown: x.timerUnsafe}
 	for index, step := range x.steps {
 		r.QuiescenceUnknown = r.QuiescenceUnknown || step.unknown
 		h, registered := x.engine.registry.Get(step.result.Mechanism)
@@ -31,6 +31,10 @@ func (x *execution) resolution() store.Resolution {
 			} else {
 				r.Residual = api.StatusRollbackFailed
 			}
+		case step.unknown:
+			// Operator acknowledgment restores the captured in-flight effect,
+			// like base crash replay, regardless of inline qualification.
+			r.Pending = append(r.Pending, index)
 		case !registered || !reversible:
 			r.Residual = api.StatusRollbackFailed
 		case step.result.Success || (step.qualified && step.classified && (step.ack || step.unknown)):
@@ -42,6 +46,13 @@ func (x *execution) resolution() store.Resolution {
 		}
 	}
 	sort.Ints(r.Pending)
+	unique := r.Pending[:0]
+	for _, index := range r.Pending {
+		if len(unique) == 0 || unique[len(unique)-1] != index {
+			unique = append(unique, index)
+		}
+	}
+	r.Pending = unique
 	r.Unrestorable = r.Residual != ""
 	return r
 }
@@ -49,6 +60,9 @@ func (x *execution) resolution() store.Resolution {
 func (x *execution) unknown() bool {
 	x.mu.Lock()
 	defer x.mu.Unlock()
+	if x.timerUnsafe {
+		return true
+	}
 	for _, step := range x.steps {
 		if step.unknown {
 			return true

@@ -100,7 +100,13 @@ func (textRemediationWriter) WriteRemediationResult(w io.Writer, hostID string, 
 				status = "errored: " + truncate(txr.Error.Error(), 30)
 			}
 		default:
-			skipped++
+			if txr.Error == nil {
+				skipped++
+			}
+		}
+		if txr.Error != nil && txr.Status != api.StatusErrored {
+			errs++
+			status += ": " + truncate(txr.Error.Error(), 80)
 		}
 		if _, err := fmt.Fprintf(w, "  %-40s  %-20s\n", truncate(ruleID, 40), status); err != nil {
 			return err

@@ -3,7 +3,6 @@ package engine
 import (
 	"context"
 	"errors"
-	"strings"
 	"testing"
 	"time"
 
@@ -55,26 +54,24 @@ func TestOwnedBudgetsFitRemainingFireWindow(t *testing.T) {
 			x := executionOf(ctx)
 			x.firesAt = time.Now().Add(window)
 			original := x.firesAt
-			var total time.Duration
-			for kind := graceBudget; kind <= cleanupBudget; kind++ {
-				total += x.budget(kind)
+			x.rollbackLeft = 2
+			duration := x.budget(rollbackBudget)
+			if x.firesAt != original || x.issues != nil {
+				t.Fatalf("timer extended or diagnostic promoted to Error: fire=%v issue=%v", x.firesAt, x.issues)
 			}
-			if x.firesAt != original {
-				t.Fatal("timer extended")
+			if duration < 0 || duration > 30*time.Second {
+				t.Fatalf("invalid per-step duration %s", duration)
 			}
-			switch window {
-			case 120 * time.Second:
-				if total != 90*time.Second || x.issues != nil {
-					t.Fatalf("default budget=%s error=%v", total, x.issues)
-				}
-			case 60 * time.Second:
-				if total > 50*time.Second || x.issues == nil || !strings.Contains(x.issues.Error(), "required 1m40s") {
-					t.Fatalf("short budget=%s error=%v", total, x.issues)
-				}
-			case 5 * time.Second:
-				if total > 5*time.Second || x.issues == nil {
-					t.Fatalf("expired margin budget=%s error=%v", total, x.issues)
-				}
+			if window == 120*time.Second && x.shortfall {
+				t.Fatal("default canceled path should fit")
+			}
+			if window == 5*time.Second && !x.shortfall {
+				t.Fatal("shortfall diagnostic not recorded")
+			}
+			owned, done := compensationContext(ctx)
+			defer done()
+			if _, bounded := owned.Deadline(); bounded {
+				t.Fatal("background inverse was cut off despite diagnostic")
 			}
 		})
 	}

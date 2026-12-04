@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -55,20 +56,21 @@ type attemptedStep struct {
 }
 
 type execution struct {
-	mu          sync.Mutex
-	caller      context.Context
-	txn         *api.Transaction
-	engine      *Engine
-	steps       map[int]*attemptedStep
-	issues      error
-	applyErrors error
-	firesAt     time.Time
-	spent       [6]time.Duration
-	limits      [6]time.Duration
-	shortfall   bool
-	manual      bool
-	recovery    bool
-	residual    api.TransactionStatus
+	mu           sync.Mutex
+	caller       context.Context
+	txn          *api.Transaction
+	engine       *Engine
+	steps        map[int]*attemptedStep
+	issues       error
+	applyErrors  error
+	firesAt      time.Time
+	limits       [6]time.Duration
+	shortfall    bool
+	rollbackLeft int
+	timerUnsafe  bool
+	timerPending []int
+	recovery     bool
+	residual     api.TransactionStatus
 }
 
 func (e *Engine) withExecution(ctx context.Context, txn *api.Transaction) context.Context {
@@ -89,50 +91,91 @@ func (x *execution) issue(err error) {
 	}
 }
 
+// budget reserves only work still reachable before this timer can be
+// canceled. Once Cancel succeeds there is no timer window to allocate.
 func (x *execution) budget(kind budgetKind) time.Duration {
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	var remaining [6]time.Duration
-	var total time.Duration
-	for i, configured := range x.limits {
-		remaining[i] = max(0, configured-x.spent[i])
-		total += remaining[i]
-	}
+	duration := x.limits[kind]
 	if x.firesAt.IsZero() {
-		return remaining[kind]
+		return duration
+	}
+	reserve := time.Duration(0)
+	switch kind {
+	case graceBudget:
+		count := len(x.steps)
+		reserve = time.Duration(count)*x.limits[rollbackBudget] + x.limits[cancelBudget]
+	case rollbackBudget:
+		reserve = time.Duration(max(0, x.rollbackLeft-1))*x.limits[rollbackBudget] + x.limits[cancelBudget]
+	case cancelBudget:
+		// Successful cancellation makes later phases independent of fire.
+	case recaptureBudget:
+		reserve = x.limits[persistBudget] + x.limits[cleanupBudget]
+	case persistBudget:
+		reserve = x.limits[cleanupBudget]
 	}
 	window := max(0, time.Until(x.firesAt))
-	required := total + deadmanMargin
-	if window >= required || total == 0 {
-		return remaining[kind]
+	available := max(0, window-deadmanMargin-reserve)
+	if available >= duration {
+		return duration
 	}
 	if !x.shortfall {
-		x.issues = errors.Join(x.issues, fmt.Errorf("deadman budget shortfall: required %s, remaining %s", required, window))
+		slog.Warn("deadman budget shortfall", "phase", kind, "required", duration+reserve+deadmanMargin, "remaining", window)
 		x.shortfall = true
 	}
-	available := window
-	if window > deadmanMargin {
-		available -= deadmanMargin
-	}
-	return time.Duration(float64(remaining[kind]) * float64(available) / float64(total))
+	return min(duration, available)
 }
 
+// ownedPhase preserves base timing until cancellation for phases base did
+// not time out. Audit recapture retains its existing independent timeout.
 func ownedPhase(ctx context.Context, kind budgetKind) (context.Context, func()) {
-	x := executionOf(ctx)
+	if kind != recaptureBudget {
+		return boundedAfterCancel(ctx, kind)
+	}
 	duration := ownedBudgets[kind]
-	if x != nil {
+	if x := executionOf(ctx); x != nil && x.caller.Err() != nil {
 		duration = x.budget(kind)
 	}
-	start := time.Now()
-	owned, cancel := context.WithTimeout(context.WithoutCancel(ctx), duration)
-	return owned, func() {
-		cancel()
+	return context.WithTimeout(context.WithoutCancel(ctx), duration)
+}
+func compensationContext(ctx context.Context) (context.Context, func()) {
+	return boundedAfterCancel(ctx, rollbackBudget)
+}
+func boundedAfterCancel(ctx context.Context, kind budgetKind) (context.Context, func()) {
+	x := executionOf(ctx)
+	caller := ctx
+	budget := func() time.Duration {
 		if x != nil {
-			x.mu.Lock()
-			x.spent[kind] += time.Since(start)
-			x.mu.Unlock()
+			return x.budget(kind)
 		}
+		return ownedBudgets[kind]
 	}
+	if x != nil {
+		caller = x.caller
+		_ = x.budget(kind)
+	}
+	if caller.Err() != nil {
+		return context.WithTimeout(context.WithoutCancel(ctx), budget())
+	}
+	owned, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	done := make(chan struct{})
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		select {
+		case <-done:
+			return
+		case <-caller.Done():
+		}
+		timer := time.NewTimer(budget())
+		defer timer.Stop()
+		select {
+		case <-done:
+		case <-timer.C:
+			cancel()
+		}
+	}()
+	return owned, func() { close(done); cancel(); <-stopped }
 }
 
 func (e *Engine) completionSource(transport api.Transport) completionSource {
@@ -147,44 +190,7 @@ func (e *Engine) completionSource(transport api.Transport) completionSource {
 // admittedContext has no new deadline while the caller remains active.
 // A caller cancellation starts grace; it never directly cancels the work.
 func admittedContext(ctx context.Context) (context.Context, func()) {
-	x := executionOf(ctx)
-	caller := ctx
-	if x != nil {
-		caller = x.caller
-	}
-	owned, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	done := make(chan struct{})
-	stopped := make(chan struct{})
-	go func() {
-		defer close(stopped)
-		select {
-		case <-done:
-			return
-		case <-caller.Done():
-		}
-		grace := ownedBudgets[graceBudget]
-		if x != nil {
-			grace = x.budget(graceBudget)
-		}
-		start := time.Now()
-		timer := time.NewTimer(grace)
-		defer timer.Stop()
-		select {
-		case <-timer.C:
-			cancel()
-		case <-done:
-		}
-		if x != nil {
-			x.mu.Lock()
-			x.spent[graceBudget] += time.Since(start)
-			x.mu.Unlock()
-		}
-	}()
-	return owned, func() {
-		close(done)
-		cancel()
-		<-stopped
-	}
+	return boundedAfterCancel(ctx, graceBudget)
 }
 
 type invocationResult[T any] struct {
@@ -243,9 +249,8 @@ func (x *execution) detect(index int, problem error) {
 		x.mu.Lock()
 		step.unknown = true
 		x.issues = errors.Join(x.issues, fmt.Errorf("step %d: quiescence unknown: %w", index, problem))
-		manual := x.manual
 		x.mu.Unlock()
-		if rs, ok := x.engine.store.(resolutionStore); ok && !manual {
+		if rs, ok := x.engine.store.(resolutionStore); ok {
 			ctx := context.WithValue(context.WithoutCancel(x.caller), executionKey{}, x)
 			pc, done := ownedPhase(ctx, persistBudget)
 			defer done()
