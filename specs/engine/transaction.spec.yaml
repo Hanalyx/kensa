@@ -235,6 +235,15 @@ spec:
           type: technical
           enforcement: error
 
+        - id: C-21
+          description: |
+              ExecutePlan takes the existing shared recovery lock before capture and PREPARE.
+              If an exclusive recover holds it, return api.ErrRecoverActive immediately with no
+              Capture, Apply or Rollback dispatch. Preserve the stale-plan check on an admitted
+              plan. Do not add a wait or a per-host locking policy.
+          type: security
+          enforcement: error
+
     acceptance_criteria:
         - id: AC-01
           description: |
@@ -849,6 +858,23 @@ spec:
                   unclassified return alone does not set quiescence_unknown. Kensa-ended calls
                   instead obey AC-29 on every transport.
           references_constraints: [C-11, C-16, C-17, C-20]
+          priority: critical
+
+        - id: AC-40
+          description: |
+              ExecutePlan is fenced against another process running recovery.
+          inputs:
+              fixture: |
+                  A separate process holds the exclusive recover lock beside the store. Execute
+                  a valid plan through an engine configured with that lock path; then release
+                  the lock and retry. Also retry a stale plan without contention.
+          expected_output:
+              assertions: |
+                  Contention returns api.ErrRecoverActive immediately with zero Capture and
+                  mutation calls and no PREPARE. After release, a fresh plan can execute with
+                  PREPARE before Apply. The stale plan still returns PlanStaleError before
+                  PREPARE or mutation. No wait or new per-host lock is introduced.
+          references_constraints: [C-02, C-21]
           priority: critical
 
     depends_on:
