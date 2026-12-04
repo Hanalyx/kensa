@@ -122,6 +122,16 @@ spec:
           type: security
           enforcement: error
 
+        - id: C-08
+          description: |
+              Before restoring a newly selected terminal entry, refuse superseded when later same-host work
+              names its rule or overlaps its pending step targets. If target independence cannot be established,
+              refuse conservatively. Leave base crash-open selection unchanged. Preserve every byte of an
+              existing terminal row; record recovery evidence separately with the atomic resolution change.
+              Detected-unknown captured steps are pending after individual acknowledgment, including crash cuts.
+          type: security
+          enforcement: error
+
     acceptance_criteria:
         - id: AC-01
           description: |
@@ -394,8 +404,43 @@ spec:
           references_constraints: [C-01, C-02]
           priority: critical
 
+        - id: AC-17
+          description: |
+              New terminal recovery refuses superseded rule or target state.
+          inputs:
+              fixture: |
+                  A fails restoration; later B on the same host commits the same rule or target; controls use another host or proven disjoint targets.
+          expected_output:
+              assertions: |
+                  A is refused as superseded with no inverse; B survives; controls recover A. Crash-open behavior remains base-equivalent.
+          references_constraints: [C-08]
+          priority: critical
+        - id: AC-18
+          description: |
+              Recovery preserves signed terminal history and appends separate evidence.
+          inputs:
+              fixture: |
+                  Signed unresolved terminal with session, severity, timestamps and error text; perform successful recovery and prune.
+          expected_output:
+              assertions: |
+                  All original row bytes and session linkage survive recovery; separate recovery evidence and marker commit atomically; actionable unresolved session is retained.
+          references_constraints: [C-08]
+          priority: critical
+        - id: AC-19
+          description: |
+              Acknowledgment includes the captured step that was in flight.
+          inputs:
+              fixture: |
+                  Unqualified production-like step mutates and loses completion; crash immediately after durable detection, before final result.
+          expected_output:
+              assertions: |
+                  Default recovery refuses; single-transaction acknowledgment restores the captured step and earlier prefix as base crash replay, without enabling failed-step inline qualification.
+          references_constraints: [C-08]
+          priority: critical
+
     depends_on:
         - spec_id: recovery-journal
           relationship: requires
+
 
     tags: [engine, recovery, atomicity, tier-1]

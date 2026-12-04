@@ -107,6 +107,15 @@ spec:
           type: security
           enforcement: error
 
+        - id: C-09
+          description: |
+              All terminal writers update recovery classification atomically. Successful manual rollback closes
+              its supported pending work. Recovery of existing terminal history appends evidence without
+              replacing its signed row, session, severity, error or timestamps. Attaching a CLI session attaches
+              the recovery journal in the same SQL transaction; post-mutation session recording owns its context.
+          type: security
+          enforcement: error
+
     acceptance_criteria:
         - id: AC-01
           description: |
@@ -329,8 +338,43 @@ spec:
           references_constraints: [C-08]
           priority: critical
 
+        - id: AC-17
+          description: |
+              Manual status and resolution commit together.
+          inputs:
+              fixture: |
+                  Pending terminal and successful manual results; inject failure while updating the marker.
+          expected_output:
+              assertions: |
+                  Successful commit removes recovery selection; fault leaves prior row, marker and events unchanged.
+          references_constraints: [C-09]
+          priority: critical
+        - id: AC-18
+          description: |
+              Recovery evidence does not replace the original terminal.
+          inputs:
+              fixture: |
+                  Signed row with session and nonempty error/severity, then successful and failed recovery evidence commits.
+          expected_output:
+              assertions: |
+                  Original SQL row and signature are byte-identical; appended recovery event and marker are atomic, including injected failures.
+          references_constraints: [C-09]
+          priority: critical
+        - id: AC-19
+          description: |
+              Session attachment protects actionable recovery across caller cancellation.
+          inputs:
+              fixture: |
+                  CLI-style recording after mutation on a canceled caller; attach a pending journal to the recorded session.
+          expected_output:
+              assertions: |
+                  Recording finishes on an owned bounded context; journal and transaction share the session ID; failed attachment is atomic and prune retains actionable session.
+          references_constraints: [C-09]
+          priority: critical
+
     depends_on:
         - spec_id: evidence-envelope
           relationship: requires
+
 
     tags: [store, persistence, sqlite, tier-1, log-query]

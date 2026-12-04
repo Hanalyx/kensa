@@ -315,17 +315,23 @@ Current phase. Indicates:
      remain recorded without recurring recovery failure. Crash recovery
      before uncertainty is detected retains its existing behavior. Keep
      the existing recovery identity refusals and historical signed bytes.
+     Newly selected terminal entries refuse superseding same-host rule/target
+     work. Recovery appends evidence without replacing the original signed row.
+     Manual rollback refuses the new unknown-quiescence state and directs an
+     operator to the explicit one-transaction recovery acknowledgment.
      ExecutePlan takes the existing shared recovery lock and returns the
      existing transient ErrRecoverActive on contention; retry after
-     recovery finishes. Age pruning retains every unresolved transaction and
-     its undo data/session, including entries with no restorable work; these
-     remain indefinitely without an explicit dismissal feature. Deleting a
+     recovery finishes. Age pruning retains open PREPARE, unknown-quiescence and pending
+     restorable work with their records/session. Known-quiescent terminal
+     entries with nothing pending clear their journal and remain prunable. Deleting a
      resolved or legacy terminal also deletes its journal and marker atomically.
   4. Let an admitted step finish within bounded grace after caller
      cancellation or deadline expiry. Cancellation stops new work;
-     restoration and recording use independently owned contexts. Cap
-     budgets to the remaining deadman window and report shortfalls; do
-     not extend the timer or change its 120-second default.
+     restoration and recording use independently owned contexts. Compensation
+     has no new deadline before cancellation and a per-step budget afterward.
+     Size bounds from reachable work before cancellation of the timer; clear
+     its fire time on success. Report shortfalls as diagnostics, not Error
+     without an actual failure/cutoff. Do not change the 120-second default.
 
   This scope adds no public signature or field and changes neither
   `Capturable`, the capture payload nor the evidence schema. It does not
