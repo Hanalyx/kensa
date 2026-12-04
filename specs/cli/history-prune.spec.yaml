@@ -27,8 +27,8 @@ spec:
             silent default-yes; no silent default-no — the
             operator's intent must be unambiguous).
 
-            Pruning pivots on session.started_at. Sessions
-            with started_at < cutoff are deleted; their
+            Pruning pivots on session.started_at. Resolved and legacy sessions
+            with started_at < cutoff are deleted unless they retain unresolved work; their
             attached transactions and the cascade go with
             them. Pre-Phase-4 NULL-session transactions
             (orphans not yet backfilled by `kensa migrate`)
@@ -57,7 +57,8 @@ spec:
             by the password-prompt code). Operator-facing
             text summarizes deleted sessions /
             transactions / steps / pre_states /
-            framework_refs / rollback_events.
+            framework_refs / rollback_events, plus the count of
+            age-eligible unresolved transactions retained.
         scope:
             includes:
                 - "internal/store/prune.go: PruneReport / PruneSessions / cutoff time argument"
@@ -68,14 +69,14 @@ spec:
                 - "Orphan-transaction (NULL session_id) pruning by transaction.started_at < cutoff"
                 - "Mutual exclusion against --stats / --aggregate / --txn / --host / --rule / --since (usage error)"
                 - "Single SQLite transaction for the entire prune (atomic — interrupt mid-run leaves no half-deleted state)"
-                - "Operator-facing text summary printed to stdout (suppressed by --quiet)"
+                - "Operator-facing audit summary printed to stderr, including under --quiet"
                 - "DAYS validation: must be a positive integer; 0 or negative rejected as usage error"
             excludes:
                 - "Time-bounded prune by absolute date: out of scope; future deliverable could add --before TIMESTAMP"
                 - "Vacuum after prune: SQLite reclaims space lazily; explicit VACUUM is operator-driven"
                 - "Per-host or per-rule prune: out of scope; --prune is a coarse retention command"
                 - "Warning when DAYS would delete everything: silent — operator typed the value; respecting their intent over over-protective heuristics. The pruneDaysMax=36500 (100 yr) upper bound exists only to catch typos; operators with truly long-running stores can set it higher in code."
-                - "Chunked IN-clause cascade for multi-thousand-txn prunes: today's per-txn loop is O(N) round-trips with 5 DELETEs each. Acceptable for typical operator stores; chunking is a follow-up if real-world telemetry shows the whole-WAL hold becomes a problem."
+                - "Chunked IN-clause cascade for multi-thousand-txn prunes: today's per-txn loop is O(N) round-trips with 7 DELETEs each. Acceptable for typical operator stores; chunking is a follow-up if real-world telemetry shows the whole-WAL hold becomes a problem."
 
     constraints:
         - id: C-01
@@ -111,7 +112,7 @@ spec:
           enforcement: error
         - id: C-04
           description: |
-              Pre-Phase-4 NULL-session transactions MUST be
+              Resolved or legacy Pre-Phase-4 NULL-session transactions MUST be
               pruned by their own `transactions.started_at
               < cutoff`. Operators with a long-running pre-
               Phase-4 store MUST be able to shed old data
@@ -140,12 +141,30 @@ spec:
           type: business
           enforcement: error
 
+        - id: C-07
+          description: |
+              Never prune an unresolved resolution marker or any of its transaction, journal,
+              step, pre-state, rollback-event, framework-ref or session records, including unknown
+              quiescence and entries with no restorable work. Retain open PREPARE session headers.
+              When deleting resolved or legacy terminal transactions, remove their journal and
+              resolution rows in the same SQL transaction. Prune must not change recovery class.
+              Report the count of age-eligible unresolved transactions retained on stderr, even
+              under --quiet. No dismissal is introduced; unresolved records may remain indefinitely.
+          type: security
+          enforcement: error
+
     acceptance_criteria:
         - id: AC-01
           description: |
               `kensa history --prune 7 --force` deletes
               sessions older than 7 days and the full
               cascade. Locked by TestPruneSessions_Basic.
+          inputs:
+              fixture: |
+                  Old resolved session with one transaction and each child-table row; cutoff seven days ago.
+          expected_output:
+              assertions: |
+                  The old session, transaction and child rows are deleted; report counts each deletion.
           references_constraints: [C-02, C-03]
           priority: critical
         - id: AC-02
@@ -153,6 +172,12 @@ spec:
               Empty store: --prune is a no-op and returns
               zero counts. Locked by
               TestPruneSessions_EmptyStore.
+          inputs:
+              fixture: |
+                  Fresh empty store and a seven-day cutoff.
+          expected_output:
+              assertions: |
+                  Prune succeeds and every deletion and retention count is zero.
           references_constraints: [C-02]
           priority: high
         - id: AC-03
@@ -161,6 +186,12 @@ spec:
               pre_states, framework_refs, rollback_events)
               with non-zero counts in PruneReport. Locked
               by TestPruneSessions_CascadeAllTables.
+          inputs:
+              fixture: |
+                  One old legacy transaction with one step, pre-state, framework reference and rollback event.
+          expected_output:
+              assertions: |
+                  Each child deletion count is one and no child row remains.
           references_constraints: [C-03]
           priority: critical
         - id: AC-04
@@ -169,6 +200,12 @@ spec:
               cutoff are pruned (independent of any session
               row). Locked by
               TestPruneSessions_OrphansPruned.
+          inputs:
+              fixture: |
+                  One old and one recent NULL-session transaction.
+          expected_output:
+              assertions: |
+                  Only the old transaction is deleted; orphan-deleted count is one.
           references_constraints: [C-04]
           priority: critical
         - id: AC-05
@@ -177,6 +214,12 @@ spec:
               along with their transactions and cascade.
               Locked by
               TestPruneSessions_RecentPreserved.
+          inputs:
+              fixture: |
+                  A recent session with one attached transaction and child records.
+          expected_output:
+              assertions: |
+                  No session, transaction or child record is deleted.
           references_constraints: [C-02]
           priority: critical
         - id: AC-06
@@ -184,6 +227,12 @@ spec:
               Mid-run failure leaves the store unchanged
               (single-transaction atomicity). Locked by
               TestPruneSessions_TransactionRollback.
+          inputs:
+              fixture: |
+                  Populated old history and a prune context cancelled before commit.
+          expected_output:
+              assertions: |
+                  On error all rows remain; no partial deletion is committed.
           references_constraints: [C-02]
           priority: high
         - id: AC-07
@@ -191,6 +240,12 @@ spec:
               `--prune 0`, `--prune -1`, and `--prune abc`
               all exit 2 with a usage error. Locked by
               TestRunHistory_PruneInvalidDays.
+          inputs:
+              fixture: |
+                  CLI arguments --prune 0, --prune -1 and --prune abc.
+          expected_output:
+              assertions: |
+                  Each invocation is a usage error with exit status 2 and does not prune.
           references_constraints: [C-06]
           priority: high
         - id: AC-08
@@ -199,6 +254,12 @@ spec:
               stdin exits 2 with a usage error pointing at
               --force. Locked by
               TestRunHistory_PruneNoForceNonTTY.
+          inputs:
+              fixture: |
+                  Non-TTY stdin and --prune 7 without --force.
+          expected_output:
+              assertions: |
+                  Usage error directs the operator to --force; no database mutation occurs.
           references_constraints: [C-01]
           priority: critical
         - id: AC-09
@@ -207,6 +268,12 @@ spec:
               combinations) exits 2 with a usage error.
               Locked by
               TestRunHistory_PruneMutualExclusion.
+          inputs:
+              fixture: |
+                  Arguments --prune 7 combined separately with each incompatible query flag.
+          expected_output:
+              assertions: |
+                  Each combination exits 2 before pruning.
           references_constraints: [C-05]
           priority: high
         - id: AC-10
@@ -217,7 +284,53 @@ spec:
               expected sessions, leaves recent ones, and
               prints a non-zero summary. Verified during
               the C-043 merge workflow.
+          inputs:
+              fixture: |
+                  Disposable populated store; invalid zero-day arm then --prune 1 --force.
+          expected_output:
+              assertions: |
+                  Zero-day arm is rejected; forced arm deletes only eligible resolved/legacy history and emits the audit summary.
           references_constraints: [C-01, C-03]
           priority: critical
+
+        - id: AC-11
+          description: |
+              Unresolved records survive age pruning and recovery still has its before-state.
+          inputs:
+              fixture: |
+                  Age-eligible unresolved terminal with all child rows, journal and session;
+                  repeat with unknown quiescence and no restorable work. A real file fixture has
+                  changed bytes and a supported pending inverse before pruning.
+          expected_output:
+              assertions: |
+                  All records and session headers survive, retained count is accurate, and
+                  supported recovery restores the original bytes without missing_prestate.
+          references_constraints: [C-02, C-07]
+          priority: critical
+        - id: AC-12
+          description: |
+              Pruned resolved and legacy terminals cannot become fresh crash entries.
+          inputs:
+              fixture: |
+                  Age-eligible resolved terminal and legacy no-marker terminal both have a
+                  leftover journal; inject a failure while deleting a resolution row.
+          expected_output:
+              assertions: |
+                  Successful prune removes terminal, children, journal and marker atomically;
+                  neither becomes selectable. Injected failure rolls every deletion back.
+          references_constraints: [C-02, C-07]
+          priority: critical
+        - id: AC-13
+          description: |
+              The operator can see how much unresolved history pruning retained.
+          inputs:
+              fixture: |
+                  Prune an age-eligible unresolved transaction with --force and --quiet.
+          expected_output:
+              assertions: |
+                  Stderr reports one unresolved transaction retained; stdout stays empty and
+                  the transaction's recovery data survives.
+          references_constraints: [C-07]
+          priority: high
 
     tags: [cli, history, prune, store, retention, phase-4, c-043]
