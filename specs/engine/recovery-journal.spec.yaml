@@ -1,6 +1,6 @@
 spec:
     id: recovery-journal
-    version: 0.1.0
+    version: 0.2.0
     status: draft
     tier: 1
 
@@ -8,24 +8,12 @@ spec:
         system: kensa
         feature: crash-recovery-intent-journal
         description: |
-            The crash-recovery intent journal makes an interrupted transaction
-            recoverable. In the PREPARE phase the engine writes a journal entry
-            — the transaction intent — into the durable store in the SAME
-            atomic, synchronous commit as the captured pre-states, BEFORE any
-            host mutation. This is the write-ahead barrier: if the engine
-            process dies mid-apply, the intent and pre-state are on disk, so
-            out-of-band recovery can find the transaction and compensate it
-            (roll it back).
-
-            A journal entry is "open" while its transaction has no terminal
-            record (the persisted transactions row is the commit marker). An
-            open entry is precisely a transaction the engine started but never
-            finished — the recovery target. When a transaction reaches a
-            terminal status the entry leaves the open set (and the engine
-            clears it for hygiene). Journaling is an OPTIONAL store capability
-            (JournalStore), asserted by type; a store without it falls back to
-            a plain pre-state write with no recovery, so existing stores are
-            unaffected.
+            The PREPARE journal binds intent and captured pre-state before host mutation.
+            New-format operations also carry internal resolution and quiescence metadata. A
+            durable terminal row is not necessarily a resolved outcome: known unresolved
+            terminal work remains eligible, and unknown work is reported/refused. Resolved work
+            is excluded before later physical cleanup. Legacy terminal rows are never reopened
+            by this amendment; optional non-journal stores retain their existing fallback.
         related_specs:
             - engine-transaction
             - transaction-log
@@ -50,23 +38,21 @@ spec:
     constraints:
         - id: C-01
           description: |
-              In the PREPARE phase the engine MUST write the journal entry and
-              the captured pre-states in ONE atomic, synchronous store commit,
-              before any apply step mutates the host. A store that implements
-              the optional JournalStore capability MUST be used for this; a
-              store without it falls back to a plain pre-state write (no
-              journaling), and existing behavior is unchanged.
+              For a JournalStore, PREPARE atomically and synchronously writes intent, captured
+              pre-states and internal unresolved metadata before Run or ExecutePlan mutates.
+              ExecutePlan runs stale-plan checks first. A store without the optional journal
+              capability retains the pre-existing fallback; add no public field or new
+              admission-policy refusal.
           type: security
           enforcement: error
         - id: C-02
           description: |
-              A journal entry is OPEN if and only if its transaction has no
-              terminal record in the store. LoadOpenJournalEntries MUST return
-              exactly the open entries (the recovery targets). Persisting a
-              terminal result MUST remove the entry from the open set; on a
-              durable terminal record the engine also clears the entry. If
-              persisting the terminal result FAILS, the entry MUST remain open
-              so recovery still sees the in-flight transaction.
+              Recovery candidates include entries with no terminal row and new-format explicitly
+              unresolved terminal entries when quiescence is known. Unknown entries are
+              separately reported/refused. A terminal row and its resolution marker commit
+              atomically. Only durable resolution removes a new entry from recovery eligibility;
+              later deletion is hygiene. Never reopen legacy terminal rows merely because a
+              journal remains.
           type: security
           enforcement: error
         - id: C-03
@@ -80,33 +66,91 @@ spec:
           type: technical
           enforcement: error
 
+        - id: C-04
+          description: |
+              Internal resolved/unresolved and quiescence-unknown metadata is not an api field.
+              Before an owned mutating invocation can outlive its controller, persist
+              uncertainty write-ahead; clear it only on acknowledged completion. A crash during
+              mutation must not turn absence of a terminal row into proof of quiescence.
+          type: security
+          enforcement: error
+        - id: C-05
+          description: |
+              Atomically commit a terminal result and its resolution decision. Failed commit
+              retains prior durable intent/metadata. A resolved marker prevents replay even if
+              the journal delete fails; unknown/unresolved pre-state and intent cannot be
+              deleted as successful cleanup.
+          type: security
+          enforcement: error
+        - id: C-06
+          description: |
+              Apply new selection rules only to new marker-era outcomes. Migration leaves legacy
+              terminal rows, signatures and leftover-journal eligibility unchanged. Existing
+              legacy open entries keep the existing identity-checked path without a new claim of
+              quiescence proof.
+          type: security
+          enforcement: error
+
     acceptance_criteria:
         - id: AC-01
           description: |
-              PrepareTransaction writes the journal entry and the pre-states in
-              one commit; both are readable back, and LoadOpenJournalEntries
-              returns the entry while the transaction has no terminal record.
+              PREPARE atomically writes intent, captured pre-states and the new transaction's
+              unresolved marker before mutation. Recovery eligibility also accounts for
+              quiescence, rather than assuming that absence of a terminal row is the only
+              possible recovery state.
+          inputs:
+              fixture: |
+                  Prepare T1 with intent indices [0,1] and matching captured pre-states on
+                  SQLite.
+          expected_output:
+              assertions: |
+                  Journal and pre-states commit together; new unresolved marker exists;
+                  candidate is visible before a terminal row unless quiescence_unknown is set.
           references_constraints: [C-01, C-02]
           priority: critical
         - id: AC-02
           description: |
-              After a terminal TransactionResult is persisted for the
-              transaction, LoadOpenJournalEntries no longer returns its entry
-              (the terminal record removes it from the open set).
+              A new resolved terminal outcome atomically leaves recovery selection. A new
+              unresolved terminal outcome stays eligible when quiescence is known; unknown
+              entries are reported and refused instead. Legacy terminal rows are never reopened
+              because of a leftover journal.
+          inputs:
+              fixture: |
+                  New T1 terminal row committed atomically with resolved=true; compare
+                  unresolved known T2 and unresolved unknown T3.
+          expected_output:
+              assertions: |
+                  T1 absent from recovery candidates; T2 remains eligible; T3 is
+                  reported/refused rather than dispatched.
           references_constraints: [C-02]
           priority: critical
         - id: AC-03
           description: |
-              A full engine Run that commits writes the journal entry in
-              PREPARE and clears it at terminal: after Run, no open journal
-              entry remains for the transaction.
+              A successful journal-capable Run writes PREPARE before Apply, then commits its
+              terminal row and resolved marker atomically before deleting journal data. No
+              eligible entry remains, even when the final deletion fails.
+          inputs:
+              fixture: |
+                  Run T1 commits with healthy store and acknowledged completion.
+          expected_output:
+              assertions: |
+                  PREPARE precedes Apply; terminal row and resolved marker commit together; no
+                  eligible journal entry remains after Run.
           references_constraints: [C-01, C-02]
           priority: critical
         - id: AC-04
           description: |
-              AdvanceJournalCursor updates the entry's cursor (visible on the
-              open entry), and ClearJournalEntry removes the entry from the
-              store.
+              Cursor advancement remains visible. Journal deletion is permitted only after
+              durable resolution; unresolved intent and pre-state must survive deletion attempts
+              or cleanup failures.
+          inputs:
+              fixture: |
+                  Prepared T1; advance cursor to 1. After a resolved terminal commit, call
+                  ClearJournalEntry.
+          expected_output:
+              assertions: |
+                  Cursor reads 1; resolved journal row can be deleted; attempting deletion
+                  before durable resolution must preserve unresolved intent.
           references_constraints: [C-03, C-02]
           priority: high
         - id: AC-05
@@ -116,8 +160,99 @@ spec:
               BEFORE step N's mutation runs, in step order. The advance is
               engine-driven during APPLY and gated on the optional JournalStore
               capability; a store without it is unaffected.
+          inputs:
+              fixture: |
+                  Run T1 has steps [0,1]; recording store observes cursor-write and Apply
+                  invocation order.
+          expected_output:
+              assertions: |
+                  For each index N, cursor write is attempted before Apply(N); cursor remains
+                  forensic and is not the sole authority for replay.
           references_constraints: [C-03]
           priority: high
+
+        - id: AC-06
+          description: |
+              Terminal row and resolution state share one durable commit.
+          inputs:
+              fixture: |
+                  Persist T1 terminal outcome with resolved=true; inject failure before commit,
+                  then successful commit.
+          expected_output:
+              assertions: |
+                  Failed commit publishes neither new terminal row nor resolved marker;
+                  successful commit publishes both; no intermediate state permits an unresolved
+                  outcome to disappear.
+          references_constraints: [C-02, C-05]
+          priority: critical
+        - id: AC-07
+          description: |
+              Uncertainty is durable before mutation and survives a controller crash.
+          inputs:
+              fixture: |
+                  New T1 is prepared; before Apply persist quiescence_unknown=true; crash after
+                  its partial write before acknowledgment. Control arm receives acknowledged
+                  completion.
+          expected_output:
+              assertions: |
+                  Crash arm remains unknown and default recovery refuses; control can durably
+                  clear uncertainty, but remains unresolved until its terminal resolution
+                  commit.
+          references_constraints: [C-04]
+          priority: critical
+        - id: AC-08
+          description: |
+              Failed required terminal persistence preserves intent and pre-state.
+          inputs:
+              fixture: |
+                  Prepared T1 is unresolved; PersistResult/resolution transaction returns
+                  errPersist.
+          expected_output:
+              assertions: |
+                  T1 intent/pre-state and prior marker remain readable; no journal delete;
+                  explicit persistence error; no resolved marker is invented.
+          references_constraints: [C-05]
+          priority: critical
+        - id: AC-09
+          description: |
+              Physical delete failure cannot replay resolved work.
+          inputs:
+              fixture: |
+                  T1 terminal row and resolved marker committed; ClearJournalEntry returns
+                  errDelete; repeat recovery twice.
+          expected_output:
+              assertions: |
+                  T1 never dispatched; resolved marker remains authoritative; cleanup error is
+                  surfaced without changing physical outcome.
+          references_constraints: [C-02, C-05]
+          priority: critical
+        - id: AC-10
+          description: |
+              New marker-era unresolved outcomes are distinct from legacy history.
+          inputs:
+              fixture: |
+                  Legacy closed L with leftover journal; legacy open O; new known unresolved U;
+                  new unknown Q; new resolved R.
+          expected_output:
+              assertions: |
+                  Candidates include O and U; Q is reported/refused; L and R are not replayed.
+                  Migration changes none of L's terminal or signed bytes.
+          references_constraints: [C-02, C-06]
+          priority: critical
+        - id: AC-11
+          description: |
+              Crash cuts preserve unresolved work and exclude resolved success.
+          inputs:
+              fixture: |
+                  Cut before PREPARE, after partial Apply, during compensation, before/after
+                  terminal+marker commit, and before/after journal deletion.
+          expected_output:
+              assertions: |
+                  Before PREPARE no mutation/intent; in-flight unknown cuts remain refused and
+                  retained; known unresolved remains eligible; committed resolved cuts stay
+                  excluded even with leftover journal.
+          references_constraints: [C-01, C-04, C-05]
+          priority: critical
 
     depends_on:
         - spec_id: engine-transaction

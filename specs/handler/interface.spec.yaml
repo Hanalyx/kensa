@@ -1,6 +1,6 @@
 spec:
     id: handler-interface
-    version: 0.1.0
+    version: 0.2.0
     status: draft
     tier: 1
 
@@ -68,11 +68,36 @@ spec:
           type: technical
           enforcement: error
 
+        - id: C-05
+          description: |
+              The engine supplies an owned context to admitted Apply and Rollback. Handlers
+              honor that supplied context; they do not derive caller cancellation. The engine
+              retains the in-flight wait/correlation through caller cancellation until
+              acknowledged completion or grace expiry.
+          type: security
+          enforcement: error
+        - id: C-06
+          description: |
+              Only internally qualified handlers may compensate an unsuccessful Apply from
+              complete validated capture after acknowledged completion. Preserve Capturable,
+              PreState.Data, public method/result shapes and the evidence schema. Do not restore
+              an unstarted step and do not add new pre-mutation refusals.
+          type: security
+          enforcement: error
+
     acceptance_criteria:
         - id: AC-01
           description: |
               Handler interface defines Name() string, Capturable() bool,
               and Apply(ctx, transport, params, pre) (*StepResult, error).
+          inputs:
+              fixture: |
+                  Compile-time interface checks for Handler with Name, Capturable and Apply.
+          expected_output:
+              assertions: |
+                  Method signatures remain Name() string, Capturable() bool,
+                  Apply(context.Context, Transport, Params, *PreState) (*StepResult,error); no
+                  method/field added.
           references_constraints: [C-01]
           priority: critical
         - id: AC-02
@@ -80,6 +105,13 @@ spec:
               CaptureHandler interface defines Capture(ctx, transport,
               params) (*PreState, error). Only capturable handlers
               implement it.
+          inputs:
+              fixture: |
+                  Compile-time CaptureHandler check and capturable/non-capturable fixtures.
+          expected_output:
+              assertions: |
+                  Capture signature remains Capture(context.Context, Transport, Params)
+                  (*PreState,error); non-capturable fixtures do not acquire CaptureHandler.
           references_constraints: [C-01, C-03]
           priority: critical
         - id: AC-03
@@ -87,6 +119,13 @@ spec:
               RollbackHandler interface defines Rollback(ctx, transport,
               pre) (*RollbackResult, error). Only capturable handlers
               implement it.
+          inputs:
+              fixture: |
+                  Compile-time RollbackHandler check and capturable/non-capturable fixtures.
+          expected_output:
+              assertions: |
+                  Rollback signature remains Rollback(context.Context, Transport, *PreState)
+                  (*RollbackResult,error); no new parameter or result field.
           references_constraints: [C-01, C-03]
           priority: critical
         - id: AC-04
@@ -94,6 +133,12 @@ spec:
               CombinedHandler is the interface union Handler +
               CaptureHandler + RollbackHandler. Every capturable mechanism
               satisfies it.
+          inputs:
+              fixture: |
+                  A capturable fixture implements Handler, CaptureHandler and RollbackHandler.
+          expected_output:
+              assertions: |
+                  It satisfies CombinedHandler with unchanged signatures and Capturable()=true.
           references_constraints: [C-03]
           priority: critical
         - id: AC-05
@@ -102,19 +147,92 @@ spec:
               grub_parameter_set, grub_parameter_remove) implement only
               Handler. Attempting to type-assert them to CombinedHandler
               at runtime returns false.
+          inputs:
+              fixture: |
+                  Handlers command_exec, manual, grub_parameter_set and grub_parameter_remove.
+          expected_output:
+              assertions: |
+                  Capturable()=false for each; none satisfies CombinedHandler.
           references_constraints: [C-02, C-03]
           priority: critical
         - id: AC-06
           description: |
               A handler's Apply receives a non-nil PreState when the
               handler is capturable, and a nil PreState when it is not.
+          inputs:
+              fixture: |
+                  Engine invokes one capturable and one non-capturable fixture.
+          expected_output:
+              assertions: |
+                  Apply receives the captured non-nil pre-state for the capturable fixture and
+                  nil for the non-capturable fixture.
           references_constraints: [C-04]
           priority: high
         - id: AC-07
           description: |
               Registering two handlers with the same Name() value panics
               at init time, preventing silent collisions.
+          inputs:
+              fixture: |
+                  Register handler name fixture twice in a fresh registry.
+          expected_output:
+              assertions: |
+                  Second registration panics rather than replacing the first handler.
           references_constraints: [C-01]
           priority: high
+
+        - id: AC-20
+          description: |
+              The engine-supplied owned context is independent of the caller's cancellation.
+          inputs:
+              fixture: |
+                  Caller context has value trace=42; capture succeeds; cancel caller during
+                  owned Apply; later expire the owned grace context.
+          expected_output:
+              assertions: |
+                  Handler sees trace=42 and no caller cancellation before owned expiry; expiry
+                  ends only the owned wait; compensation/recording use separate owned contexts.
+          references_constraints: [C-05]
+          priority: critical
+        - id: AC-21
+          description: |
+              Qualification is independent of the public Capturable bit.
+          inputs:
+              fixture: |
+                  Qualified file_content and an unqualified capturable fixture both report
+                  Capturable=true and receive valid pre-state.
+          expected_output:
+              assertions: |
+                  Neither admission nor public Capturable changes; only qualified acknowledged
+                  failed Apply is eligible for failed-step compensation.
+          references_constraints: [C-02, C-06]
+          priority: critical
+        - id: AC-22
+          description: |
+              Qualification requires safe full-footprint restoration after partial Apply.
+          inputs:
+              fixture: |
+                  file_content capture records content/existence/metadata; acknowledged Apply
+                  partially writes then fails; run Rollback twice.
+          expected_output:
+              assertions: |
+                  Both restorations return the captured footprint; repeat is idempotent;
+                  PreState.Data shape and public interfaces remain unchanged; service_disabled
+                  is not claimed qualified without its own proof.
+          references_constraints: [C-03, C-06]
+          priority: critical
+        - id: AC-23
+          description: |
+              A never-started step is not restored.
+          inputs:
+              fixture: |
+                  Steps [0,1,2]; cancel after step 1 acknowledges; step 2 Apply was never
+                  invoked.
+          expected_output:
+              assertions: |
+                  Compensation visits eligible attempted prefix only in order [1,0]; no Rollback
+                  for index 2; Apply outcomes remain unchanged.
+          references_constraints: [C-05, C-06]
+          priority: critical
 
     tags: [api, handler, tier-1, load-bearing, frozen-at-commit-1]
