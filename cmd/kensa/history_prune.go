@@ -133,6 +133,7 @@ func writePruneReport(w io.Writer, r store.PruneReport, days int) {
 	} else {
 		fmt.Fprintf(w, "  transactions:   %d\n", r.TransactionsDeleted)
 	}
+	fmt.Fprintf(w, "  unresolved retained: %d\n", r.UnresolvedTransactionsRetained)
 	fmt.Fprintf(w, "  steps:          %d\n", r.StepsDeleted)
 	fmt.Fprintf(w, "  pre_states:     %d\n", r.PreStatesDeleted)
 	fmt.Fprintf(w, "  framework_refs: %d\n", r.FrameworkRefsDeleted)

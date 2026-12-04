@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 
+	"github.com/google/uuid"
 	"github.com/spf13/pflag"
 
 	"github.com/Hanalyx/kensa/api"
@@ -30,6 +31,8 @@ func runRecover(ctx context.Context, dbPath string, args []string) error {
 		showHelp, sudo, strictHostKeys, quiet bool
 		host, user, keyPath, sudoPassword     string
 		port                                  int
+		txnText                               string
+		acknowledge                           bool
 	)
 	fs.BoolVarP(&showHelp, "help", ShortHelp, false, "show this help and exit")
 	fs.StringVarP(&host, "host", ShortHost, "", "scope recovery to this host (also the SSH target)")
@@ -41,6 +44,9 @@ func runRecover(ctx context.Context, dbPath string, args []string) error {
 	fs.BoolVar(&strictHostKeys, "strict-host-keys", false, "verify SSH host keys; reject unknown")
 	fs.BoolVarP(&quiet, "quiet", ShortQuiet, false, "suppress default output")
 
+	fs.StringVar(&txnText, "txn", "", "recover one transaction after checking remote quiescence; requires --acknowledge-quiescence")
+	fs.BoolVar(&acknowledge, "acknowledge-quiescence", false, "operator confirms the selected transaction no longer has remote work running")
+
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, pflag.ErrHelp) {
 			printRecoverUsage(os.Stdout)
@@ -51,6 +57,18 @@ func runRecover(ctx context.Context, dbPath string, args []string) error {
 	if showHelp {
 		printRecoverUsage(os.Stdout)
 		return nil
+	}
+	// Paired flags are checked before opening files, prompting, or connecting.
+	if fs.Changed("txn") != acknowledge {
+		return NewUsageError("--txn and --acknowledge-quiescence must be used together")
+	}
+	var selected uuid.UUID
+	if acknowledge {
+		var err error
+		selected, err = uuid.Parse(txnText)
+		if err != nil || selected == uuid.Nil {
+			return NewUsageError("--txn requires one nonzero transaction UUID")
+		}
 	}
 	if host == "" {
 		return NewUsageError("kensa recover requires --host: recovery reconnects to the target to compensate the interrupted transaction")
@@ -112,9 +130,17 @@ func runRecover(ctx context.Context, dbPath string, args []string) error {
 	defer func() { _ = transport.Close() }()
 
 	e := engine.New(engineOpts...)
-	report, err := e.RecoverReport(ctx, transport, host)
+	var report *engine.RecoveryReport
+	if acknowledge {
+		report, err = e.RecoverAcknowledged(ctx, transport, host, selected)
+	} else {
+		report, err = e.RecoverReport(ctx, transport, host)
+	}
 	if err != nil {
 		return fmt.Errorf("recover: %w", err)
+	}
+	if acknowledge && err == nil {
+		fmt.Fprintf(os.Stderr, "operator quiescence acknowledgment recorded for %s on %s; this does not prove restoration\n", selected, host)
 	}
 	return renderRecoverReport(bodyOut(quiet), os.Stderr, report, host)
 }
@@ -152,7 +178,7 @@ func renderRecoverReport(out, errOut io.Writer, report *engine.RecoveryReport, h
 	fmt.Fprintln(errOut, "  Before running recovery again for a refused transaction, check whether the host")
 	fmt.Fprintln(errOut, "  changed since the interruption: recovery restores the state captured before it,")
 	fmt.Fprintln(errOut, "  over any later change to the same settings.")
-	return fmt.Errorf("refused %d interrupted transaction(s) whose step identity could not be established on %s",
+	return fmt.Errorf("refused %d interrupted transaction(s) on %s; inspect the identity or quiescence findings",
 		len(report.Refusals), host)
 }
 
@@ -184,7 +210,7 @@ change to the same settings.
       --sudo                   wrap commands in sudo
       --sudo-password string   sudo password for non-NOPASSWD hosts
       --strict-host-keys       verify SSH host keys; reject unknown
-  -q, --quiet                  suppress default output
+      --txn UUID               one unknown transaction; requires acknowledgment\n      --acknowledge-quiescence  confirm remote work has stopped for --txn\n  -q, --quiet                  suppress default output
   -D, --db string              SQLite transaction-log path (default: .kensa/results.db)
 
 Run after a crash, when no live kensa is operating the host.`)
