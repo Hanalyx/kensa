@@ -90,10 +90,11 @@ spec:
 
         - id: C-07
           description: |
-              Store new-format terminal outcome and resolution metadata atomically, keeping
-              unknown/unresolved work visible or explicitly refused. No marker backfill may
-              reopen signed legacy terminal history. Existing numeric schema migrations remain
-              unedited.
+              Commit new terminal outcome and resolution metadata atomically. Preserve
+              unresolved effects in history; recovery selection distinguishes remaining
+              restorable work from only-unrestorable terminal effects. Detected unknown flags
+              remain visible/refused. No marker backfill reopens signed legacy terminal history;
+              original numeric migrations remain unedited.
           type: security
           enforcement: error
         - id: C-08
@@ -301,18 +302,22 @@ spec:
           priority: critical
         - id: AC-16
           description: |
-              Reviewed old openers fail closed on the guarded new store format.
+              Real old binaries fail closed on the guarded new store before database writes or
+              host dispatch.
           inputs:
               fixture: |
-                  Cold-upgrade schema 3 to proposed format 4; query guarded schema_version using
-                  the old SELECT MAX(version) and integer Scan; current reader uses numeric
-                  internal history.
+                  Cold-upgrade a fixture to format 4. Open it with released v0.13.0, a de5efe8
+                  build, and pinned v0.10.0@06ab35965883a31dbb1c167d3afcdcd7a8100cb5 and
+                  v0.12.0@97fcd7b4eaf9b3b53d4fc2776b19ae6011032f33. Run both an existing
+                  read-only store command (history) and remediate per binary; snapshot the DB
+                  sha256 and record host dispatch.
           expected_output:
               assertions: |
-                  Old fresh open fails version conversion before mutation; current reader
-                  reports version 4. Already-open old handles are not covered: all clients must
-                  stop before upgrade; downgrade uses a reviewed offline backup, never strips
-                  markers.
+                  Each old binary refuses both commands with an operator-actionable error; DB
+                  file sha256 is unchanged and host dispatch count=0. The new reader reports
+                  numeric history version 4. Already-open old handles are not covered: stop
+                  every client before upgrade. Downgrade uses a reviewed offline backup and
+                  never strips markers.
           references_constraints: [C-08]
           priority: critical
 
