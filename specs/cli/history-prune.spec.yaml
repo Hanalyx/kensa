@@ -1,6 +1,6 @@
 spec:
     id: cli-history-prune
-    version: 0.1.0
+    version: 0.2.0
     status: draft
     tier: 3
 
@@ -143,13 +143,14 @@ spec:
 
         - id: C-07
           description: |
-              Never prune an unresolved resolution marker or any of its transaction, journal,
-              step, pre-state, rollback-event, framework-ref or session records, including unknown
-              quiescence and entries with no restorable work. Retain open PREPARE session headers.
+              Retain open PREPARE, unknown-quiescence entries, and unresolved terminals with
+              pending restorable work, including all required child records and session headers.
+              Known-quiescent terminal entries with no pending work clear their journal and
+              remain prunable, even when their truthful status is rollback_failed.
               When deleting resolved or legacy terminal transactions, remove their journal and
               resolution rows in the same SQL transaction. Prune must not change recovery class.
               Report the count of age-eligible unresolved transactions retained on stderr, even
-              under --quiet. No dismissal is introduced; unresolved records may remain indefinitely.
+              under --quiet. No dismissal is introduced; actionable unresolved work may remain until resolved.
           type: security
           enforcement: error
 
@@ -299,11 +300,11 @@ spec:
           inputs:
               fixture: |
                   Age-eligible unresolved terminal with all child rows, journal and session;
-                  repeat with unknown quiescence and no restorable work. A real file fixture has
+                  repeat with unknown quiescence; known no-restorable work is a prunable control. A real file fixture has
                   changed bytes and a supported pending inverse before pruning.
           expected_output:
               assertions: |
-                  All records and session headers survive, retained count is accurate, and
+                  Actionable records and headers survive, known no-work controls prune, retained count is accurate, and
                   supported recovery restores the original bytes without missing_prestate.
           references_constraints: [C-02, C-07]
           priority: critical

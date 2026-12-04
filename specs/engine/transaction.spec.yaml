@@ -206,13 +206,14 @@ spec:
           enforcement: error
         - id: C-18
           description: |
-              Keep the 120-second deadman default and any configured firesAt. Start with grace
-              10s, compensation 30s, recapture 30s, persistence 10s, cancel 5s, cleanup 5s and
-              margin 10s, then calibrate. If remaining time is too short, cap owned budgets so
-              their total fits what remains, preserving the margin where possible. Put required
-              versus remaining time in Error; never extend/postpone the timer or introduce a
-              refusal for the shortfall. The armed timer remains the backstop; prove the
-              existing fire-versus-inline race is no wider than at base.
+              Keep the 120-second default and configured fire time. No new compensation
+              deadline exists before cancellation. On cancellation each inverse gets its own
+              owned budget (starting value 30s). Other starting values: grace 10s, audit recapture
+              30s, persistence 10s, cancel 5s, cleanup 5s, margin 10s. Size canceled-phase bounds
+              from only reachable work before timer cancellation. An active commit-path cancel
+              keeps base timing. Clear firesAt once cancellation succeeds. Report shortfall as a
+              diagnostic; Error requires an actual failure or cutoff, never a timing warning.
+              Do not extend the timer. The existing fire-versus-inline race remains a stated limit.
           type: security
           enforcement: error
         - id: C-19
@@ -241,6 +242,17 @@ spec:
               If an exclusive recover holds it, return api.ErrRecoverActive immediately with no
               Capture, Apply or Rollback dispatch. Preserve the stale-plan check on an admitted
               plan. Do not add a wait or a per-host locking policy.
+          type: security
+          enforcement: error
+
+        - id: C-22
+          description: |
+              Manual restoration refuses recorded unknown quiescence and names the exact recovery acknowledgment command.
+              A fully successful manual restore atomically closes eligible pending work with its rollback evidence.
+              Compensation imposes no new deadline before caller cancellation; canceled compensation has a per-step bound.
+              Timer phase sizing considers only reachable work, clears firesAt on successful cancel, and reports
+              shortfall as a diagnostic, never as Error without an actual failure or cutoff.
+              A failed timer cancel keeps even zero-attempt intent unresolved and unsafe for automatic replay.
           type: security
           enforcement: error
 
@@ -825,19 +837,17 @@ spec:
           priority: critical
         - id: AC-38
           description: |
-              Owned budgets shrink to remaining deadman time and report shortfall without
-              extending the timer or refusing.
+              Canceled-phase budgets consider reachable work and emit diagnostics without extending fire time.
           inputs:
               fixture: |
-                  Default window is 120s. Starting budgets total 90s plus 10s margin. Compare
+                  Default window is 120s. Use per-step canceled compensation and a 10s margin. Compare
                   remaining times 120s, 60s and 5s, keeping the original firesAt in each arm.
           expected_output:
               assertions: |
-                  At 120s the plan fits. At 60s cap owned budgets to at most 50s, retaining 10s
-                  margin, and report required=100s versus remaining=60s in Error. At 5s cap
-                  total owned time to at most 5s, report the shortfall and unavailable margin.
-                  No arm extends firesAt or introduces a shortfall refusal; the armed timer
-                  remains the backstop.
+                  Compare 120s, 60s and 5s windows; phase bounds are nonnegative and
+                  never exceed their configured values. A shortfall is diagnostic only;
+                  Error remains nil without an actual failure. Background compensation
+                  receives no deadline and no arm changes firesAt.
           references_constraints: [C-18]
           priority: critical
 
@@ -878,6 +888,62 @@ spec:
           references_constraints: [C-02, C-21]
           priority: critical
 
+        - id: AC-41
+          description: |
+              Manual rollback resolves pending recovery state atomically.
+          inputs:
+              fixture: |
+                  Unresolved terminal with successful Apply and a failed inverse; then manual restore succeeds.
+          expected_output:
+              assertions: |
+                  Marker closes with the manual outcome; subsequent recovery dispatches no handler; injected marker failure rolls back the status/events.
+          references_constraints: [C-22]
+          priority: critical
+        - id: AC-42
+          description: |
+              Manual rollback refuses unknown quiescence through API and CLI paths.
+          inputs:
+              fixture: |
+                  A marked unknown terminal is passed to api.Kensa.Rollback and kensa rollback --txn.
+          expected_output:
+              assertions: |
+                  Both return an error naming kensa recover --host H --txn UUID --acknowledge-quiescence; no inverse runs and the mark remains.
+          references_constraints: [C-22]
+          priority: critical
+        - id: AC-43
+          description: |
+              Uncanceled compensation has no new deadline; cancellation starts a per-step budget.
+          inputs:
+              fixture: |
+                  Background caller and two slow successful inverses; separately cancel during the first inverse.
+          expected_output:
+              assertions: |
+                  Both background inverses finish without a new deadline or 30-second shared cutoff; each canceled inverse has its own owned limit.
+          references_constraints: [C-22]
+          priority: critical
+        - id: AC-44
+          description: |
+              Commit-path timer cancellation does not reserve unreachable rollback budgets.
+          inputs:
+              fixture: |
+                  Armed fire window is short, timer cancel succeeds after 500 ms, caller stays active.
+          expected_output:
+              assertions: |
+                  Status remains committed and Error nil; cancel is not prematurely cut off; firesAt clears; any shortfall is a diagnostic.
+          references_constraints: [C-22]
+          priority: critical
+        - id: AC-45
+          description: |
+              A failed timer cancel cannot resolve a zero-attempt transaction.
+          inputs:
+              fixture: |
+                  Cancel after arm and before Apply; the timer cancel returns an error.
+          expected_output:
+              assertions: |
+                  No Apply runs; error is explicit, marker stays unresolved/unknown and automatic recover refuses; no HostUnchanged proof is invented.
+          references_constraints: [C-22]
+          priority: critical
+
     depends_on:
         - spec_id: handler-interface
           relationship: requires
@@ -887,5 +953,6 @@ spec:
           relationship: requires
         - spec_id: evidence-envelope
           relationship: requires
+
 
     tags: [engine, atomicity, tier-1, load-bearing]

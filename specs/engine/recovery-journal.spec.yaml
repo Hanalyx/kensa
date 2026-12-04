@@ -86,7 +86,7 @@ spec:
           description: |
               Atomically commit a terminal result and its resolution decision. Failed commit
               retains prior durable intent/metadata. A resolved marker prevents replay even if
-              the journal delete fails; unknown/unresolved pre-state and intent cannot be
+              the journal delete fails; unknown or pending restorable pre-state and intent cannot be
               deleted as successful cleanup.
           type: security
           enforcement: error
@@ -152,7 +152,7 @@ spec:
         - id: AC-04
           description: |
               Cursor advancement remains visible. Journal deletion is permitted only after
-              durable resolution; unresolved intent and pre-state must survive deletion attempts
+              durable resolution; actionable unresolved intent and pre-state must survive deletion attempts
               or cleanup failures.
           inputs:
               fixture: |
