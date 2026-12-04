@@ -82,7 +82,9 @@ spec:
               complete validated capture, with acknowledgment from a classified built-in Kensa
               SSH transport or agent client. A normally returning caller-supplied unclassified
               transport retains base-equivalent earlier-step rollback but not new failed-step
-              restoration; Kensa-ended calls are uncertain on every transport. Preserve
+              restoration; Kensa-ended calls are uncertain on every transport. No production
+              handler is qualified in this release; only a controlled test fixture exercises
+              failed-step restoration. Preserve
               Capturable, PreState.Data, public shapes and evidence schema; do not restore an
               unstarted step or add initial policy refusals.
           type: security
@@ -202,7 +204,7 @@ spec:
               Qualification is independent of the public Capturable bit.
           inputs:
               fixture: |
-                  Qualified file_content and an unqualified capturable fixture both report
+                  A test-only qualified fixture and production file_content both report
                   Capturable=true, receive valid pre-state and use a classified built-in
                   transport.
           expected_output:
@@ -216,14 +218,14 @@ spec:
               Qualification requires safe full-footprint restoration after partial Apply.
           inputs:
               fixture: |
-                  Qualified file_content uses a classified built-in transport; capture records
-                  content/existence/metadata; acknowledged Apply partially writes then fails;
+                  A test-only qualified fixture uses a classified transport; capture records its
+                  controlled regular-file footprint; acknowledged Apply partially writes then fails;
                   run Rollback twice.
           expected_output:
               assertions: |
                   Both restorations return the captured footprint; repeat is idempotent;
-                  PreState.Data shape and public interfaces remain unchanged; service_disabled
-                  is not claimed qualified without its own proof.
+                  PreState.Data shape and public interfaces remain unchanged. Neither file_content
+                  nor service_disabled is qualified; no production qualification is implied.
           references_constraints: [C-03, C-06]
           priority: critical
         - id: AC-23
@@ -238,6 +240,22 @@ spec:
                   Compensation visits eligible attempted prefix only in order [1,0]; no Rollback
                   for index 2; Apply outcomes remain unchanged.
           references_constraints: [C-05, C-06]
+          priority: critical
+
+        - id: AC-24
+          description: |
+              Production file_content is unqualified on both direct and native paths.
+          inputs:
+              fixture: |
+                  Real file_content fails after writing over a classified direct transport,
+                  and over a native transport with a pre-existing user xattr.
+          expected_output:
+              assertions: |
+                  Neither path implements failed-Apply qualification. The failed step is skipped;
+                  rollback_failed, HostUnchanged=false, original Success=false and unresolved
+                  marker remain. Earlier successful effects still receive rollback. No clean
+                  restoration is claimed for the lost native xattr.
+          references_constraints: [C-06]
           priority: critical
 
     tags: [api, handler, tier-1, load-bearing, frozen-at-commit-1]

@@ -302,7 +302,8 @@ Current phase. Indicates:
      built-in Kensa transport or agent client. Preserve the original Apply
      result. An uncertain step is skipped; earlier eligible steps retain
      their existing rollback. Caller-supplied unclassified transports keep
-     existing rollback and the failed-step skip.
+     existing rollback and the failed-step skip. No production handler is enabled
+     in this release; the engine path is exercised only by a test fixture.
   2. Allow `TransactionResult.Error` to be non-nil on `rollback_failed`
      and `partially_applied`, and on a resolved `rolled_back` or
      `committed` outcome whose cleanup failed. The physical outcome stays
@@ -316,7 +317,10 @@ Current phase. Indicates:
      the existing recovery identity refusals and historical signed bytes.
      ExecutePlan takes the existing shared recovery lock and returns the
      existing transient ErrRecoverActive on contention; retry after
-     recovery finishes.
+     recovery finishes. Age pruning retains every unresolved transaction and
+     its undo data/session, including entries with no restorable work; these
+     remain indefinitely without an explicit dismissal feature. Deleting a
+     resolved or legacy terminal also deletes its journal and marker atomically.
   4. Let an admitted step finish within bounded grace after caller
      cancellation or deadline expiry. Cancellation stops new work;
      restoration and recording use independently owned contexts. Cap

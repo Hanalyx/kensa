@@ -198,9 +198,9 @@ spec:
           description: |
               Failed-step restoration qualification is internal and independent of Capturable.
               New failed-step compensation additionally requires acknowledgment from classified
-              built-in SSH or Kensa's agent client. Qualify file_content only with complete
-              capture and partial-Apply proof. Unqualified handlers, service_disabled until
-              separately qualified, and failed steps on unclassified transports keep their
+              built-in SSH or Kensa's agent client. No production handler is qualified in
+              this release; only a test-only handler with a controlled complete footprint
+              exercises this path. Production handlers and failed steps on unclassified transports keep their
               admission behavior and failed-step skip; record unresolved effects honestly.
           type: security
           enforcement: error
@@ -583,7 +583,7 @@ spec:
               verified restoration.
           inputs:
               fixture: |
-                  Qualified failed file_content at step 1; both step states are recaptured after
+                  Qualified failed test-only fixture at step 1; both step states are recaptured after
                   restoration and match captured Data.
           expected_output:
               assertions: |
@@ -668,8 +668,8 @@ spec:
               compensated before returning, and no later step starts.
           inputs:
               fixture: |
-                  Capturable steps [0,1,2] use a classified transport; step 1 is qualified
-                  file_content. Step 0 succeeds; cancel caller during step 1 after its write;
+                  Capturable steps [0,1,2] use a classified transport; step 1 is a test-only qualified
+                  fixture. Step 0 succeeds; cancel caller during step 1 after its write;
                   step 1 acknowledges within 10 ms fixture grace; restoration/store succeed.
           expected_output:
               assertions: |
@@ -701,13 +701,14 @@ spec:
           priority: critical
         - id: AC-30
           description: |
-              A qualified partial or failed file_content Apply is restored without rewriting its
+              A qualified partial or failed test-only fixture Apply is restored without rewriting its
               Apply outcome.
           inputs:
               fixture: |
-                  Qualified file_content uses a classified built-in transport. Step 0 succeeds;
+                  A test-only qualified fixture uses a classified transport. Step 0 succeeds;
                   step 1 writes bytes then acknowledges remote exit 42; complete capture
-                  includes existence/content/mode/owner/group/SELinux data.
+                  covers the fixture's controlled regular-file footprint. No production
+                  qualification or full metadata preservation is implied.
           expected_output:
               assertions: |
                   Compensation order=[1,0]; captured footprint verified-restored; step 1 Success
@@ -847,7 +848,7 @@ spec:
           inputs:
               fixture: |
                   A fixture implements only api.Transport, with no completion-classification
-                  capability. Step 0 succeeds; qualified file_content step 1 writes then returns
+                  capability. Step 0 succeeds; qualified test-only fixture step 1 writes then returns
                   normally under the owned context, once with an Apply error and once with
                   Success=false. Kensa has not ended the call.
           expected_output:
