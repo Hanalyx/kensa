@@ -139,8 +139,13 @@ func runRecover(ctx context.Context, dbPath string, args []string) error {
 	if err != nil {
 		return fmt.Errorf("recover: %w", err)
 	}
-	if acknowledge && err == nil {
-		fmt.Fprintf(os.Stderr, "operator quiescence acknowledgment recorded for %s on %s; this does not prove restoration\n", selected, host)
+	if acknowledge {
+		for _, id := range report.Acknowledged {
+			if id == selected {
+				fmt.Fprintf(os.Stderr, "operator quiescence acknowledgment recorded for %s on %s; this does not prove restoration\n", selected, host)
+				break
+			}
+		}
 	}
 	return renderRecoverReport(bodyOut(quiet), os.Stderr, report, host)
 }
