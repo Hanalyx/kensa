@@ -3,7 +3,7 @@ package store
 // schemaVersion is the current schema number. Migrations (in
 // migrations) are appended; never edited or removed
 // (transaction-log spec C-06).
-const schemaVersion = 3
+const schemaVersion = 4
 
 // migrations is the ordered list of DDL statements. Each migration's
 // index corresponds to the schema version it produces. Migration 0 is
@@ -156,5 +156,21 @@ CREATE TABLE IF NOT EXISTS recover_journal (
 );
 
 CREATE INDEX IF NOT EXISTS idx_recover_journal_host ON recover_journal(host_id);
+`,
+	// Migration 4: internal resolution metadata and a fail-closed old-reader
+	// guard. Keep numeric history, but make old integer-reading openers refuse.
+	`
+CREATE TABLE transaction_resolution (
+    txn_id              TEXT PRIMARY KEY,
+    resolved            INTEGER NOT NULL DEFAULT 0 CHECK (resolved IN (0, 1)),
+    quiescence_unknown  INTEGER NOT NULL DEFAULT 0 CHECK (quiescence_unknown IN (0, 1)),
+    pending_json        TEXT,
+    unrestorable        INTEGER NOT NULL DEFAULT 0 CHECK (unrestorable IN (0, 1)),
+    residual_status     TEXT NOT NULL DEFAULT '',
+    clearance_at        TEXT,
+    CHECK (resolved = 0 OR quiescence_unknown = 0)
+);
+ALTER TABLE schema_version RENAME TO schema_migration_history;
+CREATE VIEW schema_version AS SELECT 'kensa-store:4' AS version;
 `,
 }

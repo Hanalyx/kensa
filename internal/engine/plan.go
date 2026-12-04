@@ -100,6 +100,18 @@ func (e *Engine) ExecutePlan(ctx context.Context, transport api.Transport, plan 
 	txn.HostID = plan.HostID
 	txn.FleetID = plan.FleetID
 
+	// PREPARE creates an open recovery target, so fence the entire capture
+	// and mutation interval against an exclusive recovery process.
+	release, err := e.acquireRecoverShared()
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	ctx = e.withExecution(ctx, txn)
+	if err := ctx.Err(); err != nil {
+		return e.errored(ctx, txn, time.Now().UTC(), api.PhaseCapture, err), nil
+	}
+
 	// Verify staleness: re-capture and compare to plan.PreStates.
 	freshPreStates, err := e.capture(ctx, transport, txn)
 	if err != nil {
@@ -154,57 +166,14 @@ func (e *Engine) ExecutePlan(ctx context.Context, transport api.Transport, plan 
 	startedAt := time.Now().UTC()
 	txn.StartedAt = startedAt
 
-	if err := e.store.PersistPreStates(ctx, txn.ID, plan.PreStates); err != nil {
+	if err := ctx.Err(); err != nil {
 		return e.errored(ctx, txn, startedAt, api.PhaseCapture, err), nil
 	}
-
-	armed := false
-	if plan.ControlChannelSensitive {
-		if _, _, err := e.deadman.Arm(ctx, transport, txn.ID, plan.PreStates); err != nil {
-			return e.errored(ctx, txn, startedAt, api.PhaseCapture, err), nil
-		}
-		armed = true
+	if err := e.prepare(ctx, txn, plan.PreStates); err != nil {
+		return e.errored(ctx, txn, startedAt, api.PhaseCapture, err), nil
 	}
-
-	applyResults, applyOK := e.apply(ctx, transport, txn, plan.PreStates)
-
-	// Reboot-deferred (staged) apply: mirror Run — the persist layer is written
-	// but the runtime is intentionally NOT converged (immutable audit config).
-	// Skip the runtime re-check (it would fail) and do NOT roll back; terminal
-	// status is StatusStaged. This is the second apply→terminal path (the public
-	// ExecutePlan API OpenWatch drives) and must honor staged exactly as Run does.
-	if applyOK && anyStaged(applyResults) {
-		if armed {
-			if err := e.deadman.Cancel(ctx, transport, txn.ID); err != nil {
-				rb := e.rollback(ctx, transport, applyResults, plan.PreStates, "deadman")
-				return e.finalize(ctx, transport, txn, startedAt, rollbackStatus(rb, txn, applyResults), applyResults, plan.PreStates, nil, rb), nil
-			}
-		}
-		return e.finalize(ctx, transport, txn, startedAt, api.StatusStaged, applyResults, plan.PreStates, nil, nil), nil
-	}
-
-	var validators []api.ValidatorResult
-	validateOK := applyOK
-	if applyOK {
-		validators, validateOK = e.validate(ctx, transport, txn)
-	}
-
-	if applyOK && validateOK {
-		if armed {
-			if err := e.deadman.Cancel(ctx, transport, txn.ID); err != nil {
-				rb := e.rollback(ctx, transport, applyResults, plan.PreStates, "deadman")
-				return e.finalize(ctx, transport, txn, startedAt, rollbackStatus(rb, txn, applyResults), applyResults, plan.PreStates, validators, rb), nil
-			}
-		}
-		return e.finalize(ctx, transport, txn, startedAt, api.StatusCommitted, applyResults, plan.PreStates, validators, nil), nil
-	}
-
-	rb := e.rollback(ctx, transport, applyResults, plan.PreStates, "inline")
-	if armed {
-		_ = e.deadman.Cancel(ctx, transport, txn.ID)
-	}
-
-	return e.finalize(ctx, transport, txn, startedAt, rollbackStatus(rb, txn, applyResults), applyResults, plan.PreStates, validators, rb), nil
+	faultExitAfterPrepare()
+	return e.executePrepared(ctx, transport, txn, startedAt, plan.PreStates, plan.ControlChannelSensitive), nil
 }
 
 // FormatPlan renders plan for human display. The CLI calls this

@@ -141,12 +141,25 @@ func (s *SQLite) migrate(ctx context.Context) error {
 		return err
 	}
 	for v := current; v < schemaVersion; v++ {
-		if _, err := s.db.ExecContext(ctx, migrations[v]); err != nil {
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, migrations[v]); err != nil {
+			_ = tx.Rollback()
 			return fmt.Errorf("store: migration %d failed: %w", v+1, err)
 		}
-		if _, err := s.db.ExecContext(ctx,
-			`INSERT OR REPLACE INTO schema_version(version) VALUES (?)`, v+1); err != nil {
+		history := "schema_version"
+		if v+1 >= 4 {
+			history = "schema_migration_history"
+		}
+		if _, err := tx.ExecContext(ctx,
+			"INSERT OR REPLACE INTO "+history+"(version) VALUES (?)", v+1); err != nil {
+			_ = tx.Rollback()
 			return fmt.Errorf("store: recording migration %d failed: %w", v+1, err)
+		}
+		if err := tx.Commit(); err != nil {
+			return fmt.Errorf("store: commit migration %d: %w", v+1, err)
 		}
 	}
 	return nil
@@ -157,6 +170,17 @@ func (s *SQLite) migrate(ctx context.Context) error {
 func (s *SQLite) currentSchemaVersion(ctx context.Context) (int, error) {
 	var v int
 	err := s.db.QueryRowContext(ctx,
+		"SELECT COALESCE(MAX(version), 0) FROM schema_migration_history").Scan(&v)
+	if err == nil {
+		if v > schemaVersion {
+			return 0, fmt.Errorf("store: schema %d requires a newer Kensa (this build supports %d); use a compatible binary or restore the pre-upgrade backup", v, schemaVersion)
+		}
+		return v, nil
+	}
+	if !strings.Contains(err.Error(), "no such table") {
+		return 0, err
+	}
+	err = s.db.QueryRowContext(ctx,
 		`SELECT COALESCE(MAX(version), 0) FROM schema_version`).Scan(&v)
 	if err != nil {
 		// modernc/sqlite returns the missing-table condition as a
@@ -199,6 +223,15 @@ func (s *SQLite) PersistPreStates(ctx context.Context, txnID uuid.UUID, preState
 // PersistResult writes the terminal transaction record plus its
 // per-step results, framework refs, and rollback events.
 func (s *SQLite) PersistResult(ctx context.Context, result *api.TransactionResult) error {
+	return s.persistResult(ctx, result, nil)
+}
+
+// PersistOutcome commits the terminal result and internal resolution together.
+func (s *SQLite) PersistOutcome(ctx context.Context, result *api.TransactionResult, resolution Resolution) error {
+	return s.persistResult(ctx, result, &resolution)
+}
+
+func (s *SQLite) persistResult(ctx context.Context, result *api.TransactionResult, resolution *Resolution) error {
 	if result == nil || result.Envelope == nil {
 		return errors.New("store: PersistResult requires non-nil result and envelope")
 	}
@@ -296,6 +329,20 @@ func (s *SQLite) PersistResult(ctx context.Context, result *api.TransactionResul
 		}
 	}
 
+	if resolution != nil {
+		if err := writeResolution(ctx, tx, result.TransactionID, *resolution); err != nil {
+			return err
+		}
+	} else {
+		// Preserve the old terminal convention only for a fresh PREPARE.
+		// A plain writer cannot clear detected uncertainty or an explicitly
+		// unresolved terminal outcome. Do not backfill historical markers.
+		if _, err := tx.ExecContext(ctx, `UPDATE transaction_resolution
+            SET resolved=1, quiescence_unknown=0, pending_json='[]', unrestorable=0, residual_status=''
+            WHERE txn_id=? AND quiescence_unknown=0 AND pending_json IS NULL`, result.TransactionID.String()); err != nil {
+			return err
+		}
+	}
 	return s.busy(tx.Commit())
 }
 

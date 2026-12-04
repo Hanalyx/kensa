@@ -2,15 +2,12 @@ package engine
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"time"
 
 	"github.com/Hanalyx/kensa/api"
 )
-
-// recaptureTimeout bounds the post-state recapture independently of the
-// transaction deadline.
-const recaptureTimeout = 30 * time.Second
 
 // postStateUnobservedKey marks a PostStateBundle entry whose post-state could
 // not be re-read (the recapture errored). A consumer keys on it to tell
@@ -29,7 +26,7 @@ const postStateUnobservedKey = "__post_state__"
 // worth recording even if the caller gave up — but bounded by its own
 // timeout so a dead transport cannot hang commit.
 func (e *Engine) recapture(ctx context.Context, transport api.Transport, txn *api.Transaction) []api.PreState {
-	rcCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recaptureTimeout)
+	rcCtx, cancel := ownedPhase(ctx, recaptureBudget)
 	defer cancel()
 
 	post := make([]api.PreState, 0, len(txn.Steps))
@@ -54,7 +51,10 @@ func (e *Engine) recapture(ctx context.Context, transport api.Transport, txn *ap
 			continue
 		}
 
-		pre, err := ch.Capture(rcCtx, transport, step.Params)
+		pre, _, unknown, err := invoke(rcCtx, e.completionSource(transport), nil, func(call context.Context) (*api.PreState, error) { return ch.Capture(call, transport, step.Params) })
+		if unknown && err == nil {
+			err = fmt.Errorf("recapture completion unknown")
+		}
 		if err != nil || pre == nil {
 			detail := "recapture returned nil pre-state"
 			if err != nil {

@@ -158,7 +158,11 @@ type cancellationFixture struct {
 
 func newCancellationFixture(t *testing.T, options ...engine.Option) *cancellationFixture {
 	t.Helper()
-	dir := t.TempDir()
+	return newCancellationFixtureAt(t, t.TempDir(), options...)
+}
+
+func newCancellationFixtureAt(t *testing.T, dir string, options ...engine.Option) *cancellationFixture {
+	t.Helper()
 	f := &cancellationFixture{
 		db:        filepath.Join(dir, "store.db"),
 		transport: &cancellationTransport{},
@@ -188,6 +192,33 @@ func newCancellationFixture(t *testing.T, options ...engine.Option) *cancellatio
 	registry := handler.NewRegistry()
 	registry.Register(filecontent.New())
 	opts := []engine.Option{engine.WithStore(f.store), engine.WithRegistry(registry)}
+	f.engine = engine.New(append(opts, options...)...)
+	return f
+}
+
+// qualifiedFixture is test-only. Its fixture owns ordinary regular files with
+// no links, ACLs, capabilities or extended attributes. This wrapper exercises
+// engine qualification without qualifying the production file_content handler.
+type qualifiedFixture struct{ *filecontent.Handler }
+
+func (*qualifiedFixture) Name() string              { return "qualified_fixture" }
+func (*qualifiedFixture) RestoresFailedApply() bool { return true }
+func qualifiedFixtureRegistry() *handler.Registry {
+	r := handler.NewRegistry()
+	r.Register(&qualifiedFixture{filecontent.New()})
+	return r
+}
+func newQualifiedCancellationFixture(t *testing.T, options ...engine.Option) *cancellationFixture {
+	t.Helper()
+	return newQualifiedCancellationFixtureAt(t, t.TempDir(), options...)
+}
+func newQualifiedCancellationFixtureAt(t *testing.T, dir string, options ...engine.Option) *cancellationFixture {
+	t.Helper()
+	f := newCancellationFixtureAt(t, dir)
+	for i := range f.txn.Steps {
+		f.txn.Steps[i].Mechanism = "qualified_fixture"
+	}
+	opts := []engine.Option{engine.WithStore(f.store), engine.WithRegistry(qualifiedFixtureRegistry())}
 	f.engine = engine.New(append(opts, options...)...)
 	return f
 }
@@ -227,7 +258,7 @@ func (f *cancellationFixture) expectMarker(t *testing.T, resolved, unknown bool)
 	}
 }
 
-func (f *cancellationFixture) run(t *testing.T, ctx context.Context, transport api.Transport) *api.TransactionResult {
+func (f *cancellationFixture) run(ctx context.Context, t *testing.T, transport api.Transport) *api.TransactionResult {
 	t.Helper()
 	result, err := f.engine.Run(ctx, transport, f.txn, false)
 	if err != nil || result == nil {
@@ -243,7 +274,7 @@ func TestCancellationAdmissionBeforeCapture(t *testing.T) {
 	f := newCancellationFixture(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	result := f.run(t, ctx, f.transport)
+	result := f.run(ctx, t, f.transport)
 	if len(f.transport.runs) != 0 {
 		t.Fatalf("canceled admission invoked capture/transport %d times", len(f.transport.runs))
 	}
@@ -259,7 +290,7 @@ func TestCancellationAcknowledgedPartialRestore(t *testing.T) {
 	t.Log("// @spec engine-transaction\n// @ac AC-28\n// @ac AC-30")
 	for _, mode := range []string{"partial", "cancel-partial", "deadline"} {
 		t.Run(mode, func(t *testing.T) {
-			f := newCancellationFixture(t)
+			f := newQualifiedCancellationFixture(t)
 			f.transport.target, f.transport.mode = f.files[1], mode
 			ctx, cancel := context.WithCancel(context.Background())
 			if mode == "deadline" {
@@ -268,7 +299,7 @@ func TestCancellationAcknowledgedPartialRestore(t *testing.T) {
 			defer cancel()
 			f.transport.cancel = cancel
 			f.transport.caller = ctx
-			result := f.run(t, ctx, f.transport)
+			result := f.run(ctx, t, f.transport)
 			if !f.transport.consumed {
 				t.Fatal("fixture did not reach the second mutating Apply")
 			}
@@ -294,7 +325,7 @@ func TestCancellationBetweenSteps(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	f.transport.target, f.transport.mode, f.transport.cancel = f.files[0], "cancel-success", cancel
-	result := f.run(t, ctx, f.transport)
+	result := f.run(ctx, t, f.transport)
 	f.expectFile(t, 0, true)
 	f.expectFile(t, 1, true)
 	f.expectFile(t, 2, true)
@@ -310,11 +341,11 @@ func TestCancellationUnknownPreservesEarlierRestoration(t *testing.T) {
 	t.Log("// @spec engine-transaction\n// @ac AC-29")
 	for _, mode := range []string{"disconnect", "grace"} {
 		t.Run(mode, func(t *testing.T) {
-			f := newCancellationFixture(t)
+			f := newQualifiedCancellationFixture(t)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			f.transport.target, f.transport.mode, f.transport.cancel = f.files[1], mode, cancel
-			result := f.run(t, ctx, f.transport)
+			result := f.run(ctx, t, f.transport)
 			f.expectFile(t, 0, true)
 			f.expectFile(t, 1, false)
 			f.expectFile(t, 2, true)
@@ -329,6 +360,19 @@ func TestCancellationUnknownPreservesEarlierRestoration(t *testing.T) {
 			if err == nil || len(results) != 0 {
 				t.Fatalf("default recovery admitted unknown completion: results=%v error=%v", results, err)
 			}
+			f.expectFile(t, 1, false)
+			if _, err := f.engine.RecoverAcknowledged(context.Background(), f.transport, "wrong-host", f.txn.ID); err == nil {
+				t.Fatal("wrong host cleared uncertainty")
+			}
+			f.expectMarker(t, false, true)
+			report, err := f.engine.RecoverAcknowledged(context.Background(), f.transport, f.txn.HostID, f.txn.ID)
+			if err != nil || len(report.Refusals) != 0 || len(report.Results) != 1 || report.Results[0].Status != api.StatusRecovered {
+				t.Fatalf("explicit recovery result=%+v error=%v", report, err)
+			}
+			for i := range f.files {
+				f.expectFile(t, i, true)
+			}
+			f.expectMarker(t, true, false)
 		})
 	}
 }
@@ -337,9 +381,9 @@ func TestCancellationUnknownPreservesEarlierRestoration(t *testing.T) {
 // @ac AC-39
 func TestCancellationUnclassifiedTransportKeepsBaseRollback(t *testing.T) {
 	t.Log("// @spec engine-transaction\n// @ac AC-39")
-	f := newCancellationFixture(t)
+	f := newQualifiedCancellationFixture(t)
 	f.transport.target, f.transport.mode = f.files[1], "partial"
-	result := f.run(t, context.Background(), plainCancellationTransport{tr: f.transport})
+	result := f.run(context.Background(), t, plainCancellationTransport{tr: f.transport})
 	f.expectFile(t, 0, true)
 	f.expectFile(t, 1, false)
 	f.expectFile(t, 2, true)

@@ -294,6 +294,10 @@ type DetectedPlatform struct {
 // may be retried after recovery finishes. The partial result itself grants
 // no permission.
 //
+// A nil call error does not establish completion or restoration. Inspect each
+// transaction's Status, HostUnchanged, and Error. Cancellation or deadline
+// expiry during the rule loop can still return a result with a nil call error.
+//
 // Unlike [ScanResult], this type does NOT yet expose a [RuleOutcome] surface,
 // and its already-compliant entries reuse StatusCommitted with a synthetic
 // "check" step — the same transaction-status overload that [ScanResult.Outcomes]
