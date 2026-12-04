@@ -20,7 +20,7 @@ spec:
             - transaction-log
             - evidence-envelope
         assumptions:
-            - Transport is a working SSH connection with sudo access
+            - Transport may be caller-supplied or built-in Kensa SSH/agent; classification is internal
             - Target host has at or systemd-run available for deadman timer
             - SQLite transaction log is on durable storage (synchronous=FULL)
 
@@ -94,11 +94,12 @@ spec:
           enforcement: error
         - id: C-07
           description: |
-              Caller cancellation stops new admission. An admitted operation owns its
-              completion, compensation and recording contexts. Unknown completion returns
-              RollbackFailed, HostUnchanged=false and explicit Error with recoverable intent,
-              not a fabricated restored verdict. Required recording failure is explicit even if
-              no terminal row can be written.
+              Caller cancellation stops new admission. Admitted work owns its completion,
+              compensation and recording contexts. An uncertain step is not compensated inline,
+              but earlier eligible steps are restored as at base. Unknown completion returns
+              RollbackFailed, HostUnchanged=false, quiescence_unknown=true and explicit Error;
+              preserve intent. Required recording failure is explicit even if no terminal row
+              can be written.
           type: security
           enforcement: error
         - id: C-08
@@ -145,17 +146,20 @@ spec:
               existing post-Apply validation rule: clean Passed=false drives compensation, while
               a read-only transport/tool error commits unverified with ValidatorResults
               evidence. This rule must not override cancellation-triggered compensation or the
-              prohibition on compensating unknown mutating completion.
+              prohibition on compensating the uncertain step; earlier eligible steps still
+              receive base-equivalent compensation.
           type: security
           enforcement: error
         - id: C-11
           description: |
-              The rollback verdict includes actual acknowledged attempted effects and
-              qualification. RolledBack requires clean reversal of successful capturable effects
-              and verified reversal of any failed qualified effect, with no stranded work. An
-              unqualified/unrestored failed Apply, unclean reversal or unknown mutating
-              completion remains RollbackFailed and HostUnchanged=false. Clean capturable
-              reversal with successful non-capturable stranded work is PartiallyApplied.
+              The rollback verdict includes actual attempted effects and qualification. Preserve
+              base-equivalent compensation on unclassified transports under C-20. RolledBack
+              requires clean reversal of successful capturable effects and verified reversal of
+              any qualified failed effect acknowledged by a classified transport, with no
+              stranded work. An unqualified/unrestored failed Apply, unclean reversal or unknown
+              mutating completion remains RollbackFailed and HostUnchanged=false. Clean
+              capturable reversal with successful non-capturable stranded work is
+              PartiallyApplied.
           type: security
           enforcement: error
         - id: C-14
@@ -178,26 +182,37 @@ spec:
           enforcement: error
         - id: C-16
           description: |
-              Inline compensation requires acknowledged completion, never merely a Go call
-              returning. Treat ambiguous SSH exit 255, transport disconnect, broken agent
-              stream, timeout and grace-expiry kill as quiescence unknown. Do not compensate
-              inline after any such uncertainty.
+              Classify completion internally for handler invocations inside transactions (Apply,
+              Rollback and recapture), not Scan or checks; ordinary read-only recapture errors
+              retain C-13's audit behavior. On built-in SSH, ambiguous exit 255, disconnect or
+              timeout makes the affected mutating invocation unknown; broken agent streams and
+              Kensa-ended calls (grace expiry or owned deadline) do likewise. Latch uncertainty
+              for that invocation even if Apply reports success. Skip inline compensation of the
+              uncertain step only; restore earlier eligible steps in reverse order as at base.
+              Overlapping footprints retain the inherited race with the uncertain writer; remote
+              job ownership is follow-up work. C-20 defines base-equivalent completion on
+              unclassified transports.
           type: security
           enforcement: error
         - id: C-17
           description: |
               Failed-step restoration qualification is internal and independent of Capturable.
-              Qualify file_content only with complete capture and partial-Apply proof. Other
-              handlers, including service_disabled until separately qualified, keep admission
-              behavior and their failed-step skip; record unresolved effects honestly.
+              New failed-step compensation additionally requires acknowledgment from classified
+              built-in SSH or Kensa's agent client. Qualify file_content only with complete
+              capture and partial-Apply proof. Unqualified handlers, service_disabled until
+              separately qualified, and failed steps on unclassified transports keep their
+              admission behavior and failed-step skip; record unresolved effects honestly.
           type: security
           enforcement: error
         - id: C-18
           description: |
-              Keep the 120-second deadman default and any explicitly configured window. Owned
-              budgets and margin must fit the remaining armed window; report any insufficiency
-              and do not silently extend or postpone the timer. Do not introduce a new refusal
-              before initial mutation or widen the existing fire-versus-inline race.
+              Keep the 120-second deadman default and any configured firesAt. Start with grace
+              10s, compensation 30s, recapture 30s, persistence 10s, cancel 5s, cleanup 5s and
+              margin 10s, then calibrate. If remaining time is too short, cap owned budgets so
+              their total fits what remains, preserving the margin where possible. Put required
+              versus remaining time in Error; never extend/postpone the timer or introduce a
+              refusal for the shortfall. The armed timer remains the backstop; prove the
+              existing fire-versus-inline race is no wider than at base.
           type: security
           enforcement: error
         - id: C-19
@@ -206,6 +221,18 @@ spec:
               failures through its existing result/detail/error conventions. Add no manual
               restoration intent/identity or public result field in this change.
           type: security
+          enforcement: error
+
+        - id: C-20
+          description: |
+              A caller-supplied transport without Kensa's completion-classification capability
+              is unclassified. A call returning normally under its owned context counts as
+              completion for base-equivalent compensation of earlier successful capturable
+              steps, even when Apply returns an error or Success=false. Keep base's failed-step
+              skip; new qualified failed-step restoration requires classified built-in SSH or
+              Kensa agent acknowledgment. If Kensa ends the call through grace expiry or an
+              owned deadline, the affected step is unknown on every transport.
+          type: technical
           enforcement: error
 
     acceptance_criteria:
@@ -225,19 +252,20 @@ spec:
           priority: critical
         - id: AC-02
           description: |
-              After an acknowledged Apply failure, reverse preceding successful capturable steps
-              and the failed step only if it is internally qualified. A qualified failed step
-              whose full captured footprint is restored and verified can yield RolledBack. An
-              unqualified failed step is still skipped and yields RollbackFailed with
-              HostUnchanged=false. Quiescence-unknown completion permits no inline compensation.
+              After Apply failure, restore earlier eligible successful capturable steps in
+              reverse order. Compensate the failed step only if qualified and acknowledged by a
+              classified transport; verified restoration can yield RolledBack. Otherwise keep
+              the failed-step skip and RollbackFailed/HostUnchanged=false. If that step is
+              uncertain, skip only it and preserve earlier-step compensation under C-16/C-20.
           inputs:
               fixture: |
-                  Acknowledged Apply failure at step 1; step 0 succeeded; step 1 is an
-                  unqualified capturable fixture; both pre-states were captured.
+                  A classified transport acknowledges step 0 success and an unqualified
+                  capturable step 1 failure; both pre-states were captured.
           expected_output:
               assertions: |
                   Rollback calls=[0]; step 1 Success=false is preserved; Status=rollback_failed;
-                  HostUnchanged=false; resolution unresolved.
+                  HostUnchanged=false; resolution unresolved. No failed-step restoration is
+                  invented.
           references_constraints: [C-01, C-02]
           priority: critical
         - id: AC-05
@@ -590,22 +618,23 @@ spec:
           priority: critical
         - id: AC-26
           description: |
-              An invoked failed Apply stays failed in Steps. It is unresolved unless its
-              completion is acknowledged and a qualified handler's compensation is verified.
-              Such verified reversal can give RolledBack (or PartiallyApplied with stranded
-              work); otherwise RollbackFailed and HostUnchanged=false. Unknown completion
-              triggers no inline compensation.
+              An invoked failed Apply stays failed in Steps. It is unresolved unless a
+              classified transport acknowledges completion and a qualified handler's
+              compensation is verified. Such reversal can give RolledBack (or PartiallyApplied
+              with stranded work); otherwise RollbackFailed/HostUnchanged=false. Unknown
+              completion skips only that step's inline compensation, preserving earlier eligible
+              rollback.
           inputs:
               fixture: |
-                  Apply at step 1 fails by returned error or Success=false. Compare
-                  qualified+acknowledged+verified restoration with unqualified, unverified, and
-                  transport-unknown cases.
+                  Apply at step 1 fails by returned error or Success=false after step 0
+                  succeeds. Compare classified qualified+acknowledged+verified restoration,
+                  unqualified, unverified and transport-unknown cases.
           expected_output:
               assertions: |
                   Qualified verified compensation can yield rolled_back, preserving Apply
                   Success=false. Unqualified/unverified => rollback_failed. Unknown =>
-                  rollback_failed with no inline compensation. Stranded flags are never assigned
-                  to a failed step.
+                  rollback_failed with earlier eligible step 0 restored and no compensation of
+                  step 1. Stranded flags are never assigned to a failed step.
           references_constraints: [C-09, C-11]
           priority: critical
 
@@ -630,9 +659,9 @@ spec:
               compensated before returning, and no later step starts.
           inputs:
               fixture: |
-                  Capturable steps [0,1,2]; step 0 succeeds; cancel caller during step 1 after
-                  its write; step 1 acknowledges within 10 ms fixture grace; restoration/store
-                  succeed.
+                  Capturable steps [0,1,2] use a classified transport; step 1 is qualified
+                  file_content. Step 0 succeeds; cancel caller during step 1 after its write;
+                  step 1 acknowledges within 10 ms fixture grace; restoration/store succeed.
           expected_output:
               assertions: |
                   Apply order=[0,1]; rollback order=[1,0]; step 2 calls=0; original footprint
@@ -642,17 +671,23 @@ spec:
           priority: critical
         - id: AC-29
           description: |
-              Loss of completion acknowledgment forbids all inline compensation and records
-              unknown quiescence.
+              Loss of acknowledgment skips compensation of the uncertain step, preserves
+              earlier-step rollback and records detected uncertainty.
           inputs:
               fixture: |
-                  After mutation, separately inject grace expiry, deadline-driven timeout, SSH
-                  status 255/disconnect, or broken agent stream.
+                  Steps [0,1,2]: step 0 succeeds with acknowledged completion; step 1 writes
+                  then separately loses completion through grace expiry, owned-deadline timeout,
+                  built-in SSH 255/disconnect or broken agent stream. Include an ordinary
+                  no-cancel SSH-255 arm and an Apply-success return after that ambiguous
+                  command. Step 2 never starts.
           expected_output:
               assertions: |
-                  Rollback calls=0; Status=rollback_failed; HostUnchanged=false; Error non-nil;
-                  resolved=false and quiescence_unknown=true; intent/pre-state retained; default
-                  recovery refuses.
+                  Inline rollback order=[0]; zero Rollback calls for uncertain step 1 or
+                  unstarted step 2; step 0's captured state is restored and each original Apply
+                  Success value is preserved. Status=rollback_failed, HostUnchanged=false, Error
+                  non-nil, resolved=false, quiescence_unknown=true. Record uncertainty on
+                  detection with an owned context and again with the terminal row; default
+                  recovery refuses. Any early marker-write error is surfaced, not hidden.
           references_constraints: [C-07, C-16]
           priority: critical
         - id: AC-30
@@ -661,9 +696,9 @@ spec:
               Apply outcome.
           inputs:
               fixture: |
-                  Step 0 succeeded; qualified file_content step 1 partially changes captured
-                  bytes then acknowledges remote exit 42; complete capture includes
-                  existence/content/mode/owner/group/SELinux data.
+                  Qualified file_content uses a classified built-in transport. Step 0 succeeds;
+                  step 1 writes bytes then acknowledges remote exit 42; complete capture
+                  includes existence/content/mode/owner/group/SELinux data.
           expected_output:
               assertions: |
                   Compensation order=[1,0]; captured footprint verified-restored; step 1 Success
@@ -682,7 +717,9 @@ spec:
               assertions: |
                   Apply is not refused; rollback order=[0], never 1; Status=rollback_failed,
                   HostUnchanged=false, resolved=false, quiescence_unknown=false; preserve the
-                  Apply error when present.
+                  Apply error when present. If no restorable work remains after step 0 is
+                  restored, later recover does not select this terminal entry or fail because of
+                  it.
           references_constraints: [C-11, C-17]
           priority: critical
         - id: AC-32
@@ -735,13 +772,16 @@ spec:
               Engine-owned agent waiting retains correlation through caller cancellation.
           inputs:
               fixture: |
-                  Block agent response for request 7; cancel only the caller; then send matching
-                  validated response within grace. In another arm break the stream.
+                  Step 0 finishes successfully with acknowledged completion. Block agent
+                  response for step 1's request 7; cancel only the caller, then send a matching
+                  validated response within grace. In another arm break the stream after step 1
+                  starts.
           expected_output:
               assertions: |
-                  First arm keeps request 7 pending until response and can compensate
-                  acknowledged work; broken-stream arm is unknown and compensates zero steps. No
-                  public or wire field changes.
+                  First arm retains request 7 until response and can compensate acknowledged
+                  qualified work. Broken-stream arm marks step 1 unknown, skips its Rollback and
+                  restores earlier eligible step 0; Status=rollback_failed, HostUnchanged=false
+                  and explicit Error. No public or wire field changes.
           references_constraints: [C-15, C-16]
           priority: critical
         - id: AC-36
@@ -775,18 +815,40 @@ spec:
           priority: critical
         - id: AC-38
           description: |
-              Owned budgets are visible and do not extend the deadman window.
+              Owned budgets shrink to remaining deadman time and report shortfall without
+              extending the timer or refusing.
           inputs:
               fixture: |
-                  Record default 120 s window, current firesAt and proposed remaining
-                  grace/restore/record budgets; compare a fitting plan with an insufficient
-                  remaining window.
+                  Default window is 120s. Starting budgets total 90s plus 10s margin. Compare
+                  remaining times 120s, 60s and 5s, keeping the original firesAt in each arm.
           expected_output:
               assertions: |
-                  Default and firesAt are unchanged; fitting plan stays within window minus
-                  margin; insufficient case reports required/remaining times without silently
-                  extending the timer or claiming a new initial refusal.
+                  At 120s the plan fits. At 60s cap owned budgets to at most 50s, retaining 10s
+                  margin, and report required=100s versus remaining=60s in Error. At 5s cap
+                  total owned time to at most 5s, report the shortfall and unavailable margin.
+                  No arm extends firesAt or introduces a shortfall refusal; the armed timer
+                  remains the backstop.
           references_constraints: [C-18]
+          priority: critical
+
+        - id: AC-39
+          description: |
+              An unclassified caller-supplied transport keeps base-equivalent rollback without
+              gaining failed-step restoration.
+          inputs:
+              fixture: |
+                  A fixture implements only api.Transport, with no completion-classification
+                  capability. Step 0 succeeds; qualified file_content step 1 writes then returns
+                  normally under the owned context, once with an Apply error and once with
+                  Success=false. Kensa has not ended the call.
+          expected_output:
+              assertions: |
+                  In both arms rollback order=[0], never 1; earlier captured state is restored
+                  and the failed step keeps base's skip despite handler qualification.
+                  Status=rollback_failed, HostUnchanged=false, resolved=false; normal
+                  unclassified return alone does not set quiescence_unknown. Kensa-ended calls
+                  instead obey AC-29 on every transport.
+          references_constraints: [C-11, C-16, C-17, C-20]
           priority: critical
 
     depends_on:

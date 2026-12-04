@@ -79,9 +79,12 @@ spec:
         - id: C-06
           description: |
               Only internally qualified handlers may compensate an unsuccessful Apply from
-              complete validated capture after acknowledged completion. Preserve Capturable,
-              PreState.Data, public method/result shapes and the evidence schema. Do not restore
-              an unstarted step and do not add new pre-mutation refusals.
+              complete validated capture, with acknowledgment from a classified built-in Kensa
+              SSH transport or agent client. A normally returning caller-supplied unclassified
+              transport retains base-equivalent earlier-step rollback but not new failed-step
+              restoration; Kensa-ended calls are uncertain on every transport. Preserve
+              Capturable, PreState.Data, public shapes and evidence schema; do not restore an
+              unstarted step or add initial policy refusals.
           type: security
           enforcement: error
 
@@ -200,7 +203,8 @@ spec:
           inputs:
               fixture: |
                   Qualified file_content and an unqualified capturable fixture both report
-                  Capturable=true and receive valid pre-state.
+                  Capturable=true, receive valid pre-state and use a classified built-in
+                  transport.
           expected_output:
               assertions: |
                   Neither admission nor public Capturable changes; only qualified acknowledged
@@ -212,8 +216,9 @@ spec:
               Qualification requires safe full-footprint restoration after partial Apply.
           inputs:
               fixture: |
-                  file_content capture records content/existence/metadata; acknowledged Apply
-                  partially writes then fails; run Rollback twice.
+                  Qualified file_content uses a classified built-in transport; capture records
+                  content/existence/metadata; acknowledged Apply partially writes then fails;
+                  run Rollback twice.
           expected_output:
               assertions: |
                   Both restorations return the captured footprint; repeat is idempotent;

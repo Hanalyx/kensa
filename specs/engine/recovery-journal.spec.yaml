@@ -8,12 +8,14 @@ spec:
         system: kensa
         feature: crash-recovery-intent-journal
         description: |
-            The PREPARE journal binds intent and captured pre-state before host mutation.
-            New-format operations also carry internal resolution and quiescence metadata. A
-            durable terminal row is not necessarily a resolved outcome: known unresolved
-            terminal work remains eligible, and unknown work is reported/refused. Resolved work
-            is excluded before later physical cleanup. Legacy terminal rows are never reopened
-            by this amendment; optional non-journal stores retain their existing fallback.
+            The PREPARE journal binds intent, captured pre-state and an unresolved marker before
+            mutation. It does not pre-mark uncertainty: only a detected in-process problem
+            writes that flag. Open entries otherwise retain base replay, even after a controller
+            crash, without quiescence proof. Known unresolved terminal work is selected only
+            while restorable effects remain. Only-unrestorable terminal effects stay visible in
+            history without repeated recovery failure. Detected unknown entries are
+            reported/refused. Resolved work is excluded before cleanup; legacy terminal rows and
+            optional non-journal fallback stay unchanged.
         related_specs:
             - engine-transaction
             - transaction-log
@@ -28,7 +30,7 @@ spec:
         scope:
             includes:
                 - Atomic PREPARE write (journal entry + pre-states, one commit)
-                - Open-entry query (entries with no terminal transaction record)
+                - Base open-entry query plus new terminal entries with restorable work remaining
                 - Cursor advance and entry clear
                 - Engine wiring (PREPARE write, terminal clear) via the optional capability
             excludes:
@@ -47,12 +49,14 @@ spec:
           enforcement: error
         - id: C-02
           description: |
-              Recovery candidates include entries with no terminal row and new-format explicitly
-              unresolved terminal entries when quiescence is known. Unknown entries are
-              separately reported/refused. A terminal row and its resolution marker commit
-              atomically. Only durable resolution removes a new entry from recovery eligibility;
-              later deletion is hygiene. Never reopen legacy terminal rows merely because a
-              journal remains.
+              Entries with no terminal row keep base's identity-checked recovery path unless
+              detected uncertainty has been durably recorded. New unresolved terminal entries
+              are selected only when quiescence is known and restorable work remains: a
+              captured/capturable or qualified effect whose restoration was not attempted or did
+              not complete. Only-unrestorable terminal effects remain recorded unresolved
+              without selection. Unknown entries are separately reported/refused. Terminal row
+              and marker commit atomically; resolved work is excluded even if deletion fails.
+              Never reopen legacy terminal rows because a journal remains.
           type: security
           enforcement: error
         - id: C-03
@@ -68,10 +72,14 @@ spec:
 
         - id: C-04
           description: |
-              Internal resolved/unresolved and quiescence-unknown metadata is not an api field.
-              Before an owned mutating invocation can outlive its controller, persist
-              uncertainty write-ahead; clear it only on acknowledged completion. A crash during
-              mutation must not turn absence of a terminal row into proof of quiescence.
+              Internal resolution/quiescence metadata is not an api field. PREPARE creates an
+              unresolved marker without pre-marking uncertainty. When the running engine detects
+              grace kill, owned timeout, built-in SSH 255/disconnect or broken stream, write
+              quiescence_unknown immediately on an owned context and again atomically with the
+              terminal row. Surface an early write failure. Add no per-step write-ahead
+              uncertainty barrier: a crash before detection or durable flagging retains base's
+              open-entry recovery path, without claiming that the remote writer stopped.
+              Crash-time quiescence belongs to the remote job-owner follow-up.
           type: security
           enforcement: error
         - id: C-05
@@ -95,33 +103,36 @@ spec:
         - id: AC-01
           description: |
               PREPARE atomically writes intent, captured pre-states and the new transaction's
-              unresolved marker before mutation. Recovery eligibility also accounts for
-              quiescence, rather than assuming that absence of a terminal row is the only
-              possible recovery state.
+              unresolved marker before mutation, without pre-marking uncertainty. Later detected
+              uncertainty changes recovery eligibility; no terminal row alone does not imply
+              that quiescence was proved.
           inputs:
               fixture: |
                   Prepare T1 with intent indices [0,1] and matching captured pre-states on
                   SQLite.
           expected_output:
               assertions: |
-                  Journal and pre-states commit together; new unresolved marker exists;
-                  candidate is visible before a terminal row unless quiescence_unknown is set.
+                  Journal, pre-states and unresolved marker commit together with
+                  quiescence_unknown=false; the open entry keeps base selection unless
+                  quiescence_unknown is later durably set on detection.
           references_constraints: [C-01, C-02]
           priority: critical
         - id: AC-02
           description: |
-              A new resolved terminal outcome atomically leaves recovery selection. A new
-              unresolved terminal outcome stays eligible when quiescence is known; unknown
-              entries are reported and refused instead. Legacy terminal rows are never reopened
-              because of a leftover journal.
+              A resolved terminal outcome leaves recovery selection. A new known unresolved
+              terminal entry is eligible only while restorable work remains; only-unrestorable
+              effects remain recorded without selection. Unknown entries are reported/refused,
+              and legacy terminal rows are never reopened by leftover journal data.
           inputs:
               fixture: |
-                  New T1 terminal row committed atomically with resolved=true; compare
-                  unresolved known T2 and unresolved unknown T3.
+                  Compare new terminal entries: resolved T1; known unresolved T2 with incomplete
+                  capturable restoration; detected-unknown T3; known unresolved T4 containing
+                  only an unqualified failed effect or non-capturable stranded work.
           expected_output:
               assertions: |
-                  T1 absent from recovery candidates; T2 remains eligible; T3 is
-                  reported/refused rather than dispatched.
+                  T1/T4 are not selected; T2 is eligible; T3 is reported/refused. T4 remains
+                  truthfully unresolved in history and alone adds no recover error or failing
+                  exit code.
           references_constraints: [C-02]
           priority: critical
         - id: AC-03
@@ -187,17 +198,22 @@ spec:
           priority: critical
         - id: AC-07
           description: |
-              Uncertainty is durable before mutation and survives a controller crash.
+              Only detected uncertainty is flagged; normal execution and a crash without
+              detection keep base recovery behavior.
           inputs:
               fixture: |
-                  New T1 is prepared; before Apply persist quiescence_unknown=true; crash after
-                  its partial write before acknowledgment. Control arm receives acknowledged
-                  completion.
+                  Prepare T1 with quiescence_unknown=false; inspect immediately before and
+                  during Apply. Arm A detects a disconnect after a partial write; arm B crashes
+                  mid-Apply before detection; arm C makes the early detection write fail with
+                  errFlag before a healthy terminal write.
           expected_output:
               assertions: |
-                  Crash arm remains unknown and default recovery refuses; control can durably
-                  clear uncertainty, but remains unresolved until its terminal resolution
-                  commit.
+                  No arm pre-marks uncertainty before Apply. A writes unknown immediately on an
+                  owned context and again with terminal outcome; a subsequent crash retains the
+                  durable flag and default refusal. B follows base open-entry selection with
+                  identity checks, without quiescence proof. C surfaces errFlag and retries the
+                  flag with terminal persistence; a crash before durable flagging retains the
+                  inherited gap.
           references_constraints: [C-04]
           priority: critical
         - id: AC-08
@@ -228,29 +244,37 @@ spec:
           priority: critical
         - id: AC-10
           description: |
-              New marker-era unresolved outcomes are distinct from legacy history.
+              New terminal selection distinguishes restorable unresolved work from legacy
+              history and only-unrestorable effects.
           inputs:
               fixture: |
-                  Legacy closed L with leftover journal; legacy open O; new known unresolved U;
-                  new unknown Q; new resolved R.
+                  Legacy closed L with leftover journal; legacy open O; new known unresolved U
+                  with restorable work; detected-unknown Q; new resolved R; new known unresolved
+                  N with only unqualified failed or non-capturable stranded effects.
           expected_output:
               assertions: |
-                  Candidates include O and U; Q is reported/refused; L and R are not replayed.
-                  Migration changes none of L's terminal or signed bytes.
+                  Candidates include O and U; Q is reported/refused; L/R/N are not replayed. N
+                  stays unresolved in history without adding a recover error. Migration changes
+                  none of L's terminal or signed bytes.
           references_constraints: [C-02, C-06]
           priority: critical
         - id: AC-11
           description: |
-              Crash cuts preserve unresolved work and exclude resolved success.
+              Crash cuts preserve base replay before detected uncertainty, retain recorded
+              uncertainty and exclude resolved success.
           inputs:
               fixture: |
-                  Cut before PREPARE, after partial Apply, during compensation, before/after
-                  terminal+marker commit, and before/after journal deletion.
+                  Cut before PREPARE; after partial Apply or during compensation before
+                  detection; after a detection flag is durable; before/after terminal+marker
+                  commit; before/after journal deletion.
           expected_output:
               assertions: |
-                  Before PREPARE no mutation/intent; in-flight unknown cuts remain refused and
-                  retained; known unresolved remains eligible; committed resolved cuts stay
-                  excluded even with leftover journal.
+                  Before PREPARE no mutation/intent exists. Crashes before detection/durable
+                  flagging retain base open-entry recovery and identity checks. A durable
+                  detected-unknown flag is retained and default recovery refuses. Known
+                  unresolved terminal work remains eligible only while restorable work remains;
+                  resolved terminal cuts are excluded even with leftover journal. No crash-time
+                  quiescence guarantee is added.
           references_constraints: [C-01, C-04, C-05]
           priority: critical
 
