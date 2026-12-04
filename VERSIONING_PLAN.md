@@ -291,6 +291,47 @@ Current phase. Indicates:
   explicit legacy acceptance; no later removal is authorized by this exception.
   No review, verification, artifact or founder-acceptance gate is relaxed.
   This designation authorizes neither product implementation nor publication.
+- **Draft exception record for KN-359, founder-approved scope dated
+  2026-12-04; pending implementation and release review.** This is a
+  separate, change-specific pre-1.0 exception to the default MAJOR rule.
+  Subject to the gates below, the four changes may ship in a pre-1.0
+  MINOR release:
+
+  1. Restore an unsuccessful Apply only for internally qualified handlers
+     with complete capture and acknowledged completion over a classified
+     built-in Kensa transport or agent client. Preserve the original Apply
+     result. An uncertain step is skipped; earlier eligible steps retain
+     their existing rollback. Caller-supplied unclassified transports keep
+     existing rollback and the failed-step skip.
+  2. Allow `TransactionResult.Error` to be non-nil on `rollback_failed`
+     and `partially_applied`, and on a resolved `rolled_back` or
+     `committed` outcome whose cleanup failed. The physical outcome stays
+     truthful; required persistence failures remain explicit.
+  3. Select newly unresolved terminal transactions for recovery when
+     restorable work remains. Detected unknown quiescence is reported and
+     refused by default; clearing it requires an audited, explicit
+     one-transaction operator acknowledgment. Only-unrestorable effects
+     remain recorded without recurring recovery failure. Crash recovery
+     before uncertainty is detected retains its existing behavior. Keep
+     the existing recovery identity refusals and historical signed bytes.
+  4. Let an admitted step finish within bounded grace after caller
+     cancellation or deadline expiry. Cancellation stops new work;
+     restoration and recording use independently owned contexts. Cap
+     budgets to the remaining deadman window and report shortfalls; do
+     not extend the timer or change its 120-second default.
+
+  This scope adds no public signature or field and changes neither
+  `Capturable`, the capture payload nor the evidence schema. It does not
+  authorize new initial policy refusals, a remote job owner, durable
+  manual-restore identity, or KN-356's runner/detection error changes.
+  The release notes must include the consumer compatibility assessment
+  (OpenWatch, the CLI and unassessed consumers), operator-visible effects
+  and migration guidance, including the internal store upgrade and
+  downgrade restrictions. OpenWatch's written clearance is required and
+  applies only to OpenWatch. The full independent Red review, Codex review,
+  existing notice requirements and founder release acceptance remain
+  required. This draft grants no merge or release permission, selects no
+  release version and approves no other change.
 - No long-term support commitment for 0.x lines
 
 ### Production Phase (1.x.x+)
