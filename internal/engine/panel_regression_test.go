@@ -116,7 +116,7 @@ func TestAPIRollbackRefusesUnknownQuiescence(t *testing.T) {
 // @ac AC-17
 func TestTerminalRecoveryRefusesSupersededState(t *testing.T) {
 	t.Log("// @spec recovery-replay\n// @ac AC-17")
-	for _, arm := range []string{"same-rule", "same-target", "other-host", "disjoint-target"} {
+	for _, arm := range []string{"same-rule", "same-target", "missing-later-capture", "other-host", "disjoint-target"} {
 		t.Run(arm, func(t *testing.T) {
 			f := terminalFileFixture(t)
 			ctx := context.Background()
@@ -137,11 +137,21 @@ func TestTerminalRecoveryRefusesSupersededState(t *testing.T) {
 			if err != nil || b.Status != api.StatusCommitted {
 				t.Fatalf("B did not commit: %+v %v", b, err)
 			}
+			if arm == "missing-later-capture" {
+				db, err := sql.Open("sqlite", f.db)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer db.Close()
+				if _, err := db.Exec(`DELETE FROM pre_states WHERE transaction_id=?`, b.TransactionID.String()); err != nil {
+					t.Fatal(err)
+				}
+			}
 			report, err := f.engine.RecoverReport(ctx, f.transport, f.txn.HostID)
 			if err != nil {
 				t.Fatal(err)
 			}
-			refuse := arm == "same-rule" || arm == "same-target"
+			refuse := arm == "same-rule" || arm == "same-target" || arm == "missing-later-capture"
 			if refuse {
 				if len(report.Refusals) != 1 || len(report.Results) != 0 || report.Refusals[0].Findings[0].Code != "superseded" {
 					t.Fatalf("later state overwritten: %+v", report)
