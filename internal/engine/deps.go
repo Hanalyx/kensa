@@ -53,7 +53,7 @@ type JournalStore interface {
 	// for restoration, and unknown entries for reporting and refusal.
 	LoadOpenJournalEntries(ctx context.Context) ([]api.JournalEntry, error)
 	// ClearJournalEntry removes completed intent. A store with resolution
-	// metadata rejects deletion while that intent is unresolved.
+	// metadata rejects deletion while that intent can still require recovery.
 	ClearJournalEntry(ctx context.Context, txnID uuid.UUID) error
 }
 

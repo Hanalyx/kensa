@@ -35,8 +35,9 @@ type PruneReport struct {
 // operators with a long-running legacy store don't need to run
 // `kensa migrate` first to shed old data (C-04 in spec).
 //
-// Unresolved resolution markers retain every record and the session header,
-// even when no supported recovery work remains. Deletable resolved and legacy
+// Actionable resolution markers retain their records and session header:
+// open PREPARE, unknown quiescence, or pending restorable terminal work.
+// Known no-work terminal outcomes remain prunable. Deletable resolved and legacy
 // terminals lose their journal and marker in this same transaction.
 //
 // All work runs in a single SQLite transaction (C-02 in spec):

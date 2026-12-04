@@ -1,6 +1,6 @@
 spec:
     id: recovery-journal
-    version: 0.2.0
+    version: 0.3.0
     status: draft
     tier: 1
 
@@ -151,8 +151,8 @@ spec:
           priority: critical
         - id: AC-04
           description: |
-              Cursor advancement remains visible. Journal deletion is permitted only after
-              durable resolution; actionable unresolved intent and pre-state must survive deletion attempts
+              Cursor advancement remains visible. Journal deletion is permitted after durable resolution or a known-quiescent
+              terminal with no pending work; actionable intent/pre-state survive deletion attempts
               or cleanup failures.
           inputs:
               fixture: |
@@ -161,7 +161,7 @@ spec:
           expected_output:
               assertions: |
                   Cursor reads 1; resolved journal row can be deleted; attempting deletion
-                  before durable resolution must preserve unresolved intent.
+                  for open PREPARE or actionable unresolved work must preserve intent.
           references_constraints: [C-03, C-02]
           priority: high
         - id: AC-05
