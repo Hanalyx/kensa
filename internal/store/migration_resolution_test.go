@@ -35,6 +35,7 @@ func legacySchema(t *testing.T, path string) *sql.DB {
 
 // @spec transaction-log
 // @ac AC-14
+// @ac AC-16
 func TestResolutionMigrationPreservesLegacyBytesAndGuardsOldReaders(t *testing.T) {
 	t.Log("// @spec transaction-log\n// @ac AC-14")
 	ctx := context.Background()
