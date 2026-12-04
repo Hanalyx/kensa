@@ -68,6 +68,9 @@ func (s *SQLite) RecoverySuperseded(ctx context.Context, id uuid.UUID, pending [
 		if err != nil {
 			return "", err
 		}
+		if len(laterPre) == 0 {
+			return fmt.Sprintf("target independence from later transaction %s cannot be established: no stored capture", c.id), nil
+		}
 		for _, a := range pending {
 			at := recoveryTargets(a)
 			for _, b := range laterPre {
