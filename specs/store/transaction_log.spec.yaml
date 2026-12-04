@@ -302,22 +302,30 @@ spec:
           priority: critical
         - id: AC-16
           description: |
-              Real old binaries fail closed on the guarded new store before database writes or
-              host dispatch.
+              Real old binaries refuse the guarded store before transaction/pre-state payload
+              access, database writes or handler dispatch. Earlier agent bootstrap is an
+              inherited ordering limit, not a bypass of the store guard.
           inputs:
               fixture: |
                   Cold-upgrade a fixture to format 4. Open it with released v0.13.0, a de5efe8
                   build, and pinned v0.10.0@06ab35965883a31dbb1c167d3afcdcd7a8100cb5 and
-                  v0.12.0@97fcd7b4eaf9b3b53d4fc2776b19ae6011032f33. Run both an existing
-                  read-only store command (history) and remediate per binary; snapshot the DB
-                  sha256 and record host dispatch.
+                  v0.12.0@97fcd7b4eaf9b3b53d4fc2776b19ae6011032f33. Per binary run an existing
+                  read-only store command, remediate and recover, in direct and default agent
+                  modes where applicable. Record DB sha256, WAL/SHM appearances, bootstrap
+                  commands and all Capture/Apply/Rollback dispatch. A program built against
+                  v0.12.0 calls DefaultWithTransportFactory on the guarded store with a
+                  Connect-recording stub factory.
           expected_output:
               assertions: |
-                  Each old binary refuses both commands with an operator-actionable error; DB
-                  file sha256 is unchanged and host dispatch count=0. The new reader reports
-                  numeric history version 4. Already-open old handles are not covered: stop
-                  every client before upgrade. Downgrade uses a reviewed offline backup and
-                  never strips markers.
+                  Each binary refuses with an operator-actionable error; the main DB sha256 is
+                  unchanged, no transaction/pre-state payload is consumed and Capture, Apply
+                  and Rollback counts are 0. Old recover replays nothing. Direct mode has zero
+                  host commands; default agent mode permits only bootstrap before refusal, with
+                  those commands listed per binary. The v0.12.0 constructor refuses before
+                  Connect (count=0). The new reader reports numeric history 4. Cold upgrade
+                  requires stopped clients and a backup; returning to v0.12.0 requires restoring
+                  that pre-upgrade backup. The CHANGELOG discloses bootstrap's inherited cache
+                  footprint; already-open old handles are not protected.
           references_constraints: [C-08]
           priority: critical
 
