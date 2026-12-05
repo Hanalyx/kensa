@@ -34,7 +34,14 @@ type Handler interface {
 	// capturable mechanisms, pre is the [PreState] the engine captured
 	// before this step. For non-capturable mechanisms, pre is nil.
 	// Apply returns a [StepResult] describing the outcome, or an
-	// error if the step could not be attempted.
+	// error. An error may follow a partial mutation; it does not prove
+	// the host is unchanged. The engine checks caller cancellation before
+	// admission. An admitted call uses an owned context without a new
+	// execution deadline while the caller remains active. Cancellation
+	// starts bounded grace for completion and stops later step admission.
+	// Implementations must respect the supplied context. The engine restores
+	// a failed step only with acknowledged completion and sufficient captured
+	// state; Capturable alone does not qualify a failed Apply for restoration.
 	Apply(ctx context.Context, transport Transport, params Params, pre *PreState) (*StepResult, error)
 }
 
@@ -52,6 +59,10 @@ type CaptureHandler interface {
 	// parameters. It returns [ErrCaptureIncomplete] if pre-state cannot
 	// be reliably recorded; the engine then aborts the transaction
 	// before any apply step runs.
+	// Initial capture uses the caller's admission context. Post-transaction
+	// recapture uses an independently bounded context so cancellation does
+	// not discard the restoration evidence. Capture must remain read-only
+	// and respect the supplied context.
 	Capture(ctx context.Context, transport Transport, params Params) (*PreState, error)
 }
 
@@ -69,6 +80,12 @@ type RollbackHandler interface {
 	// non-nil error indicates rollback could not complete; the
 	// transaction is recorded with the partial-restore detail in the
 	// returned result, not lost.
+	// Admitted restoration uses an owned context with no new deadline before
+	// caller cancellation, and a separate per-step bound afterward, including
+	// manual rollback. Caller cancellation cannot directly revoke that
+	// context. Implementations must respect its bound. Loss of remote
+	// completion is not proof that a writer stopped; the engine skips that
+	// uncertain step while retaining compensation for earlier eligible steps.
 	Rollback(ctx context.Context, transport Transport, pre *PreState) (*RollbackResult, error)
 }
 

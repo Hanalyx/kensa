@@ -105,61 +105,50 @@ Output: `--format text` (default) or `json`; `-q/--quiet` suppresses it.
 
 ---
 
-## `recover`: crash recovery
+## `recover`: interrupted transactions
 
-If a `kensa` process is interrupted mid-transaction (killed, host lost,
-power failure) **after** pre-state was persisted but **before** a
-terminal record was written, the transaction is left open. `kensa
-recover` compensates those open transactions from the durable
-crash-recovery journal: each is rolled back from its captured pre-state
-and recorded as `recovered`, or as `rollback_failed` if a restoration does
-not complete cleanly.
+An unfinished transaction has a recovery journal entry but no terminal
+record. `kensa recover --host HOST` restores those entries from captured
+pre-state, subject to identity checks and the exclusive recovery lock.
+It never selects a terminal outcome, including rollback_failed or
+partially_applied. Those remain operator decisions through `kensa rollback --txn`;
+manual rollback keeps the existing failed-step skip.
 
-Recovery first checks that each transaction's journal and captured
-pre-states agree step for step, and that this kensa has a handler for every
-mechanism named. A transaction that fails the check is **refused**: nothing
-is restored for it, no result is recorded, and it stays open. Other
-transactions are still recovered, and the command exits 1, listing each
-refused transaction and why. Before recovering a refused transaction later,
-check whether the host changed since the interruption: recovery restores
-the state captured before it, over any later change to the same settings.
+Detected unknown quiescence refuses default open recovery and manual rollback.
+After checking that remote work stopped, clear one transaction with:
 
 ```bash
-kensa recover -H rhel9-host.example.com -u admin --sudo
+kensa recover --txn UUID --acknowledge-quiescence
 ```
+
+For a terminal transaction this is metadata only: no host connection or
+inverse runs. It stores an unsigned clearance timestamp, not an append-only
+audit event or machine proof. UUID lookup works even when the library's
+stored host is empty. A supplied host must not contradict a nonempty stored
+host. Then use the separate manual rollback command with the actual target:
+
+```bash
+kensa rollback --host HOST --txn UUID
+```
+
+An unfinished entry still needs an actual target to restore. Its identity
+checks are not waived by acknowledgment. Both acknowledgment flags must be
+used together; malformed or unpaired flags fail before opening the store.
+Failed recovery outcomes are reported as failed and return a nonzero exit.
+
+Before any replay or deliberate rollback, check whether the host changed
+since capture. The inherited crash-open replay can overwrite later edits;
+this change does not add a content-based stale-state check. No terminal
+automatic replay is introduced.
 
 | Flag | Meaning |
 |---|---|
-| `-H, --host` | Scope recovery to this host (also the SSH target). **Required.** |
-| `-u, --user` | SSH user (default: current user). |
-| `-P, --port` | SSH port (default 22). |
-| `--key` | SSH private-key path. |
-| `--sudo` | Wrap commands in sudo. |
-| `--sudo-password` | Sudo password for non-NOPASSWD hosts. |
-| `--strict-host-keys` | Verify SSH host keys; reject unknown. |
-| `-q, --quiet` | Suppress default output. |
-| `-D, --db` | SQLite transaction-log path (default `.kensa/results.db`). |
-
-Run it **after a crash, when no live `kensa` is operating the host.**
-`recover` reverses every captured mechanism (Atomic, Reversible, or
-Best-effort); it cannot reverse a `transactional: false` step, because
-none was captured.
-
-### `recover.lock` fencing
-
-`recover` takes an **exclusive** cross-process advisory lock (`flock`) at
-`<db>.recover.lock` (`RecoverLockPath` is the store path plus
-`.recover.lock`), so it can never race a second recovery run or a live
-engine on the same store. A live engine takes the same lock **shared**;
-the exclusive acquisition blocks while any engine holds it. If the lock
-is already held, `recover` refuses to proceed rather than racing
-(`ErrRecoverLocked`). The lock is released automatically if the process
-dies (it is per-open-file-description).
-
-The `-H/--host` scope is what keeps recovery surgical: only that host's
-open transactions are compensated.
-
----
+| `--host` | Target for interrupted restoration; optional for terminal UUID clearance. |
+| `--txn UUID` | Select one unknown transaction; use with acknowledgment. |
+| `--acknowledge-quiescence` | Assert the selected remote work has stopped. |
+| `--user`, `--port`, `--key` | SSH connection settings for actual restoration. |
+| `--sudo` | Use sudo for host operations. |
+| `--quiet` | Suppress normal output; refusals and required attention still appear. |
 
 ## `history`: query the transaction log
 
@@ -184,7 +173,7 @@ kensa history --stats                          # summary counts, then exit
 | `-a, --aggregate` | Aggregate key: `by_host`, `by_rule`, or `by_framework_control`. |
 | `--stats` | Print summary stats (sessions, transactions, by status / severity / host) and exit. |
 | `--format` | `table` (default), `json`, or `jsonl` (jsonl is transaction-list only). |
-| `--prune N` | Delete sessions (and cascade) older than N days. **Destructive**; long-only. |
+| `--prune N` | Delete eligible history older than N days; keep open recovery data and its explicitly linked session. **Destructive**; long-only. |
 | `--force` | Skip the `--prune` confirmation prompt (required in non-interactive runs). |
 | `-q, --quiet` | Suppress default output. |
 
@@ -196,7 +185,11 @@ kensa history -n 200 --format jsonl | jq -c .
 kensa history --prune 30 --force
 ```
 
-`--prune` cascades: deleting a session removes its transactions too. The
+`--prune` cascades only through deletable history; actionable recovery
+records are retained, with the session header only when the open journal
+explicitly links it. A legacy journal without linkage does not retain a header.
+Terminal history remains prunable. Deleting an eligible session
+removes its deletable transactions too. The
 interactive form prompts for confirmation; add `--force` for cron and CI.
 
 ---
@@ -249,3 +242,25 @@ and both `diff` arguments expect.
 [06 · Rule authoring](06-rule-authoring.md) covers writing your own
 rules; [10 · Mechanisms](10-mechanisms.md) details the reversal level you
 get from each mechanism.
+
+### Cancellation and recovery
+
+Cancellation stops new work. Admitted completion and recording remain owned;
+each inverse gets its own bound after cancellation and no new active-caller
+deadline. An unrestored or uncertain step keeps its deadman armed on a failure
+path. The default timer stays 120 seconds. Failure to confirm arm cleanup is
+unknown, never a clean unchanged host.
+
+Only unfinished no-terminal entries are automatically replayed. A terminal
+unknown can be cleared by UUID, with no restoration; manual rollback is a
+separate step. Every production handler still skips its failed Apply.
+Read transaction Status, HostUnchanged and Error together, including cleanup
+errors on committed, staged, rolled_back or recovered outcomes.
+
+Pruning retains open PREPARE capture/journal and its explicitly linked
+session. Terminal history and its recovery metadata are prunable atomically.
+This does not promise retention of a legacy session with no journal linkage.
+
+An interrupted entry with no terminal row and no stored host identity cannot be
+restored through the CLI. Supplying `--host` does not establish where it ran.
+UUID-only, connection-free clearance applies to terminal transactions only.

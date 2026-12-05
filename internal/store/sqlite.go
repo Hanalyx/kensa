@@ -136,18 +136,49 @@ func (s *SQLite) busy(err error) error {
 // migrate applies pending migrations in order. Idempotent
 // (transaction-log spec AC-08).
 func (s *SQLite) migrate(ctx context.Context) error {
-	current, err := s.currentSchemaVersion(ctx)
+	// Concurrent creation can contend while the driver initializes WAL, before
+	// BEGIN IMMEDIATE is reachable. Retry only that lock condition within the
+	// same five-second busy window used by the connection pragmas.
+	var conn *sql.Conn
+	var err error
+	started := time.Now()
+	for {
+		conn, err = s.db.Conn(ctx)
+		if err == nil {
+			break
+		}
+		if !errors.Is(s.busy(err), ErrLedgerBusy) || time.Since(started) >= 5*time.Second {
+			return s.busy(err)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	defer func() { _ = conn.Close() }()
+	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		return s.busy(err)
+	}
+	defer func() { _, _ = conn.ExecContext(context.Background(), "ROLLBACK") }()
+	current, err := readSchemaVersion(ctx, conn)
 	if err != nil {
 		return err
 	}
 	for v := current; v < schemaVersion; v++ {
-		if _, err := s.db.ExecContext(ctx, migrations[v]); err != nil {
+		if _, err := conn.ExecContext(ctx, migrations[v]); err != nil {
 			return fmt.Errorf("store: migration %d failed: %w", v+1, err)
 		}
-		if _, err := s.db.ExecContext(ctx,
-			`INSERT OR REPLACE INTO schema_version(version) VALUES (?)`, v+1); err != nil {
+		history := "schema_version"
+		if v+1 >= 4 {
+			history = "schema_migration_history"
+		}
+		if _, err := conn.ExecContext(ctx, "INSERT OR REPLACE INTO "+history+"(version) VALUES (?)", v+1); err != nil {
 			return fmt.Errorf("store: recording migration %d failed: %w", v+1, err)
 		}
+	}
+	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
+		return fmt.Errorf("store: commit migration: %w", err)
 	}
 	return nil
 }
@@ -155,8 +186,27 @@ func (s *SQLite) migrate(ctx context.Context) error {
 // currentSchemaVersion returns the highest migration applied, or 0
 // if the database has no schema_version table yet.
 func (s *SQLite) currentSchemaVersion(ctx context.Context) (int, error) {
+	return readSchemaVersion(ctx, s.db)
+}
+
+type schemaQuerier interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func readSchemaVersion(ctx context.Context, q schemaQuerier) (int, error) {
 	var v int
-	err := s.db.QueryRowContext(ctx,
+	err := q.QueryRowContext(ctx,
+		"SELECT COALESCE(MAX(version), 0) FROM schema_migration_history").Scan(&v)
+	if err == nil {
+		if v > schemaVersion {
+			return 0, fmt.Errorf("store: schema %d requires a newer Kensa (this build supports %d); use a compatible binary or restore the pre-upgrade backup", v, schemaVersion)
+		}
+		return v, nil
+	}
+	if !strings.Contains(err.Error(), "no such table") {
+		return 0, err
+	}
+	err = q.QueryRowContext(ctx,
 		`SELECT COALESCE(MAX(version), 0) FROM schema_version`).Scan(&v)
 	if err != nil {
 		// modernc/sqlite returns the missing-table condition as a
@@ -199,6 +249,15 @@ func (s *SQLite) PersistPreStates(ctx context.Context, txnID uuid.UUID, preState
 // PersistResult writes the terminal transaction record plus its
 // per-step results, framework refs, and rollback events.
 func (s *SQLite) PersistResult(ctx context.Context, result *api.TransactionResult) error {
+	return s.persistResult(ctx, result, nil)
+}
+
+// PersistOutcome commits the terminal result and internal resolution together.
+func (s *SQLite) PersistOutcome(ctx context.Context, result *api.TransactionResult, resolution Resolution) error {
+	return s.persistResult(ctx, result, &resolution)
+}
+
+func (s *SQLite) persistResult(ctx context.Context, result *api.TransactionResult, resolution *Resolution) error {
 	if result == nil || result.Envelope == nil {
 		return errors.New("store: PersistResult requires non-nil result and envelope")
 	}
@@ -296,6 +355,23 @@ func (s *SQLite) PersistResult(ctx context.Context, result *api.TransactionResul
 		}
 	}
 
+	if resolution != nil {
+		if err := writeResolution(ctx, tx, result.TransactionID, *resolution); err != nil {
+			return err
+		}
+		if err := clearTerminalJournal(ctx, tx, result.TransactionID, *resolution); err != nil {
+			return err
+		}
+	} else {
+		// Preserve the old terminal convention only for a fresh PREPARE.
+		// A plain writer cannot clear detected uncertainty or an explicitly
+		// unresolved terminal outcome. Do not backfill historical markers.
+		if _, err := tx.ExecContext(ctx, `UPDATE transaction_resolution
+            SET resolved=1, quiescence_unknown=0, pending_json='[]', unrestorable=0, residual_status=''
+            WHERE txn_id=? AND quiescence_unknown=0 AND pending_json IS NULL`, result.TransactionID.String()); err != nil {
+			return err
+		}
+	}
 	return s.busy(tx.Commit())
 }
 
@@ -316,11 +392,54 @@ func (s *SQLite) PersistRollback(ctx context.Context, txnID uuid.UUID, results [
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	var marker Resolution
+	var pending sql.NullString
+	markerErr := tx.QueryRowContext(ctx, `SELECT resolved,quiescence_unknown,pending_json,unrestorable,residual_status FROM transaction_resolution WHERE txn_id=?`, txnID.String()).Scan(&marker.Resolved, &marker.QuiescenceUnknown, &pending, &marker.Unrestorable, &marker.Residual)
+	if markerErr != nil && markerErr != sql.ErrNoRows {
+		return markerErr
+	}
+	if marker.QuiescenceUnknown {
+		return fmt.Errorf("manual rollback refused: quiescence unknown for %s; use kensa recover with --txn and --acknowledge-quiescence", txnID)
+	}
+	if pending.Valid {
+		if err := json.Unmarshal([]byte(pending.String), &marker.Pending); err != nil {
+			return err
+		}
+	}
+	if markerErr == nil {
+		for _, r := range results {
+			if !r.Success || r.PartialRestore {
+				return fmt.Errorf("store: incomplete manual rollback at step %d", r.StepIndex)
+			}
+		}
+		remaining := make([]int, 0, len(marker.Pending))
+		for _, index := range marker.Pending {
+			restored := false
+			for _, r := range results {
+				restored = restored || r.StepIndex == index
+			}
+			if !restored {
+				remaining = append(remaining, index)
+			}
+		}
+		marker.Pending = remaining
+		marker.Resolved = len(remaining) == 0 && !marker.Unrestorable
+		if err := writeResolution(ctx, tx, txnID, marker); err != nil {
+			return err
+		}
+		if marker.Resolved || (len(remaining) == 0 && !marker.QuiescenceUnknown) {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM recover_journal WHERE txn_id=?`, txnID.String()); err != nil {
+				return err
+			}
+		}
+	}
+
 	ts := rolledBackAt.UTC().Format(time.RFC3339Nano)
 
 	res, err := tx.ExecContext(ctx, `
-        UPDATE transactions SET status = 'rolled_back', rolled_back_at = ?
-        WHERE id = ?`, ts, txnID.String())
+        UPDATE transactions SET status = CASE WHEN ? THEN status ELSE 'rolled_back' END,
+        rolled_back_at = CASE WHEN ? THEN rolled_back_at ELSE ? END
+        WHERE id = ?`, marker.Unrestorable, marker.Unrestorable, ts, txnID.String())
 	if err != nil {
 		return s.busy(fmt.Errorf("store: mark transaction rolled back: %w", err))
 	}

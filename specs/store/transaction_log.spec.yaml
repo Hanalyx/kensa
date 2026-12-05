@@ -1,6 +1,6 @@
 spec:
     id: transaction-log
-    version: 0.1.0
+    version: 0.4.0
     status: draft
     tier: 1
 
@@ -88,19 +88,63 @@ spec:
           type: technical
           enforcement: error
 
+        - id: C-07
+          description: |
+              Publish terminal result and private marker atomically; retain unknown state for
+              manual admission and UUID clearance. Automatic recovery only selects no-terminal
+              entries. Never backfill markers onto signed legacy terminal history. The old-reader
+              guard and prior signed bytes survive migration; concurrent migration reads the
+              version under BEGIN IMMEDIATE before idempotent schema changes.
+
+          type: security
+          enforcement: error
+        - id: C-08
+          description: |
+              The appended marker migration must have a reviewed downgrade guard. Proposed
+              format 4 preserves numeric migration history under an internal table and exposes a
+              guarded schema_version view that old integer-reading store openers cannot parse.
+              This protects new opens, not already-open old clients; upgrade requires all
+              clients stopped.
+          type: security
+          enforcement: error
+
+        - id: C-09
+          description: |
+              Terminal outcome and marker publish atomically. Successful manual rollback closes
+              its supported pending work atomically. Automatic recovery never rewrites a terminal
+              row or appends terminal recovery outcomes. Session attachment updates the journal
+              and transaction together; post-mutation recording owns its context.
+
+          type: security
+          enforcement: error
+
     acceptance_criteria:
         - id: AC-01
           description: |
-              Pre-state bundle persistence completes (write + fsync)
-              before the engine enters the Apply phase. An engine
-              process kill between persist and apply leaves the
-              pre-state recoverable.
+              For journal-capable SQLite, PREPARE writes intent and captured pre-states durably
+              before Run or ExecutePlan can mutate. A crash before Apply leaves the prepared
+              data; legacy non-journal stores retain their existing fallback contract.
+          inputs:
+              fixture: |
+                  Journal-capable SQLite prepares T1 and captured pre-states; pause immediately
+                  before first Apply.
+          expected_output:
+              assertions: |
+                  Intent/pre-state are durably readable before any host mutation; a crash before
+                  Apply leaves the prepared recovery data.
           references_constraints: [C-01, C-02]
           priority: critical
         - id: AC-02
           description: |
               Store writes fail loudly on disk-full or permission
               errors. Silent write failure is not acceptable.
+          inputs:
+              fixture: |
+                  Inject disk-full or permission denial in a required store write.
+          expected_output:
+              assertions: |
+                  A non-nil store error reaches the engine/caller; no successful durable commit
+                  or resolved marker is claimed.
           references_constraints: [C-02]
           priority: critical
         - id: AC-03
@@ -109,6 +153,15 @@ spec:
               LogFilter field: HostIDs, FleetIDs, RuleIDs,
               FrameworkRefs, Statuses, Phases, Severities, Mechanisms,
               Transactional, Since, Until.
+          inputs:
+              fixture: |
+                  Corpus has transactions differing in HostIDs, FleetIDs, RuleIDs,
+                  FrameworkRefs, Statuses, Phases, Severities, Mechanisms, Transactional, Since
+                  and Until.
+          expected_output:
+              assertions: |
+                  Each LogFilter field independently restricts Query to the matching records;
+                  combined filters intersect their results.
           references_constraints: [C-03]
           priority: critical
         - id: AC-04
@@ -116,6 +169,13 @@ spec:
               LogQuery.Get returns full TransactionRecord with envelope
               by default. WithoutEnvelope() option omits the envelope
               payload. WithoutPreStates() omits pre-state bundles.
+          inputs:
+              fixture: |
+                  Get T1 normally, with WithoutEnvelope(), and with WithoutPreStates().
+          expected_output:
+              assertions: |
+                  Normal record has envelope and pre-states; the first option omits only
+                  envelope payload; the second omits pre-state bundles.
           references_constraints: [C-03]
           priority: high
         - id: AC-05
@@ -124,6 +184,14 @@ spec:
               each of the five AggregateKey values. TimeBucket option
               (Hour/Day/Week) controls bucket granularity for
               by_rule_then_status_over_time.
+          inputs:
+              fixture: |
+                  Known corpus counts for all five AggregateKey values; run Hour, Day and Week
+                  bucket modes for the time-series key.
+          expected_output:
+              assertions: |
+                  Returned groups/counts match the inserted corpus and each requested time
+                  bucket.
           references_constraints: [C-04]
           priority: critical
         - id: AC-06
@@ -131,13 +199,31 @@ spec:
               Aggregate query p95 latency is under 500ms against a
               500K-row corpus on 1000 hosts. Benchmark published in
               scripts/bench_aggregate.go.
+          inputs:
+              fixture: |
+                  Benchmark corpus: 500000 transaction rows across 1000 hosts; collect aggregate
+                  query latency samples for the specified aggregate workload.
+          expected_output:
+              assertions: |
+                  Measured p95 is below 500 ms; result is a benchmark artifact, not an unrun
+                  performance claim.
           references_constraints: [C-04]
           priority: critical
         - id: AC-08
           description: |
-              Schema migrations apply in order and are idempotent.
-              Running migrations twice produces no change. Partial
-              migration interrupted mid-way recovers on next startup.
+              Apply appended migrations in order and atomically install the resolution-marker
+              migration and its format guard. Reopening an already-migrated store is idempotent;
+              interruption before commit preserves the old format without a half-installed
+              marker schema.
+          inputs:
+              fixture: |
+                  Databases at schema 0 and schema 3; migrate each through the appended
+                  migration, repeat, and inject an interruption before migration commit.
+          expected_output:
+              assertions: |
+                  Migrations apply in order; second run changes no data; an interrupted
+                  migration rolls back or resumes from the previous committed version without
+                  half-installed marker schema.
           references_constraints: [C-06]
           priority: critical
         - id: AC-10
@@ -145,6 +231,14 @@ spec:
               synchronous, foreign_keys and busy_timeout read back at
               their configured values after the pooled connection has
               been replaced, not only on the connection open() served.
+          inputs:
+              fixture: |
+                  Open pooled SQLite, replace the pooled connection, then read synchronous,
+                  foreign_keys and busy_timeout.
+          expected_output:
+              assertions: |
+                  Every connection reads FULL synchronous, foreign_keys=ON and busy_timeout=5000
+                  ms, including the replacement.
           references_constraints: [C-02]
           priority: critical
         - id: AC-11
@@ -155,6 +249,13 @@ spec:
               contention from corruption. Reporting it as a failure of
               whichever rule was in flight is not acceptable: it sends
               the reader to the rule corpus.
+          inputs:
+              fixture: |
+                  Another client holds the SQLite write lock; attempt a write to fixture.db.
+          expected_output:
+              assertions: |
+                  Returned error identifies fixture.db and --db and is classified as ledger
+                  contention rather than corruption or a rule-corpus error.
           references_constraints: [C-02]
           priority: medium
 
@@ -169,8 +270,128 @@ spec:
     #     exist on (host_id), (rule_id), (status), etc. Future
     #     deliverable: store-schema-introspection test surface.
 
+        - id: AC-13
+          description: |
+              Atomic outcome/marker persistence distinguishes physical failure from resolution.
+          inputs:
+              fixture: |
+                  Prepared T1; store rollback_failed as known unresolved, then inject fault in a
+                  later resolved terminal transaction.
+          expected_output:
+              assertions: |
+                  First row/marker commit together as unresolved; failed later commit does not
+                  publish resolution or delete intent; error reaches caller.
+          references_constraints: [C-02, C-07]
+          priority: critical
+        - id: AC-14
+          description: |
+              Migration does not reopen or rewrite legacy terminal history.
+          inputs:
+              fixture: |
+                  Schema 3 corpus with committed/rolled_back/rollback_failed envelopes and
+                  leftover journal rows; snapshot all signed bytes before migration.
+          expected_output:
+              assertions: |
+                  After migration each legacy terminal byte/signature is identical; no new
+                  unresolved marker is backfilled for legacy terminal rows; none becomes
+                  eligible solely due to leftover journal.
+          references_constraints: [C-06, C-07]
+          priority: critical
+        - id: AC-15
+          description: |
+              The new marker migration and format guard install atomically and idempotently.
+          inputs:
+              fixture: |
+                  Schema 3 database; interrupt appended migration 4 before commit, retry, then
+                  reopen twice.
+          expected_output:
+              assertions: |
+                  Interrupted state remains schema 3 without half-installed flags; committed
+                  state has marker schema and guarded version view; history rows 1..3 are
+                  preserved and 4 recorded once.
+          references_constraints: [C-06, C-08]
+          priority: critical
+        - id: AC-16
+          description: |
+              Real old binaries refuse the guarded store before transaction/pre-state payload
+              access, database writes or handler dispatch. Earlier agent bootstrap is an
+              inherited ordering limit, not a bypass of the store guard.
+          inputs:
+              fixture: |
+                  Cold-upgrade a fixture to format 4. Open it with released v0.13.0, a de5efe8
+                  build, and pinned v0.10.0@06ab35965883a31dbb1c167d3afcdcd7a8100cb5 and
+                  v0.12.0@97fcd7b4eaf9b3b53d4fc2776b19ae6011032f33. Per binary run an existing
+                  read-only store command, remediate and recover, in direct and default agent
+                  modes where applicable. Record DB sha256, WAL/SHM appearances, bootstrap
+                  commands and all Capture/Apply/Rollback dispatch. A program built against
+                  v0.12.0 calls DefaultWithTransportFactory on the guarded store with a
+                  Connect-recording stub factory.
+          expected_output:
+              assertions: |
+                  Each binary refuses with an operator-actionable error; the main DB sha256 is
+                  unchanged, no transaction/pre-state payload is consumed and Capture, Apply
+                  and Rollback counts are 0. Old recover replays nothing. Direct mode has zero
+                  host commands; default agent mode permits only bootstrap before refusal, with
+                  those commands listed per binary. The v0.12.0 constructor refuses before
+                  Connect (count=0). The new reader reports numeric history 4. Cold upgrade
+                  requires stopped clients and a backup; returning to v0.12.0 requires restoring
+                  that pre-upgrade backup. The CHANGELOG discloses bootstrap's inherited cache
+                  footprint; already-open old handles are not protected.
+          references_constraints: [C-08]
+          priority: critical
+
+        - id: AC-17
+          description: |
+              Manual status and resolution commit together.
+          inputs:
+              fixture: |
+                  Pending terminal and successful manual results; inject failure while updating the marker.
+          expected_output:
+              assertions: |
+                  Successful commit removes recovery selection; fault leaves prior row, marker and events unchanged.
+          references_constraints: [C-09]
+          priority: critical
+        - id: AC-18
+          description: |
+              Terminal replay is absent and signed terminal bytes stay unchanged.
+
+          inputs:
+              fixture: |
+                  Signed terminal row with session and error/severity; call automatic recovery.
+
+          expected_output:
+              assertions: |
+                  No recovery event or inverse is produced for this terminal; the original SQL row, signature and session remain unchanged.
+
+          references_constraints: [C-09]
+          priority: critical
+        - id: AC-19
+          description: |
+              Session attachment protects actionable recovery across caller cancellation.
+          inputs:
+              fixture: |
+                  CLI-style recording after mutation on a canceled caller; attach a pending journal to the recorded session.
+          expected_output:
+              assertions: |
+                  Recording finishes on an owned bounded context; journal and transaction share the session ID; failed attachment is atomic and prune retains actionable session.
+          references_constraints: [C-09]
+          priority: critical
+
+        - id: AC-20
+          description: |
+              Concurrent first opens serialize version read and DDL.
+          inputs:
+              fixture: |
+                  Four independent first openers share a new or schema-3 database in repeated barrier-start trials.
+          expected_output:
+              assertions: |
+                  Every open succeeds; version 4 exists exactly once; signed legacy bytes and old-reader refusal remain intact.
+          references_constraints: [C-06]
+          priority: critical
+
     depends_on:
         - spec_id: evidence-envelope
           relationship: requires
+
 
     tags: [store, persistence, sqlite, tier-1, log-query]

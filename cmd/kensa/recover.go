@@ -2,11 +2,13 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 
+	"github.com/google/uuid"
 	"github.com/spf13/pflag"
 
 	"github.com/Hanalyx/kensa/api"
@@ -30,6 +32,8 @@ func runRecover(ctx context.Context, dbPath string, args []string) error {
 		showHelp, sudo, strictHostKeys, quiet bool
 		host, user, keyPath, sudoPassword     string
 		port                                  int
+		txnText                               string
+		acknowledge                           bool
 	)
 	fs.BoolVarP(&showHelp, "help", ShortHelp, false, "show this help and exit")
 	fs.StringVarP(&host, "host", ShortHost, "", "scope recovery to this host (also the SSH target)")
@@ -40,6 +44,9 @@ func runRecover(ctx context.Context, dbPath string, args []string) error {
 	fs.StringVar(&sudoPassword, "sudo-password", "", "sudo password for non-NOPASSWD hosts (or KENSA_SUDO_PASSWORD)")
 	fs.BoolVar(&strictHostKeys, "strict-host-keys", false, "verify SSH host keys; reject unknown")
 	fs.BoolVarP(&quiet, "quiet", ShortQuiet, false, "suppress default output")
+
+	fs.StringVar(&txnText, "txn", "", "recover one transaction after checking remote quiescence; requires --acknowledge-quiescence")
+	fs.BoolVar(&acknowledge, "acknowledge-quiescence", false, "operator confirms the selected transaction no longer has remote work running")
 
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, pflag.ErrHelp) {
@@ -52,20 +59,20 @@ func runRecover(ctx context.Context, dbPath string, args []string) error {
 		printRecoverUsage(os.Stdout)
 		return nil
 	}
-	if host == "" {
+	// Paired flags are checked before opening files, prompting, or connecting.
+	if fs.Changed("txn") != acknowledge {
+		return NewUsageError("--txn and --acknowledge-quiescence must be used together")
+	}
+	var selected uuid.UUID
+	if acknowledge {
+		var err error
+		selected, err = uuid.Parse(txnText)
+		if err != nil || selected == uuid.Nil {
+			return NewUsageError("--txn requires one nonzero transaction UUID")
+		}
+	}
+	if host == "" && !acknowledge {
 		return NewUsageError("kensa recover requires --host: recovery reconnects to the target to compensate the interrupted transaction")
-	}
-
-	resolvedSudoPwd, err := resolveSudoPasswordFor(fs, sudoPassword, sudo, os.Stdin, os.Stderr)
-	if err != nil {
-		return err
-	}
-	hostCfg := api.HostConfig{
-		Hostname: host, User: user, Port: port, KeyPath: keyPath,
-		StrictHostKeys: strictHostKeys, Sudo: sudo, SudoPassword: resolvedSudoPwd,
-	}
-	if hostCfg.SudoPassword != "" && !sudoRequiresPassword(ctx, hostCfg) {
-		hostCfg.SudoPassword = ""
 	}
 
 	// Fence FIRST: take the exclusive recover lock before touching the store,
@@ -84,6 +91,45 @@ func runRecover(ctx context.Context, dbPath string, args []string) error {
 		return fmt.Errorf("open store: %w", err)
 	}
 	defer func() { _ = s.Close() }()
+
+	if acknowledge {
+		entry, readErr := s.LoadJournalEntry(ctx, selected)
+		if readErr != nil {
+			return fmt.Errorf("recover: resolve transaction: %w", readErr)
+		}
+		if host != "" && entry.HostID != "" && entry.HostID != host {
+			return fmt.Errorf("recover: selected transaction belongs to another host")
+		}
+		_, readErr = s.Get(ctx, selected)
+		if readErr == nil {
+			report, clearErr := engine.New(engine.WithStore(s)).RecoverAcknowledged(ctx, nil, host, selected)
+			if clearErr != nil {
+				return fmt.Errorf("recover: %w", clearErr)
+			}
+			printQuiescenceReceipt(os.Stderr, report, selected, entry.HostID)
+			return renderRecoverReport(bodyOut(quiet), os.Stderr, report, entry.HostID)
+		}
+		if !errors.Is(readErr, sql.ErrNoRows) {
+			return fmt.Errorf("recover: read selected transaction: %w", readErr)
+		}
+		if entry.HostID == "" {
+			return NewUsageError("the interrupted entry has no stored host; a supplied host cannot establish the restoration target")
+		}
+		if host == "" {
+			host = entry.HostID
+		}
+	}
+	resolvedSudoPwd, err := resolveSudoPasswordFor(fs, sudoPassword, sudo, os.Stdin, os.Stderr)
+	if err != nil {
+		return err
+	}
+	hostCfg := api.HostConfig{
+		Hostname: host, User: user, Port: port, KeyPath: keyPath,
+		StrictHostKeys: strictHostKeys, Sudo: sudo, SudoPassword: resolvedSudoPwd,
+	}
+	if hostCfg.SudoPassword != "" && !sudoRequiresPassword(ctx, hostCfg) {
+		hostCfg.SudoPassword = ""
+	}
 
 	// Agent mode (default): recovery rolls back kernel-IO handlers, which need
 	// the on-host agent — mirror the remediate spawn. KENSA_NO_AGENT=1 opts out.
@@ -112,11 +158,32 @@ func runRecover(ctx context.Context, dbPath string, args []string) error {
 	defer func() { _ = transport.Close() }()
 
 	e := engine.New(engineOpts...)
-	report, err := e.RecoverReport(ctx, transport, host)
+	var report *engine.RecoveryReport
+	if acknowledge {
+		report, err = e.RecoverAcknowledged(ctx, transport, host, selected)
+	} else {
+		report, err = e.RecoverReport(ctx, transport, host)
+	}
 	if err != nil {
 		return fmt.Errorf("recover: %w", err)
 	}
+	if acknowledge {
+		printQuiescenceReceipt(os.Stderr, report, selected, host)
+	}
 	return renderRecoverReport(bodyOut(quiet), os.Stderr, report, host)
+}
+
+func printQuiescenceReceipt(w io.Writer, report *engine.RecoveryReport, selected uuid.UUID, host string) {
+	for _, id := range report.Acknowledged {
+		if id == selected {
+			target := host
+			if target == "" {
+				target = "host identity not stored"
+			}
+			fmt.Fprintf(w, "operator quiescence acknowledgment recorded for %s (%s); unsigned timestamp only, no restoration proof\n", id, target)
+			return
+		}
+	}
 }
 
 // renderRecoverReport prints what a recovery run did and turns any refusal
@@ -125,21 +192,39 @@ func runRecover(ctx context.Context, dbPath string, args []string) error {
 // an operator has to act on them.
 func renderRecoverReport(out, errOut io.Writer, report *engine.RecoveryReport, host string) error {
 	if len(report.Results) == 0 && len(report.Refusals) == 0 {
+		if len(report.Acknowledged) > 0 {
+			for _, id := range report.Acknowledged {
+				fmt.Fprintf(out, "kensa recover: acknowledged %s; no restoration performed; original outcome retained; use kensa rollback --txn for a terminal transaction\n", id)
+			}
+			return nil
+		}
 		fmt.Fprintf(out, "kensa recover: no interrupted transactions found for %s\n", host)
 		return nil
 	}
+	failed := 0
 	for _, r := range report.Results {
 		ruleID := ""
 		if r.Envelope != nil {
 			ruleID = r.Envelope.RuleID
 		}
-		fmt.Fprintf(out, "  recovered %s  rule=%s  status=%s  host_unchanged=%v\n",
-			r.TransactionID, ruleID, r.Status, r.HostUnchanged)
+		label := "recovery-result"
+		if r.Status == api.StatusRecovered && r.HostUnchanged && r.Error == nil {
+			label = "recovered"
+		} else {
+			failed++
+		}
+		fmt.Fprintf(out, "  %s %s  rule=%s  status=%s  host_unchanged=%v\n", label, r.TransactionID, ruleID, r.Status, r.HostUnchanged)
+		if r.Error != nil {
+			fmt.Fprintf(errOut, "  transaction %s: %v\n", r.TransactionID, r.Error)
+		}
 	}
 	if len(report.Results) > 0 {
-		fmt.Fprintf(out, "kensa recover: compensated %d interrupted transaction(s) on %s\n", len(report.Results), host)
+		fmt.Fprintf(out, "kensa recover: compensated %d interrupted transaction(s); %d failed or require attention on %s\n", len(report.Results)-failed, failed, host)
 	}
 	if len(report.Refusals) == 0 {
+		if failed > 0 {
+			return fmt.Errorf("%d recovery outcome(s) failed or require attention", failed)
+		}
 		return nil
 	}
 	for _, rf := range report.Refusals {
@@ -151,19 +236,25 @@ func renderRecoverReport(out, errOut io.Writer, report *engine.RecoveryReport, h
 	}
 	fmt.Fprintln(errOut, "  Before running recovery again for a refused transaction, check whether the host")
 	fmt.Fprintln(errOut, "  changed since the interruption: recovery restores the state captured before it,")
-	fmt.Fprintln(errOut, "  over any later change to the same settings.")
-	return fmt.Errorf("refused %d interrupted transaction(s) whose step identity could not be established on %s",
+	fmt.Fprintln(errOut, "  and crash-open replay retains that inherited risk. Terminal entries are never replayed.")
+	return fmt.Errorf("refused %d interrupted transaction(s) on %s; inspect the identity or quiescence findings",
 		len(report.Refusals), host)
 }
 
 func printRecoverUsage(w io.Writer) {
 	fmt.Fprintln(w, `Usage: kensa recover [flags]
 
-Compensate transactions interrupted before they reached a terminal status,
-using the durable crash-recovery journal. Each open transaction is rolled back
-from its captured pre-state and recorded as recovered, or as rollback_failed
-if a restoration does not complete cleanly. Holds an exclusive recover lock so
-it never races a live kensa on the same store.
+Compensate only interrupted transactions without a terminal record, using the
+durable recovery journal. Terminal outcomes are never automatically restored.
+Default recovery refuses detected unknown quiescence. After checking that remote
+work stopped, use --txn UUID with --acknowledge-quiescence to clear one flag.
+For a terminal transaction this only records an unsigned clearance timestamp:
+no inverse runs. Then use kensa rollback --txn UUID as a separate operator action.
+The paired acknowledgment resolves by UUID even when the stored host is empty.
+A conflicting known host is refused; this does not repair missing host wiring.
+
+Open transactions are restored from captured pre-state under the exclusive lock.
+A failed restoration is reported as failed, never as a successful recovered host.
 
 Before restoring anything, recover checks that each transaction's journal and
 captured pre-states agree step for step, and that this kensa has a handler for
@@ -177,13 +268,15 @@ including with an upgraded kensa, check whether the host changed since the
 interruption: recovery restores the state captured before it, over any later
 change to the same settings.
 
-  -H, --host string            scope recovery to this host (also the SSH target; required)
+  -H, --host string            SSH target for restoration; optional for terminal-ID clearance
   -u, --user string            SSH user (default: current user)
   -P, --port int               SSH port (default 22)
       --key string             SSH private key path
       --sudo                   wrap commands in sudo
       --sudo-password string   sudo password for non-NOPASSWD hosts
       --strict-host-keys       verify SSH host keys; reject unknown
+      --txn UUID               clear one unknown transaction by ID; requires acknowledgment
+      --acknowledge-quiescence  confirm remote work has stopped for --txn
   -q, --quiet                  suppress default output
   -D, --db string              SQLite transaction-log path (default: .kensa/results.db)
 

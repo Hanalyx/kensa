@@ -35,6 +35,7 @@ import (
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/agent"
 	"github.com/Hanalyx/kensa/internal/agent/wirev1"
+	"github.com/Hanalyx/kensa/internal/completion"
 )
 
 // Sentinel errors callers can match via errors.Is.
@@ -266,7 +267,14 @@ func (c *Client) routeResponse(resp *wirev1.Response) {
 
 // sendRequest is the core RPC primitive: assign id, register
 // pending, write frame, wait for response or ctx.
-func (c *Client) sendRequest(ctx context.Context, payload isRequestPayload) (*wirev1.Response, error) {
+func (c *Client) sendRequest(ctx context.Context, payload isRequestPayload) (response *wirev1.Response, requestErr error) {
+	defer func() {
+		if requestErr != nil {
+			completion.Unknown(ctx, requestErr)
+		} else {
+			completion.Acknowledge(ctx)
+		}
+	}()
 	select {
 	case <-c.closed:
 		return nil, ErrClientClosed
@@ -420,7 +428,9 @@ func (c *Client) Apply(ctx context.Context, mechanism string, params api.Params,
 	}
 	applyResp, ok := resp.GetPayload().(*wirev1.Response_ApplyResp)
 	if !ok {
-		return nil, fmt.Errorf("%w: want ApplyResp, got %T", ErrVariantMismatch, resp.GetPayload())
+		err := fmt.Errorf("%w: want ApplyResp, got %T", ErrVariantMismatch, resp.GetPayload())
+		completion.Unknown(ctx, err)
+		return nil, err
 	}
 	sr := wirev1.WireStepResultToAPI(applyResp.ApplyResp.GetStepResult())
 	return &sr, nil
@@ -446,10 +456,13 @@ func (c *Client) Capture(ctx context.Context, mechanism string, params api.Param
 	}
 	captureResp, ok := resp.GetPayload().(*wirev1.Response_CaptureResp)
 	if !ok {
-		return nil, fmt.Errorf("%w: want CaptureResp, got %T", ErrVariantMismatch, resp.GetPayload())
+		err := fmt.Errorf("%w: want CaptureResp, got %T", ErrVariantMismatch, resp.GetPayload())
+		completion.Unknown(ctx, err)
+		return nil, err
 	}
 	pre, err := wirev1.WirePreStateToAPI(captureResp.CaptureResp.GetPreState())
 	if err != nil {
+		completion.Unknown(ctx, err)
 		return nil, fmt.Errorf("client: decode PreState: %w", err)
 	}
 	return &pre, nil
@@ -475,13 +488,22 @@ func (c *Client) Rollback(ctx context.Context, preState api.PreState) (*api.Roll
 	}
 	rollbackResp, ok := resp.GetPayload().(*wirev1.Response_RollbackResp)
 	if !ok {
-		return nil, fmt.Errorf("%w: want RollbackResp, got %T", ErrVariantMismatch, resp.GetPayload())
+		err := fmt.Errorf("%w: want RollbackResp, got %T", ErrVariantMismatch, resp.GetPayload())
+		completion.Unknown(ctx, err)
+		return nil, err
 	}
 	rr, err := wirev1.WireRollbackResultToAPI(rollbackResp.RollbackResp.GetRollbackResult())
 	if err != nil {
+		completion.Unknown(ctx, err)
 		return nil, fmt.Errorf("client: decode RollbackResult: %w", err)
 	}
 	return &rr, nil
+}
+
+// BeginTransactionCall observes a transaction-owned RPC wait. Standalone
+// calls retain the caller's existing cancellation and correlation behavior.
+func (c *Client) BeginTransactionCall(ctx context.Context) (context.Context, func() (bool, error)) {
+	return completion.Begin(ctx)
 }
 
 // Handshake performs the L-012 version-handshake exchange.

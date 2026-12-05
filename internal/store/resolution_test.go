@@ -1,0 +1,163 @@
+package store_test
+
+import (
+	"context"
+	"database/sql"
+	"path/filepath"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/store"
+)
+
+func resolutionFixture(t *testing.T) (*store.SQLite, *sql.DB, *api.TransactionResult) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "resolution.db")
+	s, err := store.OpenSQLite(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close(); _ = s.Close() })
+	r := sampleTransaction(t, api.StatusRollbackFailed, "resolution", "host")
+	pre := []api.PreState{{StepIndex: 0, Mechanism: "file_permissions", Capturable: true, CapturedAt: time.Now().UTC(), Data: map[string]interface{}{"mode": "0640"}}}
+	if err := s.PrepareTransaction(context.Background(), sampleJournalEntry(r.TransactionID, "host"), pre); err != nil {
+		t.Fatal(err)
+	}
+	return s, db, r
+}
+func assertResolution(t *testing.T, s *store.SQLite, id uuid.UUID, expected store.Resolution) {
+	t.Helper()
+	r, err := s.LoadResolution(context.Background(), id)
+	if err != nil || r == nil || !reflect.DeepEqual(*r, expected) {
+		t.Fatalf("resolution=%+v error=%v want=%+v", r, err, expected)
+	}
+}
+
+// @spec recovery-journal
+// @ac AC-06
+// @ac AC-08
+func TestResolutionAtomicTerminalCommit(t *testing.T) {
+	t.Log("// @spec recovery-journal\n// @ac AC-06\n// @ac AC-08")
+	for _, table := range []string{"transactions", "transaction_resolution"} {
+		t.Run("recovery-journal/AC-08/"+table, func(t *testing.T) {
+			s, db, r := resolutionFixture(t)
+			ctx := context.Background()
+			action := "INSERT"
+			if table == "transaction_resolution" {
+				action = "UPDATE"
+			}
+			if _, err := db.Exec("CREATE TRIGGER fail_outcome BEFORE " + action + " ON " + table + " BEGIN SELECT RAISE(ABORT,'fixture terminal failure'); END"); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.PersistOutcome(ctx, r, store.Resolution{Resolved: true}); err == nil {
+				t.Fatal("injected commit succeeded")
+			}
+			var count int
+			if err := db.QueryRow("SELECT count(*) FROM transactions WHERE id=?", r.TransactionID.String()).Scan(&count); err != nil || count != 0 {
+				t.Fatalf("partial terminal row count=%d error=%v", count, err)
+			}
+			assertResolution(t, s, r.TransactionID, store.Resolution{})
+			open, err := s.LoadOpenJournalEntries(ctx)
+			if err != nil || findEntry(open, r.TransactionID) == nil {
+				t.Fatalf("lost intent: %+v %v", open, err)
+			}
+			pre, err := s.LoadPreStates(ctx, r.TransactionID)
+			if err != nil || len(pre) != 1 {
+				t.Fatalf("lost prestate: %+v %v", pre, err)
+			}
+			if _, err := db.Exec("DROP TRIGGER fail_outcome"); err != nil {
+				t.Fatal(err)
+			}
+			r.Status = api.StatusRolledBack
+			r.Envelope.Decision = api.StatusRolledBack
+			if err := s.PersistOutcome(ctx, r, store.Resolution{Resolved: true}); err != nil {
+				t.Fatal(err)
+			}
+			assertResolution(t, s, r.TransactionID, store.Resolution{Resolved: true, Pending: []int{}})
+			// Leave the physical journal row: the atomic marker alone excludes replay.
+			open, err = s.LoadOpenJournalEntries(ctx)
+			if err != nil || findEntry(open, r.TransactionID) != nil {
+				t.Fatalf("resolved outcome replayed: %+v %v", open, err)
+			}
+		})
+	}
+}
+
+// @spec recovery-journal
+// @ac AC-07
+// @ac AC-10
+func TestResolutionSelectionAndDetectedUncertainty(t *testing.T) {
+	t.Log("// @spec recovery-journal\n// @ac AC-07\n// @ac AC-10")
+	for _, arm := range []string{"prepared", "restorable", "unknown", "resolved", "unsupported", "legacy-closed", "legacy-open"} {
+		t.Run("recovery-journal/AC-10/"+arm, func(t *testing.T) {
+			s, db, r := resolutionFixture(t)
+			ctx := context.Background()
+			marker, err := s.LoadResolution(ctx, r.TransactionID)
+			if err != nil || marker == nil || marker.QuiescenceUnknown || marker.Resolved || marker.Pending != nil {
+				t.Fatalf("pre-marked uncertainty: %+v %v", marker, err)
+			}
+			expectedOpen := true
+			switch arm {
+			case "prepared":
+			case "restorable":
+				expectedOpen = false
+				err = s.PersistOutcome(ctx, r, store.Resolution{Pending: []int{0}})
+			case "unknown":
+				err = s.MarkQuiescenceUnknown(ctx, r.TransactionID, store.Resolution{Pending: []int{0}})
+			case "resolved":
+				err = s.PersistOutcome(ctx, r, store.Resolution{Resolved: true})
+				expectedOpen = false
+			case "unsupported":
+				err = s.PersistOutcome(ctx, r, store.Resolution{Unrestorable: true, Residual: api.StatusRollbackFailed})
+				expectedOpen = false
+			case "legacy-closed", "legacy-open":
+				_, err = db.Exec("DELETE FROM transaction_resolution WHERE txn_id=?", r.TransactionID.String())
+				if err == nil && arm == "legacy-closed" {
+					err = s.PersistResult(ctx, r)
+					expectedOpen = false
+				}
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			open, err := s.LoadOpenJournalEntries(ctx)
+			if err != nil || (findEntry(open, r.TransactionID) != nil) != expectedOpen {
+				t.Fatalf("selection %v error=%v expectedOpen=%v", open, err, expectedOpen)
+			}
+		})
+	}
+}
+
+// @spec recovery-journal
+// @ac AC-09
+func TestResolutionFailedDeleteCannotReplay(t *testing.T) {
+	t.Log("// @spec recovery-journal\n// @ac AC-09")
+	s, db, r := resolutionFixture(t)
+	ctx := context.Background()
+	r.Status = api.StatusCommitted
+	r.Envelope.Decision = api.StatusCommitted
+	if err := s.PersistOutcome(ctx, r, store.Resolution{Resolved: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("CREATE TRIGGER fail_delete BEFORE DELETE ON recover_journal BEGIN SELECT RAISE(ABORT,'fixture delete failure'); END"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ClearJournalEntry(ctx, r.TransactionID); err == nil {
+		t.Fatal("delete injection missed")
+	}
+	for range 2 {
+		open, err := s.LoadOpenJournalEntries(ctx)
+		if err != nil || len(open) != 0 {
+			t.Fatalf("resolved work replayable: %v %v", open, err)
+		}
+	}
+	assertResolution(t, s, r.TransactionID, store.Resolution{Resolved: true, Pending: []int{}})
+}

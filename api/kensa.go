@@ -120,6 +120,8 @@ type Engine interface {
 	// ExecutePlan runs a previously-produced [Plan] against transport.
 	// Returns [PlanStaleError] when host state has diverged since
 	// planning. Satisfies [Executor].
+	// ExecutePlan returns [ErrRecoverActive] before mutation while recovery
+	// owns the store; retry after recovery finishes.
 	ExecutePlan(ctx context.Context, transport Transport, plan *Plan) (*TransactionResult, error)
 }
 
@@ -221,6 +223,10 @@ type DetectedPlatform struct {
 // RemediationResult is the outcome of [Kensa.Remediate]. Each entry
 // in [RemediationResult.Transactions] is a full transaction for a
 // rule whose check failed during the scan phase.
+//
+// A nil call error does not establish completion or restoration. Inspect each
+// transaction's Status, HostUnchanged, and Error. Cancellation or deadline
+// expiry during the rule loop can still return a result with a nil call error.
 //
 // Unlike [ScanResult], this type does NOT yet expose a [RuleOutcome] surface,
 // and its already-compliant entries reuse StatusCommitted with a synthetic
@@ -347,6 +353,9 @@ func remediateWithOptionalOverrides(ctx context.Context, scanner ScannerBackend,
 // Rollback executes rollback for the past transaction identified by
 // txnID, using pre-state loaded from the transaction log. Returns
 // the [RollbackResult] for the operation.
+// Recorded unknown quiescence is refused until an operator checks the host
+// and uses kensa recover --host H --txn UUID --acknowledge-quiescence.
+// This refusal can return an error even when no inverse ran.
 //
 // Returns [ErrNotYetImplemented] when [Config.Log] is nil or
 // [Config.Engine] is nil.
@@ -404,6 +413,7 @@ func (k *Kensa) Plan(ctx context.Context, host HostConfig, rule *Rule) (*Plan, e
 //
 // Returns [ErrNotYetImplemented] when [Config.Engine] or
 // [Config.TransportFactory] is nil.
+// Returns [ErrRecoverActive] before mutation when recovery owns the store; retry after it finishes.
 func (k *Kensa) Execute(ctx context.Context, host HostConfig, plan *Plan, opts ...RunOption) (*TransactionResult, error) {
 	if k.config.Engine == nil || k.config.TransportFactory == nil {
 		return nil, ErrNotYetImplemented

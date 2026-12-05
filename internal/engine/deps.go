@@ -48,10 +48,11 @@ type JournalStore interface {
 	// (durability follows the store's synchronous pragma; forensic — nothing
 	// reads the cursor for a recovery decision).
 	AdvanceJournalCursor(ctx context.Context, txnID uuid.UUID, cursor int) error
-	// LoadOpenJournalEntries returns entries whose transaction never reached
-	// a terminal status — the recovery targets.
+	// LoadOpenJournalEntries returns unfinished entries with no terminal row.
+	// Detected unknown open entries remain visible for reporting and refusal.
 	LoadOpenJournalEntries(ctx context.Context) ([]api.JournalEntry, error)
-	// ClearJournalEntry removes an entry once its transaction is terminal.
+	// ClearJournalEntry removes completed intent. A store with resolution
+	// metadata rejects deletion while that intent can still require recovery.
 	ClearJournalEntry(ctx context.Context, txnID uuid.UUID) error
 }
 

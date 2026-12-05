@@ -291,6 +291,63 @@ Current phase. Indicates:
   explicit legacy acceptance; no later removal is authorized by this exception.
   No review, verification, artifact or founder-acceptance gate is relaxed.
   This designation authorizes neither product implementation nor publication.
+- **Draft cancellation restoration exception, approval dated 2026-12-04;
+  pending implementation and release review.** The founder approved a
+  separate change-specific pre-1.0 exception for four corrective changes.
+  Later technical review narrows the implementation as stated below; those
+  technical rulings are not additional founder approval. Subject to the
+  existing gates, the approved changes may ship in a pre-1.0 MINOR release:
+
+  1. Restore an unsuccessful Apply only for internally qualified handlers
+     with complete capture and acknowledged completion. No production
+     handler is enabled in this release; only a test fixture uses the path.
+  2. Allow TransactionResult.Error on rollback_failed and partially_applied,
+     and on a resolved outcome whose cleanup failed, including rolled_back,
+     committed, staged and recovered. Preserve the truthful physical outcome.
+  3. No newly unresolved terminal selection ships in this release. Recovery
+     continues to select only unfinished entries without a terminal row.
+     Terminal outcomes remain operator decisions through manual rollback.
+  4. Let admitted work finish within bounded grace after cancellation or
+     deadline expiry. Cancellation stops new work. Restoration and recording
+     retain owned contexts; no new active-caller compensation deadline is
+     imposed and each post-cancel inverse gets its own bound.
+
+  **Implementation narrowed by technical review:** only the uncertain step
+  is skipped; earlier eligible steps retain their compensation. Caller-supplied
+  unclassified transports keep the failed-step skip. Recorded unknown
+  quiescence refuses default open-entry recovery and manual rollback.
+  Explicit paired --txn and --acknowledge-quiescence flags clear one entry's
+  unknown flag, storing an unsigned timestamp rather than an audit event.
+  For a terminal entry that operation performs no restoration; the operator
+  then uses manual rollback. Resolve by UUID even when stored host identity
+  is empty; refuse a conflicting known host. No host wiring is repaired.
+  An interrupted entry without a terminal row and without a stored host
+  remains unreachable through CLI recovery. Supplying a host cannot establish
+  that identity; this change does not repair that existing library-path limit.
+  Open PREPARE entries retain their records and explicitly linked session;
+  terminal outcomes remain prunable with atomic journal/marker deletion.
+  ExecutePlan journals intent and takes the existing recovery fence, returning
+  temporary ErrRecoverActive on contention before mutation.
+  Never cancel a failure-path timer while any admitted effect is unrestored
+  or uncertain. Detection-marker writes and failed-arm cleanup own independent
+  budgets outside the fire-window clamp. Unconfirmed arm cleanup is unsafe.
+  Report shortfalls as diagnostics, not Error without an actual failure or
+  cutoff; do not warn about a clamped phase on an uncanceled commit. Keep the
+  120-second default. A controller crash alone adds no new quiescence refusal.
+
+  This scope adds no public signature or field and changes neither
+  `Capturable`, the capture payload nor the evidence schema. It does not
+  authorize new initial policy refusals, a remote job owner, durable
+  manual-restore identity, or the separate change to runner and detection
+  errors on cancellation.
+  The release notes must include the consumer compatibility assessment
+  (OpenWatch, the CLI and unassessed consumers), operator-visible effects
+  and migration guidance, including the internal store upgrade and
+  downgrade restrictions. OpenWatch's written clearance is required and
+  applies only to OpenWatch. The full independent Red review, Codex review,
+  existing notice requirements and founder release acceptance remain
+  required. This draft grants no merge or release permission, selects no
+  release version and approves no other change.
 - No long-term support commitment for 0.x lines
 
 ### Production Phase (1.x.x+)

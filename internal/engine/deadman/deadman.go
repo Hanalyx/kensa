@@ -79,6 +79,7 @@ package deadman
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"strings"
@@ -274,7 +275,14 @@ func (a *Armer) armViaAgent(ctx context.Context, agentClient engine.DeadmanAgent
 	windowSec := int64(a.window.Seconds())
 	firesAt, err := agentClient.ArmDeadman(ctx, txnID.String(), windowSec, cmds)
 	if err != nil {
-		return "", 0, fmt.Errorf("deadman: ArmDeadman RPC: %w", err)
+		owned, done := armCleanupContext(ctx)
+		active, cleanupErr := agentClient.CancelDeadman(owned, txnID.String())
+		done()
+		original := fmt.Errorf("deadman: ArmDeadman RPC: %w", err)
+		if cleanupErr != nil || !active {
+			return "", 0, unconfirmedArmError{errors.Join(original, fmt.Errorf("agent arm cleanup unconfirmed (was_active=%v): %v", active, cleanupErr))}
+		}
+		return "", 0, original
 	}
 	a.mu.Lock()
 	a.jobs[txnID] = &armedJob{
@@ -350,6 +358,14 @@ func (a *Armer) armViaShell(ctx context.Context, transport api.Transport, txnID 
 	for _, candidate := range scheds {
 		id, fires, serr := schedule(ctx, transport, candidate, txnID, scriptPath, a.window)
 		if serr != nil {
+			var unsafe interface{ UnconfirmedDeadman() bool }
+			if errors.As(serr, &unsafe) && unsafe.UnconfirmedDeadman() {
+				var cleanupErr error
+				for _, job := range scheduled {
+					cleanupErr = errors.Join(cleanupErr, cleanupScheduledArm(ctx, transport, txnID, job))
+				}
+				return "", 0, unconfirmedArmError{errors.Join(serr, cleanupErr)}
+			}
 			attempts = append(attempts, fmt.Sprintf("%s: %v", candidate, serr))
 			continue
 		}
@@ -360,7 +376,12 @@ func (a *Armer) armViaShell(ctx context.Context, transport api.Transport, txnID 
 	}
 	if len(scheduled) == 0 {
 		// Clean up the orphaned script file before returning.
-		_, _ = transport.Run(ctx, "rm -f "+shellQuote(scriptPath))
+		owned, done := armCleanupContext(ctx)
+		removed, cleanupErr := transport.Run(owned, "rm -f "+shellQuote(scriptPath))
+		done()
+		if cleanupErr != nil || removed == nil || !removed.OK() {
+			return "", 0, unconfirmedArmError{fmt.Errorf("deadman orphan script cleanup unconfirmed: %v", cleanupErr)}
+		}
 		// Wrap the sentinel: "installed but every one refused" is the same
 		// outcome for a caller as "none installed", and
 		// api.ErrSchedulerUnavailable is the frozen public name for it.
@@ -672,6 +693,48 @@ func uploadScript(ctx context.Context, transport api.Transport, content, remoteP
 	return nil
 }
 
+// unconfirmedArmError tells the engine that a failed arm may still have a
+// remote timer. It adds no API or wire member.
+type unconfirmedArmError struct{ error }
+
+func (unconfirmedArmError) UnconfirmedDeadman() bool { return true }
+func (e unconfirmedArmError) Unwrap() error          { return e.error }
+
+// Cleanup must not mistake an SSH transport's nil-error exit 255 for an
+// empty successful verification response. This adapter is used only here.
+type armCleanupTransport struct{ api.Transport }
+
+func (t armCleanupTransport) Run(ctx context.Context, command string) (*api.CommandResult, error) {
+	result, err := t.Transport.Run(ctx, command)
+	if err != nil {
+		return nil, err
+	}
+	if result == nil || result.ExitCode == 255 {
+		return nil, fmt.Errorf("deadman cleanup completion unknown")
+	}
+	return result, nil
+}
+func armCleanupContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+}
+func cleanupScheduledArm(ctx context.Context, tr api.Transport, id uuid.UUID, job scheduledJob) error {
+	owned, done := armCleanupContext(ctx)
+	defer done()
+	tr = armCleanupTransport{tr}
+	if err := cancelOne(owned, tr, job); err != nil {
+		return unconfirmedArmError{fmt.Errorf("deadman arm cleanup unconfirmed: %w", err)}
+	}
+	// A disappeared timer alone cannot exclude an already-running rollback.
+	res, err := tr.Run(owned, "test ! -e "+shellQuote(firedMarkerPath(id)))
+	if err != nil {
+		return unconfirmedArmError{fmt.Errorf("deadman arm completion unknown: %w", err)}
+	}
+	if res == nil || !res.OK() {
+		return unconfirmedArmError{fmt.Errorf("deadman may have fired during arm cleanup")}
+	}
+	return nil
+}
+
 // schedule submits the rollback script for deferred execution. Returns the
 // job ID (at numeric ID or systemd-run unit name) for cancellation.
 // It returns the job ID for cancellation and the SOONEST the job can fire.
@@ -683,7 +746,7 @@ func schedule(ctx context.Context, transport api.Transport, sched schedulerKind,
 	windowSec := int(window.Seconds())
 	switch sched {
 	case schedulerAt:
-		id, err := scheduleAt(ctx, transport, scriptPath, windowSec)
+		id, err := scheduleAt(ctx, transport, txnID, scriptPath, windowSec)
 		return id, time.Duration(atWindowMinutes(windowSec)-1) * time.Minute, err
 	case schedulerSystemdRun:
 		id, err := scheduleSystemdRun(ctx, transport, txnID, scriptPath, windowSec)
@@ -726,20 +789,23 @@ func atWindowMinutes(windowSec int) int {
 }
 
 // scheduleAt submits the script to at(1) and verifies the job appears in atq.
-func scheduleAt(ctx context.Context, transport api.Transport, scriptPath string, windowSec int) (string, error) {
+func scheduleAt(ctx context.Context, transport api.Transport, txnID uuid.UUID, scriptPath string, windowSec int) (string, error) {
 	// at(1) reads the command from stdin. We use a shell one-liner to
 	// avoid multi-line stdin over the transport.
 	cmd := fmt.Sprintf("echo sh %s | at now + %d minutes 2>&1",
 		shellQuote(scriptPath), atWindowMinutes(windowSec))
 	res, err := transport.Run(ctx, cmd)
 	if err != nil {
-		return "", err
+		return "", unconfirmedArmError{fmt.Errorf("deadman: at submission completion unknown: %w", err)}
+	}
+	if res == nil {
+		return "", unconfirmedArmError{fmt.Errorf("deadman: empty at submission response")}
 	}
 	// at(1) exit code is 0 on success but may emit the job summary to stderr.
 	combined := res.Stdout + "\n" + res.Stderr
 	jobID := extractAtJobID(combined)
 	if jobID == "" {
-		return "", fmt.Errorf("deadman: could not parse at job ID from output: %q", combined)
+		return "", unconfirmedArmError{fmt.Errorf("deadman: could not parse at job ID from output: %q", combined)}
 	}
 
 	// @ac AC-13 — a queued job is not a scheduled job.
@@ -768,7 +834,9 @@ func scheduleAt(ctx context.Context, transport api.Transport, scriptPath string,
 		// at accepted the job, so it is sitting in the spool. Remove it: if
 		// atd is started later, an orphaned job would fire a rollback for a
 		// transaction that was never armed.
-		_, _ = transport.Run(ctx, "atrm "+shellQuote(jobID))
+		if cleanupErr := cleanupScheduledArm(ctx, transport, txnID, scheduledJob{scheduler: schedulerAt, jobID: jobID}); cleanupErr != nil {
+			return "", cleanupErr
+		}
 		return "", fmt.Errorf("deadman: at(1) queued job %s but it will not run (exit %d): %s",
 			jobID, res.ExitCode, strings.TrimSpace(combined))
 	}
@@ -776,7 +844,9 @@ func scheduleAt(ctx context.Context, transport api.Transport, scriptPath string,
 	// @ac AC-04 — post-schedule verification.
 	if err := verifyAtJobPresent(ctx, transport, jobID); err != nil {
 		// Same reasoning: do not leave a job behind that nothing will cancel.
-		_, _ = transport.Run(ctx, "atrm "+shellQuote(jobID))
+		if cleanupErr := cleanupScheduledArm(ctx, transport, txnID, scheduledJob{scheduler: schedulerAt, jobID: jobID}); cleanupErr != nil {
+			return "", cleanupErr
+		}
 		return "", err
 	}
 	return jobID, nil
@@ -846,26 +916,21 @@ func scheduleSystemdRun(ctx context.Context, transport api.Transport, txnID uuid
 	// nothing would ever cancel this one: an untracked timer firing a full
 	// rollback against a transaction that has since committed, with no event
 	// and no store record. Every exit path below the Run stops the unit first.
-	stopOrphan := func() {
-		_, _ = transport.Run(ctx, fmt.Sprintf(
-			"systemctl stop %s.timer 2>/dev/null; systemctl reset-failed %s 2>/dev/null; true",
-			shellQuote(unitName), shellQuote(unitName)))
+	stopOrphan := func(problem error) (string, error) {
+		cleanupErr := cleanupScheduledArm(ctx, transport, txnID, scheduledJob{scheduler: schedulerSystemdRun, jobID: unitName})
+		return "", errors.Join(problem, cleanupErr)
 	}
-
 	if err != nil {
-		// A transport error does not prove the command did not run: it may
-		// have executed and the reply been lost. Stop the unit blind.
-		stopOrphan()
-		return "", err
+		return stopOrphan(err)
+	}
+	if res == nil {
+		return stopOrphan(fmt.Errorf("deadman: empty systemd-run response"))
 	}
 	if !res.OK() {
-		stopOrphan()
-		return "", fmt.Errorf("deadman: systemd-run failed (exit %d): %s", res.ExitCode, res.Stderr)
+		return stopOrphan(fmt.Errorf("deadman: systemd-run failed (exit %d): %s", res.ExitCode, res.Stderr))
 	}
-	// @ac AC-04 — post-schedule verification.
 	if err := verifySystemdUnitPresent(ctx, transport, unitName); err != nil {
-		stopOrphan()
-		return "", err
+		return stopOrphan(err)
 	}
 	return unitName, nil
 }

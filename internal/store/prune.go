@@ -17,13 +17,14 @@ import (
 // summary can tell whether the deleted rows came from real
 // session-grouped runs or legacy backfill territory.
 type PruneReport struct {
-	SessionsDeleted           int
-	TransactionsDeleted       int
-	OrphanTransactionsDeleted int
-	StepsDeleted              int
-	PreStatesDeleted          int
-	FrameworkRefsDeleted      int
-	RollbackEventsDeleted     int
+	UnresolvedTransactionsRetained int
+	SessionsDeleted                int
+	TransactionsDeleted            int
+	OrphanTransactionsDeleted      int
+	StepsDeleted                   int
+	PreStatesDeleted               int
+	FrameworkRefsDeleted           int
+	RollbackEventsDeleted          int
 }
 
 // PruneSessions deletes sessions whose started_at is strictly
@@ -33,6 +34,10 @@ type PruneReport struct {
 // older than cutoff (by their own started_at) are also pruned;
 // operators with a long-running legacy store don't need to run
 // `kensa migrate` first to shed old data (C-04 in spec).
+//
+// Unfinished PREPARE entries retain their journal and explicitly linked session.
+// Terminal rows remain prunable, including unknown or pending markers. Their
+// journal and resolution metadata are deleted in the same transaction.
 //
 // All work runs in a single SQLite transaction (C-02 in spec):
 // an interrupt mid-run leaves the store either fully pruned or
@@ -86,11 +91,26 @@ func (s *SQLite) PruneSessions(ctx context.Context, cutoff time.Time) (PruneRepo
 		return report, err
 	}
 
+	// An open PREPARE has no terminal row yet, but its journal can own a
+	// session header too. Count aged retained work without double-counting
+	// the terminal candidates above. No journal is pruned independently.
+	var preparedRetained int
+	err = tx.QueryRowContext(ctx, `SELECT count(*) FROM recover_journal j
+        LEFT JOIN transaction_resolution m ON m.txn_id=j.txn_id
+        LEFT JOIN transactions t ON t.id=j.txn_id
+        LEFT JOIN sessions s ON s.id=j.session_id
+        WHERE t.id IS NULL AND COALESCE(m.resolved,0)=0 AND ((j.session_id IS NOT NULL AND s.started_at < ?)
+           OR (j.session_id IS NULL AND j.created_at < ?))`, cutoffStr, cutoffStr).Scan(&preparedRetained)
+	if err != nil {
+		return report, fmt.Errorf("count retained prepare entries: %w", err)
+	}
+	report.UnresolvedTransactionsRetained += preparedRetained
+
 	// Cascade DELETEs: per-txn rather than per-id-list to
 	// avoid a giant IN(...) clause for large prune sets.
 	// SQLite handles this in WAL with no per-row commit.
 	//
-	// Scaling note: this is O(N) round-trips with 5 DELETEs
+	// Scaling note: this is O(N) round-trips with 7 DELETEs
 	// per txn. Acceptable for typical operator stores
 	// (≤ low-thousands of txns per prune run); a follow-up
 	// can chunk into batched IN-clauses if real-world
@@ -118,6 +138,12 @@ func (s *SQLite) PruneSessions(ctx context.Context, cutoff time.Time) (PruneRepo
 			return report, err
 		}
 		report.RollbackEventsDeleted += n
+		if _, err := txDelete(ctx, tx, `DELETE FROM recover_journal WHERE txn_id = ?`, c.id); err != nil {
+			return report, err
+		}
+		if _, err := txDelete(ctx, tx, `DELETE FROM transaction_resolution WHERE txn_id = ?`, c.id); err != nil {
+			return report, err
+		}
 		n, err = txDelete(ctx, tx, `DELETE FROM transactions    WHERE id = ?`, c.id)
 		if err != nil {
 			return report, err
@@ -130,7 +156,11 @@ func (s *SQLite) PruneSessions(ctx context.Context, cutoff time.Time) (PruneRepo
 
 	// Sessions themselves. Order inside the tx doesn't
 	// matter — we already collected the txn IDs above.
-	res, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE started_at < ?`, cutoffStr)
+	res, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE started_at < ?
+ AND NOT EXISTS (SELECT 1 FROM recover_journal j
+ LEFT JOIN transaction_resolution m ON m.txn_id=j.txn_id
+ WHERE j.session_id=sessions.id AND COALESCE(m.resolved,0)=0
+ AND NOT EXISTS (SELECT 1 FROM transactions t WHERE t.id=j.txn_id))`, cutoffStr)
 	if err != nil {
 		return report, fmt.Errorf("delete sessions: %w", err)
 	}
