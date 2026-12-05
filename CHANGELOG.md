@@ -187,9 +187,9 @@ any pair).
     overwrites it with the other machine's pre-state, records and signs the
     transaction as recovered (or `rollback_failed` if a rollback step
     fails), and closes the journal entry; the interrupted machine stays
-    changed, and `kensa recover` can no longer reach it. The misdirected
-    recovery reports the host unchanged, and its signed envelope says the
-    post-state matches the pre-state. `kensa rollback --txn` for that
+    changed, and `kensa recover` can no longer reach it. When it records
+    `recovered`, the misdirected recovery reports the host unchanged, and
+    its signed envelope says the post-state matches the pre-state. `kensa rollback --txn` for that
     transaction, pointed at the interrupted machine, also reports success
     with the host unchanged while that machine stays changed. This
     fix exposes entries from `Kensa.Remediate` and from `kensa remediate`
@@ -208,9 +208,12 @@ any pair).
     whatever host it sets itself. Custom `ScannerBackend` implementations
     have not been assessed.
   - **Compatibility.** This is a bug fix, not a breaking change: it makes
-    `Kensa.Remediate` and `Kensa.Execute` meet contracts already documented,
-    that `HostConfig.FleetID` reaches the transaction log and that the
-    engine locks per host. OpenWatch builds its service with
+    `Kensa.Remediate` meet contracts already documented, that
+    `HostConfig.FleetID` reaches the transaction log and that the engine
+    locks per host, and makes `Kensa.Execute` meet the first of them.
+    `Kensa.Remediate` now persists the host and fleet and takes a per-host
+    lock for each transaction; `Kensa.Execute` now persists the host and
+    fleet and still takes no lock (see the Execute limit). OpenWatch builds its service with
     `pkg/kensa.DefaultWithTransportFactory`, so it gets the fix with no code
     change. Its remediation records, envelopes, journal entries and events
     now carry the host instead of an empty string, and its records and
@@ -219,9 +222,10 @@ any pair).
     hostname as given, so two names for one machine, such as a hostname and
     its IP address, take separate locks and can remediate it at the same
     time, as `Kensa.Transact` already allowed. A `Kensa.Remediate` and a
-    `Kensa.Transact` for the same host now take the same lock and run one
-    at a time, so a `Kensa.Transact` called with `WithNonBlocking` can now
-    get `ErrHostBusy` while a `Remediate` of that host runs. A recovered
+    `Kensa.Transact` for the same host now take the same per-host lock, so
+    a `Kensa.Transact` called with `WithNonBlocking` can now get
+    `ErrHostBusy` while a transaction of a `Remediate` of that host holds
+    it. A recovered
     transaction is recorded with an empty `FleetID` (see the first limit),
     so an embedder that keeps a per-host identifier in `FleetID`, as
     OpenWatch does, keeps only the hostname or address on that record.
