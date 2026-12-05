@@ -1,6 +1,6 @@
 spec:
     id: recovery-journal
-    version: 0.3.0
+    version: 0.4.0
     status: draft
     tier: 1
 
@@ -8,14 +8,12 @@ spec:
         system: kensa
         feature: crash-recovery-intent-journal
         description: |
-            The PREPARE journal binds intent, captured pre-state and an unresolved marker before
-            mutation. It does not pre-mark uncertainty: only a detected in-process problem
-            writes that flag. Open entries otherwise retain base replay, even after a controller
-            crash, without quiescence proof. Known unresolved terminal work is selected only
-            while restorable effects remain. Only-unrestorable terminal effects stay visible in
-            history without repeated recovery failure. Detected unknown entries are
-            reported/refused. Resolved work is excluded before cleanup; legacy terminal rows and
-            optional non-journal fallback stay unchanged.
+            The PREPARE journal and capture commit before mutation. Only detected uncertainty
+            sets the unknown marker; crashes alone retain base replay. Recovery selects only
+            entries with no terminal row. Terminal outcomes are never replayed; an explicit
+            UUID acknowledgment can clear their unknown flag without restoration. Prune may
+            delete terminal history and its marker/journal atomically, but retains open work.
+
         related_specs:
             - engine-transaction
             - transaction-log
@@ -49,14 +47,12 @@ spec:
           enforcement: error
         - id: C-02
           description: |
-              Entries with no terminal row keep base's identity-checked recovery path unless
-              detected uncertainty has been durably recorded. New unresolved terminal entries
-              are selected only when quiescence is known and restorable work remains: a
-              captured/capturable or qualified effect whose restoration was not attempted or did
-              not complete. Only-unrestorable terminal effects remain recorded unresolved
-              without selection. Unknown entries are separately reported/refused. Terminal row
-              and marker commit atomically; resolved work is excluded even if deletion fails.
-              Never reopen legacy terminal rows because a journal remains.
+              PREPARE and detection metadata protect unfinished open work. A terminal row is
+              a replay barrier regardless of private pending indices. Terminal unknown flags
+              are retained for manual rollback admission and explicit UUID clearance, never
+              automatic restoration. Terminal rows and child journal/marker are prunable
+              together. Open PREPARE entries retain their journal/pre-state/session.
+
           type: security
           enforcement: error
         - id: C-03
@@ -84,10 +80,12 @@ spec:
           enforcement: error
         - id: C-05
           description: |
-              Atomically commit a terminal result and its resolution decision. Failed commit
-              retains prior durable intent/metadata. A resolved marker prevents replay even if
-              the journal delete fails; unknown or pending restorable pre-state and intent cannot be
-              deleted as successful cleanup.
+              PREPARE and detection metadata protect unfinished open work. A terminal row is
+              a replay barrier regardless of private pending indices. Terminal unknown flags
+              are retained for manual rollback admission and explicit UUID clearance, never
+              automatic restoration. Terminal rows and child journal/marker are prunable
+              together. Open PREPARE entries retain their journal/pre-state/session.
+
           type: security
           enforcement: error
         - id: C-06
@@ -119,20 +117,16 @@ spec:
           priority: critical
         - id: AC-02
           description: |
-              A resolved terminal outcome leaves recovery selection. A new known unresolved
-              terminal entry is eligible only while restorable work remains; only-unrestorable
-              effects remain recorded without selection. Unknown entries are reported/refused,
-              and legacy terminal rows are never reopened by leftover journal data.
+              A terminal row is a replay barrier even with leftover journal.
+
           inputs:
               fixture: |
-                  Compare new terminal entries: resolved T1; known unresolved T2 with incomplete
-                  capturable restoration; detected-unknown T3; known unresolved T4 containing
-                  only an unqualified failed effect or non-capturable stranded work.
+                  New and legacy terminals have known/unknown/pending private metadata; open PREPARE is a control.
+
           expected_output:
               assertions: |
-                  T1/T4 are not selected; T2 is eligible; T3 is reported/refused. T4 remains
-                  truthfully unresolved in history and alone adds no recover error or failing
-                  exit code.
+                  No terminal is selected. The open unresolved control remains a candidate; detection refuses it when unknown.
+
           references_constraints: [C-02]
           priority: critical
         - id: AC-03
@@ -151,17 +145,16 @@ spec:
           priority: critical
         - id: AC-04
           description: |
-              Cursor advancement remains visible. Journal deletion is permitted after durable resolution or a known-quiescent
-              terminal with no pending work; actionable intent/pre-state survive deletion attempts
-              or cleanup failures.
+              Journal cleanup cannot remove open recovery intent.
+
           inputs:
               fixture: |
-                  Prepared T1; advance cursor to 1. After a resolved terminal commit, call
-                  ClearJournalEntry.
+                  Open PREPARE versus terminal rows with leftover journal and known/unknown markers.
+
           expected_output:
               assertions: |
-                  Cursor reads 1; resolved journal row can be deleted; attempting deletion
-                  for open PREPARE or actionable unresolved work must preserve intent.
+                  Open journal/pre-state remain. Known terminal journals may be cleared; unknown terminal journal remains only for explicit flag clearance and is never replayed.
+
           references_constraints: [C-03, C-02]
           priority: high
         - id: AC-05
@@ -244,37 +237,30 @@ spec:
           priority: critical
         - id: AC-10
           description: |
-              New terminal selection distinguishes restorable unresolved work from legacy
-              history and only-unrestorable effects.
+              Terminal history is never reopened by private resolution metadata.
+
           inputs:
               fixture: |
-                  Legacy closed L with leftover journal; legacy open O; new known unresolved U
-                  with restorable work; detected-unknown Q; new resolved R; new known unresolved
-                  N with only unqualified failed or non-capturable stranded effects.
+                  New terminal markers encode known pending, unknown pending, no work or resolved; legacy terminal lacks marker.
+
           expected_output:
               assertions: |
-                  Candidates include O and U; Q is reported/refused; L/R/N are not replayed. N
-                  stays unresolved in history without adding a recover error. Migration changes
-                  none of L's terminal or signed bytes.
+                  Every terminal is absent from LoadOpenJournalEntries; no-terminal unknown control remains visible for default refusal.
+
           references_constraints: [C-02, C-06]
           priority: critical
         - id: AC-11
           description: |
-              Crash cuts preserve base replay before detected uncertainty, retain recorded
-              uncertainty and exclude resolved success.
+              Open crash intent survives; terminal outcomes are excluded.
+
           inputs:
               fixture: |
-                  Cut before PREPARE; after partial Apply or during compensation before
-                  detection; after a detection flag is durable; before/after terminal+marker
-                  commit; before/after journal deletion.
+                  Crash cuts around PREPARE, detected uncertainty and atomic terminal publication.
+
           expected_output:
               assertions: |
-                  Before PREPARE no mutation/intent exists. Crashes before detection/durable
-                  flagging retain base open-entry recovery and identity checks. A durable
-                  detected-unknown flag is retained and default recovery refuses. Known
-                  unresolved terminal work remains eligible only while restorable work remains;
-                  resolved terminal cuts are excluded even with leftover journal. No crash-time
-                  quiescence guarantee is added.
+                  Only no-terminal entries are replayable; detected open unknown refuses; terminal rows prevent replay even with leftover journal.
+
           references_constraints: [C-01, C-04, C-05]
           priority: critical
 

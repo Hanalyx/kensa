@@ -1,6 +1,6 @@
 spec:
     id: cli-history-prune
-    version: 0.2.0
+    version: 0.3.0
     status: draft
     tier: 3
 
@@ -143,14 +143,12 @@ spec:
 
         - id: C-07
           description: |
-              Retain open PREPARE, unknown-quiescence entries, and unresolved terminals with
-              pending restorable work, including all required child records and session headers.
-              Known-quiescent terminal entries with no pending work clear their journal and
-              remain prunable, even when their truthful status is rollback_failed.
-              When deleting resolved or legacy terminal transactions, remove their journal and
-              resolution rows in the same SQL transaction. Prune must not change recovery class.
-              Report the count of age-eligible unresolved transactions retained on stderr, even
-              under --quiet. No dismissal is introduced; actionable unresolved work may remain until resolved.
+              Retain unfinished PREPARE journal entries and their captured state. Retain their
+              session header when the journal explicitly links one, including detected unknown
+              open work. Terminal rows are prunable as at base, including unknown or pending
+              metadata; delete their journal and marker atomically with the transaction.
+              Legacy journals lacking session linkage do not establish session retention.
+
           type: security
           enforcement: error
 
@@ -296,16 +294,16 @@ spec:
 
         - id: AC-11
           description: |
-              Unresolved records survive age pruning and recovery still has its before-state.
+              Prune retains open intent and atomically removes terminal recovery metadata.
+
           inputs:
               fixture: |
-                  Age-eligible unresolved terminal with all child rows, journal and session;
-                  repeat with unknown quiescence; known no-restorable work is a prunable control. A real file fixture has
-                  changed bytes and a supported pending inverse before pruning.
+                  Aged session-linked open PREPARE and terminal outcomes with unknown/pending markers.
+
           expected_output:
               assertions: |
-                  Actionable records and headers survive, known no-work controls prune, retained count is accurate, and
-                  supported recovery restores the original bytes without missing_prestate.
+                  Open journal, captured state and linked session survive; terminal rows and their journal/marker are deleted atomically.
+
           references_constraints: [C-02, C-07]
           priority: critical
         - id: AC-12
@@ -323,14 +321,16 @@ spec:
           priority: critical
         - id: AC-13
           description: |
-              The operator can see how much unresolved history pruning retained.
+              Prune retains open intent and atomically removes terminal recovery metadata.
+
           inputs:
               fixture: |
-                  Prune an age-eligible unresolved transaction with --force and --quiet.
+                  Aged session-linked open PREPARE and terminal outcomes with unknown/pending markers.
+
           expected_output:
               assertions: |
-                  Stderr reports one unresolved transaction retained; stdout stays empty and
-                  the transaction's recovery data survives.
+                  Open journal, captured state and linked session survive; terminal rows and their journal/marker are deleted atomically.
+
           references_constraints: [C-07]
           priority: high
 
