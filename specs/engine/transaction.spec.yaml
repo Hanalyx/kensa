@@ -1,6 +1,6 @@
 spec:
     id: engine-transaction
-    version: 0.7.0
+    version: 0.8.0
     status: draft
     tier: 1
 
@@ -221,6 +221,8 @@ spec:
               Manual rollback uses owned restoration and recording contexts and surfaces
               failures through its existing result/detail/error conventions. Add no manual
               restoration intent/identity or public result field in this change.
+              Manual rollback writes no new quiescence marker or durable manual intent.
+
           type: security
           enforcement: error
 
@@ -901,13 +903,16 @@ spec:
           priority: critical
         - id: AC-42
           description: |
-              Manual rollback refuses unknown quiescence through API and CLI paths.
+              Manual unknown refusal names usable transaction-ID clearance.
+
           inputs:
               fixture: |
-                  A marked unknown terminal is passed to api.Kensa.Rollback and kensa rollback --txn.
+                  Unknown record passed through API and CLI rollback; one arm has empty stored host.
+
           expected_output:
               assertions: |
-                  Both return an error naming kensa recover --host H --txn UUID --acknowledge-quiescence; no inverse runs and the mark remains.
+                  No inverse runs; error names --txn UUID --acknowledge-quiescence and never an empty --host. Terminal acknowledgment only clears; manual rollback is a separate operator action.
+
           references_constraints: [C-22]
           priority: critical
         - id: AC-43
@@ -942,6 +947,30 @@ spec:
               assertions: |
                   No Apply runs; error is explicit, marker stays unresolved/unknown and automatic recover refuses; no HostUnchanged proof is invented.
           references_constraints: [C-22]
+          priority: critical
+
+        - id: AC-46
+          description: |
+              An unrestored or uncertain step keeps the deadman armed.
+          inputs:
+              fixture: |
+                  Caller cancels near expiry; rollback budget clamps to zero; marker store remains writable.
+          expected_output:
+              assertions: |
+                  No timer Cancel call; the unknown marker is written on its own independent budget; last-resort timer may restore the host.
+          references_constraints: [C-19]
+          priority: critical
+
+        - id: AC-47
+          description: |
+              Failed arm cleanup owns its context; uncertain cleanup cannot report clean.
+          inputs:
+              fixture: |
+                  A fake scheduler accepts a timer then loses verification while caller cancels; cleanup succeeds or cannot be confirmed.
+          expected_output:
+              assertions: |
+                  Cleanup is not revoked by caller cancellation. Unconfirmed cleanup marks timer unsafe, unknown and unresolved; HostUnchanged is false and no Apply runs.
+          references_constraints: [C-19]
           priority: critical
 
     depends_on:

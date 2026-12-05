@@ -1,6 +1,6 @@
 spec:
     id: recovery-replay
-    version: 0.3.0
+    version: 0.4.0
     status: draft
     tier: 1
 
@@ -8,25 +8,25 @@ spec:
         system: kensa
         feature: crash-recovery-replay
         description: |
-            Recovery preserves base's identity-checked replay for open entries unless detected
-            uncertainty has been durably flagged. It also selects new known unresolved terminal
-            entries with restorable work left. After supported compensation, complete
-            restoration yields Recovered/resolved; known stranded or unsupported effects stay
-            truthfully unresolved. Terminal entries with no restorable work left are not
-            selected again and do not make recover fail. Unknown flags require explicit
-            one-transaction clearance; crashes alone add no new refusal. Resolved markers
-            prevent repeat replay despite deletion failure, under the existing recover.lock
-            fence.
+            Recovery selects only interrupted entries with no terminal row, as at base.
+            A detected quiescence-unknown marker refuses default replay. Explicit paired
+            transaction-ID acknowledgment clears that flag; on a terminal entry it performs
+            no restoration and the operator must use manual rollback. Terminal history is
+            never replayed, with or without pending work, after prune or a later crash.
+            A stored nonempty host remains an identity constraint; empty host wiring is not
+            repaired here. The acknowledgment stores an unsigned clearance timestamp, not an
+            append-only audit event or machine proof that remote work stopped.
+
         related_specs:
             - recovery-journal
             - engine-transaction
 
     objective:
         summary: |
-            Compensate eligible open transactions and newly unresolved terminal work that
-            remains restorable. Record complete restoration as Recovered; preserve truthful
-            unresolved outcomes when effects remain. Keep host scoping, identity checks and
-            idempotence without repeatedly selecting only-unrestorable terminal effects.
+            Compensate identity-valid interrupted open transactions, excluding all terminal
+            history. Refuse detected uncertainty by default. Allow explicit one-transaction
+            clearance, preserve terminal rows and direct their restoration to manual rollback.
+
         scope:
             includes:
                 - Scan open journal entries and compensate each
@@ -42,14 +42,12 @@ spec:
     constraints:
         - id: C-01
           description: |
-              Process requested-host eligible entries after identity checks. Preserve base
-              selection for entries without a terminal row unless detected uncertainty is
-              durably flagged. Newly unresolved terminal entries require known quiescence and
-              restorable work left. Clean complete compensation yields Recovered/resolved; known
-              stranded or unsupported failed effects remain truthfully unresolved. Once no
-              restorable work remains, that terminal entry is not selected again and adds no
-              recover error. Unknown or identity-invalid eligible entries are reported/refused
-              without recovery dispatch. Legacy terminal history is not reopened.
+              Recovery selects only journal entries without a terminal transaction row and
+              without a resolved marker. A terminal outcome is never replayed, regardless of
+              pending metadata, later history, pruning or crash-open siblings. Detected unknown
+              quiescence on open work is refused. Terminal uncertainty may be cleared explicitly
+              without invoking any inverse; manual rollback remains the terminal restoration path.
+
           type: security
           enforcement: error
         - id: C-02
@@ -113,41 +111,39 @@ spec:
           enforcement: error
         - id: C-07
           description: |
-              CLI clearance requires --txn UUID and --acknowledge-quiescence together in both
-              directions, plus the selected host. Either flag alone is a usage error before any
-              store open or connection; a general one-transaction selector is not introduced. No
-              batch/implicit/default/all-transactions clearance. Validate exact transaction/host
-              and existing recovery identity findings before changing its mark; audit the
-              clearance.
+              CLI acknowledgment requires --txn UUID and --acknowledge-quiescence together.
+              Either flag alone is a usage error before opening a store or connecting. Resolve
+              the selected UUID independently of stored host emptiness; reject a supplied host
+              that contradicts a nonempty stored host. Never print an empty --host argument.
+              Record only an unsigned clearance_at timestamp; this is not an audited event,
+              proof of restoration, or a batch acknowledgment.
+
           type: security
           enforcement: error
 
         - id: C-08
           description: |
-              Before restoring a newly selected terminal entry, refuse superseded when later same-host work
-              names its rule or overlaps its pending step targets. If target independence cannot be established,
-              refuse conservatively. Leave base crash-open selection unchanged. Preserve every byte of an
-              existing terminal row; record recovery evidence separately with the atomic resolution change.
-              Detected-unknown captured steps are pending after individual acknowledgment, including crash cuts.
+              Never dispatch terminal recovery. Acknowledging a terminal clears only the
+              unknown flag, preserves original signed history and returns no recovery result.
+              On open entries, captured in-flight uncertainty remains eligible after explicit
+              clearance, including a crash immediately after durable detection.
+
           type: security
           enforcement: error
 
     acceptance_criteria:
         - id: AC-01
           description: |
-              A valid eligible entry is compensated and resolved only when all remaining effects
-              are restored. New known unresolved terminal outcomes are eligible only with
-              restorable work left. Only-unrestorable terminal effects remain recorded without
-              selection or recover error; recorded unknown quiescence and invalid identity cause
-              reported refusal without recovery dispatch.
+              Only unfinished open work is replayed.
+
           inputs:
               fixture: |
-                  Prepared open T1, no terminal row; known completion, valid intent/pre-state
-                  identity, one capturable step; restoration/store succeed.
+                  Open T1 with known completion and valid intent/pre-state; terminal T2 with pending work.
+
           expected_output:
               assertions: |
-                  Recover compensates T1, returns Status=recovered, atomically records
-                  resolved=true and leaves no eligible entry.
+                  T1 is restored and recorded recovered; T2 is neither restored nor reported as recovered.
+
           references_constraints: [C-01]
           priority: critical
         - id: AC-02
@@ -294,49 +290,44 @@ spec:
 
         - id: AC-10
           description: |
-              Recovery selects a new known unresolved terminal outcome and resolves successful
-              compensation.
+              Every terminal outcome is excluded from automatic recovery.
+
           inputs:
               fixture: |
-                  New T1 has rollback_failed terminal row, resolved=false,
-                  quiescence_unknown=false, valid capture and a capturable restoration that
-                  failed or was never attempted; compensation/store now succeed.
+                  Known terminal failed A retains pending captured work; later same-host work exists.
+
           expected_output:
               assertions: |
-                  One compensation, Status=recovered, resolved=true and no repeated dispatch.
-                  Legacy closed outcomes remain untouched; recovery produces fresh outcome
-                  evidence rather than modifying an existing envelope object.
+                  Recover dispatches no inverse for A and returns no result for it. Terminal history remains an operator manual rollback decision.
+
           references_constraints: [C-01, C-02, C-05]
           priority: critical
         - id: AC-11
           description: |
-              Unknown quiescence is reported as a refusal, even without a terminal row.
+              Default recovery refuses detected uncertainty only on open candidates.
+
           inputs:
               fixture: |
-                  New unknown Q exists, first without a terminal row and then with
-                  rollback_failed; no operator clearance.
+                  Unknown open Q and an unknown terminal T; no acknowledgment.
+
           expected_output:
               assertions: |
-                  No handler dispatch for Q; intent/pre-state retained; refusal code
-                  quiescence_unknown; Recover reports refusal error; CLI exits 1 and identifies
-                  Q.
+                  Q is refused without dispatch. T is not replayed or reported recovered; manual rollback of T remains refused.
+
           references_constraints: [C-01, C-06]
           priority: critical
         - id: AC-12
           description: |
-              Explicit operator clearance applies to one transaction only.
+              Explicit operator clearance applies to one UUID only.
+
           inputs:
               fixture: |
-                  Q1=11111111-1111-4111-8111-111111111111 and
-                  Q2=22222222-2222-4222-8222-222222222222 are unknown for host-a. Operator
-                  verifies the host, then invokes recover --host host-a --txn
-                  11111111-1111-4111-8111-111111111111 --acknowledge-quiescence; Q1 identity is
-                  valid.
+                  Two unknown transactions for the same host; explicitly acknowledge Q1.
+
           expected_output:
               assertions: |
-                  Only Q1 can be durably cleared and recovered; Q2 remains unknown/unmodified;
-                  acknowledgment is auditable and does not itself mark resolved or claim a
-                  machine quiescence proof.
+                  Only Q1 flag and unsigned clearance timestamp change. If Q1 is terminal no inverse runs; Q2 remains unknown. No append-only audit or machine proof is claimed.
+
           references_constraints: [C-05, C-06, C-07]
           priority: critical
         - id: AC-13
@@ -357,73 +348,75 @@ spec:
         - id: AC-14
           description: |
               Operator acknowledgment never overrides host binding or identity refusal.
+
           inputs:
               fixture: |
                   Explicit Q1 clearance names another host, or Q1 contains duplicate/mismatched
                   pre-state identity.
+
           expected_output:
               assertions: |
                   Do not clear Q1; no compensation; existing identity findings remain; intent
                   and unknown flag retained. Operator acknowledgment grants no identity bypass.
+
           references_constraints: [C-03, C-05, C-07]
           priority: critical
         - id: AC-15
           description: |
-              Recovery compensates remaining supported work without hiding known stranded
-              effects or selecting an unfixable terminal entry forever.
+              Terminal stranded effects are never selected.
+
           inputs:
               fixture: |
-                  New partially_applied T1 has a known successful non-capturable stranded step
-                  plus capturable restoration that was not attempted or failed. The selected
-                  recovery pass now restores all supported captured effects successfully.
+                  Terminal partially_applied T1 has stranded noncapturable work and pending captured work.
+
           expected_output:
               assertions: |
-                  Never return recovered/HostUnchanged=true while stranded work remains; retain
-                  resolved=false and an explicit partial outcome. With no restorable work left
-                  after this pass, later recover does not select T1, dispatch another handler
-                  for it or fail because of it.
+                  No automatic inverse or recovered result; original truthful terminal outcome remains. Manual rollback is the terminal operator path.
+
           references_constraints: [C-01, C-02]
           priority: critical
 
         - id: AC-16
           description: |
-              Known unresolved terminal entries with only unrestorable effects do not become
-              recurring recovery failures.
+              Terminal rows remain excluded even when only unrestorable effects remain.
+
           inputs:
               fixture: |
-                  Separate terminal fixtures contain only an unqualified failed Apply effect or
-                  only non-capturable stranded work; earlier restorable effects, if any, already
-                  have successful restoration recorded. quiescence_unknown=false; no other
-                  recovery candidates.
+                  Known terminal failed Apply or noncapturable stranded work with no pending captured inverse.
+
           expected_output:
               assertions: |
-                  Neither terminal entry is selected or dispatched. Preserve its recorded
-                  unresolved outcome and evidence; neither contributes a refusal/error or
-                  changes recover's exit code from 0. Do not mark the entry resolved or silently
-                  delete its intent.
+                  Neither is selected, refused nor marked recovered. Their original outcomes stay prunable; no infinite terminal recovery retention.
+
           references_constraints: [C-01, C-02]
           priority: critical
 
         - id: AC-17
           description: |
-              New terminal recovery refuses superseded rule or target state.
+              Terminal entry acknowledgment clears the flag without restoring.
+
           inputs:
               fixture: |
-                  A fails restoration; later B on the same host commits the same rule or target; controls use another host or proven disjoint targets.
+                  Unknown terminal A with pending metadata and signed history; acknowledge by UUID.
+
           expected_output:
               assertions: |
-                  A is refused as superseded with no inverse; B survives; controls recover A. Crash-open behavior remains base-equivalent.
+                  Only clearance timestamp and unknown flag change; no inverse/result; signed row unchanged; operator is directed to manual rollback.
+
           references_constraints: [C-08]
           priority: critical
         - id: AC-18
           description: |
-              Recovery preserves signed terminal history and appends separate evidence.
+              ID-only acknowledgment accepts empty stored host and refuses conflicting known host.
+
           inputs:
               fixture: |
-                  Signed unresolved terminal with session, severity, timestamps and error text; perform successful recovery and prune.
+                  Unknown terminal from the real library Remediate path has empty host_id; control has known stored host.
+
           expected_output:
               assertions: |
-                  All original row bytes and session linkage survive recovery; separate recovery evidence and marker commit atomically; actionable unresolved session is retained.
+                  UUID-only clearance succeeds without host mutation or host wiring change. Nonempty conflicting host is refused before clearance or dispatch.
+
           references_constraints: [C-08]
           priority: critical
         - id: AC-19
@@ -436,6 +429,18 @@ spec:
               assertions: |
                   Default recovery refuses; single-transaction acknowledgment restores the captured step and earlier prefix as base crash replay, without enabling failed-step inline qualification.
           references_constraints: [C-08]
+          priority: critical
+
+        - id: AC-20
+          description: |
+              Recovery output distinguishes failed outcomes and prints errors once.
+          inputs:
+              fixture: |
+                  RecoveryReport contains rollback_failed with Error, and a refused entry.
+          expected_output:
+              assertions: |
+                  No failed outcome is labeled recovered; command exits nonzero; errors carry one recover prefix.
+          references_constraints: [C-01, C-07]
           priority: critical
 
     depends_on:

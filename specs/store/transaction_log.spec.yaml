@@ -1,6 +1,6 @@
 spec:
     id: transaction-log
-    version: 0.3.0
+    version: 0.4.0
     status: draft
     tier: 1
 
@@ -90,11 +90,12 @@ spec:
 
         - id: C-07
           description: |
-              Commit new terminal outcome and resolution metadata atomically. Preserve
-              unresolved effects in history; recovery selection distinguishes remaining
-              restorable work from only-unrestorable terminal effects. Detected unknown flags
-              remain visible/refused. No marker backfill reopens signed legacy terminal history;
-              original numeric migrations remain unedited.
+              Publish terminal result and private marker atomically; retain unknown state for
+              manual admission and UUID clearance. Automatic recovery only selects no-terminal
+              entries. Never backfill markers onto signed legacy terminal history. The old-reader
+              guard and prior signed bytes survive migration; concurrent migration reads the
+              version under BEGIN IMMEDIATE before idempotent schema changes.
+
           type: security
           enforcement: error
         - id: C-08
@@ -109,10 +110,11 @@ spec:
 
         - id: C-09
           description: |
-              All terminal writers update recovery classification atomically. Successful manual rollback closes
-              its supported pending work. Recovery of existing terminal history appends evidence without
-              replacing its signed row, session, severity, error or timestamps. Attaching a CLI session attaches
-              the recovery journal in the same SQL transaction; post-mutation session recording owns its context.
+              Terminal outcome and marker publish atomically. Successful manual rollback closes
+              its supported pending work atomically. Automatic recovery never rewrites a terminal
+              row or appends terminal recovery outcomes. Session attachment updates the journal
+              and transaction together; post-mutation recording owns its context.
+
           type: security
           enforcement: error
 
@@ -351,13 +353,16 @@ spec:
           priority: critical
         - id: AC-18
           description: |
-              Recovery evidence does not replace the original terminal.
+              Terminal replay is absent and signed terminal bytes stay unchanged.
+
           inputs:
               fixture: |
-                  Signed row with session and nonempty error/severity, then successful and failed recovery evidence commits.
+                  Signed terminal row with session and error/severity; call automatic recovery.
+
           expected_output:
               assertions: |
-                  Original SQL row and signature are byte-identical; appended recovery event and marker are atomic, including injected failures.
+                  No recovery event or inverse is produced for this terminal; the original SQL row, signature and session remain unchanged.
+
           references_constraints: [C-09]
           priority: critical
         - id: AC-19
@@ -370,6 +375,18 @@ spec:
               assertions: |
                   Recording finishes on an owned bounded context; journal and transaction share the session ID; failed attachment is atomic and prune retains actionable session.
           references_constraints: [C-09]
+          priority: critical
+
+        - id: AC-20
+          description: |
+              Concurrent first opens serialize version read and DDL.
+          inputs:
+              fixture: |
+                  Four independent first openers share a new or schema-3 database in repeated barrier-start trials.
+          expected_output:
+              assertions: |
+                  Every open succeeds; version 4 exists exactly once; signed legacy bytes and old-reader refusal remain intact.
+          references_constraints: [C-06]
           priority: critical
 
     depends_on:
