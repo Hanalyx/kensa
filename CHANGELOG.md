@@ -141,9 +141,9 @@ any pair).
 
 ### Fixed
 
-- **Transactions from `Kensa.Remediate` and `Service.RemediateWithProgress`
-  now carry their host, so `kensa recover --host` finds an interrupted
-  one.** The scanner `pkg/kensa` wires into `api.Kensa`
+- **`Kensa.Remediate` transactions now carry their host and fleet, so
+  `kensa recover --host` finds an interrupted one; `Service.RemediateWithProgress`
+  transactions now also carry the fleet.** The scanner `pkg/kensa` wires into `api.Kensa`
   had no host, so each transaction's record, crash-recovery journal entry,
   events, signed envelope and engine lock key carried an empty host, and the
   record and envelope, the only places with a fleet field, carried an empty
@@ -218,8 +218,15 @@ any pair).
     through one service can now run in parallel. The lock is keyed on the
     hostname as given, so two names for one machine, such as a hostname and
     its IP address, take separate locks and can remediate it at the same
-    time, as `Kensa.Transact` already allowed. `Kensa.Execute` now records
-    the connected host and fleet when the plan has none.
+    time, as `Kensa.Transact` already allowed. A `Kensa.Remediate` and a
+    `Kensa.Transact` for the same host now take the same lock and run one
+    at a time, so a `Kensa.Transact` called with `WithNonBlocking` can now
+    get `ErrHostBusy` while a `Remediate` of that host runs. A recovered
+    transaction is recorded with an empty `FleetID` (see the first limit),
+    so an embedder that keeps a per-host identifier in `FleetID`, as
+    OpenWatch does, keeps only the hostname or address on that record.
+    `Kensa.Execute` now records the connected host and fleet when the plan
+    has none.
 
 - **`audit_rule_exists` no longer passes on a loaded rule that repeats a
   field.** The kernel requires every field of a rule to match. The check kept
