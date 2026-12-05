@@ -55,6 +55,20 @@ type Service struct {
 // this assembly layer, building a sink-wired runner directly, so the frozen
 // api/ ScannerBackend contract stays untouched. A nil sink is a no-op
 // (byte-identical to Remediate).
+//
+// An error may accompany a partial result. The error is authoritative;
+// the result records progress, not success, and gives no permission to replay
+// the operation. Every non-nil result carries host.Hostname as its HostID.
+// Runner errors are returned unchanged. A runner that returns neither a
+// result nor an error produces a nil result and a non-nil error.
+//
+// During the rule loop, the shipped runner currently returns the result with
+// a nil error on cancellation or deadline expiry, so callers should inspect
+// transaction statuses. This known limit is tracked for a later release.
+//
+// Retry policy follows the error. For example, an [api.ErrRecoverActive]
+// refusal may be retried after recovery finishes. The partial result itself
+// grants no permission.
 func (s *Service) RemediateWithProgress(ctx context.Context, host api.HostConfig, rules []*api.Rule, sink progress.Sink) (*api.RemediationResult, error) {
 	transport, err := ssh.Factory{}.Connect(ctx, host)
 	if err != nil {
@@ -64,11 +78,14 @@ func (s *Service) RemediateWithProgress(ctx context.Context, host api.HostConfig
 
 	runner := scan.New(s.eng, scan.WithProgress(sink), scan.WithHostID(host.Hostname))
 	result, err := runner.RemediateWithOverrides(ctx, transport, rules, host.Capabilities)
-	if err != nil {
+	if result == nil {
+		if err == nil {
+			err = fmt.Errorf("remediate: runner returned neither a result nor an error")
+		}
 		return nil, err
 	}
 	result.HostID = host.Hostname
-	return result, nil
+	return result, err
 }
 
 // Subscribe returns a channel of events matching filter. The channel

@@ -222,6 +222,19 @@ type DetectedPlatform struct {
 // in [RemediationResult.Transactions] is a full transaction for a
 // rule whose check failed during the scan phase.
 //
+// Every non-nil result returned by [Kensa.Remediate] carries the requested
+// HostID, including a partial result returned with an error. The error is
+// authoritative. Partial results record progress, not success, and give no
+// permission to replay the operation.
+//
+// During the rule loop, the shipped runner currently returns the result with
+// a nil error on cancellation or deadline expiry, so callers should inspect
+// transaction statuses. This known limit is tracked for a later release.
+//
+// Retry policy follows the error. For example, an [ErrRecoverActive] refusal
+// may be retried after recovery finishes. The partial result itself grants
+// no permission.
+//
 // Unlike [ScanResult], this type does NOT yet expose a [RuleOutcome] surface,
 // and its already-compliant entries reuse StatusCommitted with a synthetic
 // "check" step — the same transaction-status overload that [ScanResult.Outcomes]
@@ -312,6 +325,20 @@ func scanWithOptionalOverrides(ctx context.Context, scanner ScannerBackend, tran
 // Remediate runs full transactions for every rule whose check fails
 // during the scan phase and returns a [RemediationResult].
 //
+// An error may accompany a partial result. The error is authoritative;
+// the result records progress, not success, and gives no permission to replay
+// the operation. Every non-nil result carries host.Hostname as its HostID.
+// Backend errors are returned unchanged. A backend that returns neither a
+// result nor an error produces a nil result and a non-nil error.
+//
+// During the rule loop, the shipped runner currently returns the result with
+// a nil error on cancellation or deadline expiry, so callers should inspect
+// transaction statuses. This known limit is tracked for a later release.
+//
+// Retry policy follows the error. For example, an [ErrRecoverActive] refusal
+// may be retried after recovery finishes. The partial result itself grants
+// no permission.
+//
 // Returns [ErrNotYetImplemented] when [Config.Scanner] is nil.
 func (k *Kensa) Remediate(ctx context.Context, host HostConfig, rules []*Rule, opts ...RunOption) (*RemediationResult, error) {
 	if k.config.Scanner == nil || k.config.TransportFactory == nil {
@@ -324,11 +351,14 @@ func (k *Kensa) Remediate(ctx context.Context, host HostConfig, rules []*Rule, o
 	defer func() { _ = transport.Close() }()
 
 	result, err := remediateWithOptionalOverrides(ctx, k.config.Scanner, transport, rules, host.Capabilities)
-	if err != nil {
+	if result == nil {
+		if err == nil {
+			err = fmt.Errorf("remediate: backend returned neither a result nor an error")
+		}
 		return nil, err
 	}
 	result.HostID = host.Hostname
-	return result, nil
+	return result, err
 }
 
 // remediateWithOptionalOverrides mirrors [scanWithOptionalOverrides]
