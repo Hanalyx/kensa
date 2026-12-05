@@ -30,6 +30,8 @@ type Executor interface {
 	// [PlanStaleError] indicates the host's state has changed since
 	// planning; the caller should re-invoke [Planner.PlanTransaction]
 	// and seek fresh approval before retrying.
+	// Execute returns [ErrRecoverActive] before mutation when recovery owns the
+	// store; callers may retry after recovery finishes.
 	Execute(ctx context.Context, transport Transport, plan *Plan) (*TransactionResult, error)
 }
 

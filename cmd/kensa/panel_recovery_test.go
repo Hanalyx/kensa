@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"os"
 	"path/filepath"
 	"strings"
@@ -86,7 +87,7 @@ func TestRecoverAcknowledgmentNoWorkMessage(t *testing.T) {
 	if err := renderRecoverReport(&out, &errout, report, "fixture"); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(out.String(), "no interrupted") || !strings.Contains(out.String(), "no restorable") {
+	if strings.Contains(out.String(), "no interrupted") || !strings.Contains(out.String(), "no restoration") {
 		t.Fatalf("misleading acknowledgment: %s", out.String())
 	}
 	var help bytes.Buffer
@@ -103,10 +104,14 @@ func TestRefusedRecoveryDoesNotClaimAcknowledgment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	now := time.Now().UTC().Add(time.Second)
-	later := uuid.New()
-	r := &api.TransactionResult{TransactionID: later, Status: api.StatusCommitted, StartedAt: now, FinishedAt: now, Envelope: &api.EvidenceEnvelope{SchemaVersion: "v2", TransactionID: later, HostID: "fixture.invalid", RuleID: "fixture", Decision: api.StatusCommitted, StartedAt: now, FinishedAt: now, Signature: []byte{}}}
-	if err := s.PersistResult(ctx, r); err != nil {
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("UPDATE pre_states SET mechanism='unregistered-fixture' WHERE transaction_id=?", id.String()); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Close(); err != nil {
@@ -122,7 +127,7 @@ func TestRefusedRecoveryDoesNotClaimAcknowledgment(t *testing.T) {
 	defer func() { os.Stderr = original; _ = f.Close() }()
 	err = runRecover(ctx, dbPath, []string{"--host", "fixture.invalid", "--user", "fixture", "--txn", id.String(), "--acknowledge-quiescence"})
 	if err == nil {
-		t.Fatal("superseded fixture unexpectedly admitted")
+		t.Fatal("identity-refused fixture unexpectedly admitted")
 	}
 	raw, readErr := os.ReadFile(outputPath)
 	if readErr != nil {
@@ -130,5 +135,53 @@ func TestRefusedRecoveryDoesNotClaimAcknowledgment(t *testing.T) {
 	}
 	if strings.Contains(string(raw), "acknowledgment recorded") {
 		t.Fatalf("refusal claimed a nonexistent acknowledgment: %s", raw)
+	}
+}
+
+// @spec recovery-replay
+// @ac AC-18
+func TestTerminalIDClearanceDoesNotConnect(t *testing.T) {
+	t.Log("// @spec recovery-replay\n// @ac AC-18")
+	dbPath, path, id := panelUnknownCLIFixture(t)
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{"UPDATE transactions SET host_id='' WHERE id=?", "UPDATE recover_journal SET host_id='' WHERE txn_id=?"} {
+		if _, err := db.Exec(q, id.String()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	probe := filepath.Join(t.TempDir(), "network-probe")
+	t.Setenv("KENSA_TEST_CLEARANCE_SSH_PROBE", probe)
+	script := "#!/bin/sh\nprintf attempted > \"$KENSA_TEST_CLEARANCE_SSH_PROBE\"\nexit 99\n"
+	if err := os.WriteFile(filepath.Join(filepath.Dir(dbPath), "ssh"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := runRecover(context.Background(), dbPath, []string{"--txn", id.String(), "--acknowledge-quiescence"}); err != nil {
+		t.Fatalf("UUID-only terminal clearance failed: %v", err)
+	}
+	if _, err := os.Stat(probe); !os.IsNotExist(err) {
+		t.Fatalf("metadata-only clearance connected: %v", err)
+	}
+	body, err := os.ReadFile(path)
+	if err != nil || string(body) != "changed\n" {
+		t.Fatalf("clearance restored terminal: %q %v", body, err)
+	}
+	st, err := store.OpenSQLite(context.Background(), dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	marker, err := st.LoadResolution(context.Background(), id)
+	if err != nil || marker.QuiescenceUnknown || marker.Resolved {
+		t.Fatalf("clearance state: %+v %v", marker, err)
+	}
+	record, err := st.Get(context.Background(), id)
+	if err != nil || record.HostID != "" {
+		t.Fatalf("host wiring changed: %+v %v", record, err)
 	}
 }

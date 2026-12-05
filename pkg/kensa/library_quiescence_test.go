@@ -13,19 +13,19 @@ import (
 	"github.com/Hanalyx/kensa/internal/handler"
 )
 
-type libraryCancelledFile struct {
+type libraryCanceledFile struct {
 	path      string
 	cancel    context.CancelFunc
 	rollbacks int
 }
 
-func (*libraryCancelledFile) Name() string     { return "library_cancelled_file" }
-func (*libraryCancelledFile) Capturable() bool { return true }
-func (h *libraryCancelledFile) Capture(context.Context, api.Transport, api.Params) (*api.PreState, error) {
+func (*libraryCanceledFile) Name() string     { return "library_canceled_file" }
+func (*libraryCanceledFile) Capturable() bool { return true }
+func (h *libraryCanceledFile) Capture(context.Context, api.Transport, api.Params) (*api.PreState, error) {
 	b, e := os.ReadFile(h.path)
 	return &api.PreState{Data: map[string]interface{}{"content": string(b), "path": h.path}}, e
 }
-func (h *libraryCancelledFile) Apply(ctx context.Context, _ api.Transport, _ api.Params, _ *api.PreState) (*api.StepResult, error) {
+func (h *libraryCanceledFile) Apply(ctx context.Context, _ api.Transport, _ api.Params, _ *api.PreState) (*api.StepResult, error) {
 	if err := os.WriteFile(h.path, []byte("changed\n"), 0600); err != nil {
 		return nil, err
 	}
@@ -33,7 +33,7 @@ func (h *libraryCancelledFile) Apply(ctx context.Context, _ api.Transport, _ api
 	<-ctx.Done()
 	return nil, ctx.Err()
 }
-func (h *libraryCancelledFile) Rollback(context.Context, api.Transport, *api.PreState) (*api.RollbackResult, error) {
+func (h *libraryCanceledFile) Rollback(context.Context, api.Transport, *api.PreState) (*api.RollbackResult, error) {
 	h.rollbacks++
 	return &api.RollbackResult{Success: true}, os.WriteFile(h.path, []byte("before\n"), 0600)
 }
@@ -49,7 +49,7 @@ func TestLibraryRemediateUnknownClearsByID(t *testing.T) {
 	if err := os.WriteFile(path, []byte("before\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	h := &libraryCancelledFile{path: path, cancel: cancel}
+	h := &libraryCanceledFile{path: path, cancel: cancel}
 	reg := handler.NewRegistry()
 	reg.Register(h)
 	tf := &fakeFactory{results: map[string]api.CommandResult{"sysctl -n 'net.ipv4.ip_forward'": {Stdout: "1"}}}
@@ -58,7 +58,7 @@ func TestLibraryRemediateUnknownClearsByID(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer svc.Close()
-	rule := &api.Rule{ID: "library-cancelled", Transactional: true, Implementations: []api.Implementation{{Default: true, Check: api.Check{Method: "sysctl_value", Params: api.Params{"key": "net.ipv4.ip_forward", "expected": "0"}}, Remediation: api.Remediation{Mechanism: h.Name()}}}}
+	rule := &api.Rule{ID: "library-canceled", Transactional: true, Implementations: []api.Implementation{{Default: true, Check: api.Check{Method: "sysctl_value", Params: api.Params{"key": "net.ipv4.ip_forward", "expected": "0"}}, Remediation: api.Remediation{Mechanism: h.Name()}}}}
 	started := time.Now()
 	r, err := svc.Remediate(caller, api.HostConfig{Hostname: "caller-target"}, []*api.Rule{rule})
 	if err != nil || r == nil || len(r.Transactions) != 1 {

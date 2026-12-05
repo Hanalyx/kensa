@@ -50,8 +50,11 @@ func TestOwnedBudgetsFitRemainingFireWindow(t *testing.T) {
 	t.Log("// @spec engine-transaction\n// @ac AC-38")
 	for _, window := range []time.Duration{120 * time.Second, 60 * time.Second, 5 * time.Second} {
 		t.Run(window.String(), func(t *testing.T) {
-			ctx := New().withExecution(context.Background(), &api.Transaction{ID: uuid.New()})
+			caller, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			ctx := New().withExecution(caller, &api.Transaction{ID: uuid.New()})
 			x := executionOf(ctx)
+			cancel()
 			x.firesAt = time.Now().Add(window)
 			original := x.firesAt
 			x.rollbackLeft = 2
@@ -70,8 +73,8 @@ func TestOwnedBudgetsFitRemainingFireWindow(t *testing.T) {
 			}
 			owned, done := compensationContext(ctx)
 			defer done()
-			if _, bounded := owned.Deadline(); bounded {
-				t.Fatal("background inverse was cut off despite diagnostic")
+			if _, bounded := owned.Deadline(); !bounded {
+				t.Fatal("canceled inverse has no bound")
 			}
 		})
 	}

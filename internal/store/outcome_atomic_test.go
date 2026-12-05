@@ -33,7 +33,7 @@ func TestUnresolvedOutcomeCannotResolveOnFailedCommit(t *testing.T) {
 		t.Fatalf("partial terminal update=%q %v", status, err)
 	}
 	entries, err := s.LoadOpenJournalEntries(ctx)
-	if err != nil || findEntry(entries, result.TransactionID) == nil {
-		t.Fatalf("unresolved work lost: %+v %v", entries, err)
+	if err != nil || findEntry(entries, result.TransactionID) != nil {
+		t.Fatalf("terminal outcome reselected: %+v %v", entries, err)
 	}
 }

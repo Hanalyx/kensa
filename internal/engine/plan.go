@@ -87,6 +87,7 @@ func (e *Engine) PlanTransaction(ctx context.Context, transport api.Transport, r
 // state has diverged from plan.PreStates since planning, returns
 // [api.PlanStaleError].
 // It satisfies [api.Executor].
+// Returns [api.ErrRecoverActive] when recovery owns the store; retry after it finishes.
 func (e *Engine) ExecutePlan(ctx context.Context, transport api.Transport, plan *api.Plan) (*api.TransactionResult, error) {
 	if plan.SelectedImpl == nil {
 		return nil, fmt.Errorf("execute plan: plan has no selected implementation")

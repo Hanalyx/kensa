@@ -81,22 +81,38 @@ func (s *SQLite) AdvanceJournalCursor(ctx context.Context, txnID uuid.UUID, curs
 	return nil
 }
 
-// LoadOpenJournalEntries returns legacy open entries, new unresolved terminal
-// entries with restorable work, and detected-unknown entries for refusal.
-// Resolved markers exclude replay even when physical journal deletion failed.
-// Legacy terminal history and only-unrestorable terminal effects stay excluded.
+// LoadOpenJournalEntries selects only unfinished entries without a terminal.
+// A resolved marker excludes replay despite a failed physical journal deletion.
 func (s *SQLite) LoadOpenJournalEntries(ctx context.Context) ([]api.JournalEntry, error) {
-	rows, err := s.db.QueryContext(ctx, `
-        SELECT rj.txn_id, rj.host_id, rj.rule_id, rj.transactional,
-               rj.session_id, rj.phase, rj.cursor, rj.intent_json, rj.created_at
-        FROM recover_journal rj
-        LEFT JOIN transactions t ON t.id = rj.txn_id
-        LEFT JOIN transaction_resolution m ON m.txn_id = rj.txn_id
-        WHERE COALESCE(m.quiescence_unknown,0)=1
-           OR (t.id IS NULL AND COALESCE(m.resolved,0)=0)
-           OR (t.id IS NOT NULL AND m.resolved=0 AND m.quiescence_unknown=0
-               AND m.pending_json IS NOT NULL AND m.pending_json!='[]')
-        ORDER BY rj.created_at`)
+	return s.loadJournalEntries(ctx, `SELECT rj.txn_id,rj.host_id,rj.rule_id,rj.transactional,rj.session_id,rj.phase,rj.cursor,rj.intent_json,rj.created_at
+ FROM recover_journal rj
+ LEFT JOIN transactions t ON t.id=rj.txn_id
+ LEFT JOIN transaction_resolution m ON m.txn_id=rj.txn_id
+ WHERE t.id IS NULL AND COALESCE(m.resolved,0)=0 ORDER BY rj.created_at`)
+}
+
+// LoadJournalEntry resolves an explicit UUID independently of host wiring.
+// It does not make a terminal entry eligible for restoration.
+func (s *SQLite) LoadJournalEntry(ctx context.Context, id uuid.UUID) (api.JournalEntry, error) {
+	entries, err := s.loadJournalEntries(ctx, `SELECT txn_id,host_id,rule_id,transactional,session_id,phase,cursor,intent_json,created_at FROM recover_journal WHERE txn_id=?`, id.String())
+	if err != nil {
+		return api.JournalEntry{}, err
+	}
+	if len(entries) != 1 {
+		record, err := s.Get(ctx, id)
+		if err != nil {
+			return api.JournalEntry{}, err
+		}
+		entry := api.JournalEntry{TxnID: id, HostID: record.HostID, RuleID: record.RuleID, Transactional: record.Transactional, CreatedAt: record.StartedAt}
+		for _, step := range record.Steps {
+			entry.Intent = append(entry.Intent, api.Step{Index: step.StepIndex, Mechanism: step.Mechanism})
+		}
+		return entry, nil
+	}
+	return entries[0], nil
+}
+func (s *SQLite) loadJournalEntries(ctx context.Context, query string, args ...any) ([]api.JournalEntry, error) {
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("store: query open journal entries: %w", err)
 	}
@@ -142,7 +158,7 @@ func (s *SQLite) LoadOpenJournalEntries(ctx context.Context) ([]api.JournalEntry
 // Deleting a non-existent entry is not an error.
 func (s *SQLite) ClearJournalEntry(ctx context.Context, txnID uuid.UUID) error {
 	var actionable bool
-	err := s.db.QueryRowContext(ctx, `SELECT (m.resolved=0 AND (m.quiescence_unknown=1 OR m.pending_json IS NULL OR m.pending_json!='[]')) FROM transaction_resolution m WHERE txn_id=?`, txnID.String()).Scan(&actionable)
+	err := s.db.QueryRowContext(ctx, `SELECT (m.quiescence_unknown=1 OR (m.resolved=0 AND NOT EXISTS(SELECT 1 FROM transactions t WHERE t.id=m.txn_id))) FROM transaction_resolution m WHERE txn_id=?`, txnID.String()).Scan(&actionable)
 	if err != nil && err != sql.ErrNoRows {
 		return err
 	}

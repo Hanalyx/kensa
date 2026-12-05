@@ -136,31 +136,49 @@ func (s *SQLite) busy(err error) error {
 // migrate applies pending migrations in order. Idempotent
 // (transaction-log spec AC-08).
 func (s *SQLite) migrate(ctx context.Context) error {
-	current, err := s.currentSchemaVersion(ctx)
+	// Concurrent creation can contend while the driver initializes WAL, before
+	// BEGIN IMMEDIATE is reachable. Retry only that lock condition within the
+	// same five-second busy window used by the connection pragmas.
+	var conn *sql.Conn
+	var err error
+	started := time.Now()
+	for {
+		conn, err = s.db.Conn(ctx)
+		if err == nil {
+			break
+		}
+		if !errors.Is(s.busy(err), ErrLedgerBusy) || time.Since(started) >= 5*time.Second {
+			return s.busy(err)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	defer func() { _ = conn.Close() }()
+	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		return s.busy(err)
+	}
+	defer func() { _, _ = conn.ExecContext(context.Background(), "ROLLBACK") }()
+	current, err := readSchemaVersion(ctx, conn)
 	if err != nil {
 		return err
 	}
 	for v := current; v < schemaVersion; v++ {
-		tx, err := s.db.BeginTx(ctx, nil)
-		if err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, migrations[v]); err != nil {
-			_ = tx.Rollback()
+		if _, err := conn.ExecContext(ctx, migrations[v]); err != nil {
 			return fmt.Errorf("store: migration %d failed: %w", v+1, err)
 		}
 		history := "schema_version"
 		if v+1 >= 4 {
 			history = "schema_migration_history"
 		}
-		if _, err := tx.ExecContext(ctx,
-			"INSERT OR REPLACE INTO "+history+"(version) VALUES (?)", v+1); err != nil {
-			_ = tx.Rollback()
+		if _, err := conn.ExecContext(ctx, "INSERT OR REPLACE INTO "+history+"(version) VALUES (?)", v+1); err != nil {
 			return fmt.Errorf("store: recording migration %d failed: %w", v+1, err)
 		}
-		if err := tx.Commit(); err != nil {
-			return fmt.Errorf("store: commit migration %d: %w", v+1, err)
-		}
+	}
+	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
+		return fmt.Errorf("store: commit migration: %w", err)
 	}
 	return nil
 }
@@ -168,8 +186,16 @@ func (s *SQLite) migrate(ctx context.Context) error {
 // currentSchemaVersion returns the highest migration applied, or 0
 // if the database has no schema_version table yet.
 func (s *SQLite) currentSchemaVersion(ctx context.Context) (int, error) {
+	return readSchemaVersion(ctx, s.db)
+}
+
+type schemaQuerier interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func readSchemaVersion(ctx context.Context, q schemaQuerier) (int, error) {
 	var v int
-	err := s.db.QueryRowContext(ctx,
+	err := q.QueryRowContext(ctx,
 		"SELECT COALESCE(MAX(version), 0) FROM schema_migration_history").Scan(&v)
 	if err == nil {
 		if v > schemaVersion {
@@ -180,7 +206,7 @@ func (s *SQLite) currentSchemaVersion(ctx context.Context) (int, error) {
 	if !strings.Contains(err.Error(), "no such table") {
 		return 0, err
 	}
-	err = s.db.QueryRowContext(ctx,
+	err = q.QueryRowContext(ctx,
 		`SELECT COALESCE(MAX(version), 0) FROM schema_version`).Scan(&v)
 	if err != nil {
 		// modernc/sqlite returns the missing-table condition as a
@@ -231,14 +257,7 @@ func (s *SQLite) PersistOutcome(ctx context.Context, result *api.TransactionResu
 	return s.persistResult(ctx, result, &resolution)
 }
 
-// PersistRecoveryOutcome preserves an existing terminal row and appends the
-// recovery's envelope/events with its marker in one transaction. A crash-open
-// entry without a terminal row retains the original terminal-write path.
-func (s *SQLite) PersistRecoveryOutcome(ctx context.Context, result *api.TransactionResult, resolution Resolution) error {
-	return s.persistResult(ctx, result, &resolution, true)
-}
-
-func (s *SQLite) persistResult(ctx context.Context, result *api.TransactionResult, resolution *Resolution, recovery ...bool) error {
+func (s *SQLite) persistResult(ctx context.Context, result *api.TransactionResult, resolution *Resolution) error {
 	if result == nil || result.Envelope == nil {
 		return errors.New("store: PersistResult requires non-nil result and envelope")
 	}
@@ -265,16 +284,6 @@ func (s *SQLite) persistResult(ctx context.Context, result *api.TransactionResul
 		return s.busy(err)
 	}
 	defer func() { _ = tx.Rollback() }()
-
-	if len(recovery) > 0 && recovery[0] {
-		var exists bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM transactions WHERE id=?)`, result.TransactionID.String()).Scan(&exists); err != nil {
-			return err
-		}
-		if exists {
-			return s.persistExistingRecovery(ctx, tx, result, resolution, envJSON)
-		}
-	}
 
 	var committedAt, rolledBackAt sql.NullString
 	if result.CommittedAt != nil {
@@ -350,7 +359,7 @@ func (s *SQLite) persistResult(ctx context.Context, result *api.TransactionResul
 		if err := writeResolution(ctx, tx, result.TransactionID, *resolution); err != nil {
 			return err
 		}
-		if err := clearUnrestorableJournal(ctx, tx, result.TransactionID, *resolution); err != nil {
+		if err := clearTerminalJournal(ctx, tx, result.TransactionID, *resolution); err != nil {
 			return err
 		}
 	} else {

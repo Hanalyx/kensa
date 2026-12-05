@@ -25,7 +25,7 @@ func replayTerminal(t *testing.T, rig *identityRig, id uuid.UUID, status api.Tra
 // @ac AC-10
 // @ac AC-15
 // @ac AC-16
-func TestRecoveryOnlyRemainingSupportedEffects(t *testing.T) {
+func TestTerminalRecoveryMetadataDoesNotReopenHistory(t *testing.T) {
 	t.Log("// @spec recovery-replay\n// @ac AC-10\n// @ac AC-15\n// @ac AC-16")
 	for _, arm := range []string{"supported", "stranded", "only-unqualified", "only-stranded"} {
 		ac := map[string]string{"supported": "AC-10", "stranded": "AC-15", "only-unqualified": "AC-16", "only-stranded": "AC-16"}[arm]
@@ -55,20 +55,8 @@ func TestRecoveryOnlyRemainingSupportedEffects(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if arm == "supported" || arm == "stranded" {
-				if len(report.Results) != 1 || len(rig.log.snapshot()) != 1 {
-					t.Fatalf("supported replay=%+v dispatch=%v", report, rig.log.snapshot())
-				}
-				result := report.Results[0]
-				if arm == "supported" {
-					if result.Status != api.StatusRecovered || !result.HostUnchanged || !after.Resolved {
-						t.Fatalf("known supported restore=%+v marker=%+v", result, after)
-					}
-				} else if result.Status != api.StatusPartiallyApplied || result.HostUnchanged || after.Resolved {
-					t.Fatalf("stranded effect hidden=%+v marker=%+v", result, after)
-				}
-			} else if len(report.Results) != 0 || len(rig.log.snapshot()) != 0 || after.Resolved {
-				t.Fatalf("unfixable outcome reselected=%+v marker=%+v", report, after)
+			if len(report.Results) != 0 || len(rig.log.snapshot()) != 0 || after.Resolved {
+				t.Fatalf("terminal outcome reselected=%+v marker=%+v", report, after)
 			}
 			again, err := rig.engine().Recover(context.Background(), engine.NewFakeTransport(), "h")
 			if err != nil || len(again) != 0 {

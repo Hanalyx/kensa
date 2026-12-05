@@ -278,8 +278,8 @@ type TransactionResult struct {
 	HostUnchanged bool
 	// Error reports a phase, restoration, recording, or cleanup failure.
 	// It can be non-nil on [StatusRollbackFailed] and [StatusPartiallyApplied],
-	// and on a resolved [StatusCommitted] or [StatusRolledBack] outcome whose
-	// cleanup failed, as well as [StatusErrored]. An unknown remote completion
+	// and on a resolved [StatusCommitted], [StatusStaged], [StatusRolledBack], or
+	// [StatusRecovered] outcome whose cleanup failed, as well as [StatusErrored]. An unknown remote completion
 	// has an explicit Error. Inspect Status, HostUnchanged, and Error together;
 	// neither a nil Error nor the enclosing call's nil error proves restoration.
 	// Budget shortfalls alone are diagnostics; Error requires an actual failure

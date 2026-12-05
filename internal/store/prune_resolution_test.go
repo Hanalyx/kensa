@@ -17,9 +17,9 @@ func seedPruneJournal(t *testing.T, s *SQLite, id, sess uuid.UUID, when time.Tim
 
 // @spec cli-history-prune
 // @ac AC-11
-func TestPruneRetainsEveryUnresolvedRecord(t *testing.T) {
+func TestPruneDeletesTerminalRecoveryMetadata(t *testing.T) {
 	t.Log("// @spec cli-history-prune\n// @ac AC-11")
-	for _, arm := range []string{"restorable", "unknown"} {
+	for _, arm := range []string{"restorable", "unknown", "unrestorable"} {
 		t.Run(arm, func(t *testing.T) {
 			s := openTestStore(t)
 			ctx := context.Background()
@@ -45,12 +45,12 @@ func TestPruneRetainsEveryUnresolvedRecord(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if report.UnresolvedTransactionsRetained != 1 {
+			if report.UnresolvedTransactionsRetained != 0 {
 				t.Fatalf("retained count=%+v", report)
 			}
 			for _, table := range []string{"sessions", "transactions", "steps", "pre_states", "framework_refs", "rollback_events", "recover_journal", "transaction_resolution"} {
-				if n := countTable(t, s, table); n != 1 {
-					t.Errorf("unresolved %s lost: rows=%d report=%+v", table, n, report)
+				if n := countTable(t, s, table); n != 0 {
+					t.Errorf("terminal %s not pruned: rows=%d report=%+v", table, n, report)
 				}
 			}
 		})

@@ -16,8 +16,6 @@ type RecoveryFindingCode string
 // The identity findings. Each one means recovery refuses the whole entry
 // before any restoration is dispatched.
 const (
-	// FindingSuperseded prevents restoring terminal history over later work.
-	FindingSuperseded RecoveryFindingCode = "superseded"
 	// FindingQuiescenceUnknown refuses automatic restoration while remote work may run.
 	FindingQuiescenceUnknown RecoveryFindingCode = "quiescence_unknown"
 	// FindingResolutionInvalid refuses malformed private recovery metadata.

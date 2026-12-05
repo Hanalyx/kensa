@@ -179,6 +179,8 @@ type Engine interface {
 	// ExecutePlan runs a previously-produced [Plan] against transport.
 	// Returns [PlanStaleError] when host state has diverged since
 	// planning. Satisfies [Executor].
+	// ExecutePlan returns [ErrRecoverActive] before mutation while recovery
+	// owns the store; retry after recovery finishes.
 	ExecutePlan(ctx context.Context, transport Transport, plan *Plan) (*TransactionResult, error)
 }
 
@@ -544,6 +546,7 @@ func (k *Kensa) Plan(ctx context.Context, host HostConfig, rule *Rule) (*Plan, e
 //
 // Returns [ErrNotYetImplemented] when [Config.Engine] or
 // [Config.TransportFactory] is nil.
+// Returns [ErrRecoverActive] before mutation when recovery owns the store; retry after it finishes.
 func (k *Kensa) Execute(ctx context.Context, host HostConfig, plan *Plan, opts ...RunOption) (*TransactionResult, error) {
 	if k.config.Engine == nil || k.config.TransportFactory == nil {
 		return nil, ErrNotYetImplemented

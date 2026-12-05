@@ -2,6 +2,8 @@ package engine
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"time"
 
 	"github.com/Hanalyx/kensa/api"
@@ -24,8 +26,15 @@ func (e *Engine) executePrepared(ctx context.Context, tr api.Transport, txn *api
 	}
 	armed := false
 	if arm {
-		_, fire, err := e.deadman.Arm(ctx, tr, txn.ID, pre)
+		armCtx, finishArm := ownedPhase(ctx, cancelBudget)
+		_, fire, err := e.deadman.Arm(armCtx, tr, txn.ID, pre)
+		armErr := armCtx.Err()
+		finishArm()
 		if err != nil {
+			var unsafe interface{ UnconfirmedDeadman() bool }
+			if armErr != nil || (errors.As(err, &unsafe) && unsafe.UnconfirmedDeadman()) {
+				x.retainTimer(pre, fmt.Errorf("timer arm cleanup not confirmed: %w", err))
+			}
 			return e.errored(ctx, txn, start, api.PhaseCapture, err)
 		}
 		armed = true
@@ -49,19 +58,7 @@ func (e *Engine) executePrepared(ctx context.Context, tr api.Transport, txn *api
 			x.mu.Unlock()
 			armed = false
 		} else {
-			x.mu.Lock()
-			x.timerUnsafe = true
-			for _, ps := range pre {
-				if ps.Capturable {
-					x.timerPending = append(x.timerPending, ps.StepIndex)
-				}
-			}
-			x.mu.Unlock()
-			if rs, ok := e.store.(resolutionStore); ok {
-				pc, finish := ownedPhase(ctx, persistBudget)
-				x.issue(rs.MarkQuiescenceUnknown(pc, txn.ID, x.resolution()))
-				finish()
-			}
+			x.retainTimer(pre, err)
 		}
 		return err
 	}
@@ -91,7 +88,12 @@ func (e *Engine) executePrepared(ctx context.Context, tr api.Transport, txn *api
 		return e.finalize(ctx, tr, txn, start, rollbackStatus(rb, txn, steps), steps, pre, validators, rb)
 	}
 	rb := e.rollback(ctx, tr, steps, pre, "inline")
-	_ = cancelDeadman()
+	remaining := x.resolution()
+	if armed && (remaining.QuiescenceUnknown || remaining.Unrestorable || len(remaining.Pending) > 0) {
+		x.retainTimer(pre, fmt.Errorf("deadman remains armed: admitted work is unrestored or uncertain"))
+	} else {
+		_ = cancelDeadman()
+	}
 	status := rollbackStatus(rb, txn, steps)
 	if len(steps) == 0 {
 		status = api.StatusErrored

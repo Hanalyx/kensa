@@ -97,7 +97,7 @@ func (x *execution) budget(kind budgetKind) time.Duration {
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	duration := x.limits[kind]
-	if x.firesAt.IsZero() {
+	if x.firesAt.IsZero() || kind == persistBudget || kind == cleanupBudget {
 		return duration
 	}
 	reserve := time.Duration(0)
@@ -119,8 +119,11 @@ func (x *execution) budget(kind budgetKind) time.Duration {
 	if available >= duration {
 		return duration
 	}
+	if x.caller.Err() == nil {
+		return duration
+	}
 	if !x.shortfall {
-		slog.Warn("deadman budget shortfall", "phase", kind, "required", duration+reserve+deadmanMargin, "remaining", window)
+		slog.Warn("deadman budget shortfall", "phase", kind.String(), "required", duration+reserve+deadmanMargin, "remaining", window)
 		x.shortfall = true
 	}
 	return min(duration, available)
@@ -237,6 +240,45 @@ func invoke[T any](ctx context.Context, source completionSource, unknown func(er
 	return value, classified && ack && problem == nil, problem != nil, err
 }
 
+// safetyContext protects detected uncertainty independently of the fire window.
+// A timer cannot revoke the controller's local safety-record write.
+func safetyContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), ownedBudgets[persistBudget])
+}
+func (kind budgetKind) String() string {
+	switch kind {
+	case graceBudget:
+		return "completion-grace"
+	case rollbackBudget:
+		return "restoration"
+	case recaptureBudget:
+		return "recapture"
+	case persistBudget:
+		return "recording"
+	case cancelBudget:
+		return "timer-cancel"
+	case cleanupBudget:
+		return "journal-cleanup"
+	default:
+		return "unknown"
+	}
+}
+func (x *execution) retainTimer(pre []api.PreState, reason error) {
+	x.mu.Lock()
+	x.timerUnsafe = true
+	for _, ps := range pre {
+		if ps.Capturable {
+			x.timerPending = append(x.timerPending, ps.StepIndex)
+		}
+	}
+	x.mu.Unlock()
+	x.issue(reason)
+	if rs, ok := x.engine.store.(resolutionStore); ok {
+		ctx, done := safetyContext(x.caller)
+		defer done()
+		x.issue(rs.MarkQuiescenceUnknown(ctx, x.txn.ID, x.resolution()))
+	}
+}
 func (x *execution) detect(index int, problem error) {
 	x.mu.Lock()
 	step := x.steps[index]
@@ -252,7 +294,7 @@ func (x *execution) detect(index int, problem error) {
 		x.mu.Unlock()
 		if rs, ok := x.engine.store.(resolutionStore); ok {
 			ctx := context.WithValue(context.WithoutCancel(x.caller), executionKey{}, x)
-			pc, done := ownedPhase(ctx, persistBudget)
+			pc, done := safetyContext(ctx)
 			defer done()
 			r := x.resolution()
 			x.issue(rs.MarkQuiescenceUnknown(pc, x.txn.ID, r))

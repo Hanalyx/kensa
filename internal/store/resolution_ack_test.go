@@ -13,7 +13,7 @@ import (
 // @spec recovery-replay
 // @ac AC-12
 // @ac AC-14
-func TestResolutionAcknowledgmentIsHostBoundAndAudited(t *testing.T) {
+func TestResolutionAcknowledgmentIsHostBoundWithTimestamp(t *testing.T) {
 	t.Log("// @spec recovery-replay\n// @ac AC-12\n// @ac AC-14")
 	s, db, r := resolutionFixture(t)
 	ctx := context.Background()
@@ -35,6 +35,6 @@ func TestResolutionAcknowledgmentIsHostBoundAndAudited(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := time.Parse(time.RFC3339Nano, at); err != nil {
-		t.Fatalf("missing audit timestamp=%q error=%v", at, err)
+		t.Fatalf("missing unsigned clearance timestamp=%q error=%v", at, err)
 	}
 }

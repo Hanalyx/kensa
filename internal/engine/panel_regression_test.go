@@ -112,61 +112,6 @@ func TestAPIRollbackRefusesUnknownQuiescence(t *testing.T) {
 	f.expectMarker(t, false, true)
 }
 
-// @spec recovery-replay
-// @ac AC-17
-func TestTerminalRecoveryRefusesSupersededState(t *testing.T) {
-	t.Log("// @spec recovery-replay\n// @ac AC-17")
-	for _, arm := range []string{"same-rule", "same-target", "missing-later-capture", "other-host", "disjoint-target"} {
-		t.Run(arm, func(t *testing.T) {
-			f := terminalFileFixture(t)
-			ctx := context.Background()
-			target := f.files[0]
-			host := f.txn.HostID
-			rule := f.txn.RuleID
-			if arm != "same-rule" {
-				rule = "later-other-rule"
-			}
-			if arm == "other-host" {
-				host = "different-host"
-			}
-			if arm == "disjoint-target" {
-				target = f.files[1]
-			}
-			later := &api.Transaction{ID: uuid.New(), HostID: host, RuleID: rule, Transactional: true, StartedAt: time.Now().UTC(), Steps: []api.Step{{Index: 0, Mechanism: "file_content", Params: api.Params{"path": target, "content": "later-B\n", "mode": "0600"}}}}
-			b, err := f.engine.Run(ctx, f.transport, later, false)
-			if err != nil || b.Status != api.StatusCommitted {
-				t.Fatalf("B did not commit: %+v %v", b, err)
-			}
-			if arm == "missing-later-capture" {
-				db, err := sql.Open("sqlite", f.db)
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer db.Close()
-				if _, err := db.Exec(`DELETE FROM pre_states WHERE transaction_id=?`, b.TransactionID.String()); err != nil {
-					t.Fatal(err)
-				}
-			}
-			report, err := f.engine.RecoverReport(ctx, f.transport, f.txn.HostID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			refuse := arm == "same-rule" || arm == "same-target" || arm == "missing-later-capture"
-			if refuse {
-				if len(report.Refusals) != 1 || len(report.Results) != 0 || report.Refusals[0].Findings[0].Code != "superseded" {
-					t.Fatalf("later state overwritten: %+v", report)
-				}
-				body, _ := os.ReadFile(f.files[0])
-				if string(body) != "later-B\n" {
-					t.Fatalf("B bytes lost: %q", body)
-				}
-			} else if len(report.Results) != 1 || len(report.Refusals) != 0 {
-				t.Fatalf("disjoint control refused: %+v", report)
-			}
-		})
-	}
-}
-
 func terminalRow(t *testing.T, db *sql.DB, id uuid.UUID) string {
 	t.Helper()
 	var b string
@@ -176,10 +121,10 @@ func terminalRow(t *testing.T, db *sql.DB, id uuid.UUID) string {
 	return b
 }
 
-// @spec recovery-replay
+// @spec transaction-log
 // @ac AC-18
-func TestRecoveryPreservesOriginalSignedRow(t *testing.T) {
-	t.Log("// @spec recovery-replay\n// @ac AC-18")
+func TestTerminalHistoryRemainsSigned(t *testing.T) {
+	t.Log("// @spec transaction-log\n// @ac AC-18")
 	f := terminalFileFixture(t)
 	ctx := context.Background()
 	sess := &store.Session{ID: uuid.New(), StartedAt: time.Now().UTC().Add(-time.Hour), Hostname: f.txn.HostID, Subcommand: "remediate"}
@@ -196,7 +141,7 @@ func TestRecoveryPreservesOriginalSignedRow(t *testing.T) {
 	defer db.Close()
 	before := terminalRow(t, db, f.txn.ID)
 	report, err := f.engine.RecoverReport(ctx, f.transport, f.txn.HostID)
-	if err != nil || len(report.Results) != 1 {
+	if err != nil || len(report.Results) != 0 {
 		t.Fatalf("recover=%+v %v", report, err)
 	}
 	after := terminalRow(t, db, f.txn.ID)
@@ -204,10 +149,10 @@ func TestRecoveryPreservesOriginalSignedRow(t *testing.T) {
 		t.Fatalf("original signed history replaced:\nbefore=%s\nafter=%s", before, after)
 	}
 	var events int
-	if err := db.QueryRow(`SELECT count(*) FROM rollback_events WHERE transaction_id=? AND source='recovery'`, f.txn.ID.String()).Scan(&events); err != nil || events == 0 {
-		t.Fatalf("recovery evidence absent: %d %v", events, err)
+	if err := db.QueryRow(`SELECT count(*) FROM rollback_events WHERE transaction_id=? AND source='recovery'`, f.txn.ID.String()).Scan(&events); err != nil || events != 0 {
+		t.Fatalf("terminal recovery event unexpectedly appended: %d %v", events, err)
 	}
-	f.expectMarker(t, true, false)
+	f.expectMarker(t, false, false)
 }
 
 // @spec recovery-replay
@@ -347,53 +292,7 @@ func TestZeroAttemptTimerFailureRetainsUnsafeIntent(t *testing.T) {
 		t.Fatalf("armed timer silently discarded: result=%+v marker=%+v %v", r, marker, err)
 	}
 	report, err := e.RecoverReport(context.Background(), f.transport, f.txn.HostID)
-	if err != nil || len(report.Refusals) != 1 {
+	if err != nil || len(report.Refusals) != 0 || len(report.Results) != 0 {
 		t.Fatalf("armed timer admitted recovery: %+v %v", report, err)
-	}
-}
-
-type panelFailedInverse struct{ *filecontent.Handler }
-
-func (panelFailedInverse) Rollback(context.Context, api.Transport, *api.PreState) (*api.RollbackResult, error) {
-	return nil, errors.New("inverse still unavailable")
-}
-
-// @spec recovery-replay
-// @ac AC-18
-func TestFailedRecoveryPreservesActionableSession(t *testing.T) {
-	t.Log("// @spec recovery-replay\n// @ac AC-18")
-	f := terminalFileFixture(t)
-	ctx := context.Background()
-	sess := &store.Session{ID: uuid.New(), StartedAt: time.Now().UTC().Add(-time.Hour), Hostname: f.txn.HostID, Subcommand: "remediate"}
-	if err := f.store.CreateSession(ctx, sess); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.store.AttachTransaction(ctx, f.txn.ID, sess.ID); err != nil {
-		t.Fatal(err)
-	}
-	db, err := sql.Open("sqlite", f.db)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	before := terminalRow(t, db, f.txn.ID)
-	reg := handler.NewRegistry()
-	reg.Register(&panelFailedInverse{filecontent.New()})
-	e := engine.New(engine.WithStore(f.store), engine.WithRegistry(reg))
-	report, err := e.RecoverReport(ctx, f.transport, f.txn.HostID)
-	if err != nil || len(report.Results) != 1 || report.Results[0].Status != api.StatusRollbackFailed {
-		t.Fatalf("failed inverse=%+v %v", report, err)
-	}
-	prune, err := f.store.PruneSessions(ctx, time.Now().UTC().Add(time.Hour))
-	if err != nil || prune.UnresolvedTransactionsRetained != 1 {
-		t.Fatalf("lost actionable record: %+v %v", prune, err)
-	}
-	after := terminalRow(t, db, f.txn.ID)
-	if after != before {
-		t.Fatalf("failed recovery replaced original: %s -> %s", before, after)
-	}
-	var count int
-	if err := db.QueryRow(`SELECT count(*) FROM sessions WHERE id=?`, sess.ID.String()).Scan(&count); err != nil || count != 1 {
-		t.Fatalf("actionable session pruned: %d %v", count, err)
 	}
 }

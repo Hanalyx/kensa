@@ -98,14 +98,16 @@ func (s *SQLite) MarkQuiescenceUnknown(ctx context.Context, id uuid.UUID, r Reso
 	return nil
 }
 
-// AcknowledgeQuiescence records one explicit host-bound operator act. It
+// AcknowledgeQuiescence records one explicit UUID-bound operator act. It
 // does not mark resolution or waive the engine's identity validation.
 func (s *SQLite) AcknowledgeQuiescence(ctx context.Context, id uuid.UUID, host string) error {
 	result, err := s.db.ExecContext(ctx, `UPDATE transaction_resolution
         SET quiescence_unknown=0,clearance_at=?
         WHERE txn_id=? AND resolved=0 AND quiescence_unknown=1
-        AND EXISTS (SELECT 1 FROM recover_journal WHERE txn_id=? AND host_id=?)`,
-		time.Now().UTC().Format(time.RFC3339Nano), id.String(), id.String(), host)
+        AND (EXISTS (SELECT 1 FROM recover_journal WHERE txn_id=?) OR EXISTS (SELECT 1 FROM transactions WHERE id=?))
+        AND (?='' OR (NOT EXISTS(SELECT 1 FROM recover_journal WHERE txn_id=? AND host_id!='' AND host_id!=?)
+          AND NOT EXISTS(SELECT 1 FROM transactions WHERE id=? AND host_id!='' AND host_id!=?)))`,
+		time.Now().UTC().Format(time.RFC3339Nano), id.String(), id.String(), id.String(), host, id.String(), host, id.String(), host)
 	if err != nil {
 		return fmt.Errorf("store: acknowledge quiescence: %w", err)
 	}
@@ -119,46 +121,12 @@ func (s *SQLite) AcknowledgeQuiescence(ctx context.Context, id uuid.UUID, host s
 	return nil
 }
 
-// clearUnrestorableJournal bounds retention of known outcomes with no inverse
-// left. The original truthful terminal row and marker remain auditable/prunable.
-func clearUnrestorableJournal(ctx context.Context, tx *sql.Tx, id uuid.UUID, r Resolution) error {
-	if !r.Resolved && !r.QuiescenceUnknown && r.Pending != nil && len(r.Pending) == 0 {
+// clearTerminalJournal removes known terminal intent. Unknown terminal data
+// remains available for explicit UUID clearance, never automatic restoration.
+func clearTerminalJournal(ctx context.Context, tx *sql.Tx, id uuid.UUID, r Resolution) error {
+	if !r.Resolved && !r.QuiescenceUnknown {
 		_, err := tx.ExecContext(ctx, `DELETE FROM recover_journal WHERE txn_id=?`, id.String())
 		return err
 	}
 	return nil
-}
-
-func (s *SQLite) persistExistingRecovery(ctx context.Context, tx *sql.Tx, result *api.TransactionResult, resolution *Resolution, envelope []byte) error {
-	text := ""
-	if result.Error != nil {
-		text = result.Error.Error()
-	}
-	summary, err := json.Marshal(struct {
-		Status   api.TransactionStatus `json:"status"`
-		Error    string                `json:"error,omitempty"`
-		Envelope json.RawMessage       `json:"envelope"`
-	}{result.Status, text, envelope})
-	if err != nil {
-		return err
-	}
-	ts := result.FinishedAt.UTC().Format(time.RFC3339Nano)
-	for _, r := range result.RollbackResults {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO rollback_events(transaction_id,step_index,source,executed_at,success,detail) VALUES(?,?,'recovery',?,?,?)`, result.TransactionID.String(), r.StepIndex, ts, boolToInt(r.Success), r.Detail); err != nil {
-			return err
-		}
-	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO rollback_events(transaction_id,step_index,source,executed_at,success,detail) VALUES(?,-1,'recovery-outcome',?,?,?)`, result.TransactionID.String(), ts, boolToInt(result.HostUnchanged), string(summary)); err != nil {
-		return err
-	}
-	if resolution == nil {
-		return fmt.Errorf("store: recovery requires a resolution")
-	}
-	if err := writeResolution(ctx, tx, result.TransactionID, *resolution); err != nil {
-		return err
-	}
-	if err := clearUnrestorableJournal(ctx, tx, result.TransactionID, *resolution); err != nil {
-		return err
-	}
-	return s.busy(tx.Commit())
 }
