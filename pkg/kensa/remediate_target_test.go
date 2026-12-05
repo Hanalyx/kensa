@@ -192,7 +192,8 @@ func TestRemediateTargetInterruptedChild(t *testing.T) {
 
 // TestRemediateTargetInterruptedRecovery: a process that exits during apply
 // leaves an open journal entry that carries the host, and recovery scoped to
-// that host finds and restores it. The journal entry has no fleet field, so
+// that host finds it and restores the host from its post-apply state to its
+// pre-state, with status recovered. The journal entry has no fleet field, so
 // the recovered record keeps the host and has an empty fleet: a stated limit,
 // pinned here.
 //
@@ -225,8 +226,13 @@ func TestRemediateTargetInterruptedRecovery(t *testing.T) {
 			t.Fatalf("open journal entry host = %q, want %q", entries[0].HostID, targetHostA)
 		}
 
-		// The child exited before its apply took effect, so the host is as it was.
+		// The child exited just before its first apply command. Recovery must
+		// restore whatever the apply left, so start it from the state a
+		// completed apply leaves: the runtime value set and the persist file
+		// written.
 		host := newTargetHost(t, targetHostA)
+		host.sysctl[targetForwardKey] = "0"
+		host.files[targetDefaultPath] = targetPersistContent(targetForwardKey, "0")
 		eng := engine.New(engine.WithStore(storeAdapter{s}))
 
 		other, err := eng.RecoverReport(context.Background(), newTargetHost(t, targetHostB), targetHostB)
@@ -246,6 +252,9 @@ func TestRemediateTargetInterruptedRecovery(t *testing.T) {
 		}
 		if len(report.Results) != 1 || report.Results[0].TransactionID != entries[0].TxnID {
 			t.Fatalf("recovery for %s did not restore the interrupted transaction: %+v", targetHostA, report.Results)
+		}
+		if report.Results[0].Status != api.StatusRecovered {
+			t.Errorf("recovered transaction status = %s, want %s", report.Results[0].Status, api.StatusRecovered)
 		}
 		if host.value(targetForwardKey) != "1" {
 			t.Errorf("runtime value after recovery = %q, want the pre-state 1", host.value(targetForwardKey))
