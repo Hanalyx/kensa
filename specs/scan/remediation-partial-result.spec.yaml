@@ -57,8 +57,8 @@ spec:
         - C-01
       priority: critical
     - id: AC-02
-      description: api.Kensa.Remediate. Use both the plain and capability-override paths while preserving
-        partial progress.
+      description: api.Kensa.Remediate. Use the plain, capability-override and api.ScannerWithTarget paths
+        while preserving partial progress.
       inputs:
         host: target
         capabilities:
@@ -67,11 +67,16 @@ spec:
           - sysctl: true
         backend_error: errors.New("backend stopped after a commit")
         entry_point: api.Kensa.Remediate
+        scanners:
+          - plain ScannerBackend
+          - ScannerBackend with ScannerWithOverrides
+          - ScannerBackend with ScannerWithTarget
       expected_output:
         result: partial result
         host_id: target
         error: the exact supplied error
-        dispatch: the requested scanner path
+        dispatch: the requested scanner path; RemediateForTarget with the HostConfig's capabilities for a
+          ScannerWithTarget scanner
       references_constraints:
         - C-01
       priority: critical
