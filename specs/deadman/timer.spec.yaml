@@ -1,6 +1,6 @@
 spec:
     id: deadman-timer
-    version: 0.2.0
+    version: 0.2.1
     status: draft
     tier: 1
 
@@ -250,6 +250,11 @@ spec:
               that service IS the rollback. Stopping it mid-flight leaves the
               host partially reverted.
 
+              Direct SSH exit 255 on any cancellation command or verification
+              read is unknown completion, not successful cancellation. Cancel
+              MUST return an error so the engine retains unresolved intent and
+              the timer's safety boundary.
+
         - id: C-12
           description: |
               GATE. The reboot-scoped guarantee in C-10 rests on at(1) being
@@ -409,7 +414,8 @@ spec:
               so "was the other still attempted" is actually discriminating),
               TestCancelReportsATimerThatAlreadyFired,
               TestUnverifiableCancelIsNotSuccess and
-              TestCancelNeverStopsTheBareUnit.
+              TestCancelNeverStopsTheBareUnit. TestCancelTreatsExit255AsUnknown
+              locks the direct-SSH completion rule.
           references_constraints: [C-11]
           priority: critical
 

@@ -91,10 +91,13 @@ any pair).
   paired --txn UUID and --acknowledge-quiescence flags. A terminal transaction
   can be identified by UUID without --host, including when library host identity
   was not stored. This clears only its flag and records an unsigned timestamp;
-  no restoration runs. Then use kensa rollback --txn as a separate operator
-  action. A conflicting nonempty stored host is refused. Missing host wiring
-  itself is unchanged, and a timestamp is neither an audit event nor proof
-  that remote work stopped.
+  no restoration runs. It also clears the admission gate only after the
+  operator has checked that the retained timer fired or is gone. Then use
+  kensa rollback --txn as a separate operator action. That rollback restores
+  eligible successful steps but returns non-success, preserves the original
+  terminal status and names any pending failed-step indices it cannot restore.
+  A conflicting nonempty stored host is refused. Missing host wiring itself is
+  unchanged, and a timestamp is neither an audit event nor machine proof.
   An interrupted entry without a terminal row and without a stored host
   remains unreachable through CLI recovery. Supplying a host cannot establish
   that identity; this change does not repair that existing library-path limit.
@@ -109,10 +112,16 @@ any pair).
   marker atomically, preventing later automatic replay.
 
   On a failure path, an unrestored or uncertain admitted effect keeps its
-  deadman armed as the restorer of last resort. Safety-marker writes and failed
+  direct-SSH deadman armed as the restorer of last resort. While that persisted
+  timer is unexpired, later work on the same recorded host is refused before
+  capture, arm or mutation. The gate ends when the timer expires or the operator
+  explicitly acknowledges quiescence after confirming it is gone. Agent-mode
+  timers end with their owning client; the persisted gate can conservatively
+  remain until expiry or acknowledgment. Safety-marker writes and failed
   arm cleanup own independent budgets outside the near-expiry clamp. If arm
   cleanup cannot be confirmed, the result is unsafe and unknown rather than
-  HostUnchanged=true. The default remains 120 seconds. A shortfall alone is a
+  HostUnchanged=true. Direct-SSH cancellation treats exit 255 as unknown, keeps
+  the timer record and never records it as canceled. The default remains 120 seconds. A shortfall alone is a
   diagnostic, not a transaction error; uncanceled commits do not warn about
   unused clamps. Concurrent first store opens serialize the migration-version
   read and schema changes.

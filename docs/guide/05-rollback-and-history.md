@@ -115,7 +115,10 @@ partially_applied. Those remain operator decisions through `kensa rollback --txn
 manual rollback keeps the existing failed-step skip.
 
 Detected unknown quiescence refuses default open recovery and manual rollback.
-After checking that remote work stopped, clear one transaction with:
+If that transaction retained a direct-SSH deadman, its unexpired timer also
+blocks later work recorded for the same host before capture or mutation. After
+checking that remote work stopped and that the retained timer has fired or is
+gone, clear one transaction with:
 
 ```bash
 kensa recover --txn UUID --acknowledge-quiescence
@@ -123,13 +126,21 @@ kensa recover --txn UUID --acknowledge-quiescence
 
 For a terminal transaction this is metadata only: no host connection or
 inverse runs. It stores an unsigned clearance timestamp, not an append-only
-audit event or machine proof. UUID lookup works even when the library's
-stored host is empty. A supplied host must not contradict a nonempty stored
-host. Then use the separate manual rollback command with the actual target:
+audit event or machine proof, and clears the retained-timer admission gate.
+Agent-mode timers die with their owning client, but the durable gate can remain
+until its recorded expiry or this acknowledgment. UUID lookup works even when
+the library's stored host is empty. A supplied host must not contradict a
+nonempty stored host. Then use the separate manual rollback command with the
+actual target:
 
 ```bash
 kensa rollback --host HOST --txn UUID
 ```
+
+Manual rollback restores eligible successful steps. If a failed step remains
+pending, it returns a non-success result naming those indices, leaves that step
+unchanged and preserves the transaction's original terminal status. It never
+calls a partially restored transaction rolled back or claims the host unchanged.
 
 An unfinished entry still needs an actual target to restore. Its identity
 checks are not waived by acknowledgment. Both acknowledgment flags must be
@@ -145,7 +156,7 @@ automatic replay is introduced.
 |---|---|
 | `--host` | Target for interrupted restoration; optional for terminal UUID clearance. |
 | `--txn UUID` | Select one unknown transaction; use with acknowledgment. |
-| `--acknowledge-quiescence` | Assert the selected remote work has stopped. |
+| `--acknowledge-quiescence` | Assert the selected remote work stopped and any retained timer fired or is gone. |
 | `--user`, `--port`, `--key` | SSH connection settings for actual restoration. |
 | `--sudo` | Use sudo for host operations. |
 | `--quiet` | Suppress normal output; refusals and required attention still appear. |
@@ -173,7 +184,7 @@ kensa history --stats                          # summary counts, then exit
 | `-a, --aggregate` | Aggregate key: `by_host`, `by_rule`, or `by_framework_control`. |
 | `--stats` | Print summary stats (sessions, transactions, by status / severity / host) and exit. |
 | `--format` | `table` (default), `json`, or `jsonl` (jsonl is transaction-list only). |
-| `--prune N` | Delete eligible history older than N days; keep open recovery data and its explicitly linked session. **Destructive**; long-only. |
+| `--prune N` | Delete eligible history older than N days, including each deleted transaction's journal/resolution metadata; keep open PREPARE data and its explicitly linked session. **Destructive**; long-only. |
 | `--force` | Skip the `--prune` confirmation prompt (required in non-interactive runs). |
 | `-q, --quiet` | Suppress default output. |
 
@@ -188,8 +199,10 @@ kensa history --prune 30 --force
 `--prune` cascades only through deletable history; actionable recovery
 records are retained, with the session header only when the open journal
 explicitly links it. A legacy journal without linkage does not retain a header.
-Terminal history remains prunable. Deleting an eligible session
-removes its deletable transactions too. The
+Terminal history remains prunable. Its summary labels the retained count as
+`open PREPARE retained`; it is not a count of terminal metadata that was
+deleted. Deleting an eligible session removes its deletable transactions,
+child evidence, journal and resolution rows too. The
 interactive form prompts for confirmation; add `--force` for cron and CI.
 
 ---

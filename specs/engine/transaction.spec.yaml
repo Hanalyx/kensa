@@ -1,6 +1,6 @@
 spec:
     id: engine-transaction
-    version: 0.8.0
+    version: 0.9.0
     status: draft
     tier: 1
 
@@ -122,6 +122,9 @@ spec:
               signer/persist failure AFTER a successful apply and any
               PartiallyApplied outcome. Consumers use HostUnchanged to
               distinguish a clean abort from a mutated-but-errored host.
+              A manual rollback result MUST NOT claim success or that the host
+              is unchanged while its resolution marker still names pending or
+              unrestorable work.
           type: security
           enforcement: error
         - id: C-10
@@ -133,11 +136,13 @@ spec:
           enforcement: error
         - id: C-13
           description: |
-              Recapture remains independently bounded and detached from caller cancellation,
-              before signing. Ordinary failed audit recapture records an unobserved entry
-              without changing a committed verdict. Required verification for newly compensated
-              failed qualified effects cannot use an unobserved/divergent projection as
-              restoration proof; retain the unresolved outcome instead.
+              Recapture remains detached from caller cancellation before signing. Before
+              cancellation it retains its independent 30-second bound; after cancellation its
+              owned bound is clamped to the time remaining before the deadman fire window.
+              Ordinary failed audit recapture records an unobserved entry without changing a
+              committed verdict. Required verification for newly compensated failed qualified
+              effects cannot use an unobserved/divergent projection as restoration proof;
+              retain the unresolved outcome instead.
           type: security
           enforcement: error
         - id: C-12
@@ -250,7 +255,10 @@ spec:
         - id: C-22
           description: |
               Manual restoration refuses recorded unknown quiescence and names the exact recovery acknowledgment command.
-              A fully successful manual restore atomically closes eligible pending work with its rollback evidence.
+              A fully successful manual restore atomically closes only the pending steps it
+              actually restores, with its rollback evidence. While any pending index or
+              unrestorable work remains, preserve the original terminal status and return a
+              non-success result naming the pending indices; never claim the host is unchanged.
               Compensation imposes no new deadline before caller cancellation; canceled compensation has a per-step bound.
               Timer phase sizing considers only reachable work, clears firesAt on successful cancel, and reports
               shortfall as a diagnostic, never as Error without an actual failure or cutoff.
@@ -264,7 +272,15 @@ spec:
               quiescence-unknown. Safety-marker recording has its own owned bound outside
               the fire-window clamp. Arm-failure cleanup owns an independent context and
               verifies removal; an unconfirmed timer is unsafe, unresolved and never a
-              HostUnchanged=true result. These rules do not cancel a timer that is restoring.
+              HostUnchanged=true result. An SSH exit 255 during timer cancellation or its
+              verification is unconfirmed, never successful cancellation. Before capture,
+              arming or Apply, refuse new mutation on the same host while a persisted retained
+              timer is unexpired; return Errored and HostUnchanged=true without host work. The
+              gate clears when the timer expires or after explicit quiescence acknowledgment.
+              Ordinary failed Apply can create this gate. A direct-SSH timer can outlive the
+              controller; an agent timer normally dies with its client, but the persisted fire
+              window remains a conservative admission gate. These rules do not cancel a timer
+              that is restoring.
           type: security
           enforcement: error
 
@@ -902,13 +918,16 @@ spec:
 
         - id: AC-41
           description: |
-              Manual rollback resolves pending recovery state atomically.
+              Manual rollback resolves only the pending recovery state it actually restores,
+              atomically.
           inputs:
               fixture: |
                   Unresolved terminal with successful Apply and a failed inverse; then manual restore succeeds.
           expected_output:
               assertions: |
-                  Marker closes with the manual outcome; subsequent recovery dispatches no handler; injected marker failure rolls back the status/events.
+                  Marker closes only after no pending or unrestorable work remains; subsequent
+                  recovery dispatches no handler; injected marker failure rolls back the
+                  status/events.
           references_constraints: [C-22]
           priority: critical
         - id: AC-42
@@ -981,6 +1000,52 @@ spec:
               assertions: |
                   Cleanup is not revoked by caller cancellation. Unconfirmed cleanup marks timer unsafe, unknown and unresolved; HostUnchanged is false and no Apply runs.
           references_constraints: [C-23]
+          priority: critical
+
+        - id: AC-48
+          description: |
+              Manual rollback cannot close or report success for a terminal transaction whose
+              failed step remains pending.
+          inputs:
+              fixture: |
+                  A terminal rollback_failed transaction with one pending failed step; repeat
+                  with an earlier successful capturable step followed by the pending failed step.
+          expected_output:
+              assertions: |
+                  The one-step arm restores nothing and returns non-success. The two-step arm
+                  restores only the earlier successful step and returns non-success. Both name
+                  the pending failed index, preserve the original status and never say the host
+                  is unchanged.
+          references_constraints: [C-09, C-22]
+          priority: critical
+
+        - id: AC-49
+          description: |
+              An unexpired retained timer fences later mutation on the same host.
+          inputs:
+              fixture: |
+                  A sensitive transaction has an ordinary failed Apply and keeps its timer;
+                  start another transaction for the same host before the recorded fire time.
+          expected_output:
+              assertions: |
+                  The later transaction is Errored with HostUnchanged=true before capture,
+                  arming or Apply; the error names the retained transaction. Explicit
+                  quiescence acknowledgment clears the gate and a later transaction can run.
+          references_constraints: [C-23]
+          priority: critical
+
+        - id: AC-50
+          description: |
+              Unknown deadman cancellation retains unresolved intent.
+          inputs:
+              fixture: |
+                  A committed-path timer Cancel or its verification reports SSH exit 255.
+          expected_output:
+              assertions: |
+                  Cancellation fails explicitly; the marker stays unresolved and
+                  quiescence-unknown with the pending step; the result does not claim
+                  HostUnchanged and the retained timer remains a host admission gate.
+          references_constraints: [C-22, C-23]
           priority: critical
 
     depends_on:

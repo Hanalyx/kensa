@@ -23,8 +23,9 @@ const postStateUnobservedKey = "__post_state__"
 // mutation (apply or rollback) has already happened, so a failed re-read is
 // recorded as an "unobserved" post-state, not an abort. It runs on a context
 // DETACHED from the transaction's cancellation/deadline — the post-state is
-// worth recording even if the caller gave up — but bounded by its own
-// timeout so a dead transport cannot hang commit.
+// worth recording even if the caller gave up. Its ordinary timeout prevents a
+// dead transport from hanging commit; after cancellation the engine can shorten
+// that timeout to fit the remaining deadman window.
 func (e *Engine) recapture(ctx context.Context, transport api.Transport, txn *api.Transaction) []api.PreState {
 	rcCtx, cancel := ownedPhase(ctx, recaptureBudget)
 	defer cancel()

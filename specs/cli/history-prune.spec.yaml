@@ -1,6 +1,6 @@
 spec:
     id: cli-history-prune
-    version: 0.3.0
+    version: 0.3.1
     status: draft
     tier: 3
 
@@ -58,14 +58,16 @@ spec:
             text summarizes deleted sessions /
             transactions / steps / pre_states /
             framework_refs / rollback_events, plus the count of
-            age-eligible unresolved transactions retained.
+            age-eligible open PREPARE entries retained. For every deleted
+            transaction, its recovery journal and resolution metadata are
+            deleted in the same store transaction.
         scope:
             includes:
                 - "internal/store/prune.go: PruneReport / PruneSessions / cutoff time argument"
                 - "--prune DAYS flag on kensa history (long-only)"
                 - "--force flag (non-interactive bypass of confirmation prompt)"
                 - "TTY confirmation prompt when --force absent and stdin is a TTY"
-                - "Cascade delete: sessions, attached transactions, steps, pre_states, framework_refs, rollback_events"
+                - "Cascade delete: sessions, attached transactions, steps, pre_states, framework_refs, rollback_events, recovery journals and resolution markers"
                 - "Orphan-transaction (NULL session_id) pruning by transaction.started_at < cutoff"
                 - "Mutual exclusion against --stats / --aggregate / --txn / --host / --rule / --since (usage error)"
                 - "Single SQLite transaction for the entire prune (atomic — interrupt mid-run leaves no half-deleted state)"
@@ -321,15 +323,17 @@ spec:
           priority: critical
         - id: AC-13
           description: |
-              Prune retains open intent and atomically removes terminal recovery metadata.
+              The operator-facing audit names exactly what the retention count measures.
 
           inputs:
               fixture: |
-                  Aged session-linked open PREPARE and terminal outcomes with unknown/pending markers.
+                  One age-eligible open PREPARE; invoke forced prune under --quiet.
 
           expected_output:
               assertions: |
-                  Open journal, captured state and linked session survive; terminal rows and their journal/marker are deleted atomically.
+                  Stderr reports `open PREPARE retained: 1`; it does not label the count as all
+                  unresolved work. The destructive prompt/help disclose journal and resolution
+                  metadata deletion, while stdout stays empty.
 
           references_constraints: [C-07]
           priority: high

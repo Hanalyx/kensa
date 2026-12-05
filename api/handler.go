@@ -60,9 +60,9 @@ type CaptureHandler interface {
 	// be reliably recorded; the engine then aborts the transaction
 	// before any apply step runs.
 	// Initial capture uses the caller's admission context. Post-transaction
-	// recapture uses an independently bounded context so cancellation does
-	// not discard the restoration evidence. Capture must remain read-only
-	// and respect the supplied context.
+	// recapture is detached from caller cancellation, but after cancellation
+	// its timeout can be shortened to the remaining deadman window. Capture
+	// must remain read-only and respect the supplied context.
 	Capture(ctx context.Context, transport Transport, params Params) (*PreState, error)
 }
 
