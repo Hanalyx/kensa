@@ -141,8 +141,9 @@ any pair).
 
 ### Fixed
 
-- **Remediation transactions now carry their host, so `kensa recover --host`
-  finds an interrupted one.** The scanner `pkg/kensa` wires into `api.Kensa`
+- **Transactions from `Kensa.Remediate` and `Service.RemediateWithProgress`
+  now carry their host, so `kensa recover --host` finds an interrupted
+  one.** The scanner `pkg/kensa` wires into `api.Kensa`
   had no host, so each transaction's record, crash-recovery journal entry,
   events, signed envelope and engine lock key carried an empty host, and the
   record and envelope, the only places with a fleet field, carried an empty
@@ -184,8 +185,13 @@ any pair).
     through one name, for example behind one address on different forwarded
     ports, share their entries. A recovery pointed at the wrong one
     overwrites it with the other machine's pre-state, records and signs the
-    transaction as recovered, and closes the journal entry; the interrupted
-    machine stays changed, and `kensa recover` can no longer reach it. This
+    transaction as recovered (or `rollback_failed` if a rollback step
+    fails), and closes the journal entry; the interrupted machine stays
+    changed, and `kensa recover` can no longer reach it. The misdirected
+    recovery reports the host unchanged, and its signed envelope says the
+    post-state matches the pre-state. `kensa rollback --txn` for that
+    transaction, pointed at the interrupted machine, also reports success
+    with the host unchanged while that machine stays changed. This
     fix exposes entries from `Kensa.Remediate` and from `kensa remediate`
     with `-o` or a non-text format to that outcome; before it they carried
     no host and recovery never reached them. Entries from `kensa remediate`
@@ -201,7 +207,10 @@ any pair).
     `Kensa.Remediate` cannot pass it the host, so its transactions carry
     whatever host it sets itself. Custom `ScannerBackend` implementations
     have not been assessed.
-  - **Compatibility.** OpenWatch builds its service with
+  - **Compatibility.** This is a bug fix, not a breaking change: it makes
+    `Kensa.Remediate` and `Kensa.Execute` meet contracts already documented,
+    that `HostConfig.FleetID` reaches the transaction log and that the
+    engine locks per host. OpenWatch builds its service with
     `pkg/kensa.DefaultWithTransportFactory`, so it gets the fix with no code
     change. Its remediation records, envelopes, journal entries and events
     now carry the host instead of an empty string, and its records and
