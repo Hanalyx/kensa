@@ -95,22 +95,22 @@ func runRecover(ctx context.Context, dbPath string, args []string) error {
 	if acknowledge {
 		entry, readErr := s.LoadJournalEntry(ctx, selected)
 		if readErr != nil {
-			return fmt.Errorf("recover: resolve transaction: %w", readErr)
+			return fmt.Errorf("resolve transaction: %w", readErr)
 		}
 		if host != "" && entry.HostID != "" && entry.HostID != host {
-			return fmt.Errorf("recover: selected transaction belongs to another host")
+			return errors.New("selected transaction belongs to another host")
 		}
 		_, readErr = s.Get(ctx, selected)
 		if readErr == nil {
 			report, clearErr := engine.New(engine.WithStore(s)).RecoverAcknowledged(ctx, nil, host, selected)
 			if clearErr != nil {
-				return fmt.Errorf("recover: %w", clearErr)
+				return clearErr
 			}
 			printQuiescenceReceipt(os.Stderr, report, selected, entry.HostID)
 			return renderRecoverReport(bodyOut(quiet), os.Stderr, report, entry.HostID)
 		}
 		if !errors.Is(readErr, sql.ErrNoRows) {
-			return fmt.Errorf("recover: read selected transaction: %w", readErr)
+			return fmt.Errorf("read selected transaction: %w", readErr)
 		}
 		if entry.HostID == "" {
 			return NewUsageError("the interrupted entry has no stored host; a supplied host cannot establish the restoration target")
@@ -194,7 +194,7 @@ func renderRecoverReport(out, errOut io.Writer, report *engine.RecoveryReport, h
 	if len(report.Results) == 0 && len(report.Refusals) == 0 {
 		if len(report.Acknowledged) > 0 {
 			for _, id := range report.Acknowledged {
-				fmt.Fprintf(out, "kensa recover: acknowledged %s; no restoration performed; original outcome retained; use kensa rollback --txn for a terminal transaction\n", id)
+				fmt.Fprintf(out, "kensa recover: acknowledged %s; no restoration performed; original outcome retained; kensa rollback --txn restores eligible steps and reports any pending indices\n", id)
 			}
 			return nil
 		}
@@ -247,9 +247,11 @@ func printRecoverUsage(w io.Writer) {
 Compensate only interrupted transactions without a terminal record, using the
 durable recovery journal. Terminal outcomes are never automatically restored.
 Default recovery refuses detected unknown quiescence. After checking that remote
-work stopped, use --txn UUID with --acknowledge-quiescence to clear one flag.
+work stopped and any retained deadman fired or is gone, use --txn UUID with
+--acknowledge-quiescence to clear one flag and its host-admission gate.
 For a terminal transaction this only records an unsigned clearance timestamp:
-no inverse runs. Then use kensa rollback --txn UUID as a separate operator action.
+no inverse runs. Then use kensa rollback --txn UUID as a separate operator action;
+it returns non-success and retains the original status while pending indices remain.
 The paired acknowledgment resolves by UUID even when the stored host is empty.
 A conflicting known host is refused; this does not repair missing host wiring.
 

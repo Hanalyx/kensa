@@ -109,6 +109,11 @@ func (e *Engine) ExecutePlan(ctx context.Context, transport api.Transport, plan 
 	}
 	defer release()
 	ctx = e.withExecution(ctx, txn)
+	if err := e.retainedDeadmanRefusal(ctx, txn.HostID); err != nil {
+		startedAt := time.Now().UTC()
+		txn.StartedAt = startedAt
+		return e.errored(ctx, txn, startedAt, api.PhaseCapture, err), nil
+	}
 	if err := ctx.Err(); err != nil {
 		return e.errored(ctx, txn, time.Now().UTC(), api.PhaseCapture, err), nil
 	}

@@ -461,13 +461,21 @@ func (a *Armer) Cancel(ctx context.Context, transport api.Transport, txnID uuid.
 		a.mu.Unlock()
 		return nil
 	}
+	// Direct SSH can represent a dropped control channel as exit 255 with a nil
+	// Go error. Every shell cancellation read and write must treat that as
+	// unknown completion rather than proof that a timer disappeared.
+	transport = armCleanupTransport{transport}
 
 	// Ask whether the deadman already fired BEFORE canceling anything. Both
 	// the stop below and the rm further down destroy evidence, and the answer
 	// changes the transaction's verdict: a fired timer means this host has
 	// already been reverted, so recording StatusCommitted would leave the log
 	// and the machine disagreeing with nothing to reconcile them.
-	if deadmanAlreadyFired(ctx, transport, txnID) {
+	fired, err := deadmanAlreadyFired(ctx, transport, txnID)
+	if err != nil {
+		return fmt.Errorf("deadman: could not determine whether the rollback timer for %s fired: %w", txnID, err)
+	}
+	if fired {
 		_, _ = transport.Run(ctx, fmt.Sprintf("rm -f %s %s",
 			shellQuote(firedMarkerPath(txnID)), shellQuote(job.scriptPath)))
 		_ = cancelJob(ctx, transport, job) // tear down the other leg regardless
@@ -667,10 +675,16 @@ func firedMarkerPath(txnID uuid.UUID) string {
 
 // deadmanAlreadyFired reports whether the rollback script ran for this
 // transaction, reading the marker the script writes before touching anything.
-func deadmanAlreadyFired(ctx context.Context, transport api.Transport, txnID uuid.UUID) bool {
+func deadmanAlreadyFired(ctx context.Context, transport api.Transport, txnID uuid.UUID) (bool, error) {
 	marker := firedMarkerPath(txnID)
 	res, err := transport.Run(ctx, fmt.Sprintf("test -e %s && echo __FIRED__ || true", shellQuote(marker)))
-	return err == nil && strings.Contains(res.Stdout, "__FIRED__")
+	if err != nil {
+		return false, err
+	}
+	if res == nil {
+		return false, fmt.Errorf("empty fired-marker reply")
+	}
+	return strings.Contains(res.Stdout, "__FIRED__"), nil
 }
 
 // uploadScript writes content to remotePath on the host with mode 0700.
@@ -700,8 +714,8 @@ type unconfirmedArmError struct{ error }
 func (unconfirmedArmError) UnconfirmedDeadman() bool { return true }
 func (e unconfirmedArmError) Unwrap() error          { return e.error }
 
-// Cleanup must not mistake an SSH transport's nil-error exit 255 for an
-// empty successful verification response. This adapter is used only here.
+// Deadman arm cleanup and cancellation must not mistake an SSH transport's
+// nil-error exit 255 for an empty successful verification response.
 type armCleanupTransport struct{ api.Transport }
 
 func (t armCleanupTransport) Run(ctx context.Context, command string) (*api.CommandResult, error) {

@@ -168,6 +168,7 @@ CREATE TABLE IF NOT EXISTS transaction_resolution (
     unrestorable        INTEGER NOT NULL DEFAULT 0 CHECK (unrestorable IN (0, 1)),
     residual_status     TEXT NOT NULL DEFAULT '',
     clearance_at        TEXT,
+	    deadman_fires_at    INTEGER,
     CHECK (resolved = 0 OR quiescence_unknown = 0)
 );
 ALTER TABLE schema_version RENAME TO schema_migration_history;

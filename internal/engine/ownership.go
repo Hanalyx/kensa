@@ -45,6 +45,26 @@ type resolutionStore interface {
 	AcknowledgeQuiescence(context.Context, uuid.UUID, string) error
 }
 
+type retainedDeadmanStore interface {
+	RetainedDeadman(context.Context, string, time.Time) (*store.RetainedDeadman, error)
+}
+
+func (e *Engine) retainedDeadmanRefusal(ctx context.Context, host string) error {
+	rs, ok := e.store.(retainedDeadmanStore)
+	if !ok {
+		return nil
+	}
+	retained, err := rs.RetainedDeadman(ctx, host, time.Now().UTC())
+	if err != nil {
+		return fmt.Errorf("check retained deadman for host %q: %w", host, err)
+	}
+	if retained == nil {
+		return nil
+	}
+	return fmt.Errorf("host %q has retained deadman timer for transaction %s until %s; wait for it to fire or explicitly acknowledge quiescence before starting new work",
+		host, retained.TransactionID, retained.FiresAt.Format(time.RFC3339Nano))
+}
+
 type attemptedStep struct {
 	result     api.StepResult
 	classified bool
@@ -129,8 +149,9 @@ func (x *execution) budget(kind budgetKind) time.Duration {
 	return min(duration, available)
 }
 
-// ownedPhase preserves base timing until cancellation for phases base did
-// not time out. Audit recapture retains its existing independent timeout.
+// ownedPhase preserves base timing until cancellation for phases base did not
+// time out. Audit recapture stays detached from caller cancellation, but after
+// cancellation its timeout can be clamped to the remaining deadman window.
 func ownedPhase(ctx context.Context, kind budgetKind) (context.Context, func()) {
 	if kind != recaptureBudget {
 		return boundedAfterCancel(ctx, kind)

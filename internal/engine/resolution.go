@@ -19,7 +19,10 @@ func (e *Engine) qualified(mechanism string) bool {
 func (x *execution) resolution() store.Resolution {
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	r := store.Resolution{Pending: append([]int{}, x.timerPending...), Residual: x.residual, QuiescenceUnknown: x.timerUnsafe}
+	r := store.Resolution{
+		Pending: append([]int{}, x.timerPending...), Residual: x.residual,
+		QuiescenceUnknown: x.timerUnsafe, DeadmanFiresAt: x.firesAt,
+	}
 	for index, step := range x.steps {
 		r.QuiescenceUnknown = r.QuiescenceUnknown || step.unknown
 		h, registered := x.engine.registry.Get(step.result.Mechanism)
@@ -32,8 +35,9 @@ func (x *execution) resolution() store.Resolution {
 				r.Residual = api.StatusRollbackFailed
 			}
 		case step.unknown:
-			// Operator acknowledgment restores the captured in-flight effect,
-			// like base crash replay, regardless of inline qualification.
+			// Keep the unknown effect pending. Acknowledgment clears only the
+			// quiescence flag; manual rollback still skips a failed step and must
+			// report the remaining index instead of claiming complete restoration.
 			r.Pending = append(r.Pending, index)
 		case !registered || !reversible:
 			r.Residual = api.StatusRollbackFailed

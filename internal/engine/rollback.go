@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/store"
 )
 
 // rollback preserves base compensation for earlier successful steps. Only
@@ -112,11 +113,13 @@ func (e *Engine) RollbackTransaction(ctx context.Context, transport api.Transpor
 	}
 	defer recRelease()
 
+	var resolution *store.Resolution
 	if rs, ok := e.store.(resolutionStore); ok {
 		marker, err := rs.LoadResolution(ctx, record.ID)
 		if err != nil {
 			return nil, fmt.Errorf("load rollback safety: %w", err)
 		}
+		resolution = marker
 		if marker != nil && marker.QuiescenceUnknown {
 			command := fmt.Sprintf("kensa recover --txn %s --acknowledge-quiescence", record.ID)
 			if record.HostID != "" {
@@ -145,6 +148,11 @@ func (e *Engine) RollbackTransaction(ctx context.Context, transport api.Transpor
 	}
 
 	rolledBackAt := time.Now().UTC()
+	if len(rbResults) == 0 {
+		if incomplete := incompleteManualRollback(resolution, rolledBackAt, nil); incomplete != nil {
+			return incomplete, nil
+		}
+	}
 
 	// Record the rollback outcome durably so the transaction log reflects
 	// reality: the row is marked rolled-back, per-step events are written,
@@ -178,12 +186,27 @@ func (e *Engine) RollbackTransaction(ctx context.Context, transport api.Transpor
 	}
 
 	detail := "all rollback steps succeeded"
+	var persistErr error
 	if rs, ok := e.store.(RollbackStore); ok {
 		pc, done := ownedPhase(ctx, persistBudget)
 		defer done()
 		if err := rs.PersistRollback(pc, record.ID, rbResults, rolledBackAt); err != nil {
+			persistErr = err
 			detail = fmt.Sprintf("all rollback steps succeeded; WARNING: host reverted but recording the rollback outcome to the transaction log failed: %v", err)
 		}
+	}
+	if persistErr == nil {
+		if rs, ok := e.store.(resolutionStore); ok {
+			marker, err := rs.LoadResolution(ctx, record.ID)
+			if err != nil {
+				persistErr = fmt.Errorf("reload rollback safety: %w", err)
+			} else {
+				resolution = marker
+			}
+		}
+	}
+	if incomplete := incompleteManualRollback(resolution, rolledBackAt, persistErr); incomplete != nil {
+		return incomplete, nil
 	}
 
 	return &api.RollbackResult{
@@ -194,4 +217,24 @@ func (e *Engine) RollbackTransaction(ctx context.Context, transport api.Transpor
 		Source:     "manual",
 		ExecutedAt: rolledBackAt,
 	}, nil
+}
+
+func incompleteManualRollback(marker *store.Resolution, at time.Time, recordingErr error) *api.RollbackResult {
+	if marker == nil || (len(marker.Pending) == 0 && !marker.Unrestorable) {
+		return nil
+	}
+	detail := fmt.Sprintf("manual rollback incomplete; pending step indices %v remain unrestored; original transaction status retained", marker.Pending)
+	if marker.Unrestorable {
+		detail += fmt.Sprintf("; residual status %s is unrestorable", marker.Residual)
+	}
+	if recordingErr != nil {
+		detail += fmt.Sprintf("; recording warning: %v", recordingErr)
+	}
+	return &api.RollbackResult{
+		StepIndex:  -1,
+		Success:    false,
+		Detail:     detail,
+		Source:     "manual",
+		ExecutedAt: at,
+	}
 }

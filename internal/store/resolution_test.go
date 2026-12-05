@@ -161,3 +161,37 @@ func TestResolutionFailedDeleteCannotReplay(t *testing.T) {
 	}
 	assertResolution(t, s, r.TransactionID, store.Resolution{Resolved: true, Pending: []int{}})
 }
+
+func TestRetainedDeadmanAdmissionWindowAndClearance(t *testing.T) {
+	s, _, result := resolutionFixture(t)
+	ctx := context.Background()
+	firesAt := time.Now().UTC().Add(2 * time.Minute).Truncate(time.Second)
+	resolution := store.Resolution{
+		QuiescenceUnknown: true,
+		Pending:           []int{0},
+		DeadmanFiresAt:    firesAt,
+	}
+	if err := s.PersistOutcome(ctx, result, resolution); err != nil {
+		t.Fatal(err)
+	}
+	retained, err := s.RetainedDeadman(ctx, "host", firesAt.Add(-time.Second))
+	if err != nil || retained == nil || retained.TransactionID != result.TransactionID || !retained.FiresAt.Equal(firesAt) {
+		t.Fatalf("retained timer not found: %+v %v", retained, err)
+	}
+	if other, err := s.RetainedDeadman(ctx, "other-host", firesAt.Add(-time.Second)); err != nil || other != nil {
+		t.Fatalf("timer leaked across hosts: %+v %v", other, err)
+	}
+	if expired, err := s.RetainedDeadman(ctx, "host", firesAt); err != nil || expired != nil {
+		t.Fatalf("expired timer still blocks: %+v %v", expired, err)
+	}
+	if err := s.AcknowledgeQuiescence(ctx, result.TransactionID, "host"); err != nil {
+		t.Fatal(err)
+	}
+	if cleared, err := s.RetainedDeadman(ctx, "host", firesAt.Add(-time.Second)); err != nil || cleared != nil {
+		t.Fatalf("explicit clearance kept timer gate: %+v %v", cleared, err)
+	}
+	marker, err := s.LoadResolution(ctx, result.TransactionID)
+	if err != nil || marker == nil || !marker.DeadmanFiresAt.IsZero() {
+		t.Fatalf("clearance retained fire time: %+v %v", marker, err)
+	}
+}

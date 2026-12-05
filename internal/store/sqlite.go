@@ -375,9 +375,9 @@ func (s *SQLite) persistResult(ctx context.Context, result *api.TransactionResul
 	return s.busy(tx.Commit())
 }
 
-// PersistRollback records that txnID was deliberately rolled back at
-// rolledBackAt: it flips the transaction's status to rolled_back and sets
-// rolled_back_at, writes one rollback_events row per step result, and
+// PersistRollback records a deliberate rollback attempt at rolledBackAt. It
+// flips the transaction's status to rolled_back only when no resolution marker
+// work remains, writes one rollback_events row per completed step result, and
 // refreshes the owning session's committed/rolled counters so the session
 // stops appearing in `rollback --list`. All in one transaction. It is the
 // write path that closes the gap where a rollback reverted the host but the
@@ -436,10 +436,11 @@ func (s *SQLite) PersistRollback(ctx context.Context, txnID uuid.UUID, results [
 
 	ts := rolledBackAt.UTC().Format(time.RFC3339Nano)
 
+	incomplete := markerErr == nil && (marker.Unrestorable || len(marker.Pending) > 0)
 	res, err := tx.ExecContext(ctx, `
-        UPDATE transactions SET status = CASE WHEN ? THEN status ELSE 'rolled_back' END,
-        rolled_back_at = CASE WHEN ? THEN rolled_back_at ELSE ? END
-        WHERE id = ?`, marker.Unrestorable, marker.Unrestorable, ts, txnID.String())
+	        UPDATE transactions SET status = CASE WHEN ? THEN status ELSE 'rolled_back' END,
+	        rolled_back_at = CASE WHEN ? THEN rolled_back_at ELSE ? END
+	        WHERE id = ?`, incomplete, incomplete, ts, txnID.String())
 	if err != nil {
 		return s.busy(fmt.Errorf("store: mark transaction rolled back: %w", err))
 	}
