@@ -353,7 +353,7 @@ func testProgressNilPair(t *testing.T, pair string) {
 	var matches []*ast.FuncDecl
 	for _, declaration := range parsed.Decls {
 		function, ok := declaration.(*ast.FuncDecl)
-		if !ok || function.Name.Name != "RemediateWithOverrides" || function.Recv == nil || len(function.Recv.List) != 1 {
+		if !ok || function.Name.Name != "RemediateForTarget" || function.Recv == nil || len(function.Recv.List) != 1 {
 			continue
 		}
 		pointer, ok := function.Recv.List[0].Type.(*ast.StarExpr)
@@ -366,7 +366,7 @@ func testProgressNilPair(t *testing.T, pair string) {
 		}
 	}
 	if len(matches) != 1 {
-		t.Fatalf("nil-pair overlay needs exactly one Runner.RemediateWithOverrides, found %d", len(matches))
+		t.Fatalf("nil-pair overlay needs exactly one Runner.RemediateForTarget, found %d", len(matches))
 	}
 	body := matches[0].Body
 	start, end := positions.Position(body.Pos()).Offset, positions.Position(body.End()).Offset

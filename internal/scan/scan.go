@@ -249,6 +249,45 @@ func (r *Runner) Remediate(ctx context.Context, transport api.Transport, rules [
 // RemediateWithOverrides is the C-028 capability-override variant
 // of [Remediate]. See [ScanWithOverrides] for semantics.
 func (r *Runner) RemediateWithOverrides(ctx context.Context, transport api.Transport, rules []*api.Rule, overrides api.CapabilitySet) (*api.RemediationResult, error) {
+	return r.remediate(ctx, transport, rules, overrides, r.hostID, "")
+}
+
+// errTargetHostMismatch is the refusal [Runner.RemediateForTarget] returns
+// when the runner was built for one host and is asked to remediate another.
+var errTargetHostMismatch = errors.New("scan: remediation target host does not match the runner's host")
+
+// RemediateForTarget implements [api.ScannerWithTarget]. It behaves exactly
+// like [Runner.RemediateWithOverrides] with target.Capabilities, except that
+// every transaction it builds carries the target's host and fleet before the
+// engine runs it, so the transaction record, the crash-recovery journal entry,
+// the events, the signed envelope and the engine's per-host lock all carry
+// them.
+//
+// The stamped host is target.HostID when the runner was built without
+// [WithHostID] or with the same host, and the runner's host when
+// target.HostID is empty. When both are empty the transactions carry no host,
+// as [Runner.Remediate] does.
+//
+// When the runner was built with [WithHostID] and target.HostID names a
+// different host, RemediateForTarget returns an error naming both, before it
+// sends any command or runs any transaction. The caller connected the
+// transport to one of the two hosts, and stamping the other would label one
+// host's pre-state as another's, so a host-scoped recovery could restore the
+// wrong host.
+func (r *Runner) RemediateForTarget(ctx context.Context, transport api.Transport, target api.RemediationTarget, rules []*api.Rule) (*api.RemediationResult, error) {
+	hostID := r.hostID
+	if target.HostID != "" {
+		if hostID != "" && hostID != target.HostID {
+			return nil, fmt.Errorf("%w: target %q, runner %q", errTargetHostMismatch, target.HostID, hostID)
+		}
+		hostID = target.HostID
+	}
+	return r.remediate(ctx, transport, rules, target.Capabilities, hostID, target.FleetID)
+}
+
+// remediate is the shared body of every remediation entry point. hostID and
+// fleetID are stamped on each transaction before the engine runs it.
+func (r *Runner) remediate(ctx context.Context, transport api.Transport, rules []*api.Rule, overrides api.CapabilitySet, hostID, fleetID string) (*api.RemediationResult, error) {
 	if r.engine == nil {
 		return nil, fmt.Errorf("scan: engine not wired, cannot remediate")
 	}
@@ -268,7 +307,6 @@ func (r *Runner) RemediateWithOverrides(ctx context.Context, transport api.Trans
 		osInfo = detect.OSInfo{}
 	}
 
-	hostID := r.hostID
 	result := &api.RemediationResult{HostID: hostID}
 
 	total := len(rules)
@@ -358,7 +396,7 @@ func (r *Runner) RemediateWithOverrides(ctx context.Context, transport api.Trans
 		}
 
 		// Build and run transaction.
-		txn := implToTransaction(rl, impl, caps, hostID)
+		txn := implToTransaction(rl, impl, caps, hostID, fleetID)
 		txr, runErr := r.engine.Run(ctx, transport, txn, false)
 		if runErr != nil {
 			// A recover holds the store's exclusive lock — every remaining Run
@@ -420,11 +458,12 @@ func (r *Runner) emit(u progress.Update) {
 
 // implToTransaction converts a selected rule implementation into an
 // [api.Transaction] ready for the engine.
-func implToTransaction(rl *api.Rule, impl *api.Implementation, _ api.CapabilitySet, hostID string) *api.Transaction {
+func implToTransaction(rl *api.Rule, impl *api.Implementation, _ api.CapabilitySet, hostID, fleetID string) *api.Transaction {
 	txn := &api.Transaction{
 		ID:            uuid.New(),
 		RuleID:        rl.ID,
 		HostID:        hostID,
+		FleetID:       fleetID,
 		Transactional: rl.Transactional,
 		Severity:      rl.Severity,
 		FrameworkRefs: mappings.RefsFromReferences(rl.References),
@@ -514,3 +553,6 @@ func erroredResult(rl *api.Rule, err error, hostUnchanged bool) api.TransactionR
 		Error:         fmt.Errorf("%s: %w", rl.ID, err),
 	}
 }
+
+// The shipped runner backs [api.Kensa.Remediate] through this surface.
+var _ api.ScannerWithTarget = (*Runner)(nil)
