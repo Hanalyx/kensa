@@ -127,6 +127,49 @@ func terminalFailedApplyFixture(t *testing.T, stepCount int) *cancellationFixtur
 	return f
 }
 
+type panelDeadmanInspector struct{ err error }
+
+func (panelDeadmanInspector) Arm(context.Context, api.Transport, uuid.UUID, []api.PreState) (string, int64, error) {
+	return "", 0, nil
+}
+func (panelDeadmanInspector) Cancel(context.Context, api.Transport, uuid.UUID) error { return nil }
+func (panelDeadmanInspector) DeadmanState(uuid.UUID) (store.RetainedDeadman, bool) {
+	return store.RetainedDeadman{}, false
+}
+func (p panelDeadmanInspector) ConfirmDeadmanGone(context.Context, api.Transport, store.RetainedDeadman) error {
+	return p.err
+}
+
+func injectPanelDeadman(t *testing.T, f *cancellationFixture, job string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", f.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err = db.Exec(`UPDATE transaction_resolution SET deadman_fires_at=?,deadman_legs_json=? WHERE txn_id=?`,
+		time.Now().Add(time.Hour).UnixNano(), `[{"scheduler":"opaque","job_id":"`+job+`"}]`, f.txn.ID.String()); err != nil {
+		t.Fatal(err)
+	}
+	existing, err := db.Exec(`UPDATE recover_journal SET host_id=host_id WHERE txn_id=?`, f.txn.ID.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := existing.RowsAffected()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rows == 0 {
+		_, err = db.Exec(`INSERT INTO recover_journal
+		(txn_id,host_id,rule_id,transactional,phase,cursor,intent_json,created_at)
+		VALUES (?,?,?,?,?,?,?,?)`, f.txn.ID.String(), f.txn.HostID, f.txn.RuleID, 1,
+			"terminal", 0, "[]", time.Now().UTC().Format(time.RFC3339Nano))
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // @spec engine-transaction
 // @ac AC-41
 func TestManualRollbackClosesRecoveryState(t *testing.T) {
@@ -190,16 +233,7 @@ func TestRetainedTimerGatesManualRollbackAndRecovery(t *testing.T) {
 	t.Log("// @spec engine-transaction\n// @ac AC-49")
 	t.Run("manual-rollback", func(t *testing.T) {
 		f := terminalFileFixture(t)
-		db, err := sql.Open("sqlite", f.db)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err = db.Exec(`UPDATE transaction_resolution SET deadman_fires_at=? WHERE txn_id=?`, time.Now().Add(time.Hour).UnixNano(), f.txn.ID.String()); err != nil {
-			t.Fatal(err)
-		}
-		if err = db.Close(); err != nil {
-			t.Fatal(err)
-		}
+		injectPanelDeadman(t, f, "manual")
 		record, err := f.store.Get(context.Background(), f.txn.ID)
 		if err != nil {
 			t.Fatal(err)
@@ -209,6 +243,23 @@ func TestRetainedTimerGatesManualRollbackAndRecovery(t *testing.T) {
 			t.Fatalf("manual rollback crossed retained timer: result=%+v error=%v", result, err)
 		}
 		f.expectFile(t, 0, false)
+	})
+
+	t.Run("manual-confirmed-gone", func(t *testing.T) {
+		f := terminalFileFixture(t)
+		injectPanelDeadman(t, f, "gone")
+		reg := handler.NewRegistry()
+		reg.Register(filecontent.New())
+		e := engine.New(engine.WithStore(f.store), engine.WithRegistry(reg), engine.WithDeadman(panelDeadmanInspector{}))
+		record, err := f.store.Get(context.Background(), f.txn.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result, err := e.RollbackTransaction(context.Background(), f.transport, record)
+		if err != nil || result == nil || !result.Success {
+			t.Fatalf("confirmed-gone timer did not release manual rollback: result=%+v error=%v", result, err)
+		}
+		f.expectFile(t, 0, true)
 	})
 
 	t.Run("crash-recovery", func(t *testing.T) {
@@ -230,7 +281,7 @@ func TestRetainedTimerGatesManualRollbackAndRecovery(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err = db.Exec(`UPDATE transaction_resolution SET deadman_fires_at=? WHERE txn_id=?`, time.Now().Add(time.Hour).UnixNano(), f.txn.ID.String()); err != nil {
+		if _, err = db.Exec(`UPDATE transaction_resolution SET deadman_fires_at=?,deadman_legs_json='[{"scheduler":"opaque","job_id":"recovery"}]' WHERE txn_id=?`, time.Now().Add(time.Hour).UnixNano(), f.txn.ID.String()); err != nil {
 			t.Fatal(err)
 		}
 		if err = db.Close(); err != nil {
@@ -241,6 +292,32 @@ func TestRetainedTimerGatesManualRollbackAndRecovery(t *testing.T) {
 			t.Fatalf("recovery crossed retained timer: report=%+v error=%v", report, err)
 		}
 		f.expectFile(t, 0, false)
+	})
+
+	t.Run("crash-recovery-confirmed-gone", func(t *testing.T) {
+		f := newCancellationFixture(t)
+		ctx := context.Background()
+		f.txn.Steps = f.txn.Steps[:1]
+		pre, err := filecontent.New().Capture(ctx, f.transport, f.txn.Steps[0].Params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pre.StepIndex = 0
+		if err = f.store.PrepareTransaction(ctx, api.JournalEntry{TxnID: f.txn.ID, HostID: f.txn.HostID, RuleID: f.txn.RuleID, Transactional: true, Phase: "applying", Cursor: 0, Intent: f.txn.Steps, CreatedAt: time.Now().UTC()}, []api.PreState{*pre}); err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(f.files[0], []byte("changed-0\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		injectPanelDeadman(t, f, "gone")
+		reg := handler.NewRegistry()
+		reg.Register(filecontent.New())
+		e := engine.New(engine.WithStore(f.store), engine.WithRegistry(reg), engine.WithDeadman(panelDeadmanInspector{}))
+		report, err := e.RecoverReport(ctx, f.transport, f.txn.HostID)
+		if err != nil || len(report.Results) != 1 || len(report.Refusals) != 0 {
+			t.Fatalf("confirmed-gone timer did not release recovery: report=%+v error=%v", report, err)
+		}
+		f.expectFile(t, 0, true)
 	})
 }
 

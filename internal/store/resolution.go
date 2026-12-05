@@ -18,17 +18,33 @@ import (
 type Resolution struct {
 	Resolved          bool
 	QuiescenceUnknown bool
-	Pending           []int
-	Unrestorable      bool
-	Residual          api.TransactionStatus
-	DeadmanFiresAt    time.Time
+	// WorkQuiescenceUnknown distinguishes an uncertain Apply/rollback from
+	// uncertainty about the deadman itself. Confirming every recorded timer
+	// leg gone clears only the latter.
+	WorkQuiescenceUnknown bool
+	Pending               []int
+	Unrestorable          bool
+	Residual              api.TransactionStatus
+	DeadmanFiresAt        time.Time
+	DeadmanLegs           []DeadmanLeg
+}
+
+// DeadmanLeg is one durable scheduled-restorer identity. Marker is the
+// transaction-specific token carried by an at(1) job; it prevents a reused
+// numeric job ID from being mistaken for the original timer.
+type DeadmanLeg struct {
+	Scheduler string `json:"scheduler"`
+	JobID     string `json:"job_id"`
+	Marker    string `json:"marker,omitempty"`
 }
 
 // RetainedDeadman identifies a scheduled restorer that can still fire for an
 // unresolved transaction on a host.
 type RetainedDeadman struct {
 	TransactionID uuid.UUID
+	HostID        string
 	FiresAt       time.Time
+	Legs          []DeadmanLeg
 }
 
 func pendingJSON(indices []int) (string, error) {
@@ -37,6 +53,28 @@ func pendingJSON(indices []int) (string, error) {
 	}
 	b, err := json.Marshal(indices)
 	return string(b), err
+}
+
+func deadmanJSON(legs []DeadmanLeg) (any, error) {
+	if len(legs) == 0 {
+		return nil, nil
+	}
+	b, err := json.Marshal(legs)
+	if err != nil {
+		return nil, err
+	}
+	return string(b), nil
+}
+
+func decodeDeadman(raw sql.NullString) ([]DeadmanLeg, error) {
+	if !raw.Valid || raw.String == "" {
+		return nil, nil
+	}
+	var legs []DeadmanLeg
+	if err := json.Unmarshal([]byte(raw.String), &legs); err != nil {
+		return nil, fmt.Errorf("store: invalid retained deadman legs: %w", err)
+	}
+	return legs, nil
 }
 
 func writeResolution(ctx context.Context, tx *sql.Tx, id uuid.UUID, r Resolution) error {
@@ -48,14 +86,20 @@ func writeResolution(ctx context.Context, tx *sql.Tx, id uuid.UUID, r Resolution
 	if !r.DeadmanFiresAt.IsZero() {
 		firesAt = r.DeadmanFiresAt.UnixNano()
 	}
+	legs, err := deadmanJSON(r.DeadmanLegs)
+	if err != nil {
+		return err
+	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO transaction_resolution
-	        (txn_id,resolved,quiescence_unknown,pending_json,unrestorable,residual_status,deadman_fires_at)
-	        VALUES (?,?,?,?,?,?,?)
+	        (txn_id,resolved,quiescence_unknown,work_quiescence_unknown,pending_json,unrestorable,residual_status,deadman_fires_at,deadman_legs_json)
+	        VALUES (?,?,?,?,?,?,?,?,?)
         ON CONFLICT(txn_id) DO UPDATE SET resolved=excluded.resolved,
         quiescence_unknown=excluded.quiescence_unknown,
+	        work_quiescence_unknown=excluded.work_quiescence_unknown,
         pending_json=excluded.pending_json,unrestorable=excluded.unrestorable,
-	        residual_status=excluded.residual_status,deadman_fires_at=excluded.deadman_fires_at`,
-		id.String(), boolToInt(r.Resolved), boolToInt(r.QuiescenceUnknown), pending, boolToInt(r.Unrestorable), string(r.Residual), firesAt)
+	        residual_status=excluded.residual_status,deadman_fires_at=excluded.deadman_fires_at,
+	        deadman_legs_json=excluded.deadman_legs_json`,
+		id.String(), boolToInt(r.Resolved), boolToInt(r.QuiescenceUnknown), boolToInt(r.WorkQuiescenceUnknown), pending, boolToInt(r.Unrestorable), string(r.Residual), firesAt, legs)
 	if err != nil {
 		return fmt.Errorf("store: persist resolution: %w", err)
 	}
@@ -68,9 +112,10 @@ func (s *SQLite) LoadResolution(ctx context.Context, id uuid.UUID) (*Resolution,
 	var r Resolution
 	var pending sql.NullString
 	var firesAt sql.NullInt64
-	err := s.db.QueryRowContext(ctx, `SELECT resolved,quiescence_unknown,pending_json,unrestorable,residual_status,deadman_fires_at
+	var legs sql.NullString
+	err := s.db.QueryRowContext(ctx, `SELECT resolved,quiescence_unknown,work_quiescence_unknown,pending_json,unrestorable,residual_status,deadman_fires_at,deadman_legs_json
         FROM transaction_resolution WHERE txn_id=?`, id.String()).
-		Scan(&r.Resolved, &r.QuiescenceUnknown, &pending, &r.Unrestorable, &r.Residual, &firesAt)
+		Scan(&r.Resolved, &r.QuiescenceUnknown, &r.WorkQuiescenceUnknown, &pending, &r.Unrestorable, &r.Residual, &firesAt, &legs)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -88,6 +133,10 @@ func (s *SQLite) LoadResolution(ctx context.Context, id uuid.UUID) (*Resolution,
 	if firesAt.Valid {
 		r.DeadmanFiresAt = time.Unix(0, firesAt.Int64).UTC()
 	}
+	r.DeadmanLegs, err = decodeDeadman(legs)
+	if err != nil {
+		return nil, err
+	}
 	return &r, nil
 }
 
@@ -102,9 +151,17 @@ func (s *SQLite) MarkQuiescenceUnknown(ctx context.Context, id uuid.UUID, r Reso
 	if !r.DeadmanFiresAt.IsZero() {
 		firesAt = r.DeadmanFiresAt.UnixNano()
 	}
+	legs, err := deadmanJSON(r.DeadmanLegs)
+	if err != nil {
+		return err
+	}
+	// The legacy call shape supplies only Pending. That always means remote
+	// work is uncertain. Timer-only uncertainty is the one case with durable
+	// leg identities and an explicit false work flag.
+	workUnknown := r.WorkQuiescenceUnknown || len(r.DeadmanLegs) == 0
 	result, err := s.db.ExecContext(ctx, `UPDATE transaction_resolution
-	        SET quiescence_unknown=1,pending_json=?,unrestorable=?,residual_status=?,deadman_fires_at=?
-	        WHERE txn_id=? AND resolved=0`, pending, boolToInt(r.Unrestorable), string(r.Residual), firesAt, id.String())
+	        SET quiescence_unknown=?,work_quiescence_unknown=?,pending_json=?,unrestorable=?,residual_status=?,deadman_fires_at=?,deadman_legs_json=?
+	        WHERE txn_id=? AND resolved=0`, 1, boolToInt(workUnknown), pending, boolToInt(r.Unrestorable), string(r.Residual), firesAt, legs, id.String())
 	if err != nil {
 		return fmt.Errorf("store: record unknown quiescence: %w", err)
 	}
@@ -122,8 +179,8 @@ func (s *SQLite) MarkQuiescenceUnknown(ctx context.Context, id uuid.UUID, r Reso
 // does not mark resolution or waive the engine's identity validation.
 func (s *SQLite) AcknowledgeQuiescence(ctx context.Context, id uuid.UUID, host string) error {
 	result, err := s.db.ExecContext(ctx, `UPDATE transaction_resolution
-	        SET quiescence_unknown=0,clearance_at=?,deadman_fires_at=NULL
-        WHERE txn_id=? AND resolved=0 AND quiescence_unknown=1
+	        SET quiescence_unknown=0,work_quiescence_unknown=0,clearance_at=?,deadman_fires_at=NULL,deadman_legs_json=NULL
+		WHERE txn_id=? AND resolved=0 AND (quiescence_unknown=1 OR deadman_legs_json IS NOT NULL)
         AND (EXISTS (SELECT 1 FROM recover_journal WHERE txn_id=?) OR EXISTS (SELECT 1 FROM transactions WHERE id=?))
         AND (?='' OR (NOT EXISTS(SELECT 1 FROM recover_journal WHERE txn_id=? AND host_id!='' AND host_id!=?)
           AND NOT EXISTS(SELECT 1 FROM transactions WHERE id=? AND host_id!='' AND host_id!=?)))`,
@@ -136,40 +193,96 @@ func (s *SQLite) AcknowledgeQuiescence(ctx context.Context, id uuid.UUID, host s
 		return err
 	}
 	if n != 1 {
-		return fmt.Errorf("store: %s is not an unknown unresolved transaction for host %q", id, host)
+		return fmt.Errorf("store: %s has no unknown work or retained deadman for host %q", id, host)
 	}
 	return nil
 }
 
-// RetainedDeadman returns the earliest unresolved timer that can still fire on
-// host. Nil means no persisted timer currently blocks new host mutation.
-func (s *SQLite) RetainedDeadman(ctx context.Context, host string, now time.Time) (*RetainedDeadman, error) {
-	var idText string
-	var firesAt int64
-	err := s.db.QueryRowContext(ctx, `SELECT m.txn_id,m.deadman_fires_at
+// RecordDeadman durably records every scheduled restorer after arm and before
+// the first Apply. Fire time is informational only; admission never clears on
+// a clock.
+func (s *SQLite) RecordDeadman(ctx context.Context, id uuid.UUID, legs []DeadmanLeg, firesAt time.Time) error {
+	encoded, err := deadmanJSON(legs)
+	if err != nil {
+		return err
+	}
+	if encoded == nil {
+		return nil
+	}
+	var fire any
+	if !firesAt.IsZero() {
+		fire = firesAt.UnixNano()
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE transaction_resolution
+	        SET deadman_legs_json=?,deadman_fires_at=? WHERE txn_id=? AND resolved=0`, encoded, fire, id.String())
+	if err != nil {
+		return fmt.Errorf("store: record retained deadman: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return fmt.Errorf("store: no unresolved marker for retained deadman %s", id)
+	}
+	return nil
+}
+
+// ClearDeadman removes only the admission record after a confirmed cancel or
+// an on-host confirmation that every recorded leg is gone.
+func (s *SQLite) ClearDeadman(ctx context.Context, id uuid.UUID) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE transaction_resolution
+	        SET deadman_legs_json=NULL,deadman_fires_at=NULL,
+	            quiescence_unknown=work_quiescence_unknown
+	        WHERE txn_id=?`, id.String())
+	if err != nil {
+		return fmt.Errorf("store: clear retained deadman: %w", err)
+	}
+	return nil
+}
+
+// RetainedDeadmen returns every durable restorer record for host except the
+// caller's own transaction. Fire time is never used as an admission decision.
+func (s *SQLite) RetainedDeadmen(ctx context.Context, host string, exclude uuid.UUID) ([]RetainedDeadman, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT m.txn_id,j.host_id,m.deadman_fires_at,m.deadman_legs_json
 	        FROM transaction_resolution m
 	        JOIN recover_journal j ON j.txn_id=m.txn_id
-	        WHERE m.resolved=0 AND m.deadman_fires_at IS NOT NULL
-	          AND m.deadman_fires_at>? AND j.host_id=?
-	        ORDER BY m.deadman_fires_at,m.txn_id LIMIT 1`, now.UnixNano(), host).
-		Scan(&idText, &firesAt)
-	if err == sql.ErrNoRows {
-		return nil, nil
-	}
+	        WHERE m.resolved=0 AND m.deadman_legs_json IS NOT NULL
+	          AND m.deadman_legs_json!='[]' AND j.host_id=? AND m.txn_id!=?
+	        ORDER BY j.created_at,m.txn_id`, host, exclude.String())
 	if err != nil {
 		return nil, fmt.Errorf("store: query retained deadman: %w", err)
 	}
-	id, err := uuid.Parse(idText)
-	if err != nil {
-		return nil, fmt.Errorf("store: invalid retained deadman transaction %q: %w", idText, err)
+	defer rows.Close()
+	var out []RetainedDeadman
+	for rows.Next() {
+		var idText, hostID string
+		var firesAt sql.NullInt64
+		var raw sql.NullString
+		if err := rows.Scan(&idText, &hostID, &firesAt, &raw); err != nil {
+			return nil, err
+		}
+		id, err := uuid.Parse(idText)
+		if err != nil {
+			return nil, fmt.Errorf("store: invalid retained deadman transaction %q: %w", idText, err)
+		}
+		legs, err := decodeDeadman(raw)
+		if err != nil {
+			return nil, err
+		}
+		r := RetainedDeadman{TransactionID: id, HostID: hostID, Legs: legs}
+		if firesAt.Valid {
+			r.FiresAt = time.Unix(0, firesAt.Int64).UTC()
+		}
+		out = append(out, r)
 	}
-	return &RetainedDeadman{TransactionID: id, FiresAt: time.Unix(0, firesAt).UTC()}, nil
+	return out, rows.Err()
 }
 
 // clearTerminalJournal removes known terminal intent. Unknown terminal data
 // remains available for explicit UUID clearance, never automatic restoration.
 func clearTerminalJournal(ctx context.Context, tx *sql.Tx, id uuid.UUID, r Resolution) error {
-	if !r.Resolved && !r.QuiescenceUnknown {
+	if !r.Resolved && !r.QuiescenceUnknown && len(r.DeadmanLegs) == 0 {
 		_, err := tx.ExecContext(ctx, `DELETE FROM recover_journal WHERE txn_id=?`, id.String())
 		return err
 	}

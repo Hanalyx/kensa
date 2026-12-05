@@ -2,12 +2,14 @@ package engine
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/store"
 )
 
 // inMemoryStore is a non-durable [Store] kept from before the SQLite
@@ -20,6 +22,7 @@ type inMemoryStore struct {
 	results   map[uuid.UUID]*api.TransactionResult
 	journal   map[uuid.UUID]api.JournalEntry
 	rollbacks map[uuid.UUID][]api.RollbackResult
+	deadmen   map[uuid.UUID]store.RetainedDeadman
 }
 
 func newInMemoryStore() *inMemoryStore {
@@ -28,7 +31,35 @@ func newInMemoryStore() *inMemoryStore {
 		results:   make(map[uuid.UUID]*api.TransactionResult),
 		journal:   make(map[uuid.UUID]api.JournalEntry),
 		rollbacks: make(map[uuid.UUID][]api.RollbackResult),
+		deadmen:   make(map[uuid.UUID]store.RetainedDeadman),
 	}
+}
+
+func (s *inMemoryStore) RecordDeadman(_ context.Context, id uuid.UUID, legs []store.DeadmanLeg, firesAt time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entry := s.journal[id]
+	s.deadmen[id] = store.RetainedDeadman{TransactionID: id, HostID: entry.HostID, FiresAt: firesAt, Legs: append([]store.DeadmanLeg(nil), legs...)}
+	return nil
+}
+
+func (s *inMemoryStore) ClearDeadman(_ context.Context, id uuid.UUID) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.deadmen, id)
+	return nil
+}
+
+func (s *inMemoryStore) RetainedDeadmen(_ context.Context, host string, exclude uuid.UUID) ([]store.RetainedDeadman, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []store.RetainedDeadman
+	for id, record := range s.deadmen {
+		if id != exclude && record.HostID == host {
+			out = append(out, record)
+		}
+	}
+	return out, nil
 }
 
 func (s *inMemoryStore) PersistPreStates(_ context.Context, txnID uuid.UUID, preStates []api.PreState) error {
@@ -127,6 +158,17 @@ func (noopDeadman) Arm(_ context.Context, _ api.Transport, _ uuid.UUID, _ []api.
 
 func (noopDeadman) Cancel(_ context.Context, _ api.Transport, _ uuid.UUID) error {
 	return nil
+}
+
+func (noopDeadman) DeadmanState(id uuid.UUID) (store.RetainedDeadman, bool) {
+	return store.RetainedDeadman{TransactionID: id}, true
+}
+
+func (noopDeadman) ConfirmDeadmanGone(_ context.Context, _ api.Transport, state store.RetainedDeadman) error {
+	if len(state.Legs) == 0 {
+		return nil
+	}
+	return fmt.Errorf("noop deadman cannot confirm retained legs")
 }
 
 // noopEventBus is a no-op [EventBus] used when the caller does not wire

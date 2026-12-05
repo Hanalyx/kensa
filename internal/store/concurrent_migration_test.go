@@ -38,7 +38,7 @@ func TestConcurrentInitialMigration(t *testing.T) {
 						if err == nil {
 							var version int
 							version, err = s.currentSchemaVersion(context.Background())
-							if err == nil && version != 4 {
+							if err == nil && version != 5 {
 								t.Errorf("version=%d", version)
 							}
 							s.Close()
@@ -87,7 +87,7 @@ func TestCurrentSchemaOpenDoesNotTakeMigrationWriteLock(t *testing.T) {
 	if _, err := conn.ExecContext(context.Background(), "BEGIN IMMEDIATE"); err != nil {
 		t.Fatal(err)
 	}
-	defer conn.ExecContext(context.Background(), "ROLLBACK") //nolint:errcheck
+	defer conn.ExecContext(context.Background(), "ROLLBACK") //nolint:errcheck // test cleanup cannot affect the lock-timing assertion
 
 	ctx, cancel := context.WithTimeout(context.Background(), 750*time.Millisecond)
 	defer cancel()

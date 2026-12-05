@@ -91,6 +91,7 @@ import (
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/engine"
 	"github.com/Hanalyx/kensa/internal/handler"
+	"github.com/Hanalyx/kensa/internal/store"
 )
 
 // defaultWindow is the minimum timer window per deadman-timer spec C-03.
@@ -205,6 +206,117 @@ func (a *Armer) UseAgentClient(c engine.DeadmanAgentClient) {
 	a.agentClient = c
 }
 
+// DeadmanState returns the leg identities currently associated with txnID.
+// An inert arm is known state with no legs. The engine persists non-empty
+// states before its first Apply.
+func (a *Armer) DeadmanState(txnID uuid.UUID) (store.RetainedDeadman, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	job, ok := a.jobs[txnID]
+	if !ok {
+		return store.RetainedDeadman{}, false
+	}
+	state := store.RetainedDeadman{TransactionID: txnID}
+	if job.firesAt > 0 {
+		state.FiresAt = time.Unix(job.firesAt, 0).UTC()
+	}
+	if job.inert {
+		return state, true
+	}
+	if job.agentMode {
+		state.Legs = []store.DeadmanLeg{{Scheduler: "agent", JobID: txnID.String()}}
+		return state, true
+	}
+	marker := firedMarkerPath(txnID)
+	for _, leg := range job.scheduled {
+		state.Legs = append(state.Legs, store.DeadmanLeg{Scheduler: string(leg.scheduler), JobID: leg.jobID, Marker: marker})
+	}
+	return state, true
+}
+
+// ConfirmDeadmanGone confirms every recorded leg by its durable identity.
+// It never clears a direct-shell leg on time alone. An at(1) job number is
+// trusted only when the queued body still carries the recorded marker.
+func (a *Armer) ConfirmDeadmanGone(ctx context.Context, transport api.Transport, state store.RetainedDeadman) error {
+	for _, leg := range state.Legs {
+		switch schedulerKind(leg.Scheduler) {
+		case "agent":
+			// CancelDeadman is not a status RPC: if this record belongs to a
+			// transaction that is still applying in another process, calling it
+			// here would remove that transaction's live protection. The agent
+			// protocol has no read-only deadman query, so fail closed and leave
+			// this record for explicit operator acknowledgment.
+			return fmt.Errorf("deadman: agent leg %s cannot be confirmed with a read-only query", leg.JobID)
+		case schedulerSystemdRun:
+			if leg.JobID == "" {
+				return fmt.Errorf("deadman: systemd leg identity is unknown")
+			}
+			checked := armCleanupTransport{transport}
+			for _, suffix := range []string{"timer", "service"} {
+				unit := leg.JobID + "." + suffix
+				res, err := checked.Run(ctx, fmt.Sprintf(
+					"systemctl show -p LoadState -p ActiveState -- %s 2>/dev/null", shellQuote(unit)))
+				if err != nil {
+					return fmt.Errorf("deadman: check %s: %w", unit, err)
+				}
+				if res == nil || !res.OK() {
+					return fmt.Errorf("deadman: check %s did not complete successfully", unit)
+				}
+				properties := parseShowProperties(res.Stdout)
+				if properties["LoadState"] == "" || properties["ActiveState"] == "" {
+					return fmt.Errorf("deadman: check %s returned incomplete state", unit)
+				}
+				active := properties["ActiveState"]
+				if active != "inactive" && active != "failed" {
+					return fmt.Errorf("deadman: unit %s is still %s", unit, active)
+				}
+			}
+		case schedulerAt:
+			if leg.JobID == "" || leg.Marker == "" {
+				return fmt.Errorf("deadman: at(1) leg identity is incomplete")
+			}
+			checked := armCleanupTransport{transport}
+			queued, err := checked.Run(ctx, "atq 2>/dev/null")
+			if err != nil || !queued.OK() {
+				return fmt.Errorf("deadman: atq check for job %s unknown: %w", leg.JobID, err)
+			}
+			if atqListsJob(queued.Stdout, leg.JobID) {
+				body, err := checked.Run(ctx, "at -c "+shellQuote(leg.JobID)+" 2>/dev/null")
+				if err != nil || !body.OK() {
+					return fmt.Errorf("deadman: inspect at job %s unknown: %w", leg.JobID, err)
+				}
+				if strings.Contains(body.Stdout+"\n"+body.Stderr, leg.Marker) {
+					return fmt.Errorf("deadman: at job %s carrying %s is still queued", leg.JobID, leg.Marker)
+				}
+				// The number was reused for another job. The recorded queue entry
+				// is gone, but its rollback script still has to be quiescent.
+			}
+			// atd removes a job from its queue before the rollback script has
+			// necessarily finished. Unlike systemd, it exposes no service unit
+			// for that running command. The transaction-specific script therefore
+			// remains the conservative completion witness: it self-deletes only
+			// from its EXIT trap. A lingering script may also mean a cancel whose
+			// cleanup was never confirmed; both cases require acknowledgment.
+			if state.TransactionID == uuid.Nil {
+				return fmt.Errorf("deadman: at(1) transaction identity is unknown")
+			}
+			script := fmt.Sprintf("%s/kensa-rollback-%s.sh", scriptDir, state.TransactionID)
+			res, err := checked.Run(ctx, "test ! -e "+shellQuote(script))
+			if err != nil {
+				return fmt.Errorf("deadman: at(1) rollback script %s may still run: %w", script, err)
+			}
+			if res == nil || !res.OK() {
+				return fmt.Errorf("deadman: at(1) rollback script %s may still run", script)
+			}
+		case "opaque":
+			return fmt.Errorf("deadman: opaque leg %s cannot be confirmed automatically", leg.JobID)
+		default:
+			return fmt.Errorf("deadman: unknown recorded scheduler %q", leg.Scheduler)
+		}
+	}
+	return nil
+}
+
 // New returns an Armer with the given timer window. Pass 0 to use the
 // default 120-second window (deadman-timer spec C-03). Pass nil for
 // registry to use [handler.Default].
@@ -280,6 +392,9 @@ func (a *Armer) armViaAgent(ctx context.Context, agentClient engine.DeadmanAgent
 		done()
 		original := fmt.Errorf("deadman: ArmDeadman RPC: %w", err)
 		if cleanupErr != nil || !active {
+			a.mu.Lock()
+			a.jobs[txnID] = &armedJob{agentMode: true}
+			a.mu.Unlock()
 			return "", 0, unconfirmedArmError{errors.Join(original, fmt.Errorf("agent arm cleanup unconfirmed (was_active=%v): %v", active, cleanupErr))}
 		}
 		return "", 0, original
@@ -360,10 +475,17 @@ func (a *Armer) armViaShell(ctx context.Context, transport api.Transport, txnID 
 		if serr != nil {
 			var unsafe interface{ UnconfirmedDeadman() bool }
 			if errors.As(serr, &unsafe) && unsafe.UnconfirmedDeadman() {
+				// Preserve every known or possible leg for the durable gate. A
+				// blank at job ID cannot be checked automatically and therefore
+				// requires explicit acknowledgment.
+				scheduled = append(scheduled, scheduledJob{scheduler: candidate, jobID: id})
 				var cleanupErr error
-				for _, job := range scheduled {
+				for _, job := range scheduled[:len(scheduled)-1] {
 					cleanupErr = errors.Join(cleanupErr, cleanupScheduledArm(ctx, transport, txnID, job))
 				}
+				a.mu.Lock()
+				a.jobs[txnID] = &armedJob{scheduled: scheduled, scriptPath: scriptPath}
+				a.mu.Unlock()
 				return "", 0, unconfirmedArmError{errors.Join(serr, cleanupErr)}
 			}
 			attempts = append(attempts, fmt.Sprintf("%s: %v", candidate, serr))
@@ -406,11 +528,10 @@ func (a *Armer) armViaShell(ctx context.Context, transport api.Transport, txnID 
 // cleanly. The engine sets armed=true on any successful Arm and reads a Cancel
 // error as "the deadman will fire", which would trigger a needless rollback.
 func (a *Armer) recordInert(txnID uuid.UUID) int64 {
-	firesAt := time.Now().Add(a.window).Unix()
 	a.mu.Lock()
-	a.jobs[txnID] = &armedJob{inert: true, firesAt: firesAt}
+	a.jobs[txnID] = &armedJob{inert: true}
 	a.mu.Unlock()
-	return firesAt
+	return 0
 }
 
 // Cancel implements engine.DeadmanArmer.
@@ -501,14 +622,15 @@ func (a *Armer) Cancel(ctx context.Context, transport api.Transport, txnID uuid.
 }
 
 // cancelViaAgent sends a CancelDeadman RPC. If the agent
-// reports no matching arm (wasActive=false), we treat it as
-// success — the engine called Cancel after the timer fired
-// or after a tear-down race; the desired end-state (no
-// rollback pending for txnID) is already achieved.
+// reports no matching arm (wasActive=false), cancellation is not a clean
+// commit-path success: the timer may already have restored the host.
 func (a *Armer) cancelViaAgent(ctx context.Context, agentClient engine.DeadmanAgentClient, txnID uuid.UUID) error {
-	_, err := agentClient.CancelDeadman(ctx, txnID.String())
+	wasActive, err := agentClient.CancelDeadman(ctx, txnID.String())
 	if err != nil {
 		return fmt.Errorf("deadman: CancelDeadman RPC: %w", err)
+	}
+	if !wasActive {
+		return fmt.Errorf("deadman: agent rollback timer for %s had already fired or disappeared before cancel", txnID)
 	}
 	return nil
 }
@@ -723,7 +845,7 @@ func (t armCleanupTransport) Run(ctx context.Context, command string) (*api.Comm
 	if err != nil {
 		return nil, err
 	}
-	if result == nil || result.ExitCode == 255 {
+	if result == nil || result.ExitCode < 0 || result.ExitCode == 255 {
 		return nil, fmt.Errorf("deadman cleanup completion unknown")
 	}
 	return result, nil
@@ -805,9 +927,11 @@ func atWindowMinutes(windowSec int) int {
 // scheduleAt submits the script to at(1) and verifies the job appears in atq.
 func scheduleAt(ctx context.Context, transport api.Transport, txnID uuid.UUID, scriptPath string, windowSec int) (string, error) {
 	// at(1) reads the command from stdin. We use a shell one-liner to
-	// avoid multi-line stdin over the transport.
-	cmd := fmt.Sprintf("echo sh %s | at now + %d minutes 2>&1",
-		shellQuote(scriptPath), atWindowMinutes(windowSec))
+	// avoid multi-line stdin over the transport. The no-op marker is carried
+	// inside the queued body so a later admission check can distinguish the
+	// original job from a reused numeric at(1) ID.
+	cmd := fmt.Sprintf("echo %s | at now + %d minutes 2>&1",
+		shellQuote(": "+firedMarkerPath(txnID)+"; sh "+scriptPath), atWindowMinutes(windowSec))
 	res, err := transport.Run(ctx, cmd)
 	if err != nil {
 		return "", unconfirmedArmError{fmt.Errorf("deadman: at submission completion unknown: %w", err)}
@@ -849,7 +973,7 @@ func scheduleAt(ctx context.Context, transport api.Transport, txnID uuid.UUID, s
 		// atd is started later, an orphaned job would fire a rollback for a
 		// transaction that was never armed.
 		if cleanupErr := cleanupScheduledArm(ctx, transport, txnID, scheduledJob{scheduler: schedulerAt, jobID: jobID}); cleanupErr != nil {
-			return "", cleanupErr
+			return jobID, cleanupErr
 		}
 		return "", fmt.Errorf("deadman: at(1) queued job %s but it will not run (exit %d): %s",
 			jobID, res.ExitCode, strings.TrimSpace(combined))
@@ -859,7 +983,7 @@ func scheduleAt(ctx context.Context, transport api.Transport, txnID uuid.UUID, s
 	if err := verifyAtJobPresent(ctx, transport, jobID); err != nil {
 		// Same reasoning: do not leave a job behind that nothing will cancel.
 		if cleanupErr := cleanupScheduledArm(ctx, transport, txnID, scheduledJob{scheduler: schedulerAt, jobID: jobID}); cleanupErr != nil {
-			return "", cleanupErr
+			return jobID, cleanupErr
 		}
 		return "", err
 	}
@@ -932,7 +1056,7 @@ func scheduleSystemdRun(ctx context.Context, transport api.Transport, txnID uuid
 	// and no store record. Every exit path below the Run stops the unit first.
 	stopOrphan := func(problem error) (string, error) {
 		cleanupErr := cleanupScheduledArm(ctx, transport, txnID, scheduledJob{scheduler: schedulerSystemdRun, jobID: unitName})
-		return "", errors.Join(problem, cleanupErr)
+		return unitName, errors.Join(problem, cleanupErr)
 	}
 	if err != nil {
 		return stopOrphan(err)
@@ -1033,6 +1157,9 @@ func verifyAtJobPresent(ctx context.Context, transport api.Transport, jobID stri
 	if err != nil {
 		return fmt.Errorf("deadman: atq check: %w", err)
 	}
+	if res == nil || !res.OK() {
+		return fmt.Errorf("deadman: atq check failed for job %s", jobID)
+	}
 	if !atqListsJob(res.Stdout, jobID) {
 		return fmt.Errorf("deadman: job %s not found in atq after scheduling", jobID)
 	}
@@ -1044,6 +1171,9 @@ func verifyAtJobGone(ctx context.Context, transport api.Transport, jobID string)
 	res, err := transport.Run(ctx, "atq 2>/dev/null")
 	if err != nil {
 		return fmt.Errorf("deadman: atq check after cancel: %w", err)
+	}
+	if res == nil || !res.OK() {
+		return fmt.Errorf("deadman: atq check after cancel failed for job %s", jobID)
 	}
 	if atqListsJob(res.Stdout, jobID) {
 		return fmt.Errorf("deadman: job %s still present in atq after cancel", jobID)

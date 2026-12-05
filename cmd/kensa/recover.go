@@ -14,6 +14,7 @@ import (
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/agent/dispatcher"
 	"github.com/Hanalyx/kensa/internal/engine"
+	"github.com/Hanalyx/kensa/internal/engine/deadman"
 	"github.com/Hanalyx/kensa/internal/store"
 	"github.com/Hanalyx/kensa/internal/transport/ssh"
 )
@@ -46,7 +47,7 @@ func runRecover(ctx context.Context, dbPath string, args []string) error {
 	fs.BoolVarP(&quiet, "quiet", ShortQuiet, false, "suppress default output")
 
 	fs.StringVar(&txnText, "txn", "", "recover one transaction after checking remote quiescence; requires --acknowledge-quiescence")
-	fs.BoolVar(&acknowledge, "acknowledge-quiescence", false, "operator confirms the selected transaction no longer has remote work running")
+	fs.BoolVar(&acknowledge, "acknowledge-quiescence", false, "confirm remote work stopped and every retained timer fired or is gone")
 
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, pflag.ErrHelp) {
@@ -80,7 +81,7 @@ func runRecover(ctx context.Context, dbPath string, args []string) error {
 	lock, err := store.AcquireRecoverLock(store.RecoverLockPath(dbPath), true)
 	if err != nil {
 		if errors.Is(err, store.ErrRecoverLocked) {
-			return fmt.Errorf("kensa recover: the store is in use by a live kensa or another recover run; retry when it finishes")
+			return fmt.Errorf("the store is in use by a live kensa or another recover run; retry when it finishes")
 		}
 		return err
 	}
@@ -133,19 +134,19 @@ func runRecover(ctx context.Context, dbPath string, args []string) error {
 
 	// Agent mode (default): recovery rolls back kernel-IO handlers, which need
 	// the on-host agent — mirror the remediate spawn. KENSA_NO_AGENT=1 opts out.
-	engineOpts := []engine.Option{engine.WithStore(s)}
+	engineOpts := []engine.Option{engine.WithStore(s), engine.WithDeadman(deadman.New(0, nil))}
 	if os.Getenv("KENSA_NO_AGENT") != "1" {
 		// Private ControlMaster; see the remediate path for why the tag matters.
 		bootstrap, err := ssh.Factory{SocketTag: "agent"}.Connect(ctx, hostCfg)
 		if err != nil {
-			return fmt.Errorf("recover: connect for agent bootstrap: %w", err)
+			return fmt.Errorf("connect for agent bootstrap: %w", err)
 		}
 		defer func() { _ = bootstrap.Close() }()
 		agentClient, cleanup, err := dispatcher.OpenAgent(ctx, bootstrap, host, dispatcher.Options{
 			User: user, Sudo: hostCfg.Sudo, SudoPassword: hostCfg.SudoPassword, Stderr: os.Stderr,
 		})
 		if err != nil {
-			return fmt.Errorf("recover: agent mode: %w", err)
+			return fmt.Errorf("agent mode: %w", err)
 		}
 		defer cleanup()
 		engineOpts = append(engineOpts, engine.WithAgentClient(agentClient))
@@ -153,7 +154,7 @@ func runRecover(ctx context.Context, dbPath string, args []string) error {
 
 	transport, err := ssh.Factory{}.Connect(ctx, hostCfg)
 	if err != nil {
-		return fmt.Errorf("recover: connect: %w", err)
+		return fmt.Errorf("connect: %w", err)
 	}
 	defer func() { _ = transport.Close() }()
 
@@ -165,7 +166,7 @@ func runRecover(ctx context.Context, dbPath string, args []string) error {
 		report, err = e.RecoverReport(ctx, transport, host)
 	}
 	if err != nil {
-		return fmt.Errorf("recover: %w", err)
+		return err
 	}
 	if acknowledge {
 		printQuiescenceReceipt(os.Stderr, report, selected, host)
@@ -278,7 +279,7 @@ change to the same settings.
       --sudo-password string   sudo password for non-NOPASSWD hosts
       --strict-host-keys       verify SSH host keys; reject unknown
       --txn UUID               clear one unknown transaction by ID; requires acknowledgment
-      --acknowledge-quiescence  confirm remote work has stopped for --txn
+      --acknowledge-quiescence  confirm remote work stopped and every retained timer fired or is gone
   -q, --quiet                  suppress default output
   -D, --db string              SQLite transaction-log path (default: .kensa/results.db)
 

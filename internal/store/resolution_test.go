@@ -162,7 +162,7 @@ func TestResolutionFailedDeleteCannotReplay(t *testing.T) {
 	assertResolution(t, s, r.TransactionID, store.Resolution{Resolved: true, Pending: []int{}})
 }
 
-func TestRetainedDeadmanAdmissionWindowAndClearance(t *testing.T) {
+func TestRetainedDeadmanAdmissionIdentityAndClearance(t *testing.T) {
 	s, _, result := resolutionFixture(t)
 	ctx := context.Background()
 	firesAt := time.Now().UTC().Add(2 * time.Minute).Truncate(time.Second)
@@ -170,28 +170,54 @@ func TestRetainedDeadmanAdmissionWindowAndClearance(t *testing.T) {
 		QuiescenceUnknown: true,
 		Pending:           []int{0},
 		DeadmanFiresAt:    firesAt,
+		DeadmanLegs:       []store.DeadmanLeg{{Scheduler: "at", JobID: "42", Marker: "/var/lib/kensa/deadman/txn.fired"}},
 	}
 	if err := s.PersistOutcome(ctx, result, resolution); err != nil {
 		t.Fatal(err)
 	}
-	retained, err := s.RetainedDeadman(ctx, "host", firesAt.Add(-time.Second))
-	if err != nil || retained == nil || retained.TransactionID != result.TransactionID || !retained.FiresAt.Equal(firesAt) {
+	retained, err := s.RetainedDeadmen(ctx, "host", uuid.Nil)
+	if err != nil || len(retained) != 1 || retained[0].TransactionID != result.TransactionID || !retained[0].FiresAt.Equal(firesAt) || !reflect.DeepEqual(retained[0].Legs, resolution.DeadmanLegs) {
 		t.Fatalf("retained timer not found: %+v %v", retained, err)
 	}
-	if other, err := s.RetainedDeadman(ctx, "other-host", firesAt.Add(-time.Second)); err != nil || other != nil {
+	if other, err := s.RetainedDeadmen(ctx, "other-host", uuid.Nil); err != nil || len(other) != 0 {
 		t.Fatalf("timer leaked across hosts: %+v %v", other, err)
 	}
-	if expired, err := s.RetainedDeadman(ctx, "host", firesAt); err != nil || expired != nil {
-		t.Fatalf("expired timer still blocks: %+v %v", expired, err)
+	if excluded, err := s.RetainedDeadmen(ctx, "host", result.TransactionID); err != nil || len(excluded) != 0 {
+		t.Fatalf("own timer was not excluded: %+v %v", excluded, err)
 	}
 	if err := s.AcknowledgeQuiescence(ctx, result.TransactionID, "host"); err != nil {
 		t.Fatal(err)
 	}
-	if cleared, err := s.RetainedDeadman(ctx, "host", firesAt.Add(-time.Second)); err != nil || cleared != nil {
+	if cleared, err := s.RetainedDeadmen(ctx, "host", uuid.Nil); err != nil || len(cleared) != 0 {
 		t.Fatalf("explicit clearance kept timer gate: %+v %v", cleared, err)
 	}
 	marker, err := s.LoadResolution(ctx, result.TransactionID)
-	if err != nil || marker == nil || !marker.DeadmanFiresAt.IsZero() {
+	if err != nil || marker == nil || !marker.DeadmanFiresAt.IsZero() || len(marker.DeadmanLegs) != 0 {
 		t.Fatalf("clearance retained fire time: %+v %v", marker, err)
+	}
+}
+
+func TestConfirmedDeadmanClearancePreservesIndependentWorkUncertainty(t *testing.T) {
+	for _, workUnknown := range []bool{false, true} {
+		t.Run(map[bool]string{false: "timer-only", true: "remote-work"}[workUnknown], func(t *testing.T) {
+			s, _, result := resolutionFixture(t)
+			ctx := context.Background()
+			marker := store.Resolution{
+				QuiescenceUnknown:     true,
+				WorkQuiescenceUnknown: workUnknown,
+				Pending:               []int{0},
+				DeadmanLegs:           []store.DeadmanLeg{{Scheduler: "at", JobID: "42", Marker: "txn.fired"}},
+			}
+			if err := s.MarkQuiescenceUnknown(ctx, result.TransactionID, marker); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.ClearDeadman(ctx, result.TransactionID); err != nil {
+				t.Fatal(err)
+			}
+			got, err := s.LoadResolution(ctx, result.TransactionID)
+			if err != nil || got == nil || len(got.DeadmanLegs) != 0 || got.QuiescenceUnknown != workUnknown || got.WorkQuiescenceUnknown != workUnknown {
+				t.Fatalf("confirmed timer clearance changed independent work uncertainty: %+v %v", got, err)
+			}
+		})
 	}
 }

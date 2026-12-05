@@ -18,6 +18,7 @@ import (
 // session-grouped runs or legacy backfill territory.
 type PruneReport struct {
 	UnresolvedTransactionsRetained int
+	DeadmanTransactionsRetained    int
 	SessionsDeleted                int
 	TransactionsDeleted            int
 	OrphanTransactionsDeleted      int
@@ -36,8 +37,9 @@ type PruneReport struct {
 // `kensa migrate` first to shed old data (C-04 in spec).
 //
 // Unfinished PREPARE entries retain their journal and explicitly linked session.
-// Terminal rows remain prunable, including unknown or pending markers. Their
-// journal and resolution metadata are deleted in the same transaction.
+// Terminal rows remain prunable unless their durable deadman record can still
+// gate host mutation. That record and its journal are retained until confirmed
+// gone or explicitly acknowledged.
 //
 // All work runs in a single SQLite transaction (C-02 in spec):
 // an interrupt mid-run leaves the store either fully pruned or
@@ -62,9 +64,11 @@ func (s *SQLite) PruneSessions(ctx context.Context, cutoff time.Time) (PruneRepo
 	rows, err := tx.QueryContext(ctx, `
         SELECT t.id, (t.session_id IS NULL) AS is_orphan FROM transactions t
         LEFT JOIN sessions s ON s.id = t.session_id
+        LEFT JOIN transaction_resolution m ON m.txn_id = t.id
         WHERE
-            (t.session_id IS NOT NULL AND s.started_at < ?)
-         OR (t.session_id IS NULL     AND t.started_at < ?)`,
+	        ((t.session_id IS NOT NULL AND s.started_at < ?)
+	         OR (t.session_id IS NULL     AND t.started_at < ?))
+	        AND m.deadman_legs_json IS NULL`,
 		cutoffStr, cutoffStr,
 	)
 	if err != nil {
@@ -105,6 +109,13 @@ func (s *SQLite) PruneSessions(ctx context.Context, cutoff time.Time) (PruneRepo
 		return report, fmt.Errorf("count retained prepare entries: %w", err)
 	}
 	report.UnresolvedTransactionsRetained += preparedRetained
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM transactions t
+	        JOIN transaction_resolution m ON m.txn_id=t.id
+	        LEFT JOIN sessions s ON s.id=t.session_id
+	        WHERE m.deadman_legs_json IS NOT NULL AND ((t.session_id IS NOT NULL AND s.started_at < ?)
+	          OR (t.session_id IS NULL AND t.started_at < ?))`, cutoffStr, cutoffStr).Scan(&report.DeadmanTransactionsRetained); err != nil {
+		return report, fmt.Errorf("count retained deadman entries: %w", err)
+	}
 
 	// Cascade DELETEs: per-txn rather than per-id-list to
 	// avoid a giant IN(...) clause for large prune sets.
@@ -159,8 +170,10 @@ func (s *SQLite) PruneSessions(ctx context.Context, cutoff time.Time) (PruneRepo
 	res, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE started_at < ?
  AND NOT EXISTS (SELECT 1 FROM recover_journal j
  LEFT JOIN transaction_resolution m ON m.txn_id=j.txn_id
- WHERE j.session_id=sessions.id AND COALESCE(m.resolved,0)=0
- AND NOT EXISTS (SELECT 1 FROM transactions t WHERE t.id=j.txn_id))`, cutoffStr)
+ LEFT JOIN transactions t ON t.id=j.txn_id
+ WHERE j.session_id=sessions.id AND
+   ((t.id IS NULL AND COALESCE(m.resolved,0)=0)
+    OR m.deadman_legs_json IS NOT NULL))`, cutoffStr)
 	if err != nil {
 		return report, fmt.Errorf("delete sessions: %w", err)
 	}

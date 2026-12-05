@@ -46,23 +46,94 @@ type resolutionStore interface {
 }
 
 type retainedDeadmanStore interface {
-	RetainedDeadman(context.Context, string, time.Time) (*store.RetainedDeadman, error)
+	RecordDeadman(context.Context, uuid.UUID, []store.DeadmanLeg, time.Time) error
+	ClearDeadman(context.Context, uuid.UUID) error
+	RetainedDeadmen(context.Context, string, uuid.UUID) ([]store.RetainedDeadman, error)
 }
 
-func (e *Engine) retainedDeadmanRefusal(ctx context.Context, host string) error {
+func (e *Engine) retainedDeadmanRefusal(ctx context.Context, transport api.Transport, host string, exclude uuid.UUID) error {
 	rs, ok := e.store.(retainedDeadmanStore)
 	if !ok {
 		return nil
 	}
-	retained, err := rs.RetainedDeadman(ctx, host, time.Now().UTC())
+	retained, err := rs.RetainedDeadmen(ctx, host, exclude)
 	if err != nil {
 		return fmt.Errorf("check retained deadman for host %q: %w", host, err)
 	}
-	if retained == nil {
+	provider, inspectable := e.deadman.(DeadmanStateProvider)
+	for _, record := range retained {
+		var confirmationErr error
+		if inspectable && transport != nil {
+			confirmationErr = provider.ConfirmDeadmanGone(ctx, transport, record)
+			if confirmationErr == nil {
+				if err := rs.ClearDeadman(ctx, record.TransactionID); err != nil {
+					return fmt.Errorf("clear confirmed deadman for transaction %s: %w", record.TransactionID, err)
+				}
+				continue
+			}
+		}
+		info := ""
+		if !record.FiresAt.IsZero() {
+			info = fmt.Sprintf(" (informational fire time %s)", record.FiresAt.Format(time.RFC3339Nano))
+		}
+		command := fmt.Sprintf("kensa recover --txn %s --acknowledge-quiescence", record.TransactionID)
+		if host != "" {
+			command = fmt.Sprintf("kensa recover --host %s --txn %s --acknowledge-quiescence", host, record.TransactionID)
+		}
+		reason := "automatic on-host confirmation was unavailable"
+		if confirmationErr != nil {
+			reason = confirmationErr.Error()
+		}
+		return fmt.Errorf("host %q has a retained deadman for transaction %s%s (%s); confirm on the host that every recorded timer fired or is gone, then use %s before starting new work",
+			host, record.TransactionID, info, reason, command)
+	}
+	return nil
+}
+
+func (e *Engine) armState(txnID uuid.UUID, fire int64, unsafe bool) (store.RetainedDeadman, bool) {
+	if provider, ok := e.deadman.(DeadmanStateProvider); ok {
+		if state, known := provider.DeadmanState(txnID); known {
+			return state, true
+		}
+	}
+	if !unsafe && fire == 0 {
+		return store.RetainedDeadman{}, false
+	}
+	state := store.RetainedDeadman{
+		TransactionID: txnID,
+		Legs:          []store.DeadmanLeg{{Scheduler: "opaque", JobID: txnID.String()}},
+	}
+	if fire > 0 {
+		state.FiresAt = time.Unix(fire, 0).UTC()
+	}
+	return state, true
+}
+
+func (x *execution) setDeadman(state store.RetainedDeadman) {
+	x.mu.Lock()
+	x.deadmanLegs = append([]store.DeadmanLeg(nil), state.Legs...)
+	x.firesAt = state.FiresAt
+	x.mu.Unlock()
+}
+
+func (x *execution) clearDeadman() {
+	x.mu.Lock()
+	x.deadmanLegs = nil
+	x.firesAt = time.Time{}
+	x.timerUnsafe = false
+	x.timerPending = nil
+	x.mu.Unlock()
+}
+
+func (x *execution) persistDeadman(ctx context.Context) error {
+	if len(x.deadmanLegs) == 0 {
 		return nil
 	}
-	return fmt.Errorf("host %q has retained deadman timer for transaction %s until %s; wait for it to fire or explicitly acknowledge quiescence before starting new work",
-		host, retained.TransactionID, retained.FiresAt.Format(time.RFC3339Nano))
+	rs, ok := x.engine.store.(retainedDeadmanStore)
+	if !ok {
+		return fmt.Errorf("store cannot durably record an armed deadman")
+	}
+	return rs.RecordDeadman(ctx, x.txn.ID, x.deadmanLegs, x.firesAt)
 }
 
 type attemptedStep struct {
@@ -89,6 +160,7 @@ type execution struct {
 	rollbackLeft int
 	timerUnsafe  bool
 	timerPending []int
+	deadmanLegs  []store.DeadmanLeg
 	recovery     bool
 	residual     api.TransactionStatus
 }

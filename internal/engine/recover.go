@@ -186,7 +186,21 @@ func (e *Engine) recoverReport(ctx context.Context, transport api.Transport, hos
 		if !terminal && transport == nil {
 			return nil, fmt.Errorf("interrupted transaction needs a transport before restoration")
 		}
-		if marker != nil && marker.QuiescenceUnknown {
+		// A default recovery may clear a durable timer record only after the
+		// production armer confirms every named leg gone on this host. Reload the
+		// marker because that clearance preserves independent Apply uncertainty.
+		if marker != nil && len(marker.DeadmanLegs) > 0 && selected == uuid.Nil {
+			if gateErr := e.retainedDeadmanRefusal(ctx, transport, entry.HostID, uuid.Nil); gateErr != nil {
+				refuse([]RecoveryFinding{{Code: FindingQuiescenceUnknown, StepIndex: -1, Detail: gateErr.Error()}})
+				continue
+			}
+			marker, err = e.store.(resolutionStore).LoadResolution(ctx, entry.TxnID)
+			if err != nil {
+				refuse([]RecoveryFinding{{Code: FindingResolutionInvalid, StepIndex: -1, Detail: err.Error()}})
+				continue
+			}
+		}
+		if marker != nil && (marker.QuiescenceUnknown || len(marker.DeadmanLegs) > 0) {
 			if selected == uuid.Nil {
 				refuse([]RecoveryFinding{{Code: FindingQuiescenceUnknown, StepIndex: -1, Detail: "remote completion is unknown; check the host and use --txn with --acknowledge-quiescence for this transaction only"}})
 				continue
@@ -203,6 +217,10 @@ func (e *Engine) recoverReport(ctx context.Context, transport api.Transport, hos
 			return nil, fmt.Errorf("%s is not marked quiescence unknown", selected)
 		}
 		if terminal {
+			continue
+		}
+		if gateErr := e.retainedDeadmanRefusal(ctx, transport, entry.HostID, uuid.Nil); gateErr != nil {
+			refuse([]RecoveryFinding{{Code: FindingQuiescenceUnknown, StepIndex: -1, Detail: gateErr.Error()}})
 			continue
 		}
 		sort.SliceStable(preStates, func(i, j int) bool { return preStates[i].StepIndex < preStates[j].StepIndex })

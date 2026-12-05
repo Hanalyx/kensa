@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/store"
 )
@@ -112,6 +114,9 @@ func (e *Engine) RollbackTransaction(ctx context.Context, transport api.Transpor
 		return nil, rerr
 	}
 	defer recRelease()
+	if err := e.retainedDeadmanRefusal(ctx, transport, record.HostID, uuid.Nil); err != nil {
+		return nil, fmt.Errorf("manual rollback refused by retained deadman: %w", err)
+	}
 
 	var resolution *store.Resolution
 	if rs, ok := e.store.(resolutionStore); ok {

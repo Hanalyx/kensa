@@ -64,7 +64,7 @@ func TestRecoveryRefusalHasSingleCommandPrefix(t *testing.T) {
 				if lockErr != nil {
 					t.Fatal(lockErr)
 				}
-				defer lock.Release() //nolint:errcheck
+				defer lock.Release() //nolint:errcheck // test cleanup cannot affect the asserted command error
 				err = runRecover(context.Background(), dbPath, []string{"--host", "fixture.invalid"})
 			case "engine-error":
 				dbPath, _, id := panelUnknownCLIFixture(t)

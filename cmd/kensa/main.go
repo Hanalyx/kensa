@@ -1837,7 +1837,13 @@ func runRollback(ctx context.Context, dbPath string, args []string) error {
 		return err
 	}
 	jw, _ := output.JSONValueWriterFor("json")
-	return jw.WriteJSONValue(bodyOut(quiet), result)
+	if err := jw.WriteJSONValue(bodyOut(quiet), result); err != nil {
+		return err
+	}
+	if result != nil && (!result.Success || result.PartialRestore) {
+		return fmt.Errorf("rollback incomplete: %s", result.Detail)
+	}
+	return nil
 }
 
 // buildRollbackHostCfg validates --host / strict-host-keys

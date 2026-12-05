@@ -127,3 +127,32 @@ func TestPruneRetainsPreparedSessionHeader(t *testing.T) {
 		t.Fatalf("open PREPARE lost session header: %d", n)
 	}
 }
+
+// @spec cli-history-prune
+// @ac AC-11
+func TestPruneRetainsTerminalDeadmanAndSession(t *testing.T) {
+	t.Log("// @spec cli-history-prune\n// @ac AC-11")
+	s := openTestStore(t)
+	now := time.Now().UTC()
+	old := now.Add(-30 * 24 * time.Hour)
+	sess := uuid.New()
+	id := insertPruneFixture(t, s, sess, "fixture", old)
+	seedPruneJournal(t, s, id, sess, old)
+	if _, err := s.db.Exec(`INSERT INTO transaction_resolution
+		(txn_id,resolved,quiescence_unknown,deadman_legs_json)
+		VALUES (?,0,1,'[{"scheduler":"at","job_id":"42","marker":"txn.fired"}]')`, id.String()); err != nil {
+		t.Fatal(err)
+	}
+	report, err := s.PruneSessions(context.Background(), now.Add(-7*24*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.DeadmanTransactionsRetained != 1 || report.TransactionsDeleted != 0 || report.SessionsDeleted != 0 {
+		t.Fatalf("active deadman was not retained as one unit: %+v", report)
+	}
+	for _, table := range []string{"sessions", "transactions", "steps", "pre_states", "framework_refs", "rollback_events", "recover_journal", "transaction_resolution"} {
+		if n := countTable(t, s, table); n != 1 {
+			t.Errorf("active deadman lost %s: rows=%d report=%+v", table, n, report)
+		}
+	}
+}

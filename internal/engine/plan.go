@@ -100,6 +100,11 @@ func (e *Engine) ExecutePlan(ctx context.Context, transport api.Transport, plan 
 	}, plan.SelectedImpl)
 	txn.HostID = plan.HostID
 	txn.FleetID = plan.FleetID
+	if txn.HostID == "" {
+		if identified, ok := transport.(interface{ HostID() string }); ok {
+			txn.HostID = identified.HostID()
+		}
+	}
 
 	// PREPARE creates an open recovery target, so fence the entire capture
 	// and mutation interval against an exclusive recovery process.
@@ -109,7 +114,7 @@ func (e *Engine) ExecutePlan(ctx context.Context, transport api.Transport, plan 
 	}
 	defer release()
 	ctx = e.withExecution(ctx, txn)
-	if err := e.retainedDeadmanRefusal(ctx, txn.HostID); err != nil {
+	if err := e.retainedDeadmanRefusal(ctx, transport, txn.HostID, txn.ID); err != nil {
 		startedAt := time.Now().UTC()
 		txn.StartedAt = startedAt
 		return e.errored(ctx, txn, startedAt, api.PhaseCapture, err), nil

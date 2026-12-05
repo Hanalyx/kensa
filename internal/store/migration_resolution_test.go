@@ -33,6 +33,27 @@ func legacySchema(t *testing.T, path string) *sql.DB {
 	return db
 }
 
+func schema4(t *testing.T, path string) *sql.DB {
+	t.Helper()
+	db, err := sql.Open("sqlite", dsn(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 4; i++ {
+		if _, err := db.Exec(migrations[i]); err != nil {
+			t.Fatal(err)
+		}
+		table := "schema_version"
+		if i+1 >= 4 {
+			table = "schema_migration_history"
+		}
+		if _, err := db.Exec("INSERT INTO "+table+"(version) VALUES(?)", i+1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return db
+}
+
 // @spec transaction-log
 // @ac AC-14
 // @ac AC-16
@@ -89,14 +110,48 @@ func TestResolutionMigrationPreservesLegacyBytesAndGuardsOldReaders(t *testing.T
 		// Unit guard check complements the separately recorded four-binary matrix.
 		var version int
 		err := s.db.QueryRow("SELECT COALESCE(MAX(version), 0) FROM schema_version").Scan(&version)
-		if err == nil || !strings.Contains(err.Error(), "kensa-store:4") {
+		if err == nil || !strings.Contains(err.Error(), "kensa-store:5") {
 			t.Fatalf("old reader admitted schema: %d %v", version, err)
 		}
 		actual, err := s.currentSchemaVersion(ctx)
-		if err != nil || actual != 4 {
+		if err != nil || actual != 5 {
 			t.Fatalf("new reader version=%d error=%v", actual, err)
 		}
 	})
+}
+
+func TestDeadmanIdentityMigrationPreservesSchema4Gate(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "schema4.db")
+	raw := schema4(t, path)
+	id := uuid.New()
+	if _, err := raw.Exec(`INSERT INTO recover_journal
+		(txn_id,host_id,rule_id,transactional,phase,cursor,intent_json,created_at)
+		VALUES (?,'host','legacy-deadman',1,'terminal',0,'[]','2026-12-04T00:00:00Z')`, id.String()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`INSERT INTO transaction_resolution
+		(txn_id,resolved,quiescence_unknown,pending_json,deadman_fires_at)
+		VALUES (?,0,1,'[]',?)`, id.String(), time.Now().Add(-time.Hour).UnixNano()); err != nil {
+		t.Fatal(err)
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := OpenSQLite(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	marker, err := s.LoadResolution(ctx, id)
+	if err != nil || marker == nil || !marker.QuiescenceUnknown || !marker.WorkQuiescenceUnknown ||
+		len(marker.DeadmanLegs) != 1 || marker.DeadmanLegs[0].Scheduler != "opaque" {
+		t.Fatalf("schema-4 timer gate was weakened on upgrade: %+v %v", marker, err)
+	}
+	retained, err := s.RetainedDeadmen(ctx, "host", uuid.Nil)
+	if err != nil || len(retained) != 1 || retained[0].TransactionID != id {
+		t.Fatalf("expired schema-4 fire time bypassed the identity gate: %+v %v", retained, err)
+	}
 }
 
 // @spec transaction-log
@@ -157,7 +212,7 @@ func TestResolutionMigrationCrashAndRetry(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := s.db.QueryRow("SELECT count(*),MAX(version) FROM schema_migration_history").Scan(&count, &version); err != nil || count != 4 || version != 4 {
+		if err := s.db.QueryRow("SELECT count(*),MAX(version) FROM schema_migration_history").Scan(&count, &version); err != nil || count != 5 || version != 5 {
 			t.Fatalf("non-idempotent history: count=%d version=%d error=%v", count, version, err)
 		}
 		if err := s.Close(); err != nil {

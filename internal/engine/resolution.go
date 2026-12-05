@@ -22,9 +22,11 @@ func (x *execution) resolution() store.Resolution {
 	r := store.Resolution{
 		Pending: append([]int{}, x.timerPending...), Residual: x.residual,
 		QuiescenceUnknown: x.timerUnsafe, DeadmanFiresAt: x.firesAt,
+		DeadmanLegs: append([]store.DeadmanLeg(nil), x.deadmanLegs...),
 	}
 	for index, step := range x.steps {
-		r.QuiescenceUnknown = r.QuiescenceUnknown || step.unknown
+		r.WorkQuiescenceUnknown = r.WorkQuiescenceUnknown || step.unknown
+		r.QuiescenceUnknown = r.QuiescenceUnknown || r.WorkQuiescenceUnknown
 		h, registered := x.engine.registry.Get(step.result.Mechanism)
 		_, reversible := h.(api.RollbackHandler)
 		switch {

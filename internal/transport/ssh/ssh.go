@@ -114,6 +114,10 @@ type Transport struct {
 	ccSensitive bool
 }
 
+// HostID returns the target identity used to build this connection. Engine
+// execution uses it only when a prebuilt plan predates host identity wiring.
+func (t *Transport) HostID() string { return t.cfg.Host }
+
 // ControlSocket returns the path to this transport's live ControlMaster
 // socket, or "" once the transport is closed.
 //

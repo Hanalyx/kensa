@@ -37,6 +37,36 @@ type concurrentArmTimer struct {
 	release chan struct{}
 }
 
+type inspectArmTimer struct {
+	store *store.SQLite
+	txnID uuid.UUID
+	saw   bool
+}
+
+type inertStateTimer struct{}
+
+func (inertStateTimer) Arm(context.Context, api.Transport, uuid.UUID, []api.PreState) (string, int64, error) {
+	return "", 0, nil
+}
+func (inertStateTimer) Cancel(context.Context, api.Transport, uuid.UUID) error { return nil }
+func (inertStateTimer) DeadmanState(id uuid.UUID) (store.RetainedDeadman, bool) {
+	return store.RetainedDeadman{TransactionID: id}, true
+}
+func (inertStateTimer) ConfirmDeadmanGone(context.Context, api.Transport, store.RetainedDeadman) error {
+	return nil
+}
+
+func (d *inspectArmTimer) Arm(ctx context.Context, _ api.Transport, _ uuid.UUID, _ []api.PreState) (string, int64, error) {
+	marker, err := d.store.LoadResolution(ctx, d.txnID)
+	if err != nil {
+		return "", 0, err
+	}
+	d.saw = marker != nil && len(marker.DeadmanLegs) == 1 && marker.DeadmanLegs[0].Scheduler == "arming"
+	return "armed", time.Now().Add(time.Hour).Unix(), nil
+}
+
+func (*inspectArmTimer) Cancel(context.Context, api.Transport, uuid.UUID) error { return nil }
+
 func newConcurrentArmTimer() *concurrentArmTimer {
 	return &concurrentArmTimer{release: make(chan struct{})}
 }
@@ -60,7 +90,14 @@ type concurrentApplyHandler struct {
 	count atomic.Int32
 }
 
-func (*concurrentApplyHandler) Name() string     { return "concurrent-gate" }
+type identifiedFakeTransport struct {
+	*FakeTransport
+	host string
+}
+
+func (t identifiedFakeTransport) HostID() string { return t.host }
+
+func (*concurrentApplyHandler) Name() string     { return "command_exec" }
 func (*concurrentApplyHandler) Capturable() bool { return true }
 func (*concurrentApplyHandler) Capture(context.Context, api.Transport, api.Params) (*api.PreState, error) {
 	return &api.PreState{Capturable: true, Data: map[string]interface{}{"before": true}}, nil
@@ -317,7 +354,7 @@ func TestConcurrentArmsCannotBothReachApply(t *testing.T) {
 	}
 	var refused int
 	for r := range results {
-		if r != nil && r.Status == api.StatusErrored && r.HostUnchanged {
+		if r != nil && r.Error != nil && strings.Contains(r.Error.Error(), "retained deadman") {
 			refused++
 		}
 	}
@@ -331,6 +368,7 @@ type recordBeforeApplyHandler struct {
 	store *store.SQLite
 	txnID uuid.UUID
 	saw   bool
+	seen  *store.Resolution
 }
 
 func (h *recordBeforeApplyHandler) Apply(ctx context.Context, tr api.Transport, p api.Params, pre *api.PreState) (*api.StepResult, error) {
@@ -338,7 +376,8 @@ func (h *recordBeforeApplyHandler) Apply(ctx context.Context, tr api.Transport, 
 	if err != nil {
 		return nil, err
 	}
-	h.saw = marker != nil && !marker.DeadmanFiresAt.IsZero()
+	h.saw = marker != nil && len(marker.DeadmanLegs) > 0
+	h.seen = marker
 	return h.FakeHandler.Apply(ctx, tr, p, pre)
 }
 
@@ -353,7 +392,7 @@ func TestDeadmanRecordIsDurableBeforeFirstApply(t *testing.T) {
 	}
 	defer s.Close()
 	txn := &api.Transaction{ID: uuid.New(), HostID: "durable-before-apply", RuleID: "durable", Transactional: true}
-	h := &recordBeforeApplyHandler{FakeHandler: &FakeHandler{HandlerName: "durable-before-apply", IsCapturable: true}, store: s, txnID: txn.ID}
+	h := &recordBeforeApplyHandler{FakeHandler: &FakeHandler{HandlerName: "command_exec", IsCapturable: true}, store: s, txnID: txn.ID}
 	txn.Steps = []api.Step{{Index: 0, Mechanism: h.Name()}}
 	reg := handler.NewRegistry()
 	reg.Register(h)
@@ -364,7 +403,93 @@ func TestDeadmanRecordIsDurableBeforeFirstApply(t *testing.T) {
 		t.Fatalf("run: %+v %v", r, err)
 	}
 	if !h.saw {
-		t.Fatal("first Apply ran before the deadman record was durable")
+		t.Fatalf("first Apply ran before the deadman record was durable: %+v", h.seen)
+	}
+}
+
+// @spec engine-transaction
+// @ac AC-49
+func TestDeadmanArmingSentinelIsDurableBeforeRemoteArm(t *testing.T) {
+	t.Log("// @spec engine-transaction\n// @ac AC-49")
+	ctx := context.Background()
+	s, err := store.OpenSQLite(ctx, filepath.Join(t.TempDir(), "store.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	txn := &api.Transaction{ID: uuid.New(), HostID: "before-arm", RuleID: "before-arm", Transactional: true}
+	h := &FakeHandler{HandlerName: "command_exec", IsCapturable: true}
+	txn.Steps = []api.Step{{Index: 0, Mechanism: h.Name()}}
+	reg := handler.NewRegistry()
+	reg.Register(h)
+	timer := &inspectArmTimer{store: s, txnID: txn.ID}
+	e := New(WithStore(s), WithRegistry(reg), WithDeadman(timer))
+	result, err := e.Run(ctx, NewFakeTransport(), txn, false)
+	if err != nil || result == nil || result.Status != api.StatusCommitted {
+		t.Fatalf("run: %+v %v", result, err)
+	}
+	if !timer.saw {
+		t.Fatal("remote Arm ran before a durable arming sentinel existed")
+	}
+}
+
+// @spec engine-transaction
+// @ac AC-49
+func TestInertArmLeavesNoAdmissionGate(t *testing.T) {
+	t.Log("// @spec engine-transaction\n// @ac AC-49")
+	ctx := context.Background()
+	s, err := store.OpenSQLite(ctx, filepath.Join(t.TempDir(), "store.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	h := &FakeHandler{HandlerName: "command_exec", IsCapturable: true, ApplyErr: errors.New("fixture failure")}
+	reg := handler.NewRegistry()
+	reg.Register(h)
+	e := New(WithStore(s), WithRegistry(reg), WithDeadman(inertStateTimer{}))
+	txn := &api.Transaction{ID: uuid.New(), HostID: "inert-host", RuleID: "inert", Transactional: true, Steps: []api.Step{{Index: 0, Mechanism: h.Name()}}}
+	result, err := e.Run(ctx, NewFakeTransport(), txn, false)
+	if err != nil || result == nil || result.Error == nil {
+		t.Fatalf("run: %+v %v", result, err)
+	}
+	if strings.Contains(result.Error.Error(), "deadman remains armed") {
+		t.Fatalf("inert arm was reported as a live restorer: %v", result.Error)
+	}
+	if retained, err := s.RetainedDeadmen(ctx, txn.HostID, uuid.Nil); err != nil || len(retained) != 0 {
+		t.Fatalf("inert arm left an admission gate: %+v %v", retained, err)
+	}
+}
+
+// @spec engine-transaction
+// @ac AC-49
+func TestRetainedDeadmanGatesExecutePlanByTransportHost(t *testing.T) {
+	t.Log("// @spec engine-transaction\n// @ac AC-49")
+	ctx := context.Background()
+	s, err := store.OpenSQLite(ctx, filepath.Join(t.TempDir(), "store.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	h := &FakeHandler{HandlerName: "manual", IsCapturable: true}
+	reg := handler.NewRegistry()
+	reg.Register(h)
+	e := New(WithStore(s), WithRegistry(reg))
+	tr := identifiedFakeTransport{FakeTransport: NewFakeTransport(), host: "execute-host"}
+	rule := &api.Rule{ID: "execute-gate", Transactional: true, Implementations: []api.Implementation{{Default: true, Remediation: api.Remediation{Steps: []api.RemediationStep{{Mechanism: h.Name()}}}}}}
+	plan, err := e.PlanTransaction(ctx, tr, rule)
+	if err != nil || plan.HostID != "" {
+		t.Fatalf("plan fixture: %+v %v", plan, err)
+	}
+	blocker := uuid.New()
+	if err := s.PrepareTransaction(ctx, api.JournalEntry{TxnID: blocker, HostID: tr.host, RuleID: "blocker", Phase: "prepared", Cursor: -1, CreatedAt: time.Now().UTC()}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordDeadman(ctx, blocker, []store.DeadmanLeg{{Scheduler: "opaque", JobID: "blocker"}}, time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	result, err := e.ExecutePlan(ctx, tr, plan)
+	if err != nil || result == nil || result.Status != api.StatusErrored || !result.HostUnchanged || result.Envelope == nil || result.Envelope.HostID != tr.host || h.ApplyCalls != 0 {
+		t.Fatalf("ExecutePlan crossed same-host timer gate: result=%+v error=%v apply=%d", result, err, h.ApplyCalls)
 	}
 }
 

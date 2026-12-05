@@ -158,7 +158,7 @@ func (s *SQLite) loadJournalEntries(ctx context.Context, query string, args ...a
 // Deleting a non-existent entry is not an error.
 func (s *SQLite) ClearJournalEntry(ctx context.Context, txnID uuid.UUID) error {
 	var actionable bool
-	err := s.db.QueryRowContext(ctx, `SELECT (m.quiescence_unknown=1 OR (m.resolved=0 AND NOT EXISTS(SELECT 1 FROM transactions t WHERE t.id=m.txn_id))) FROM transaction_resolution m WHERE txn_id=?`, txnID.String()).Scan(&actionable)
+	err := s.db.QueryRowContext(ctx, `SELECT (m.quiescence_unknown=1 OR m.deadman_legs_json IS NOT NULL OR (m.resolved=0 AND NOT EXISTS(SELECT 1 FROM transactions t WHERE t.id=m.txn_id))) FROM transaction_resolution m WHERE txn_id=?`, txnID.String()).Scan(&actionable)
 	if err != nil && err != sql.ErrNoRows {
 		return err
 	}

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/store"
 )
 
 func (e *Engine) prepare(ctx context.Context, txn *api.Transaction, pre []api.PreState) error {
@@ -24,23 +25,80 @@ func (e *Engine) executePrepared(ctx context.Context, tr api.Transport, txn *api
 	if err := ctx.Err(); err != nil {
 		return e.errored(ctx, txn, start, api.PhaseCapture, err)
 	}
+	clearRecordedDeadman := func() error {
+		rs, ok := e.store.(retainedDeadmanStore)
+		if !ok {
+			return fmt.Errorf("store cannot clear a durable deadman record")
+		}
+		pc, done := safetyContext(ctx)
+		err := rs.ClearDeadman(pc, txn.ID)
+		done()
+		if err == nil {
+			x.clearDeadman()
+		}
+		return err
+	}
 	armed := false
 	if arm {
+		// The controller can die after the remote scheduler accepts a timer but
+		// before its reply is recorded. A durable arming sentinel closes that
+		// gap. Successful/unconfirmed Arm replaces it with concrete leg IDs;
+		// confirmed no-arm and inert Arm clear it before host mutation.
+		x.setDeadman(store.RetainedDeadman{
+			TransactionID: txn.ID,
+			Legs:          []store.DeadmanLeg{{Scheduler: "arming", JobID: txn.ID.String()}},
+		})
+		pc, done := safetyContext(ctx)
+		preArmErr := x.persistDeadman(pc)
+		done()
+		if preArmErr != nil {
+			clearErr := clearRecordedDeadman()
+			return e.errored(ctx, txn, start, api.PhaseCapture, errors.Join(preArmErr, clearErr))
+		}
 		armCtx, finishArm := ownedPhase(ctx, cancelBudget)
 		_, fire, err := e.deadman.Arm(armCtx, tr, txn.ID, pre)
 		armErr := armCtx.Err()
 		finishArm()
-		if err != nil {
-			var unsafe interface{ UnconfirmedDeadman() bool }
-			if armErr != nil || (errors.As(err, &unsafe) && unsafe.UnconfirmedDeadman()) {
-				x.retainTimer(pre, fmt.Errorf("timer arm cleanup not confirmed: %w", err))
+		unsafe := armErr != nil
+		var unsafeArm interface{ UnconfirmedDeadman() bool }
+		unsafe = unsafe || (errors.As(err, &unsafeArm) && unsafeArm.UnconfirmedDeadman())
+		state, known := e.armState(txn.ID, fire, unsafe || err == nil)
+		if err != nil && !unsafe {
+			clearErr := clearRecordedDeadman()
+			return e.errored(ctx, txn, start, api.PhaseCapture, errors.Join(err, clearErr))
+		}
+		if known && len(state.Legs) == 0 {
+			if clearErr := clearRecordedDeadman(); clearErr != nil {
+				return e.errored(ctx, txn, start, api.PhaseCapture, clearErr)
 			}
+		} else if known {
+			x.setDeadman(state)
+			persistCtx, persistDone := safetyContext(ctx)
+			persistErr := x.persistDeadman(persistCtx)
+			persistDone()
+			if persistErr != nil {
+				// The host is still unmutated. Confirm cancellation before
+				// returning; if that cannot be proved, retain the same record
+				// through the independent safety write.
+				owned, finish := ownedPhase(ctx, cancelBudget)
+				cancelErr := e.deadman.Cancel(owned, tr, txn.ID)
+				finish()
+				if cancelErr == nil {
+					cancelErr = clearRecordedDeadman()
+				} else {
+					x.retainTimer(pre, cancelErr)
+				}
+				return e.errored(ctx, txn, start, api.PhaseCapture, errors.Join(persistErr, cancelErr))
+			}
+			armed = true
+		}
+		if err != nil {
+			x.retainTimer(pre, fmt.Errorf("timer arm cleanup not confirmed: %w", err))
 			return e.errored(ctx, txn, start, api.PhaseCapture, err)
 		}
+		// A real inert armer has no durable legs, but its in-memory job still
+		// needs the normal confirmed-cancel cleanup on the commit path.
 		armed = true
-		if fire > 0 {
-			x.firesAt = time.Unix(fire, 0)
-		}
 	}
 	cancelDeadman := func() error {
 		if !armed {
@@ -51,16 +109,25 @@ func (e *Engine) executePrepared(ctx context.Context, tr api.Transport, txn *api
 		err := e.deadman.Cancel(owned, tr, txn.ID)
 		x.issue(err)
 		if err == nil {
-			x.mu.Lock()
-			x.firesAt = time.Time{}
-			x.timerUnsafe = false
-			x.timerPending = nil
-			x.mu.Unlock()
+			// The host-side cancel is confirmed even if clearing the local durable
+			// record fails. Do not issue a second cancel against a finished leg;
+			// keep the record fail-closed for later on-host confirmation instead.
 			armed = false
+			err = clearRecordedDeadman()
+			x.issue(err)
 		} else {
 			x.retainTimer(pre, err)
 		}
 		return err
+	}
+	if armed {
+		// Close the cross-process check-then-write window. Every process records
+		// its own arm first; a process that then sees another live record refuses
+		// before its first Apply. At most one contender can pass this check.
+		if err := e.retainedDeadmanRefusal(ctx, tr, txn.HostID, txn.ID); err != nil {
+			cancelErr := cancelDeadman()
+			return e.errored(ctx, txn, start, api.PhaseCapture, errors.Join(err, cancelErr))
+		}
 	}
 	steps, ok := e.apply(ctx, tr, txn, pre)
 	faultExitAfterApply()
@@ -89,7 +156,7 @@ func (e *Engine) executePrepared(ctx context.Context, tr api.Transport, txn *api
 	}
 	rb := e.rollback(ctx, tr, steps, pre, "inline")
 	remaining := x.resolution()
-	if armed && (remaining.QuiescenceUnknown || remaining.Unrestorable || len(remaining.Pending) > 0) {
+	if armed && len(remaining.DeadmanLegs) > 0 && (remaining.QuiescenceUnknown || remaining.Unrestorable || len(remaining.Pending) > 0) {
 		x.retainTimer(pre, fmt.Errorf("deadman remains armed: admitted work is unrestored or uncertain"))
 	} else {
 		_ = cancelDeadman()

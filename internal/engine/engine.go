@@ -327,7 +327,7 @@ func (e *Engine) Run(ctx context.Context, transport api.Transport, txn *api.Tran
 	}
 	defer recRelease()
 	ctx = e.withExecution(ctx, txn)
-	if err := e.retainedDeadmanRefusal(ctx, txn.HostID); err != nil {
+	if err := e.retainedDeadmanRefusal(ctx, transport, txn.HostID, txn.ID); err != nil {
 		return e.errored(ctx, txn, startedAt, api.PhaseCapture, err), nil
 	}
 
