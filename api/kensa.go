@@ -228,8 +228,8 @@ type DetectedPlatform struct {
 // permission to replay the operation.
 //
 // During the rule loop, the shipped runner currently returns the result with
-// a nil error on cancellation or deadline expiry (KN-356), so callers should
-// inspect transaction statuses.
+// a nil error on cancellation or deadline expiry, so callers should inspect
+// transaction statuses. This known limit is tracked for a later release.
 //
 // Retry policy follows the error. For example, an [ErrRecoverActive] refusal
 // may be retried after recovery finishes. The partial result itself grants
@@ -332,8 +332,8 @@ func scanWithOptionalOverrides(ctx context.Context, scanner ScannerBackend, tran
 // result nor an error produces a nil result and a non-nil error.
 //
 // During the rule loop, the shipped runner currently returns the result with
-// a nil error on cancellation or deadline expiry (KN-356), so callers should
-// inspect transaction statuses.
+// a nil error on cancellation or deadline expiry, so callers should inspect
+// transaction statuses. This known limit is tracked for a later release.
 //
 // Retry policy follows the error. For example, an [ErrRecoverActive] refusal
 // may be retried after recovery finishes. The partial result itself grants

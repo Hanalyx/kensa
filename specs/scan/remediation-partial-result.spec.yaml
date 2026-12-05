@@ -88,7 +88,8 @@ spec:
         identity_scope: Cancellation and deadline result/error pairs are fixture-backend inputs proving
           wrapper error identity. The in-tree runner pairs a partial result with an error only for ErrRecoverActive.
           After detect.Detect, cancellation or deadline expiry during the rule loop currently returns
-          the result with a nil error (KN-356). This criterion does not establish behavior during detection.
+          the result with a nil error. This known limit is tracked for a later release. This criterion
+          does not establish behavior during detection.
       expected_output:
         result: partial result with target HostID
         error_identity: unchanged

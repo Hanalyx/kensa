@@ -45,8 +45,8 @@ any pair).
   evidence remain available, and every non-nil result carries the requested
   `HostID`. The original error is returned unchanged and remains authoritative.
   During the rule loop, the shipped runner currently returns the result with
-  a nil error on cancellation or deadline expiry (KN-356), so callers should
-  inspect transaction statuses.
+  a nil error on cancellation or deadline expiry, so callers should inspect
+  transaction statuses. This known limit is tracked for a later release.
   A partial result records progress and gives no permission to replay the
   operation. Retry policy follows the error. For example, an
   `api.ErrRecoverActive` refusal may be retried after recovery finishes.
