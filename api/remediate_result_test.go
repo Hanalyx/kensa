@@ -21,6 +21,8 @@ type remediationBackend struct {
 	plainCalls    int
 	overrideCalls int
 	gotOverrides  api.CapabilitySet
+	targetCalls   int
+	gotTarget     api.RemediationTarget
 }
 
 func (b *remediationBackend) Scan(context.Context, api.Transport, []*api.Rule) (*api.ScanResult, error) {
@@ -39,6 +41,14 @@ func (b overrideRemediationBackend) ScanWithOverrides(context.Context, api.Trans
 func (b overrideRemediationBackend) RemediateWithOverrides(_ context.Context, _ api.Transport, _ []*api.Rule, caps api.CapabilitySet) (*api.RemediationResult, error) {
 	b.overrideCalls++
 	b.gotOverrides = caps
+	return b.result, b.err
+}
+
+type targetRemediationBackend struct{ overrideRemediationBackend }
+
+func (b targetRemediationBackend) RemediateForTarget(_ context.Context, _ api.Transport, target api.RemediationTarget, _ []*api.Rule) (*api.RemediationResult, error) {
+	b.targetCalls++
+	b.gotTarget = target
 	return b.result, b.err
 }
 
@@ -141,11 +151,14 @@ func TestRemediateScannerPaths(t *testing.T) {
 			optional bool
 			caps     api.CapabilitySet
 			override bool
+			target   bool
 		}{
 			{name: "plain"},
 			{name: "optional-nil", optional: true},
 			{name: "optional-empty", optional: true, caps: api.CapabilitySet{}},
 			{name: "override", optional: true, caps: api.CapabilitySet{"sysctl": true}, override: true},
+			{name: "target-nil", target: true},
+			{name: "target-override", target: true, caps: api.CapabilitySet{"sysctl": true}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				partial := committedRemediation()
@@ -155,17 +168,26 @@ func TestRemediateScannerPaths(t *testing.T) {
 				if tc.optional {
 					scanner = overrideRemediationBackend{b}
 				}
+				if tc.target {
+					scanner = targetRemediationBackend{overrideRemediationBackend{b}}
+				}
 				f := &remediationFactory{transport: &remediationTransport{}}
 				got, err := remediationAPI(t, scanner, f).Remediate(context.Background(), api.HostConfig{Hostname: "target", Capabilities: tc.caps}, nil)
 				requireRemediationEvidence(t, got, partial, "target")
 				if err != wantErr {
 					t.Fatalf("error = %v, want exact backend error", err)
 				}
-				if tc.override {
+				switch {
+				case tc.target:
+					want := api.RemediationTarget{HostID: "target", Capabilities: tc.caps}
+					if b.targetCalls != 1 || b.plainCalls != 0 || b.overrideCalls != 0 || !reflect.DeepEqual(b.gotTarget, want) {
+						t.Fatalf("wrong target dispatch: %#v", b)
+					}
+				case tc.override:
 					if b.overrideCalls != 1 || b.plainCalls != 0 || !reflect.DeepEqual(b.gotOverrides, tc.caps) {
 						t.Fatalf("wrong override dispatch: %#v", b)
 					}
-				} else if b.plainCalls != 1 || b.overrideCalls != 0 {
+				case b.plainCalls != 1 || b.overrideCalls != 0:
 					t.Fatalf("wrong plain dispatch: %#v", b)
 				}
 			})
