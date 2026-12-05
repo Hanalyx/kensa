@@ -382,7 +382,9 @@ spec:
         transaction_status: committed
         stored_record_host_id: kn-host-a
         stored_record_fleet_id: kn-fleet-1
+        query_by_host: the transaction
         envelope_host_id: kn-host-a
+        envelope_fleet_id: kn-fleet-1
         event_host_ids: kn-host-a
       references_constraints:
         - C-07

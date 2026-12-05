@@ -114,6 +114,10 @@ spec:
             error: backend failure
           - result: null
             error: null
+        scanners:
+          - plain ScannerBackend
+          - ScannerBackend with ScannerWithTarget
+        runner_refusal: the shipped scan runner built for another host, through ScannerWithTarget
         setup_failures:
           - not implemented
           - transport connection
@@ -126,6 +130,10 @@ spec:
         nil_nil_pair:
           result: null
           error: non-nil
+        target_dispatch: RemediateForTarget called once for a ScannerWithTarget scanner
+        runner_refusal:
+          result: null
+          error: names both hosts
         applicable_setup_failure:
           result: null
           error: the original setup failure
