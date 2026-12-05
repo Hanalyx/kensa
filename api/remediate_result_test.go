@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/scan"
 )
 
 type remediationBackend struct {
@@ -243,6 +244,44 @@ func TestRemediateNilResult(t *testing.T) {
 			got, err := remediationAPI(t, &remediationBackend{}, f).Remediate(context.Background(), api.HostConfig{Hostname: "target"}, nil)
 			if got != nil || err == nil {
 				t.Fatalf("nil/nil backend must yield nil result and error: %v, %v", got, err)
+			}
+		})
+		t.Run("target-backend-error", func(t *testing.T) {
+			wantErr := errors.New("no target backend progress")
+			b := &remediationBackend{err: wantErr}
+			f := &remediationFactory{transport: &remediationTransport{}}
+			got, err := remediationAPI(t, targetRemediationBackend{overrideRemediationBackend{b}}, f).Remediate(context.Background(), api.HostConfig{Hostname: "target"}, nil)
+			if got != nil || err != wantErr {
+				t.Fatalf("target nil/error pair changed: %v, %v", got, err)
+			}
+			if b.targetCalls != 1 || b.plainCalls != 0 || b.overrideCalls != 0 {
+				t.Fatalf("wrong target dispatch: %#v", b)
+			}
+		})
+		t.Run("target-nil-nil", func(t *testing.T) {
+			defer func() {
+				if p := recover(); p != nil {
+					t.Fatalf("nil/nil target backend panicked instead of returning an error: %v", p)
+				}
+			}()
+			b := &remediationBackend{}
+			f := &remediationFactory{transport: &remediationTransport{}}
+			got, err := remediationAPI(t, targetRemediationBackend{overrideRemediationBackend{b}}, f).Remediate(context.Background(), api.HostConfig{Hostname: "target"}, nil)
+			if got != nil || err == nil {
+				t.Fatalf("nil/nil target backend must yield nil result and error: %v, %v", got, err)
+			}
+			if b.targetCalls != 1 || b.plainCalls != 0 || b.overrideCalls != 0 {
+				t.Fatalf("wrong target dispatch: %#v", b)
+			}
+		})
+		t.Run("target-runner-refusal", func(t *testing.T) {
+			// The shipped runner, built for another host, refuses before any
+			// command and returns a nil result with its error.
+			runner := scan.New(nil, scan.WithHostID("construction-host"))
+			f := &remediationFactory{transport: &remediationTransport{}}
+			got, err := remediationAPI(t, runner, f).Remediate(context.Background(), api.HostConfig{Hostname: "target"}, nil)
+			if got != nil || err == nil || !strings.Contains(err.Error(), `"target"`) || !strings.Contains(err.Error(), `"construction-host"`) {
+				t.Fatalf("runner refusal must yield nil result and an error naming both hosts: %v, %v", got, err)
 			}
 		})
 		t.Run("setup-not-implemented", func(t *testing.T) {
