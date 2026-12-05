@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/handlers/filecontent"
 	"github.com/Hanalyx/kensa/internal/store"
 )
 
@@ -125,6 +126,48 @@ func TestTerminalAcknowledgmentDoesNotRestore(t *testing.T) {
 			f.expectMarker(t, false, false)
 			if terminalRow(t, db, f.txn.ID) != before {
 				t.Fatal("clearance rewrote signed terminal")
+			}
+		})
+	}
+}
+
+// @spec recovery-replay
+// @ac AC-18
+func TestOpenAcknowledgmentNeedsStoredHost(t *testing.T) {
+	t.Log("// @spec recovery-replay\n// @ac AC-18")
+	for _, supplied := range []string{"", "operator-supplied"} {
+		t.Run("target="+supplied, func(t *testing.T) {
+			f := newCancellationFixture(t)
+			ctx := context.Background()
+			pre, err := filecontent.New().Capture(ctx, f.transport, f.txn.Steps[0].Params)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pre.StepIndex = 0
+			err = f.store.PrepareTransaction(ctx, api.JournalEntry{TxnID: f.txn.ID, HostID: "", RuleID: f.txn.RuleID, CreatedAt: time.Now().UTC(), Intent: f.txn.Steps[:1]}, []api.PreState{*pre})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = f.store.MarkQuiescenceUnknown(ctx, f.txn.ID, store.Resolution{Pending: []int{0}}); err != nil {
+				t.Fatal(err)
+			}
+			if err = os.WriteFile(f.files[0], []byte("changed\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			report, err := f.engine.RecoverAcknowledged(ctx, f.transport, supplied, f.txn.ID)
+			if err == nil && len(report.Refusals) == 0 {
+				t.Errorf("empty stored identity admitted: %+v", report)
+			}
+			if report != nil && (len(report.Acknowledged) > 0 || len(report.Results) > 0) {
+				t.Errorf("unknown target dispatched or cleared: %+v", report)
+			}
+			m, e := f.store.LoadResolution(ctx, f.txn.ID)
+			if e != nil || m == nil || !m.QuiescenceUnknown {
+				t.Errorf("marker cleared: %+v %v", m, e)
+			}
+			b, e := os.ReadFile(f.files[0])
+			if e != nil || string(b) != "changed\n" {
+				t.Errorf("wrong host restored: %q %v", b, e)
 			}
 		})
 	}

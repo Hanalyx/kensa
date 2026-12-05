@@ -112,11 +112,11 @@ func runRecover(ctx context.Context, dbPath string, args []string) error {
 		if !errors.Is(readErr, sql.ErrNoRows) {
 			return fmt.Errorf("recover: read selected transaction: %w", readErr)
 		}
-		if host == "" {
-			host = entry.HostID
+		if entry.HostID == "" {
+			return NewUsageError("the interrupted entry has no stored host; a supplied host cannot establish the restoration target")
 		}
 		if host == "" {
-			return NewUsageError("the interrupted entry has no stored host; supply --host for restoration")
+			host = entry.HostID
 		}
 	}
 	resolvedSudoPwd, err := resolveSudoPasswordFor(fs, sudoPassword, sudo, os.Stdin, os.Stderr)

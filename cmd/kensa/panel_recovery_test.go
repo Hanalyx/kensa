@@ -185,3 +185,40 @@ func TestTerminalIDClearanceDoesNotConnect(t *testing.T) {
 		t.Fatalf("host wiring changed: %+v %v", record, err)
 	}
 }
+
+// @spec recovery-replay
+// @ac AC-18
+func TestOpenIDClearanceCannotInventHost(t *testing.T) {
+	t.Log("// @spec recovery-replay\n// @ac AC-18")
+	dbPath, path, id := panelUnknownCLIFixture(t)
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec("DELETE FROM transactions WHERE id=?", id.String()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec("UPDATE recover_journal SET host_id='' WHERE txn_id=?", id.String()); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	err = runRecover(context.Background(), dbPath, []string{"--host", "fixture.invalid", "--user", "fixture", "--txn", id.String(), "--acknowledge-quiescence"})
+	if err == nil || !strings.Contains(err.Error(), "stored host") {
+		t.Errorf("open empty host accepted or wrong refusal: %v", err)
+	}
+	after, readErr := os.ReadFile(path)
+	if readErr != nil || string(after) != "changed\n" {
+		t.Errorf("open entry restored to supplied host: %q %v", after, readErr)
+	}
+	st, e := store.OpenSQLite(context.Background(), dbPath)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer st.Close()
+	m, e := st.LoadResolution(context.Background(), id)
+	if e != nil || m == nil || !m.QuiescenceUnknown {
+		t.Errorf("empty identity marker cleared: %+v %v", m, e)
+	}
+}

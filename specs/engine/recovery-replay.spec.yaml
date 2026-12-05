@@ -1,6 +1,6 @@
 spec:
     id: recovery-replay
-    version: 0.4.0
+    version: 0.4.1
     status: draft
     tier: 1
 
@@ -113,9 +113,11 @@ spec:
           description: |
               CLI acknowledgment requires --txn UUID and --acknowledge-quiescence together.
               Either flag alone is a usage error before opening a store or connecting. Resolve
-              the selected UUID independently of stored host emptiness; reject a supplied host
+              a terminal selected UUID independently of stored host emptiness; reject a supplied host
               that contradicts a nonempty stored host. Never print an empty --host argument.
-              Record only an unsigned clearance_at timestamp; this is not an audited event,
+              An open entry requires nonempty recorded host identity; an operator-supplied host
+              MUST NOT substitute for an empty stored host, and neither clearance nor restoration
+              is permitted for that open entry. Record only an unsigned clearance_at timestamp; this is not an audited event,
               proof of restoration, or a batch acknowledgment.
 
           type: security
