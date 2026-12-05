@@ -136,8 +136,10 @@ type ScannerWithTarget interface {
 	// RemediateForTarget checks every rule against the host reachable via
 	// transport and runs a transaction for each rule whose check fails. It
 	// stamps target.HostID and target.FleetID on each transaction before
-	// running it, so the transaction record, the crash-recovery journal entry,
-	// the events and the per-host lock carry them. Apart from that it behaves
+	// running it. The host reaches the transaction record, the signed
+	// envelope, the crash-recovery journal entry, the events and the per-host
+	// lock. The fleet reaches the transaction record and the signed envelope,
+	// the only surfaces with a fleet field. Apart from that it behaves
 	// like [ScannerBackend.Remediate] when target.Capabilities is empty, and
 	// like [ScannerWithOverrides.RemediateWithOverrides] with
 	// target.Capabilities otherwise.
@@ -382,8 +384,10 @@ func scanWithOptionalOverrides(ctx context.Context, scanner ScannerBackend, tran
 // When [Config.Scanner] implements [ScannerWithTarget], every transaction
 // carries host.Hostname as its HostID and host.FleetID as its FleetID before
 // anything is persisted, so `kensa recover --host` finds an interrupted one
-// and transactions on different hosts take different per-host locks. A
-// Scanner that does not implement it is dispatched as before.
+// and transactions on different hosts take different per-host locks. The
+// recovery journal has no fleet field, so a transaction that recovery
+// restores is recorded without its fleet. A Scanner that does not implement
+// it is dispatched as before.
 //
 // An error may accompany a partial result. The error is authoritative;
 // the result records progress, not success, and gives no permission to replay
@@ -524,7 +528,9 @@ func (k *Kensa) Plan(ctx context.Context, host HostConfig, rule *Rule) (*Plan, e
 // The transaction carries the plan's HostID and FleetID. When either is
 // empty, Execute fills it from host.Hostname or host.FleetID on its own
 // shallow copy of the plan, so the caller's plan is not changed. A value
-// the caller set is kept, even when it differs from host.
+// the caller set is kept, even when it differs from host, so a plan with a
+// caller-set HostID and no FleetID is recorded with the caller's host and
+// host.FleetID.
 //
 // Returns [ErrNotYetImplemented] when [Config.Engine] or
 // [Config.TransportFactory] is nil.

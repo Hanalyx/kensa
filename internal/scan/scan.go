@@ -259,9 +259,10 @@ var errTargetHostMismatch = errors.New("scan: remediation target host does not m
 // RemediateForTarget implements [api.ScannerWithTarget]. It behaves exactly
 // like [Runner.RemediateWithOverrides] with target.Capabilities, except that
 // every transaction it builds carries the target's host and fleet before the
-// engine runs it, so the transaction record, the crash-recovery journal entry,
-// the events, the signed envelope and the engine's per-host lock all carry
-// them.
+// engine runs it. The host reaches the transaction record, the signed
+// envelope, the crash-recovery journal entry, the events and the engine's
+// per-host lock. The fleet reaches the transaction record and the signed
+// envelope, the only surfaces with a fleet field.
 //
 // The stamped host is target.HostID when the runner was built without
 // [WithHostID] or with the same host, and the runner's host when
