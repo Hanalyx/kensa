@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -27,6 +29,48 @@ type retainedFailureTimer struct {
 	cancels   int
 	firesAt   time.Time
 	cancelErr error
+}
+
+type concurrentArmTimer struct {
+	mu      sync.Mutex
+	arrived int
+	release chan struct{}
+}
+
+func newConcurrentArmTimer() *concurrentArmTimer {
+	return &concurrentArmTimer{release: make(chan struct{})}
+}
+
+func (d *concurrentArmTimer) Arm(context.Context, api.Transport, uuid.UUID, []api.PreState) (string, int64, error) {
+	d.mu.Lock()
+	d.arrived++
+	if d.arrived == 2 {
+		close(d.release)
+	}
+	d.mu.Unlock()
+	<-d.release
+	return "cross-process", time.Now().Add(time.Hour).Unix(), nil
+}
+
+func (*concurrentArmTimer) Cancel(context.Context, api.Transport, uuid.UUID) error {
+	return errors.New("retain for admission test")
+}
+
+type concurrentApplyHandler struct {
+	count atomic.Int32
+}
+
+func (*concurrentApplyHandler) Name() string     { return "concurrent-gate" }
+func (*concurrentApplyHandler) Capturable() bool { return true }
+func (*concurrentApplyHandler) Capture(context.Context, api.Transport, api.Params) (*api.PreState, error) {
+	return &api.PreState{Capturable: true, Data: map[string]interface{}{"before": true}}, nil
+}
+func (h *concurrentApplyHandler) Apply(context.Context, api.Transport, api.Params, *api.PreState) (*api.StepResult, error) {
+	h.count.Add(1)
+	return &api.StepResult{Success: true}, nil
+}
+func (*concurrentApplyHandler) Rollback(context.Context, api.Transport, *api.PreState) (*api.RollbackResult, error) {
+	return &api.RollbackResult{Success: true}, nil
 }
 
 func (d *retainedFailureTimer) Arm(context.Context, api.Transport, uuid.UUID, []api.PreState) (string, int64, error) {
@@ -152,6 +196,175 @@ func TestRetainedUnexpiredTimerBlocksLaterHostMutation(t *testing.T) {
 	admitted, err := e.Run(ctx, NewFakeTransport(), third, false)
 	if err != nil || admitted == nil || admitted.Status != api.StatusCommitted || h.ApplyCalls != 2 {
 		t.Fatalf("explicit timer clearance did not release the host gate: result=%+v error=%v apply=%d", admitted, err, h.ApplyCalls)
+	}
+}
+
+// @spec engine-transaction
+// @ac AC-49
+func TestRetainedTimerGateDoesNotExpireByClock(t *testing.T) {
+	t.Log("// @spec engine-transaction\n// @ac AC-49")
+	ctx := context.Background()
+	s, err := store.OpenSQLite(ctx, filepath.Join(t.TempDir(), "store.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	h := &FakeHandler{HandlerName: "late-retained-failure", IsCapturable: true, ApplyErr: errors.New("ordinary Apply failure")}
+	reg := handler.NewRegistry()
+	reg.Register(h)
+	// A scheduler can run after its computed fire time (at(1) minute
+	// granularity, reboot-overdue delivery). A clock must never clear the gate.
+	timer := &retainedFailureTimer{firesAt: time.Now().Add(-time.Minute)}
+	e := New(WithStore(s), WithRegistry(reg), WithDeadman(timer))
+	first := &api.Transaction{
+		ID: uuid.New(), HostID: "clock-independent-host", RuleID: "retained-first",
+		Transactional: true, StartedAt: time.Now().UTC(),
+		Steps: []api.Step{{Index: 0, Mechanism: h.Name()}},
+	}
+	pre := []api.PreState{{StepIndex: 0, Mechanism: h.Name(), Capturable: true, Data: map[string]interface{}{"before": true}}}
+	if err := e.prepare(ctx, first, pre); err != nil {
+		t.Fatal(err)
+	}
+	failed := e.executePrepared(e.withExecution(ctx, first), NewFakeTransport(), first, first.StartedAt, pre, true)
+	if failed.Status != api.StatusRollbackFailed {
+		t.Fatalf("fixture did not retain the timer: %+v", failed)
+	}
+
+	h.ApplyErr = nil
+	second := &api.Transaction{
+		ID: uuid.New(), HostID: first.HostID, RuleID: "retained-second",
+		Transactional: true, StartedAt: time.Now().UTC(),
+		Steps: []api.Step{{Index: 0, Mechanism: h.Name()}},
+	}
+	refused, err := e.Run(ctx, NewFakeTransport(), second, false)
+	if err != nil || refused == nil || refused.Status != api.StatusErrored || !refused.HostUnchanged ||
+		refused.Error == nil || h.ApplyCalls != 1 {
+		t.Fatalf("clock cleared a retained timer gate: result=%+v error=%v apply=%d", refused, err, h.ApplyCalls)
+	}
+}
+
+// @spec engine-transaction
+// @ac AC-47
+func TestUnconfirmedArmBlocksSameHost(t *testing.T) {
+	t.Log("// @spec engine-transaction\n// @ac AC-47")
+	ctx := context.Background()
+	s, err := store.OpenSQLite(ctx, filepath.Join(t.TempDir(), "store.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	h := &FakeHandler{HandlerName: "unconfirmed-arm-gate", IsCapturable: true}
+	reg := handler.NewRegistry()
+	reg.Register(h)
+	firstEngine := New(WithStore(s), WithRegistry(reg), WithDeadman(failedArmTimer{nearExpiryTimer: &nearExpiryTimer{}, unsafe: true}))
+	first := &api.Transaction{ID: uuid.New(), HostID: "unconfirmed-host", RuleID: "arm", Transactional: true, StartedAt: time.Now().UTC(), Steps: []api.Step{{Index: 0, Mechanism: h.Name()}}}
+	pre := []api.PreState{{StepIndex: 0, Mechanism: h.Name(), Capturable: true, Data: map[string]interface{}{"fake": true}}}
+	if err := firstEngine.prepare(ctx, first, pre); err != nil {
+		t.Fatal(err)
+	}
+	unsafe := firstEngine.executePrepared(firstEngine.withExecution(ctx, first), NewFakeTransport(), first, first.StartedAt, pre, true)
+	if unsafe.Error == nil || unsafe.HostUnchanged {
+		t.Fatalf("fixture did not record an unconfirmed arm: %+v", unsafe)
+	}
+
+	// A new process has no in-memory armer state. The durable record must be
+	// enough to refuse before capture or Apply.
+	secondEngine := New(WithStore(s), WithRegistry(reg))
+	second := &api.Transaction{ID: uuid.New(), HostID: first.HostID, RuleID: "later", Transactional: true, Steps: []api.Step{{Index: 0, Mechanism: h.Name()}}}
+	refused, err := secondEngine.Run(ctx, NewFakeTransport(), second, false)
+	if err != nil || refused == nil || refused.Status != api.StatusErrored || !refused.HostUnchanged || h.CaptureCalls != 0 || h.ApplyCalls != 0 {
+		t.Fatalf("unconfirmed arm did not gate the host: result=%+v error=%v capture=%d apply=%d", refused, err, h.CaptureCalls, h.ApplyCalls)
+	}
+}
+
+// @spec engine-transaction
+// @ac AC-49
+func TestConcurrentArmsCannotBothReachApply(t *testing.T) {
+	t.Log("// @spec engine-transaction\n// @ac AC-49")
+	ctx := context.Background()
+	s, err := store.OpenSQLite(ctx, filepath.Join(t.TempDir(), "store.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	h := &concurrentApplyHandler{}
+	reg := handler.NewRegistry()
+	reg.Register(h)
+	timer := newConcurrentArmTimer()
+	engines := []*Engine{
+		New(WithStore(s), WithRegistry(reg), WithDeadman(timer)),
+		New(WithStore(s), WithRegistry(reg), WithDeadman(timer)),
+	}
+	results := make(chan *api.TransactionResult, 2)
+	var wg sync.WaitGroup
+	for i := range 2 {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			txn := &api.Transaction{ID: uuid.New(), HostID: "shared-process-host", RuleID: "concurrent", Transactional: true, Steps: []api.Step{{Index: 0, Mechanism: h.Name()}}}
+			r, runErr := engines[i].Run(ctx, NewFakeTransport(), txn, false)
+			if runErr != nil {
+				t.Errorf("run %d: %v", i, runErr)
+				return
+			}
+			results <- r
+		}(i)
+	}
+	wg.Wait()
+	close(results)
+	if got := h.count.Load(); got > 1 {
+		t.Fatalf("check-then-write race admitted %d Apply calls", got)
+	}
+	var refused int
+	for r := range results {
+		if r != nil && r.Status == api.StatusErrored && r.HostUnchanged {
+			refused++
+		}
+	}
+	if refused == 0 {
+		t.Fatal("neither concurrent transaction observed the other's durable timer record")
+	}
+}
+
+type recordBeforeApplyHandler struct {
+	*FakeHandler
+	store *store.SQLite
+	txnID uuid.UUID
+	saw   bool
+}
+
+func (h *recordBeforeApplyHandler) Apply(ctx context.Context, tr api.Transport, p api.Params, pre *api.PreState) (*api.StepResult, error) {
+	marker, err := h.store.LoadResolution(ctx, h.txnID)
+	if err != nil {
+		return nil, err
+	}
+	h.saw = marker != nil && !marker.DeadmanFiresAt.IsZero()
+	return h.FakeHandler.Apply(ctx, tr, p, pre)
+}
+
+// @spec engine-transaction
+// @ac AC-49
+func TestDeadmanRecordIsDurableBeforeFirstApply(t *testing.T) {
+	t.Log("// @spec engine-transaction\n// @ac AC-49")
+	ctx := context.Background()
+	s, err := store.OpenSQLite(ctx, filepath.Join(t.TempDir(), "store.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	txn := &api.Transaction{ID: uuid.New(), HostID: "durable-before-apply", RuleID: "durable", Transactional: true}
+	h := &recordBeforeApplyHandler{FakeHandler: &FakeHandler{HandlerName: "durable-before-apply", IsCapturable: true}, store: s, txnID: txn.ID}
+	txn.Steps = []api.Step{{Index: 0, Mechanism: h.Name()}}
+	reg := handler.NewRegistry()
+	reg.Register(h)
+	timer := &retainedFailureTimer{}
+	e := New(WithStore(s), WithRegistry(reg), WithDeadman(timer))
+	r, err := e.Run(ctx, NewFakeTransport(), txn, false)
+	if err != nil || r == nil {
+		t.Fatalf("run: %+v %v", r, err)
+	}
+	if !h.saw {
+		t.Fatal("first Apply ran before the deadman record was durable")
 	}
 }
 

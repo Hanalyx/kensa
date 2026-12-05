@@ -184,6 +184,66 @@ func TestManualRollbackCannotClosePendingFailedStep(t *testing.T) {
 	}
 }
 
+// @spec engine-transaction
+// @ac AC-49
+func TestRetainedTimerGatesManualRollbackAndRecovery(t *testing.T) {
+	t.Log("// @spec engine-transaction\n// @ac AC-49")
+	t.Run("manual-rollback", func(t *testing.T) {
+		f := terminalFileFixture(t)
+		db, err := sql.Open("sqlite", f.db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = db.Exec(`UPDATE transaction_resolution SET deadman_fires_at=? WHERE txn_id=?`, time.Now().Add(time.Hour).UnixNano(), f.txn.ID.String()); err != nil {
+			t.Fatal(err)
+		}
+		if err = db.Close(); err != nil {
+			t.Fatal(err)
+		}
+		record, err := f.store.Get(context.Background(), f.txn.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result, err := f.engine.RollbackTransaction(context.Background(), f.transport, record)
+		if err == nil || result != nil || !strings.Contains(err.Error(), "deadman") {
+			t.Fatalf("manual rollback crossed retained timer: result=%+v error=%v", result, err)
+		}
+		f.expectFile(t, 0, false)
+	})
+
+	t.Run("crash-recovery", func(t *testing.T) {
+		f := newCancellationFixture(t)
+		ctx := context.Background()
+		f.txn.Steps = f.txn.Steps[:1]
+		pre, err := filecontent.New().Capture(ctx, f.transport, f.txn.Steps[0].Params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pre.StepIndex = 0
+		if err = f.store.PrepareTransaction(ctx, api.JournalEntry{TxnID: f.txn.ID, HostID: f.txn.HostID, RuleID: f.txn.RuleID, Transactional: true, Phase: "applying", Cursor: 0, Intent: f.txn.Steps, CreatedAt: time.Now().UTC()}, []api.PreState{*pre}); err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(f.files[0], []byte("changed-0\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		db, err := sql.Open("sqlite", f.db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = db.Exec(`UPDATE transaction_resolution SET deadman_fires_at=? WHERE txn_id=?`, time.Now().Add(time.Hour).UnixNano(), f.txn.ID.String()); err != nil {
+			t.Fatal(err)
+		}
+		if err = db.Close(); err != nil {
+			t.Fatal(err)
+		}
+		report, err := f.engine.RecoverReport(ctx, f.transport, f.txn.HostID)
+		if err != nil || len(report.Results) != 0 || len(report.Refusals) != 1 {
+			t.Fatalf("recovery crossed retained timer: report=%+v error=%v", report, err)
+		}
+		f.expectFile(t, 0, false)
+	})
+}
+
 type panelFactory struct{ tr api.Transport }
 
 func (f panelFactory) Connect(context.Context, api.HostConfig) (api.Transport, error) {

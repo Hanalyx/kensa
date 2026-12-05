@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,6 +19,71 @@ import (
 	"github.com/Hanalyx/kensa/internal/handlers/filecontent"
 	"github.com/Hanalyx/kensa/internal/store"
 )
+
+func panelIncompleteRollbackFixture(t *testing.T, stepCount int) (dbPath string, paths []string, id uuid.UUID) {
+	t.Helper()
+	dir := t.TempDir()
+	ctx := context.Background()
+	localTransport := local.New()
+	intent := make([]api.Step, 0, stepCount)
+	pre := make([]api.PreState, 0, stepCount)
+	results := make([]api.StepResult, 0, stepCount)
+	for i := range stepCount {
+		path := filepath.Join(dir, fmt.Sprintf("target-%d", i))
+		if err := os.WriteFile(path, []byte(fmt.Sprintf("before-%d\n", i)), 0600); err != nil {
+			t.Fatal(err)
+		}
+		paths = append(paths, path)
+		step := api.Step{Index: i, Mechanism: "file_content", Params: api.Params{"path": path, "content": fmt.Sprintf("changed-%d\n", i)}}
+		captured, err := filecontent.New().Capture(ctx, localTransport, step.Params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		captured.StepIndex = i
+		intent = append(intent, step)
+		pre = append(pre, *captured)
+		results = append(results, api.StepResult{StepIndex: i, Mechanism: "file_content", Capturable: true, Success: i != stepCount-1})
+	}
+	dbPath = filepath.Join(dir, "store.db")
+	s, err := store.OpenSQLite(ctx, dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id = uuid.New()
+	now := time.Now().UTC()
+	if err := s.PrepareTransaction(ctx, api.JournalEntry{TxnID: id, HostID: "fixture.invalid", RuleID: "incomplete", Transactional: true, Phase: "applying", Cursor: stepCount - 1, Intent: intent, CreatedAt: now}, pre); err != nil {
+		t.Fatal(err)
+	}
+	for i, path := range paths {
+		if err := os.WriteFile(path, []byte(fmt.Sprintf("changed-%d\n", i)), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	result := &api.TransactionResult{
+		TransactionID: id, Status: api.StatusRollbackFailed, Steps: results,
+		StartedAt: now, FinishedAt: now,
+		Envelope: &api.EvidenceEnvelope{
+			SchemaVersion: "v2", TransactionID: id, HostID: "fixture.invalid",
+			RuleID: "incomplete", Decision: api.StatusRollbackFailed,
+			StartedAt: now, FinishedAt: now, ApplySteps: results, Signature: []byte{},
+		},
+	}
+	if err := s.PersistOutcome(ctx, result, store.Resolution{Pending: []int{stepCount - 1}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	shim := filepath.Join(dir, "ssh")
+	body := "#!/bin/sh\nfor arg do last=$arg; done\ncase \"$*\" in *ControlMaster*|*' -O '*) exit 0;; esac\nexec sh -c \"$last\"\n"
+	if err := os.WriteFile(shim, []byte(body), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	t.Setenv("KENSA_NO_AGENT", "1")
+	t.Setenv("KENSA_SIGNING_KEY", "")
+	return dbPath, paths, id
+}
 
 func panelUnknownCLIFixture(t *testing.T) (dbPath string, path string, id uuid.UUID) {
 	t.Helper()
@@ -79,6 +145,31 @@ func TestCLIRollbackRefusesUnknownQuiescence(t *testing.T) {
 	after, readErr := os.ReadFile(path)
 	if readErr != nil || string(after) != "changed\n" {
 		t.Fatalf("CLI restored while writer may run: %q %v", after, readErr)
+	}
+}
+
+// @spec engine-transaction
+// @ac AC-48
+func TestCLIRollbackTxnExitsNonzeroWhenIncomplete(t *testing.T) {
+	t.Log("// @spec engine-transaction\n// @ac AC-48")
+	for _, stepCount := range []int{1, 2} {
+		t.Run(fmt.Sprintf("steps-%d", stepCount), func(t *testing.T) {
+			dbPath, paths, id := panelIncompleteRollbackFixture(t, stepCount)
+			err := runRollback(context.Background(), dbPath, []string{"--host", "fixture.invalid", "--user", "fixture", "--txn", id.String(), "--quiet"})
+			if err == nil || !strings.Contains(err.Error(), "incomplete") {
+				t.Fatalf("incomplete rollback exited successfully: %v", err)
+			}
+			for i, path := range paths {
+				body, readErr := os.ReadFile(path)
+				want := fmt.Sprintf("before-%d\n", i)
+				if i == stepCount-1 {
+					want = fmt.Sprintf("changed-%d\n", i)
+				}
+				if readErr != nil || string(body) != want {
+					t.Fatalf("step %d bytes=%q want=%q error=%v", i, body, want, readErr)
+				}
+			}
+		})
 	}
 }
 func TestRecoverAcknowledgmentNoWorkMessage(t *testing.T) {

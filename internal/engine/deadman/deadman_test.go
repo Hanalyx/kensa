@@ -490,6 +490,25 @@ func TestDeadman_D005_AgentDispatch_CancelRoutesThroughRPC(t *testing.T) {
 	}
 }
 
+// @spec deadman-timer
+// @ac AC-19
+func TestDeadman_D005_AgentCancelRejectsAlreadyFired(t *testing.T) {
+	t.Log("// @spec deadman-timer\n// @ac AC-19")
+	fake := &fakeAgentDeadmanClient{
+		armFiresAt:   time.Now().Add(120 * time.Second).Unix(),
+		cancelActive: false,
+	}
+	a := deadman.New(0, handler.Default())
+	a.UseAgentClient(fake)
+	txnID := uuid.New()
+	if _, _, err := a.Arm(context.Background(), nilTransport{}, txnID, realPreStates()); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Cancel(context.Background(), nilTransport{}, txnID); err == nil || !strings.Contains(strings.ToLower(err.Error()), "fired") {
+		t.Fatalf("agent's already-fired signal was accepted as a clean cancel: %v", err)
+	}
+}
+
 // TestDeadman_D005_AgentDispatch_RPCFailureSurfacesError
 // locks the Q1.a ratification: if the agent RPC fails,
 // Arm fails too (no silent fall-back to shell).

@@ -2,6 +2,7 @@ package deadman_test
 
 import (
 	"context"
+	"errors"
 	"regexp"
 	"strconv"
 	"strings"
@@ -802,7 +803,7 @@ func TestUnverifiableCancelIsNotSuccess(t *testing.T) {
 func TestCancelTreatsExit255AsUnknown(t *testing.T) {
 	t.Run("deadman-timer/AC-19", func(t *testing.T) {})
 
-	for _, trigger := range []string{"test -e", "systemctl stop", "ActiveState"} {
+	for _, trigger := range []string{"test -e", "systemctl stop", "ActiveState", "atrm ", "atq"} {
 		t.Run(trigger, func(t *testing.T) {
 			tp := bothSchedulersTP()
 			a := deadman.New(120*time.Second, handler.Default())
@@ -828,6 +829,67 @@ func TestCancelTreatsExit255AsUnknown(t *testing.T) {
 			tp.Hook = nil
 			if err := a.Cancel(context.Background(), tp, txn); err != nil {
 				t.Fatalf("retained timer could not be retried: %v", err)
+			}
+		})
+	}
+}
+
+// @spec deadman-timer
+// @ac AC-19
+func TestArmCleanupTreatsNegativeExitAsUnknown(t *testing.T) {
+	t.Run("deadman-timer/AC-19", func(t *testing.T) {})
+	tp := sdrHostTP()
+	a := deadman.New(120*time.Second, handler.Default())
+	tp.Hook = func(cmd string) (*api.CommandResult, bool) {
+		switch {
+		case strings.Contains(cmd, "LoadState"):
+			return &api.CommandResult{ExitCode: 1, Stdout: "not-found"}, true
+		case strings.Contains(cmd, "systemctl stop"):
+			return &api.CommandResult{ExitCode: -1}, true
+		case strings.Contains(cmd, "ActiveState"):
+			return &api.CommandResult{Stdout: "ActiveState=inactive\nLastTriggerUSecMonotonic=0\n"}, true
+		default:
+			return nil, false
+		}
+	}
+	_, _, err := a.Arm(context.Background(), tp, uuid.New(), realPreStates())
+	if err == nil {
+		t.Fatal("arm cleanup accepted exit -1")
+	}
+	var unsafe interface{ UnconfirmedDeadman() bool }
+	if !errors.As(err, &unsafe) || !unsafe.UnconfirmedDeadman() {
+		t.Fatalf("exit -1 cleanup was not classified as unconfirmed: %v", err)
+	}
+}
+
+// A context-killed ssh process is returned as exit -1 with a nil Go error by
+// the transport result path. It is the same unknown completion class as exit
+// 255, at every read and write in cancellation.
+//
+// @spec deadman-timer
+// @ac AC-19
+func TestCancelTreatsNegativeExitAsUnknown(t *testing.T) {
+	t.Run("deadman-timer/AC-19", func(t *testing.T) {})
+
+	for _, trigger := range []string{"test -e", "systemctl stop", "ActiveState", "atrm ", "atq"} {
+		t.Run(trigger, func(t *testing.T) {
+			tp := bothSchedulersTP()
+			a := deadman.New(120*time.Second, handler.Default())
+			txn := uuid.New()
+			if _, _, err := a.Arm(context.Background(), tp, txn, realPreStates()); err != nil {
+				t.Fatalf("Arm: %v", err)
+			}
+			tp.Hook = func(cmd string) (*api.CommandResult, bool) {
+				if strings.Contains(cmd, trigger) {
+					return &api.CommandResult{ExitCode: -1}, true
+				}
+				if strings.Contains(cmd, "ActiveState") {
+					return &api.CommandResult{Stdout: "ActiveState=inactive\nLastTriggerUSecMonotonic=0\n"}, true
+				}
+				return nil, false
+			}
+			if err := a.Cancel(context.Background(), tp, txn); err == nil || !strings.Contains(err.Error(), "completion unknown") {
+				t.Fatalf("Cancel accepted SSH exit -1 from %q: %v", trigger, err)
 			}
 		})
 	}

@@ -2,9 +2,11 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 )
 
 // @spec transaction-log
@@ -54,5 +56,49 @@ func TestConcurrentInitialMigration(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A current-schema open is read-only. It must not wait behind an unrelated
+// writer merely to discover that no migration is due.
+//
+// @spec transaction-log
+// @ac AC-20
+func TestCurrentSchemaOpenDoesNotTakeMigrationWriteLock(t *testing.T) {
+	t.Log("// @spec transaction-log\n// @ac AC-20")
+	path := filepath.Join(t.TempDir(), "current.db")
+	seed, err := OpenSQLite(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := seed.Close(); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := sql.Open("sqlite", dsn(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	conn, err := raw.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(context.Background(), "BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	defer conn.ExecContext(context.Background(), "ROLLBACK") //nolint:errcheck
+
+	ctx, cancel := context.WithTimeout(context.Background(), 750*time.Millisecond)
+	defer cancel()
+	started := time.Now()
+	opened, err := OpenSQLite(ctx, path)
+	elapsed := time.Since(started)
+	if err != nil {
+		t.Fatalf("current-schema open waited for a migration lock: elapsed=%s error=%v", elapsed, err)
+	}
+	defer opened.Close()
+	if elapsed > 250*time.Millisecond {
+		t.Fatalf("current-schema open took a write-lock-scale delay: %s", elapsed)
 	}
 }
