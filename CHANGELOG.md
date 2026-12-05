@@ -146,8 +146,9 @@ any pair).
   had no host, so each transaction's record, crash-recovery journal entry,
   events, signed envelope and engine lock key carried an empty host, and the
   record and envelope, the only places with a fleet field, carried an empty
-  fleet. This is the path for every embedder, and for `kensa remediate` with
-  `-o` or a `--format` other than text or table. A remediation interrupted
+  fleet. This is the path for every embedder that calls `Kensa.Remediate`,
+  and for `kensa remediate` with `-o` or a `--format` other than text or
+  table. A remediation interrupted
   there left a journal entry that `kensa recover --host` never found, and
   every host remediated through one `api.Kensa` shared one lock, so they ran
   one at a time. The shipped scanner now stamps `HostConfig.Hostname` and
@@ -159,8 +160,9 @@ any pair).
   caller builds one. Two other paths had the same gap. `api.Kensa.Execute`
   ran a plan whose host is always empty from `Kensa.Plan`, and recorded no
   fleet; it now fills an empty plan host and fleet from the host it
-  connected, on its own copy, so the caller's plan is unchanged.
-  `pkg/kensa.Service.RemediateWithProgress`, the path for `kensa remediate`
+  connected, on its own copy, so the caller's plan is unchanged. The plan
+  JSON from `kensa plan --format json` gains a `FleetID` key, empty like
+  `HostID`. `pkg/kensa.Service.RemediateWithProgress`, the path for `kensa remediate`
   with streamed text output, recorded the host but not the fleet; it now also
   records the fleet an embedder sets on `HostConfig`. The `kensa` CLI sets no
   fleet, so records it writes keep an empty fleet.
@@ -176,12 +178,19 @@ any pair).
     fleet is filled from the connected host, so such a record names the
     caller's host with the connected host's fleet.
   - **Limit, host identity is the hostname as given.** The recorded host is
-    `HostConfig.Hostname`, without the port or user. `kensa recover --host H`
-    restores entries recorded for `H` onto whatever machine the connection to
-    `H` and `--port` reaches, so two machines reached through one name, for
-    example behind one address on different forwarded ports, share their
-    entries. Before this fix these entries carried no host and recovery never
-    reached them.
+    `HostConfig.Hostname`, without the port or user, and `kensa recover
+    --host H` does not check that the machine it reaches through `H` and
+    `--port` is the one the entry was written on. Two machines reached
+    through one name, for example behind one address on different forwarded
+    ports, share their entries. A recovery pointed at the wrong one
+    overwrites it with the other machine's pre-state, records and signs the
+    transaction as recovered, and closes the journal entry; the interrupted
+    machine stays changed, and `kensa recover` can no longer reach it. This
+    fix exposes entries from `Kensa.Remediate` and from `kensa remediate`
+    with `-o` or a non-text format to that outcome; before it they carried
+    no host and recovery never reached them. Entries from `kensa remediate`
+    with streamed text output and from `Kensa.Transact` already carried the
+    hostname and already had this exposure.
   - **Limit, entries written before this fix.** Journal entries and records
     already written with an empty host are not repaired. `kensa recover`
     requires `--host`, so it still cannot reach an open entry with an empty
