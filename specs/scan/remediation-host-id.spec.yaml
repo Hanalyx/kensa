@@ -260,15 +260,18 @@ spec:
     - id: AC-06
       description: pkg/kensa-wired api.Kensa.Remediate. A transaction interrupted by the process exiting
         during apply leaves an open journal entry carrying the host, and RecoverReport for that host finds
-        and restores it. RecoverReport for another host does not. The recovered record keeps the host and
-        has an empty fleet, the stated limit in C-03.
+        it and restores the host from its post-apply state to its pre-state, with status recovered.
+        RecoverReport for another host does not act on it. The recovered record keeps the host and has an
+        empty fleet, the stated limit in C-03.
       inputs:
         entry_point: api.Kensa.Remediate through pkg/kensa.DefaultWithTransportFactory, in a child process
         interruption: the child exits with status 137 on the first apply command
         host: kn-host-a
+        host_state_at_recovery: post-apply, runtime value 0 and the persist file written
       expected_output:
         open_journal_entry_host_id: kn-host-a
-        recover_report_for_host: one restored result for the transaction, no refusal
+        recover_report_for_host: one result for the transaction, status recovered, no refusal
+        host_state_after_recovery: pre-state, runtime value 1 and no persist file
         recover_report_for_other_host: empty
         recovered_record_host_id: kn-host-a
         recovered_record_fleet_id: ''
