@@ -84,15 +84,16 @@ any pair).
   Every production handler still skips its failed Apply; no production handler
   is qualified for the new generic failed-step restoration path.
 
-  Lost completion, ambiguous SSH exit 255, a broken agent stream or expired
-  grace records unknown quiescence, an explicit transaction error and
-  HostUnchanged=false. Default crash-open recovery and manual rollback refuse
-  that unknown state. After checking remote work has stopped, an operator uses
-  paired --txn UUID and --acknowledge-quiescence flags. A terminal transaction
-  can be identified by UUID without --host, including when library host identity
-  was not stored. This clears only its flag and records an unsigned timestamp;
-  no restoration runs. It also clears the admission gate only after the
-  operator has checked that the retained timer fired or is gone. Then use
+  Lost completion, a nil command result, ambiguous SSH exit below zero or 255,
+  a broken agent stream or expired grace records unknown quiescence, an
+  explicit transaction error and HostUnchanged=false. Default crash-open
+  recovery and manual rollback refuse that unknown state. After checking remote
+  work has stopped, an operator uses paired --txn UUID and
+  --acknowledge-quiescence flags. A terminal transaction can be identified by
+  UUID without --host, including when library host identity was not stored.
+  This clears only its flag and records an unsigned timestamp; no restoration
+  runs. It also clears the admission gate only after the operator has checked
+  on the host that every retained timer fired or is gone. Then use
   kensa rollback --txn as a separate operator action. That rollback restores
   eligible successful steps but returns non-success, preserves the original
   terminal status and names any pending failed-step indices it cannot restore.
@@ -107,24 +108,38 @@ any pair).
   honestly recorded, and manual rollback retains its existing failed-step
   skip. Pruning keeps open PREPARE data and a session explicitly linked from
   that journal. Legacy open entries without such a link do not protect a
-  session header. Terminal outcomes remain prunable; their journal and marker
+  session header. Terminal outcomes remain prunable unless they still carry a
+  durable timer identity. Prune retains that transaction, recovery data and
+  linked session, and reports it separately, until Kensa confirms the timer
+  gone or the operator acknowledges it. Other terminal journal and marker data
   are deleted atomically. A fully successful manual restore resolves its
   marker atomically, preventing later automatic replay.
 
   On a failure path, an unrestored or uncertain admitted effect keeps its
-  direct-SSH deadman armed as the restorer of last resort. While that persisted
-  timer is unexpired, later work on the same recorded host is refused before
-  capture, arm or mutation. The gate ends when the timer expires or the operator
-  explicitly acknowledges quiescence after confirming it is gone. Agent-mode
-  timers end with their owning client; the persisted gate can conservatively
-  remain until expiry or acknowledgment. Safety-marker writes and failed
-  arm cleanup own independent budgets outside the near-expiry clamp. If arm
-  cleanup cannot be confirmed, the result is unsafe and unknown rather than
-  HostUnchanged=true. Direct-SSH cancellation treats exit 255 as unknown, keeps
-  the timer record and never records it as canceled. The default remains 120 seconds. A shortfall alone is a
-  diagnostic, not a transaction error; uncanceled commits do not warn about
-  unused clamps. Concurrent first store opens serialize the migration-version
-  read and schema changes.
+  direct-SSH deadman armed as the restorer of last resort. Kensa writes an
+  arming sentinel before the remote Arm call, then records the exact systemd
+  unit and each at(1) job number plus its transaction marker before the first
+  Apply. An inert Arm records no gate. Run, ExecutePlan, manual rollback and
+  recovery restoration refuse later mutation on the same recorded host while
+  any recorded leg may remain. Fire time is informational only and never clears
+  the gate. It clears only after every leg is confirmed canceled, Kensa confirms
+  each exact identity gone on the host, or an operator explicitly acknowledges
+  after making that same host check. Systemd confirmation includes the exact
+  timer and service. A reused at job number is trusted only when its queued body
+  lacks the recorded marker and the transaction's rollback script is gone.
+  Unknown checks refuse. The agent protocol has no read-only deadman-status
+  query, so a retained agent leg requires explicit acknowledgment; admission
+  never cancels another process's live agent timer. An already-fired or
+  disappeared agent response is not accepted as a clean commit-path cancel.
+  Safety-marker writes and failed arm cleanup own independent budgets outside
+  the near-expiry clamp. If arm cleanup cannot be confirmed, the result is
+  unsafe and unknown rather than HostUnchanged=true. Direct-SSH cancellation
+  treats nil completion and exit codes below zero or equal to 255 as unknown,
+  keeps the timer record and never records it as canceled. The default remains
+  120 seconds. A shortfall alone is a diagnostic, not a transaction error;
+  uncanceled commits do not warn about unused clamps. Concurrent first store
+  opens serialize only an actual migration. Opening an already-current store
+  reads the version without taking a write lock.
 
   TransactionResult.Error can accompany rollback_failed or partially_applied,
   and a resolved committed, staged, rolled_back or recovered outcome whose
@@ -147,11 +162,18 @@ any pair).
   itself has not been built or run against this change. Written consumer
   clearance and the independent review/release gates remain required.
 
+  Default SSH ExecutePlan derives an empty legacy plan host from its connected
+  transport before applying the gate. A caller-supplied transport that exposes
+  no host identity and supplies a plan with no host identity retains legacy
+  empty-host grouping. Records written before host identity was available keep
+  their stored grouping; this migration does not rewrite signed history.
+
   **Migration:** stop all Kensa processes and close old database handles,
   take a consistent backup including outstanding WAL data, then upgrade.
   Internal migration 4 adds private resolution metadata and an old-reader
-  guard without rewriting signed history. Do not mix old open handles, remove
-  the guard, or lower the version to force a downgrade. Older default
+  guard without rewriting signed history. Migration 5 appends durable timer-leg
+  identity while preserving that guard. Do not mix old open handles, remove the
+  guard, or lower the version to force a downgrade. Older default
   remediation binaries may first bootstrap the agent cache and handshake
   before store open, as in their ordinary run; the guard prevents database
   payload access and handler dispatch. Transient WAL/SHM may still appear.

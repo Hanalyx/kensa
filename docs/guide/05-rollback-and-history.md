@@ -115,10 +115,16 @@ partially_applied. Those remain operator decisions through `kensa rollback --txn
 manual rollback keeps the existing failed-step skip.
 
 Detected unknown quiescence refuses default open recovery and manual rollback.
-If that transaction retained a direct-SSH deadman, its unexpired timer also
-blocks later work recorded for the same host before capture or mutation. After
-checking that remote work stopped and that the retained timer has fired or is
-gone, clear one transaction with:
+If that transaction retained a deadman, its durable scheduler identities also
+block Run, ExecutePlan, manual rollback and recovery restoration on the same
+recorded host before mutation. This gate never clears because a computed fire
+time passed. A later operation checks the exact systemd timer and service or the
+at(1) job number together with its transaction marker and rollback script; an
+unknown check refuses. If Kensa confirms every leg gone, it clears only the
+timer uncertainty and keeps any independent unknown remote work. The agent
+protocol has no read-only deadman-status query, so a retained agent leg cannot
+be cleared automatically. Otherwise, after checking that remote work stopped
+and every retained timer has fired or is gone, clear one transaction with:
 
 ```bash
 kensa recover --txn UUID --acknowledge-quiescence
@@ -127,11 +133,11 @@ kensa recover --txn UUID --acknowledge-quiescence
 For a terminal transaction this is metadata only: no host connection or
 inverse runs. It stores an unsigned clearance timestamp, not an append-only
 audit event or machine proof, and clears the retained-timer admission gate.
-Agent-mode timers die with their owning client, but the durable gate can remain
-until its recorded expiry or this acknowledgment. UUID lookup works even when
-the library's stored host is empty. A supplied host must not contradict a
-nonempty stored host. Then use the separate manual rollback command with the
-actual target:
+An already-fired or disappeared agent response is not a clean commit-path
+cancel, and admission never uses the destructive agent cancel RPC as a status
+check. UUID lookup works even when the library's stored host is empty. A
+supplied host must not contradict a nonempty stored host. Then use the separate
+manual rollback command with the actual target:
 
 ```bash
 kensa rollback --host HOST --txn UUID
@@ -156,7 +162,7 @@ automatic replay is introduced.
 |---|---|
 | `--host` | Target for interrupted restoration; optional for terminal UUID clearance. |
 | `--txn UUID` | Select one unknown transaction; use with acknowledgment. |
-| `--acknowledge-quiescence` | Assert the selected remote work stopped and any retained timer fired or is gone. |
+| `--acknowledge-quiescence` | Assert the selected remote work stopped and every retained timer fired or is gone. |
 | `--user`, `--port`, `--key` | SSH connection settings for actual restoration. |
 | `--sudo` | Use sudo for host operations. |
 | `--quiet` | Suppress normal output; refusals and required attention still appear. |
@@ -261,8 +267,11 @@ get from each mechanism.
 Cancellation stops new work. Admitted completion and recording remain owned;
 each inverse gets its own bound after cancellation and no new active-caller
 deadline. An unrestored or uncertain step keeps its deadman armed on a failure
-path. The default timer stays 120 seconds. Failure to confirm arm cleanup is
-unknown, never a clean unchanged host.
+path. Before remote Arm, Kensa stores an arming sentinel; before first Apply it
+replaces that sentinel with exact scheduler identities. An inert Arm leaves no
+gate. Fire time is informational only. The default timer stays 120 seconds.
+Failure to confirm arm cleanup or cancellation, including nil completion, exit
+below zero or exit 255, is unknown, never a clean unchanged host.
 
 Only unfinished no-terminal entries are automatically replayed. A terminal
 unknown can be cleared by UUID, with no restoration; manual rollback is a
@@ -270,9 +279,11 @@ separate step. Every production handler still skips its failed Apply.
 Read transaction Status, HostUnchanged and Error together, including cleanup
 errors on committed, staged, rolled_back or recovered outcomes.
 
-Pruning retains open PREPARE capture/journal and its explicitly linked
-session. Terminal history and its recovery metadata are prunable atomically.
-This does not promise retention of a legacy session with no journal linkage.
+Pruning retains open PREPARE capture/journal and its explicitly linked session.
+It also retains a terminal transaction, its recovery data and linked session
+while a durable timer identity remains. Other terminal history and recovery
+metadata are prunable atomically. This does not promise retention of a legacy
+session with no journal linkage.
 
 An interrupted entry with no terminal row and no stored host identity cannot be
 restored through the CLI. Supplying `--host` does not establish where it ran.

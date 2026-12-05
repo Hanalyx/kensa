@@ -324,16 +324,24 @@ Current phase. Indicates:
   An interrupted entry without a terminal row and without a stored host
   remains unreachable through CLI recovery. Supplying a host cannot establish
   that identity; this change does not repair that existing library-path limit.
-  Open PREPARE entries retain their records and explicitly linked session;
-  terminal outcomes remain prunable with atomic journal/marker deletion.
+  Open PREPARE entries retain their records and explicitly linked session.
+  Terminal outcomes remain prunable with atomic journal/marker deletion unless
+  an exact durable deadman identity can still gate the host; retain that row,
+  recovery data and linked session until the identity is cleared.
   ExecutePlan journals intent and takes the existing recovery fence, returning
   temporary ErrRecoverActive on contention before mutation.
   Never cancel a failure-path timer while any admitted effect is unrestored
-  or uncertain. Detection-marker writes and failed-arm cleanup own independent
-  budgets outside the fire-window clamp. Unconfirmed arm cleanup is unsafe.
+  or uncertain. Persist an arming sentinel before remote Arm, replace it with
+  exact scheduler identities before first Apply, and never clear admission from
+  a computed fire time. Clear only after confirmed cancellation, exact on-host
+  absence, or explicit acknowledgment whose host-check precondition is stated.
+  Detection-marker writes and failed-arm cleanup own independent budgets
+  outside the fire-window clamp. Unconfirmed arm cleanup is unsafe.
   Report shortfalls as diagnostics, not Error without an actual failure or
   cutoff; do not warn about a clamped phase on an uncanceled commit. Keep the
-  120-second default. A controller crash alone adds no new quiescence refusal.
+  120-second default. A controller crash after the arming sentinel is durable
+  can leave a conservative timer gate; automatic on-host confirmation or the
+  explicit acknowledgment releases it.
 
   This scope adds no public signature or field and changes neither
   `Capturable`, the capture payload nor the evidence schema. It does not

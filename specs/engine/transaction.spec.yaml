@@ -1,6 +1,6 @@
 spec:
     id: engine-transaction
-    version: 0.9.0
+    version: 0.10.0
     status: draft
     tier: 1
 
@@ -272,15 +272,26 @@ spec:
               quiescence-unknown. Safety-marker recording has its own owned bound outside
               the fire-window clamp. Arm-failure cleanup owns an independent context and
               verifies removal; an unconfirmed timer is unsafe, unresolved and never a
-              HostUnchanged=true result. An SSH exit 255 during timer cancellation or its
-              verification is unconfirmed, never successful cancellation. Before capture,
-              arming or Apply, refuse new mutation on the same host while a persisted retained
-              timer is unexpired; return Errored and HostUnchanged=true without host work. The
-              gate clears when the timer expires or after explicit quiescence acknowledgment.
-              Ordinary failed Apply can create this gate. A direct-SSH timer can outlive the
-              controller; an agent timer normally dies with its client, but the persisted fire
-              window remains a conservative admission gate. These rules do not cancel a timer
-              that is restoring.
+              HostUnchanged=true result. Nil completion, SSH exit below zero, and SSH exit 255
+              during timer cancellation or verification are unconfirmed, never successful
+              cancellation.
+
+              Before remote Arm, persist an arming sentinel. After successful or unconfirmed
+              Arm and before the first Apply, replace it with every concrete scheduled leg:
+              systemd unit identity, and at(1) job number plus its transaction marker. An inert
+              Arm clears the sentinel and records no gate. Fire time is informational only and
+              never admits work. Run, ExecutePlan, manual rollback and recovery restoration
+              refuse mutation on the same recorded host while any leg may remain. A later
+              operation may clear the record only after a confirmed cancel, after checking on
+              the host that each exact recorded leg is gone (including the marker before
+              trusting a reused at job number), or after explicit operator acknowledgment whose
+              stated precondition is that every leg fired or is gone. Unknown checks refuse.
+              Ordinary failed Apply can create this gate. Direct-SSH timers can outlive the
+              controller; an agent timer belongs to its client and an already-fired/disappeared
+              response is not a clean commit-path cancel. Admission never uses the destructive
+              agent cancel RPC as a status query; absent a read-only query, a retained agent leg
+              requires explicit acknowledgment. These rules do not cancel a timer that is
+              restoring.
           type: security
           enforcement: error
 
@@ -1021,16 +1032,21 @@ spec:
 
         - id: AC-49
           description: |
-              An unexpired retained timer fences later mutation on the same host.
+              A durable scheduled-restorer identity fences later mutation on the same host
+              without relying on a clock.
           inputs:
               fixture: |
-                  A sensitive transaction has an ordinary failed Apply and keeps its timer;
-                  start another transaction for the same host before the recorded fire time.
+                  Cover a timer later than its computed fire time, an unconfirmed arm, two
+                  concurrent armers, an inert arm, and concrete mixed systemd/at identities.
+                  Exercise Run, ExecutePlan, manual rollback and recovery restoration.
           expected_output:
               assertions: |
-                  The later transaction is Errored with HostUnchanged=true before capture,
-                  arming or Apply; the error names the retained transaction. Explicit
-                  quiescence acknowledgment clears the gate and a later transaction can run.
+                  The durable sentinel exists before remote Arm and concrete identities exist
+                  before the first Apply. At most one concurrent transaction reaches Apply.
+                  An active or unknown leg refuses before mutation even after its fire time.
+                  Confirmed absence of every exact leg or explicit acknowledgment clears the
+                  gate; acknowledgment names the host-check precondition. An inert arm leaves
+                  no gate and is never reported as armed.
           references_constraints: [C-23]
           priority: critical
 

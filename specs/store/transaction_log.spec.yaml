@@ -1,6 +1,6 @@
 spec:
     id: transaction-log
-    version: 0.4.0
+    version: 0.5.0
     status: draft
     tier: 1
 
@@ -93,8 +93,9 @@ spec:
               Publish terminal result and private marker atomically; retain unknown state for
               manual admission and UUID clearance. Automatic recovery only selects no-terminal
               entries. Never backfill markers onto signed legacy terminal history. The old-reader
-              guard and prior signed bytes survive migration; concurrent migration reads the
-              version under BEGIN IMMEDIATE before idempotent schema changes.
+              guard and prior signed bytes survive migration. A current-schema open reads the
+              version without taking a write lock; only an opener with pending migrations takes
+              BEGIN IMMEDIATE, rechecks the version under that lock, and applies append-only DDL.
 
           type: security
           enforcement: error
@@ -103,6 +104,7 @@ spec:
               The appended marker migration must have a reviewed downgrade guard. Proposed
               format 4 preserves numeric migration history under an internal table and exposes a
               guarded schema_version view that old integer-reading store openers cannot parse.
+              Format 5 appends durable deadman-leg identity and keeps that same fail-closed view.
               This protects new opens, not already-open old clients; upgrade requires all
               clients stopped.
           type: security
@@ -302,13 +304,14 @@ spec:
               The new marker migration and format guard install atomically and idempotently.
           inputs:
               fixture: |
-                  Schema 3 database; interrupt appended migration 4 before commit, retry, then
+                  Schema 3 database; interrupt appended migration 4 before commit, retry through
+                  appended migration 5, then
                   reopen twice.
           expected_output:
               assertions: |
                   Interrupted state remains schema 3 without half-installed flags; committed
-                  state has marker schema and guarded version view; history rows 1..3 are
-                  preserved and 4 recorded once.
+                  state has marker and deadman-identity schema plus the guarded version view;
+                  history rows 1..3 are preserved and versions 4 and 5 are each recorded once.
           references_constraints: [C-06, C-08]
           priority: critical
         - id: AC-16
@@ -318,7 +321,7 @@ spec:
               inherited ordering limit, not a bypass of the store guard.
           inputs:
               fixture: |
-                  Cold-upgrade a fixture to format 4. Open it with released v0.13.0, a de5efe8
+                  Cold-upgrade a fixture to format 5. Open it with released v0.13.0, a de5efe8
                   build, and pinned v0.10.0@06ab35965883a31dbb1c167d3afcdcd7a8100cb5 and
                   v0.12.0@97fcd7b4eaf9b3b53d4fc2776b19ae6011032f33. Per binary run an existing
                   read-only store command, remediate and recover, in direct and default agent
@@ -333,9 +336,10 @@ spec:
                   and Rollback counts are 0. Old recover replays nothing. Direct mode has zero
                   host commands; default agent mode permits only bootstrap before refusal, with
                   those commands listed per binary. The v0.12.0 constructor refuses before
-                  Connect (count=0). The new reader reports numeric history 4. Cold upgrade
-                  requires stopped clients and a backup; returning to v0.12.0 requires restoring
-                  that pre-upgrade backup. The CHANGELOG discloses bootstrap's inherited cache
+                  Connect (count=0). Cold upgrade requires stopped clients and a backup;
+                  returning to v0.12.0 requires restoring that pre-upgrade backup. The new
+                  reader reports numeric history 5. The
+                  CHANGELOG discloses bootstrap's inherited cache
                   footprint; already-open old handles are not protected.
           references_constraints: [C-08]
           priority: critical
@@ -385,7 +389,9 @@ spec:
                   Four independent first openers share a new or schema-3 database in repeated barrier-start trials.
           expected_output:
               assertions: |
-                  Every open succeeds; version 4 exists exactly once; signed legacy bytes and old-reader refusal remain intact.
+                  Every open succeeds; versions 4 and 5 each exist exactly once; signed legacy
+                  bytes and old-reader refusal remain intact. Opening an already-current store
+                  remains read-only and does not wait behind an unrelated writer.
           references_constraints: [C-06]
           priority: critical
 

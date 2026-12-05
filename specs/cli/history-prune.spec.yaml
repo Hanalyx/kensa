@@ -1,6 +1,6 @@
 spec:
     id: cli-history-prune
-    version: 0.3.1
+    version: 0.4.0
     status: draft
     tier: 3
 
@@ -148,7 +148,10 @@ spec:
               Retain unfinished PREPARE journal entries and their captured state. Retain their
               session header when the journal explicitly links one, including detected unknown
               open work. Terminal rows are prunable as at base, including unknown or pending
-              metadata; delete their journal and marker atomically with the transaction.
+              metadata, unless a durable deadman leg can still gate host mutation. Retain that
+              terminal, its recovery data and its linked session until all legs are confirmed
+              gone or explicitly acknowledged; report the retained count separately. Delete
+              other terminal journal and marker metadata atomically with the transaction.
               Legacy journals lacking session linkage do not establish session retention.
 
           type: security
@@ -300,11 +303,14 @@ spec:
 
           inputs:
               fixture: |
-                  Aged session-linked open PREPARE and terminal outcomes with unknown/pending markers.
+                  Aged session-linked open PREPARE; terminal outcomes with unknown/pending
+                  markers; and a terminal outcome with a durable deadman leg.
 
           expected_output:
               assertions: |
-                  Open journal, captured state and linked session survive; terminal rows and their journal/marker are deleted atomically.
+                  Open journal, captured state and linked session survive. The active-deadman
+                  terminal, recovery data and session survive and are counted. Other terminal
+                  rows and their journal/marker are deleted atomically.
 
           references_constraints: [C-02, C-07]
           priority: critical

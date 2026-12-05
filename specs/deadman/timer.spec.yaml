@@ -1,6 +1,6 @@
 spec:
     id: deadman-timer
-    version: 0.2.1
+    version: 0.3.0
     status: draft
     tier: 1
 
@@ -250,8 +250,9 @@ spec:
               that service IS the rollback. Stopping it mid-flight leaves the
               host partially reverted.
 
-              Direct SSH exit 255 on any cancellation command or verification
-              read is unknown completion, not successful cancellation. Cancel
+              A nil result, direct SSH exit below zero, or exit 255 on any
+              cancellation command or verification read is unknown completion,
+              not successful cancellation. Cancel
               MUST return an error so the engine retains unresolved intent and
               the timer's safety boundary.
 
@@ -274,6 +275,22 @@ spec:
               (internal/engine/preflight.go), this scheduler choice MUST be
               revisited before that lands, and the at(1)-absent case MUST be
               closed rather than documented.
+          type: security
+          enforcement: error
+
+        - id: C-13
+          description: |
+              The armer MUST expose the identity of every scheduled restorer for durable
+              admission: the exact systemd unit, and the at(1) job number together with the
+              transaction marker carried in its queued body. A later process MUST confirm each
+              identity on the host rather than infer absence from elapsed time. A queued at job
+              bearing the marker, a present rollback script, and an active systemd timer or
+              service are still live. A reused at job number without the marker is not the
+              recorded queue leg, but its transaction's rollback script must also be gone.
+              Admission MUST NOT use a destructive agent cancellation RPC as a status check;
+              without a read-only query, a retained agent leg requires explicit acknowledgment.
+              Any nil, negative-exit, exit-255, nonzero or incomplete verification is unknown
+              and MUST refuse.
           type: security
           enforcement: error
 
@@ -415,7 +432,8 @@ spec:
               TestCancelReportsATimerThatAlreadyFired,
               TestUnverifiableCancelIsNotSuccess and
               TestCancelNeverStopsTheBareUnit. TestCancelTreatsExit255AsUnknown
-              locks the direct-SSH completion rule.
+              and TestCancelTreatsNegativeExitAsUnknown lock the direct-SSH
+              completion rule.
           references_constraints: [C-11]
           priority: critical
 
@@ -430,6 +448,22 @@ spec:
               against controlChannelMechanisms by
               TestDeadmanIsNotUsedForRebootRequiredChanges.
           references_constraints: [C-12]
+          priority: critical
+
+        - id: AC-21
+          description: |
+              Durable leg confirmation uses scheduler identity, not a fire-time bound.
+          inputs:
+              fixture: |
+                  A cancelled systemd timer paired with a running service or a still-queued at
+                  job; then an absent at job, a present rollback script, a reused at job number
+                  whose body lacks the transaction marker, and a retained agent leg.
+          expected_output:
+              assertions: |
+                  The running service, queued marked job, present script and agent leg refuse.
+                  Exact absence admits. Reuse without the marker is not mistaken for the
+                  original queue leg. Unknown command completion refuses.
+          references_constraints: [C-13]
           priority: critical
 
     # Deferred ACs — moved out of strict-coverage scope; track in
