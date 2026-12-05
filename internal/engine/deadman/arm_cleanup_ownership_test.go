@@ -1,0 +1,84 @@
+package deadman_test
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/engine/deadman"
+	"github.com/Hanalyx/kensa/internal/handler"
+)
+
+type cancelAfterSchedule struct {
+	*substringFakeTransport
+	cancel        context.CancelFunc
+	live          bool
+	failCleanup   bool
+	cleanupActive bool
+}
+
+func (f *cancelAfterSchedule) Run(ctx context.Context, cmd string) (*api.CommandResult, error) {
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if strings.Contains(cmd, "systemd-run --unit=") {
+		f.live = true
+		f.cancel()
+		return &api.CommandResult{}, nil
+	}
+	if strings.Contains(cmd, "systemctl stop") {
+		f.cleanupActive = true
+		if f.failCleanup {
+			return nil, errors.New("connection lost during cleanup")
+		}
+		f.live = false
+		return &api.CommandResult{}, nil
+	}
+	if strings.Contains(cmd, "ActiveState") {
+		state := "inactive"
+		if f.live {
+			state = "active"
+		}
+		return &api.CommandResult{Stdout: "ActiveState=" + state + "\nLastTriggerUSecMonotonic=0\n"}, nil
+	}
+	return f.substringFakeTransport.Run(ctx, cmd)
+}
+
+// @spec engine-transaction
+// @ac AC-47
+// @spec deadman-timer
+// @ac AC-15
+func TestCanceledArmCleanupRetainsOwnership(t *testing.T) {
+	t.Log("// @spec engine-transaction\n// @ac AC-47\n// @spec deadman-timer\n// @ac AC-15")
+	for _, fail := range []bool{false, true} {
+		name := "confirmed"
+		if fail {
+			name = "unconfirmed"
+		}
+		t.Run(name, func(t *testing.T) {
+			caller, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			tr := &cancelAfterSchedule{substringFakeTransport: sdrHostTP(), cancel: cancel, failCleanup: fail}
+			_, _, err := deadman.New(0, handler.Default()).Arm(caller, tr, uuid.New(), realPreStates())
+			if err == nil {
+				t.Fatal("canceled schedule unexpectedly accepted")
+			}
+			if !tr.cleanupActive {
+				t.Fatal("cleanup inherited canceled caller")
+			}
+			if !fail && tr.live {
+				t.Fatal("canceled arm left live orphan")
+			}
+			if fail {
+				var unsafe interface{ UnconfirmedDeadman() bool }
+				if !errors.As(err, &unsafe) || !unsafe.UnconfirmedDeadman() {
+					t.Fatalf("unconfirmed cleanup lost classification: %v", err)
+				}
+			}
+		})
+	}
+}
