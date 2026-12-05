@@ -39,8 +39,8 @@ func TestCanceledPostMutationSessionUsesOwnedContext(t *testing.T) {
 	if err != nil || session == uuid.Nil {
 		t.Fatalf("canceled caller lost post-mutation session: %s %v", session, err)
 	}
-	entries, err := st.LoadOpenJournalEntries(ctx)
-	if err != nil || len(entries) != 1 || entries[0].SessionID != session.String() {
-		t.Fatalf("journal session missing: %+v %v", entries, err)
+	entry, err := st.LoadJournalEntry(ctx, id)
+	if err != nil || entry.SessionID != session.String() {
+		t.Fatalf("journal session missing: %+v %v", entry, err)
 	}
 }

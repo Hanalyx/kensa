@@ -160,7 +160,7 @@ CREATE INDEX IF NOT EXISTS idx_recover_journal_host ON recover_journal(host_id);
 	// Migration 4: internal resolution metadata and a fail-closed old-reader
 	// guard. Keep numeric history, but make old integer-reading openers refuse.
 	`
-CREATE TABLE transaction_resolution (
+CREATE TABLE IF NOT EXISTS transaction_resolution (
     txn_id              TEXT PRIMARY KEY,
     resolved            INTEGER NOT NULL DEFAULT 0 CHECK (resolved IN (0, 1)),
     quiescence_unknown  INTEGER NOT NULL DEFAULT 0 CHECK (quiescence_unknown IN (0, 1)),
@@ -171,6 +171,6 @@ CREATE TABLE transaction_resolution (
     CHECK (resolved = 0 OR quiescence_unknown = 0)
 );
 ALTER TABLE schema_version RENAME TO schema_migration_history;
-CREATE VIEW schema_version AS SELECT 'kensa-store:4' AS version;
+CREATE VIEW IF NOT EXISTS schema_version AS SELECT 'kensa-store:4' AS version;
 `,
 }

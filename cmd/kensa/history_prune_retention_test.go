@@ -23,7 +23,7 @@ func TestHistoryPruneReportsRetainedUnresolved(t *testing.T) {
 	defer db.Close()
 	id := uuid.New().String()
 	old := time.Now().UTC().Add(-30 * 24 * time.Hour).Format(time.RFC3339Nano)
-	if _, err := db.Exec(`INSERT INTO transactions(id,rule_id,host_id,fleet_id,status,transactional,severity,started_at,finished_at,envelope_json,envelope_sig) VALUES (?,'fixture','fixture','','rollback_failed',1,'high',?,?,'{}',X'')`, id, old, old); err != nil {
+	if _, err := db.Exec(`INSERT INTO recover_journal(txn_id,host_id,rule_id,transactional,phase,cursor,intent_json,created_at) VALUES (?,'fixture','fixture',1,'prepared',-1,'[]',?)`, id, old); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`INSERT INTO transaction_resolution(txn_id,resolved) VALUES (?,0)`, id); err != nil {
@@ -35,7 +35,7 @@ func TestHistoryPruneReportsRetainedUnresolved(t *testing.T) {
 		t.Fatalf("retention audit missing: stdout=%q stderr=%q error=%v", stdout.String(), stderr.String(), err)
 	}
 	var n int
-	if err := db.QueryRow(`SELECT count(*) FROM transactions WHERE id=?`, id).Scan(&n); err != nil || n != 1 {
-		t.Fatalf("retained transaction lost: n=%d %v", n, err)
+	if err := db.QueryRow(`SELECT count(*) FROM recover_journal WHERE txn_id=?`, id).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("retained open PREPARE lost: n=%d %v", n, err)
 	}
 }

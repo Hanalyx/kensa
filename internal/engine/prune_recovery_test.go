@@ -8,7 +8,6 @@ import (
 
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/handlers/filecontent"
-	"github.com/Hanalyx/kensa/internal/store"
 )
 
 // @spec cli-history-prune
@@ -29,10 +28,6 @@ func TestPrunePreservesRecoveryBeforeState(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(f.files[0], []byte("changed-0\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	r := &api.TransactionResult{TransactionID: f.txn.ID, Status: api.StatusRollbackFailed, StartedAt: now, FinishedAt: now, Envelope: &api.EvidenceEnvelope{SchemaVersion: "v2", TransactionID: f.txn.ID, HostID: f.txn.HostID, RuleID: f.txn.RuleID, Decision: api.StatusRollbackFailed, StartedAt: now, FinishedAt: now, Signature: []byte{}}}
-	if err := f.store.PersistOutcome(ctx, r, store.Resolution{Pending: []int{0}}); err != nil {
 		t.Fatal(err)
 	}
 	report, err := f.store.PruneSessions(ctx, now.Add(time.Hour))

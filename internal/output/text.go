@@ -83,16 +83,24 @@ func (textRemediationWriter) WriteRemediationResult(w io.Writer, hostID string, 
 		switch txr.Status {
 		case api.StatusCommitted:
 			if isAlreadyCompliantSkip(&txr) {
-				alreadyCompliant++
+				if txr.Error == nil {
+					alreadyCompliant++
+				}
 				status = "already-compliant"
 			} else {
-				applied++
+				if txr.Error == nil {
+					applied++
+				}
 				status = "applied"
 			}
 		case api.StatusRolledBack:
-			rolledBack++
+			if txr.Error == nil {
+				rolledBack++
+			}
 		case api.StatusStaged:
-			staged++
+			if txr.Error == nil {
+				staged++
+			}
 			status = "staged (reboot required)"
 		case api.StatusErrored:
 			errs++

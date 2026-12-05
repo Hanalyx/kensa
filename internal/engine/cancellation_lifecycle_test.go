@@ -196,8 +196,8 @@ func TestCancellationCleanupAndRecordFailures(t *testing.T) {
 				}
 			case "early-flag":
 				f.expectMarker(t, false, true)
-				if len(entries) != 1 {
-					t.Fatalf("lost unknown entry: %v", entries)
+				if len(entries) != 0 {
+					t.Fatalf("terminal unknown selected: %v", entries)
 				}
 			}
 		})

@@ -118,7 +118,11 @@ func (e *Engine) RollbackTransaction(ctx context.Context, transport api.Transpor
 			return nil, fmt.Errorf("load rollback safety: %w", err)
 		}
 		if marker != nil && marker.QuiescenceUnknown {
-			return nil, fmt.Errorf("manual rollback refused: remote quiescence unknown; check the host then use kensa recover --host %s --txn %s --acknowledge-quiescence", record.HostID, record.ID)
+			command := fmt.Sprintf("kensa recover --txn %s --acknowledge-quiescence", record.ID)
+			if record.HostID != "" {
+				command = fmt.Sprintf("kensa recover --host %s --txn %s --acknowledge-quiescence", record.HostID, record.ID)
+			}
+			return nil, fmt.Errorf("manual rollback refused: remote quiescence unknown; check the host then use %s", command)
 		}
 	}
 

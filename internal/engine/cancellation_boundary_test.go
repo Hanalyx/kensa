@@ -357,8 +357,8 @@ func TestCancellationUnknownPreservesEarlierRestoration(t *testing.T) {
 			}
 			f.expectMarker(t, false, true)
 			results, err := f.engine.Recover(context.Background(), f.transport, f.txn.HostID)
-			if err == nil || len(results) != 0 {
-				t.Fatalf("default recovery admitted unknown completion: results=%v error=%v", results, err)
+			if err != nil || len(results) != 0 {
+				t.Fatalf("terminal outcome selected by default recovery: results=%v error=%v", results, err)
 			}
 			f.expectFile(t, 1, false)
 			if _, err := f.engine.RecoverAcknowledged(context.Background(), f.transport, "wrong-host", f.txn.ID); err == nil {
@@ -366,13 +366,13 @@ func TestCancellationUnknownPreservesEarlierRestoration(t *testing.T) {
 			}
 			f.expectMarker(t, false, true)
 			report, err := f.engine.RecoverAcknowledged(context.Background(), f.transport, f.txn.HostID, f.txn.ID)
-			if err != nil || len(report.Refusals) != 0 || len(report.Results) != 1 || report.Results[0].Status != api.StatusRecovered {
-				t.Fatalf("explicit recovery result=%+v error=%v", report, err)
+			if err != nil || len(report.Refusals) != 0 || len(report.Results) != 0 || len(report.Acknowledged) != 1 {
+				t.Fatalf("terminal clearance=%+v error=%v", report, err)
 			}
-			for i := range f.files {
-				f.expectFile(t, i, true)
-			}
-			f.expectMarker(t, true, false)
+			f.expectFile(t, 0, true)
+			f.expectFile(t, 1, false)
+			f.expectFile(t, 2, true)
+			f.expectMarker(t, false, false)
 		})
 	}
 }

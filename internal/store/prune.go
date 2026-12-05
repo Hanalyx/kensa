@@ -35,10 +35,9 @@ type PruneReport struct {
 // operators with a long-running legacy store don't need to run
 // `kensa migrate` first to shed old data (C-04 in spec).
 //
-// Actionable resolution markers retain their records and session header:
-// open PREPARE, unknown quiescence, or pending restorable terminal work.
-// Known no-work terminal outcomes remain prunable. Deletable resolved and legacy
-// terminals lose their journal and marker in this same transaction.
+// Unfinished PREPARE entries retain their journal and explicitly linked session.
+// Terminal rows remain prunable, including unknown or pending markers. Their
+// journal and resolution metadata are deleted in the same transaction.
 //
 // All work runs in a single SQLite transaction (C-02 in spec):
 // an interrupt mid-run leaves the store either fully pruned or
@@ -61,10 +60,8 @@ func (s *SQLite) PruneSessions(ctx context.Context, cutoff time.Time) (PruneRepo
 	// surfaced in PruneReport so operators can audit the
 	// sessionless-row backfill share.
 	rows, err := tx.QueryContext(ctx, `
-        SELECT t.id, (t.session_id IS NULL) AS is_orphan,
-               COALESCE((m.quiescence_unknown=1 OR (m.resolved=0 AND (m.pending_json IS NULL OR m.pending_json!='[]'))),0) AS unresolved FROM transactions t
+        SELECT t.id, (t.session_id IS NULL) AS is_orphan FROM transactions t
         LEFT JOIN sessions s ON s.id = t.session_id
-        LEFT JOIN transaction_resolution m ON m.txn_id = t.id
         WHERE
             (t.session_id IS NOT NULL AND s.started_at < ?)
          OR (t.session_id IS NULL     AND t.started_at < ?)`,
@@ -80,17 +77,12 @@ func (s *SQLite) PruneSessions(ctx context.Context, cutoff time.Time) (PruneRepo
 	var cands []cand
 	for rows.Next() {
 		var (
-			id         string
-			isOrphan   int
-			unresolved bool
+			id       string
+			isOrphan int
 		)
-		if err := rows.Scan(&id, &isOrphan, &unresolved); err != nil {
+		if err := rows.Scan(&id, &isOrphan); err != nil {
 			rows.Close()
 			return report, fmt.Errorf("scan prune candidate: %w", err)
-		}
-		if unresolved {
-			report.UnresolvedTransactionsRetained++
-			continue
 		}
 		cands = append(cands, cand{id: id, orphan: isOrphan != 0})
 	}
@@ -104,10 +96,10 @@ func (s *SQLite) PruneSessions(ctx context.Context, cutoff time.Time) (PruneRepo
 	// the terminal candidates above. No journal is pruned independently.
 	var preparedRetained int
 	err = tx.QueryRowContext(ctx, `SELECT count(*) FROM recover_journal j
-        JOIN transaction_resolution m ON m.txn_id=j.txn_id AND (m.quiescence_unknown=1 OR (m.resolved=0 AND (m.pending_json IS NULL OR m.pending_json!='[]')))
+        LEFT JOIN transaction_resolution m ON m.txn_id=j.txn_id
         LEFT JOIN transactions t ON t.id=j.txn_id
         LEFT JOIN sessions s ON s.id=j.session_id
-        WHERE t.id IS NULL AND ((j.session_id IS NOT NULL AND s.started_at < ?)
+        WHERE t.id IS NULL AND COALESCE(m.resolved,0)=0 AND ((j.session_id IS NOT NULL AND s.started_at < ?)
            OR (j.session_id IS NULL AND j.created_at < ?))`, cutoffStr, cutoffStr).Scan(&preparedRetained)
 	if err != nil {
 		return report, fmt.Errorf("count retained prepare entries: %w", err)
@@ -165,12 +157,10 @@ func (s *SQLite) PruneSessions(ctx context.Context, cutoff time.Time) (PruneRepo
 	// Sessions themselves. Order inside the tx doesn't
 	// matter — we already collected the txn IDs above.
 	res, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE started_at < ?
-        AND NOT EXISTS (SELECT 1 FROM transactions t
-            JOIN transaction_resolution m ON m.txn_id=t.id AND (m.quiescence_unknown=1 OR (m.resolved=0 AND (m.pending_json IS NULL OR m.pending_json!='[]')))
-            WHERE t.session_id=sessions.id)
-        AND NOT EXISTS (SELECT 1 FROM recover_journal j
-            JOIN transaction_resolution m ON m.txn_id=j.txn_id AND (m.quiescence_unknown=1 OR (m.resolved=0 AND (m.pending_json IS NULL OR m.pending_json!='[]')))
-            WHERE j.session_id=sessions.id)`, cutoffStr)
+ AND NOT EXISTS (SELECT 1 FROM recover_journal j
+ LEFT JOIN transaction_resolution m ON m.txn_id=j.txn_id
+ WHERE j.session_id=sessions.id AND COALESCE(m.resolved,0)=0
+ AND NOT EXISTS (SELECT 1 FROM transactions t WHERE t.id=j.txn_id))`, cutoffStr)
 	if err != nil {
 		return report, fmt.Errorf("delete sessions: %w", err)
 	}

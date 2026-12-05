@@ -18,6 +18,7 @@ type cancelAfterSchedule struct {
 	cancel        context.CancelFunc
 	live          bool
 	failCleanup   bool
+	lostReply     bool
 	cleanupActive bool
 }
 
@@ -32,6 +33,9 @@ func (f *cancelAfterSchedule) Run(ctx context.Context, cmd string) (*api.Command
 	}
 	if strings.Contains(cmd, "systemctl stop") {
 		f.cleanupActive = true
+		if f.lostReply {
+			return &api.CommandResult{ExitCode: 255}, nil
+		}
 		if f.failCleanup {
 			return nil, errors.New("connection lost during cleanup")
 		}
@@ -39,6 +43,9 @@ func (f *cancelAfterSchedule) Run(ctx context.Context, cmd string) (*api.Command
 		return &api.CommandResult{}, nil
 	}
 	if strings.Contains(cmd, "ActiveState") {
+		if f.lostReply {
+			return &api.CommandResult{ExitCode: 255}, nil
+		}
 		state := "inactive"
 		if f.live {
 			state = "active"
@@ -54,15 +61,12 @@ func (f *cancelAfterSchedule) Run(ctx context.Context, cmd string) (*api.Command
 // @ac AC-15
 func TestCanceledArmCleanupRetainsOwnership(t *testing.T) {
 	t.Log("// @spec engine-transaction\n// @ac AC-47\n// @spec deadman-timer\n// @ac AC-15")
-	for _, fail := range []bool{false, true} {
-		name := "confirmed"
-		if fail {
-			name = "unconfirmed"
-		}
+	for _, name := range []string{"confirmed", "unconfirmed", "unconfirmed-255"} {
+		fail := name != "confirmed"
 		t.Run(name, func(t *testing.T) {
 			caller, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			tr := &cancelAfterSchedule{substringFakeTransport: sdrHostTP(), cancel: cancel, failCleanup: fail}
+			tr := &cancelAfterSchedule{substringFakeTransport: sdrHostTP(), cancel: cancel, failCleanup: name == "unconfirmed", lostReply: name == "unconfirmed-255"}
 			_, _, err := deadman.New(0, handler.Default()).Arm(caller, tr, uuid.New(), realPreStates())
 			if err == nil {
 				t.Fatal("canceled schedule unexpectedly accepted")

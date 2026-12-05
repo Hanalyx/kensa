@@ -40,92 +40,72 @@ any pair).
 
 ### Changed
 
-- **Cancellation stops new transaction work while admitted work retains a
-  bounded completion and restoration interval.** A caller can wait beyond its
-  cancellation or deadline while the admitted step completes. No new Apply
-  or compensation deadline is imposed while the caller remains active. After
-  cancellation each inverse gets its own bound. Successful steps
-  retain their existing compensation on owned contexts. Every production
-  handler keeps its failed-step skip: a failed Apply remains rollback_failed
-  with HostUnchanged=false. The internal failed-step restoration path is
-  exercised only by a test fixture; no production handler is qualified. Caller-supplied transports without completion
-  classification keep the previous rollback of successful earlier steps and
-  skip the failed step. The original Apply `Success` value is preserved.
+- **Cancellation stops new transaction work while admitted work retains
+  bounded completion grace.** A caller may wait past its deadline. Compensation
+  imposes no new deadline while the caller is active; after cancellation each
+  inverse has its own bound. Earlier eligible successful steps are restored.
+  Every production handler still skips its failed Apply; no production handler
+  is qualified for the new generic failed-step restoration path.
 
-  A lost connection, ambiguous SSH exit 255, broken agent stream, or expired
-  completion grace leaves that step's outcome unknown. Earlier eligible steps
-  still receive rollback. Kensa records `rollback_failed`, `HostUnchanged=false`
-  and an explicit transaction error, retains the recovery data, and refuses
-  automatic recovery of the uncertain transaction. After checking that remote
-  work has stopped, an operator can recover exactly one transaction with
-  `recover --host HOST --txn UUID --acknowledge-quiescence`. The two new flags
-  must be used together. The acknowledgment is recorded; it is the operator's
-  assertion, and does not itself prove quiescence or restoration.
+  Lost completion, ambiguous SSH exit 255, a broken agent stream or expired
+  grace records unknown quiescence, an explicit transaction error and
+  HostUnchanged=false. Default crash-open recovery and manual rollback refuse
+  that unknown state. After checking remote work has stopped, an operator uses
+  paired --txn UUID and --acknowledge-quiescence flags. A terminal transaction
+  can be identified by UUID without --host, including when library host identity
+  was not stored. This clears only its flag and records an unsigned timestamp;
+  no restoration runs. Then use kensa rollback --txn as a separate operator
+  action. A conflicting nonempty stored host is refused. Missing host wiring
+  itself is unchanged, and a timestamp is neither an audit event nor proof
+  that remote work stopped.
 
-  Recovery also selects new unresolved terminal outcomes while they still
-  contain work Kensa can restore. Unsupported remaining effects stay recorded
-  as unresolved, without making every later recovery run fail. Existing
-  closed history is not reopened. New terminal recovery refuses superseding
-  same-host rule or target work; the inherited crash-open path is unchanged.
-  Recovery keeps the original signed row and session linkage and appends its
-  own evidence and marker atomically. History pruning retains only open
-  PREPARE, unknown-quiescence and pending restorable work, with their records
-  and session headers. Known-quiescent outcomes with nothing pending clear
-  their journal and stay prunable with their original truthful status. The stderr prune summary adds an unresolved-retained count, including
-  under --quiet. Pruning a resolved or legacy terminal removes its journal
-  and resolution marker atomically so it cannot become a fresh crash entry.
-  Crash recovery before detected uncertainty
-  keeps its prior behavior; this does not prove a remote writer stopped at a
-  crash. The deadman default remains 120 seconds. Canceled-phase budgets consider reachable work before timer cancellation;
-  successful cancellation clears the fire time. A shortfall is a diagnostic,
-  not a transaction error without an actual failure or cutoff. ExecutePlan now journals its intent before mutation and takes the
-  existing shared recovery fence. Execute or ExecutePlan returns the temporary
-  `api.ErrRecoverActive` immediately if recovery owns the store, before capture
-  or mutation; retry after recovery finishes.
+  Recover selects only unfinished transactions with no terminal record.
+  Newly unresolved terminal recovery does not ship. Terminal outcomes remain
+  honestly recorded, and manual rollback retains its existing failed-step
+  skip. Pruning keeps open PREPARE data and a session explicitly linked from
+  that journal. Legacy open entries without such a link do not protect a
+  session header. Terminal outcomes remain prunable; their journal and marker
+  are deleted atomically. A fully successful manual restore resolves its
+  marker atomically, preventing later automatic replay.
 
-  `TransactionResult.Error` can now accompany `rollback_failed` and
-  `partially_applied`, and a resolved committed or rolled-back outcome whose
-  cleanup failed. Check status, `HostUnchanged` and the transaction error
-  together. The runner's enclosing call can still return a nil error when
-  cancellation or a deadline ends its rule loop; this change does not repair
-  that separate error-return behavior. Manual rollback uses owned contexts and
-  surfaces recording warnings, without adding a new durable manual intent.
-  It refuses recorded unknown quiescence and names the transaction-scoped
-  recovery acknowledgment command. A successful manual restore closes its
-  recovery state atomically, preventing a later automatic replay. Acknowledgment
-  includes the captured in-flight step, as base crash recovery does; it is not
-  new inline failed-step qualification. Post-mutation session recording owns
-  its context and attaches the journal session atomically. Text output shows
-  transaction errors on rollback_failed and other valid outcome combinations.
+  On a failure path, an unrestored or uncertain admitted effect keeps its
+  deadman armed as the restorer of last resort. Safety-marker writes and failed
+  arm cleanup own independent budgets outside the near-expiry clamp. If arm
+  cleanup cannot be confirmed, the result is unsafe and unknown rather than
+  HostUnchanged=true. The default remains 120 seconds. A shortfall alone is a
+  diagnostic, not a transaction error; uncanceled commits do not warn about
+  unused clamps. Concurrent first store opens serialize the migration-version
+  read and schema changes.
 
-  **Compatibility:** OpenWatch's Kensa database upgrade is one way. After it
-  moves to a release containing this change, returning to v0.12.0 requires
-  restoring a database backup from before the upgrade. Changing only its Kensa
-  pin back will fail at store open. OpenWatch uses its own transport and keeps
-  the previous failed-step skip and earlier-step compensation on that path.
-  The source-reviewed remediation adapter calls Remediate and Rollback; its
-  other paths, and other consumers, are unassessed. OpenWatch has not been
-  built or run against this change. Both OpenWatch and CLI callers must inspect
-  transaction outcomes and can wait past their caller deadline. The new
-  Execute recovery-contention error is API-visible. Rollback can also return a
-  new error for the unknown-quiescence state introduced here, including on
-  OpenWatch's library path; it directs the operator to recover acknowledgment.
-  Written consumer clearance
-  and the separate release gates remain required.
+  TransactionResult.Error can accompany rollback_failed or partially_applied,
+  and a resolved committed, staged, rolled_back or recovered outcome whose
+  cleanup failed. Inspect Status, HostUnchanged and Error together. The outer
+  runner can still return nil error after cancellation; that separate behavior
+  is unchanged. ExecutePlan writes intent before mutation and takes the shared
+  recovery fence; Execute or ExecutePlan immediately returns temporary
+  api.ErrRecoverActive when recovery owns the store. Retry after it finishes.
+  Recording a post-mutation session owns its context and attaches transaction
+  and journal session linkage atomically. Error output and summary counts
+  distinguish a physical status from an error that requires attention.
 
-  **Migration:** stop all Kensa processes and close old database handles, take
-  a consistent pre-upgrade SQLite backup including any outstanding WAL data,
-  then upgrade and open the store with the new binary. Internal migration 4
-  adds resolution metadata and an old-reader guard without rewriting
-  historical signed evidence. Do not mix old open handles with the upgraded
-  store or remove the guard to force a downgrade. Restore the pre-upgrade
-  backup to downgrade. Tested old binaries refuse before transaction payload
-  access or handler dispatch, and old recover replays nothing. Their default
-  remediation CLI can first create and populate its agent cache and complete
-  the agent handshake before store open, the same bootstrap footprint as an
-  ordinary old-binary run. That inherited ordering limit remains. The main
-  database stays unchanged in the guard tests; transient WAL and SHM files can
-  still appear.
+  **Compatibility:** OpenWatch's database upgrade is one way. Returning to
+  v0.12.0 after upgrading requires a consistent pre-upgrade database backup;
+  changing only the library pin fails at store open. OpenWatch's own transport
+  keeps earlier-step compensation and the failed-step skip. Manual Rollback
+  can return a new unknown-quiescence refusal, with usable UUID clearance
+  guidance even if host identity is empty. The source-reviewed adapter calls
+  Remediate and Rollback; other paths and consumers are unassessed. OpenWatch
+  itself has not been built or run against this change. Written consumer
+  clearance and the independent review/release gates remain required.
+
+  **Migration:** stop all Kensa processes and close old database handles,
+  take a consistent backup including outstanding WAL data, then upgrade.
+  Internal migration 4 adds private resolution metadata and an old-reader
+  guard without rewriting signed history. Do not mix old open handles, remove
+  the guard, or lower the version to force a downgrade. Older default
+  remediation binaries may first bootstrap the agent cache and handshake
+  before store open, as in their ordinary run; the guard prevents database
+  payload access and handler dispatch. Transient WAL/SHM may still appear.
 - **Boolean flags show `[=true|false]` in help and the man page.** The flag
   library, `spf13/pflag`, moved to v1.1.0, which prints the explicit value
   syntax it accepts, for example `--sudo[=true|false]`. Parsing is unchanged.

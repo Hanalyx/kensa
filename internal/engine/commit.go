@@ -178,17 +178,7 @@ func (e *Engine) finalize(
 	pc, persistDone := ownedPhase(ctx, persistBudget)
 	var perr error
 	if rs, ok := e.store.(resolutionStore); ok {
-		if x := executionOf(ctx); x != nil && x.recovery {
-			if writer, ok := e.store.(interface {
-				PersistRecoveryOutcome(context.Context, *api.TransactionResult, store.Resolution) error
-			}); ok {
-				perr = writer.PersistRecoveryOutcome(pc, result, resolution)
-			} else {
-				perr = fmt.Errorf("store cannot preserve recovery evidence")
-			}
-		} else {
-			perr = rs.PersistOutcome(pc, result, resolution)
-		}
+		perr = rs.PersistOutcome(pc, result, resolution)
 	} else {
 		perr = e.store.PersistResult(pc, result)
 	}
@@ -297,9 +287,25 @@ func (e *Engine) errored(ctx context.Context, txn *api.Transaction, startedAt ti
 	// errored decision + empty signature so verification tooling skips/flags
 	// it rather than treating it as a valid signed record.
 	result.Envelope = erroredEnvelope(txn, startedAt, now)
+	var unsafe *execution
+	if x := executionOf(ctx); x != nil {
+		x.mu.Lock()
+		if x.timerUnsafe {
+			unsafe = x
+			result.HostUnchanged = false
+			result.Error = errors.Join(result.Error, x.issues)
+		}
+		x.mu.Unlock()
+	}
 	pc, done := ownedPhase(ctx, persistBudget)
 	defer done()
-	if perr := e.store.PersistResult(pc, result); perr != nil {
+	var perr error
+	if rs, ok := e.store.(resolutionStore); ok && unsafe != nil {
+		perr = rs.PersistOutcome(pc, result, unsafe.resolution())
+	} else {
+		perr = e.store.PersistResult(pc, result)
+	}
+	if perr != nil {
 		// The outcome is already a failure the caller sees; surface the
 		// persistence failure alongside it rather than silently dropping it.
 		result.Error = errors.Join(result.Error, fmt.Errorf("persist errored result: %w", perr))

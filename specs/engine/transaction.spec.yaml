@@ -258,6 +258,16 @@ spec:
           type: security
           enforcement: error
 
+        - id: C-23
+          description: |
+              Keep the failure-path timer armed while any admitted effect is unrestored or
+              quiescence-unknown. Safety-marker recording has its own owned bound outside
+              the fire-window clamp. Arm-failure cleanup owns an independent context and
+              verifies removal; an unconfirmed timer is unsafe, unresolved and never a
+              HostUnchanged=true result. These rules do not cancel a timer that is restoring.
+          type: security
+          enforcement: error
+
     acceptance_criteria:
         - id: AC-01
           description: |
@@ -958,7 +968,7 @@ spec:
           expected_output:
               assertions: |
                   No timer Cancel call; the unknown marker is written on its own independent budget; last-resort timer may restore the host.
-          references_constraints: [C-19]
+          references_constraints: [C-23]
           priority: critical
 
         - id: AC-47
@@ -970,7 +980,7 @@ spec:
           expected_output:
               assertions: |
                   Cleanup is not revoked by caller cancellation. Unconfirmed cleanup marks timer unsafe, unknown and unresolved; HostUnchanged is false and no Apply runs.
-          references_constraints: [C-19]
+          references_constraints: [C-23]
           priority: critical
 
     depends_on:

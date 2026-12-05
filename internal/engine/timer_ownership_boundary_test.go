@@ -199,3 +199,41 @@ func TestCanceledBudgetWarningNamesPhase(t *testing.T) {
 		t.Fatalf("numeric or missing phase: %s", out.String())
 	}
 }
+
+type ownedArmProbe struct {
+	cancel  context.CancelFunc
+	active  bool
+	cancels int
+}
+
+func (d *ownedArmProbe) Arm(ctx context.Context, _ api.Transport, _ uuid.UUID, _ []api.PreState) (string, int64, error) {
+	d.cancel()
+	d.active = ctx.Err() == nil
+	if !d.active {
+		return "", 0, ctx.Err()
+	}
+	return "armed", time.Now().Add(120 * time.Second).Unix(), nil
+}
+func (d *ownedArmProbe) Cancel(context.Context, api.Transport, uuid.UUID) error {
+	d.cancels++
+	return nil
+}
+
+// @spec engine-transaction
+// @ac AC-47
+func TestEngineArmingOwnsContext(t *testing.T) {
+	t.Log("// @spec engine-transaction\n// @ac AC-47")
+	caller, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	timer := &ownedArmProbe{cancel: cancel}
+	reg := handler.NewRegistry()
+	h := &FakeHandler{HandlerName: "owned-arm", IsCapturable: true}
+	reg.Register(h)
+	e := New(WithRegistry(reg), WithDeadman(timer))
+	txn := &api.Transaction{ID: uuid.New(), RuleID: "arm", StartedAt: time.Now(), Steps: []api.Step{{Index: 0, Mechanism: h.Name()}}}
+	ctx := e.withExecution(caller, txn)
+	r := e.executePrepared(ctx, NewFakeTransport(), txn, txn.StartedAt, []api.PreState{{StepIndex: 0, Mechanism: h.Name(), Capturable: true, Data: map[string]interface{}{"fake": true}}}, true)
+	if !timer.active || timer.cancels != 1 || h.ApplyCalls != 0 || !r.HostUnchanged {
+		t.Fatalf("arm ownership or cleanup lost: arm_active=%v cancels=%d apply=%d result=%+v", timer.active, timer.cancels, h.ApplyCalls, r)
+	}
+}

@@ -108,6 +108,7 @@ func TestResolutionSelectionAndDetectedUncertainty(t *testing.T) {
 			switch arm {
 			case "prepared":
 			case "restorable":
+				expectedOpen = false
 				err = s.PersistOutcome(ctx, r, store.Resolution{Pending: []int{0}})
 			case "unknown":
 				err = s.MarkQuiescenceUnknown(ctx, r.TransactionID, store.Resolution{Pending: []int{0}})
