@@ -122,7 +122,9 @@ func onlyTransaction(t *testing.T, res *api.RemediationResult, err error) api.Tr
 }
 
 // TestRemediateTargetPlainPath: with no capability overrides, a committed
-// transaction carries the host and fleet in every persisted surface.
+// transaction carries the host in its record, envelope, log query and events,
+// and the fleet in its record and envelope, the only surfaces with a fleet
+// field.
 //
 // @spec remediation-host-id
 // @ac AC-04
@@ -143,7 +145,7 @@ func TestRemediateTargetPlainPath(t *testing.T) {
 
 // TestRemediateTargetOverridePath: with a capability override, the override
 // selects the gated implementation and the transaction carries the host and
-// fleet in every persisted surface.
+// fleet on the same surfaces as the plain path.
 //
 // @spec remediation-host-id
 // @ac AC-05
@@ -167,7 +169,7 @@ func TestRemediateTargetOverridePath(t *testing.T) {
 }
 
 // targetChildDB names the store a child process remediates into. The child
-// exits with status 137 on its first apply command, as a killed process would:
+// calls os.Exit(137) on its first apply command, standing in for a SIGKILL:
 // no defer runs and no terminal record is written.
 const targetChildDB = "KENSA_TEST_REMEDIATE_TARGET_CHILD_DB"
 
@@ -188,9 +190,11 @@ func TestRemediateTargetInterruptedChild(t *testing.T) {
 	t.Fatal("the child reached the end of Remediate; it should have exited on apply")
 }
 
-// TestRemediateTargetInterruptedRecovery: a process killed during apply
+// TestRemediateTargetInterruptedRecovery: a process that exits during apply
 // leaves an open journal entry that carries the host, and recovery scoped to
-// that host finds and restores it.
+// that host finds and restores it. The journal entry has no fleet field, so
+// the recovered record keeps the host and has an empty fleet: a stated limit,
+// pinned here.
 //
 // @spec remediation-host-id
 // @ac AC-06
@@ -248,6 +252,15 @@ func TestRemediateTargetInterruptedRecovery(t *testing.T) {
 		}
 		if _, ok := host.file(targetDefaultPath); ok {
 			t.Error("persist file exists after recovery; the pre-state had none")
+		}
+
+		record, err := s.Get(context.Background(), entries[0].TxnID)
+		if err != nil {
+			t.Fatalf("recovered record: %v", err)
+		}
+		if record.HostID != targetHostA || record.FleetID != "" {
+			t.Errorf("recovered record host/fleet = %q/%q, want %q/\"\" (the journal carries no fleet)",
+				record.HostID, record.FleetID, targetHostA)
 		}
 	})
 }

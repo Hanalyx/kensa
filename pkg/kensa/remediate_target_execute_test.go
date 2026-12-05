@@ -37,8 +37,8 @@ func planAndExecute(t *testing.T, svc *Service, host api.HostConfig, adjust func
 }
 
 // TestExecuteFillsHostAndFleet: a plan from api.Kensa.Plan has no host or
-// fleet. Execute fills both from the host it connected, so the stored
-// record, the envelope and the events carry them.
+// fleet. Execute fills both from the host it connected, so the stored record
+// and the envelope carry both, and the events carry the host.
 //
 // @spec remediation-host-id
 // @ac AC-12
@@ -54,7 +54,8 @@ func TestExecuteFillsHostAndFleet(t *testing.T) {
 }
 
 // TestExecuteKeepsEmbedderHost is a control: a HostID the embedder set on
-// the plan is kept, and only the empty fleet is filled.
+// the plan is kept, and only the empty fleet is filled, so the record carries
+// the embedder's host with the connected host's fleet.
 //
 // @spec remediation-host-id
 // @ac AC-13
@@ -108,8 +109,10 @@ func TestExecuteLeavesCallerPlan(t *testing.T) {
 	})
 }
 
-// TestRemediateWithProgressRecordsFleet: the CLI's streaming path records
-// the fleet as well as the host, through the real SSH transport.
+// TestRemediateWithProgressRecordsFleet: RemediateWithProgress records the
+// fleet an embedder set on HostConfig, as well as the host, through the real
+// SSH transport. The kensa CLI sets no fleet, so its records keep an empty
+// one.
 //
 // @spec remediation-host-id
 // @ac AC-15
