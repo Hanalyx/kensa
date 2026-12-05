@@ -260,3 +260,7 @@ errors on committed, staged, rolled_back or recovered outcomes.
 Pruning retains open PREPARE capture/journal and its explicitly linked
 session. Terminal history and its recovery metadata are prunable atomically.
 This does not promise retention of a legacy session with no journal linkage.
+
+An interrupted entry with no terminal row and no stored host identity cannot be
+restored through the CLI. Supplying `--host` does not establish where it ran.
+UUID-only, connection-free clearance applies to terminal transactions only.

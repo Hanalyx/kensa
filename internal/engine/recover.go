@@ -179,6 +179,10 @@ func (e *Engine) recoverReport(ctx context.Context, transport api.Transport, hos
 				continue
 			}
 		}
+		if !terminal && entry.HostID == "" {
+			refuse([]RecoveryFinding{{Code: FindingResolutionInvalid, StepIndex: -1, Detail: "interrupted transaction has no stored host identity; an operator-supplied target cannot establish it"}})
+			continue
+		}
 		if !terminal && transport == nil {
 			return nil, fmt.Errorf("interrupted transaction needs a transport before restoration")
 		}

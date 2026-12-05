@@ -95,6 +95,9 @@ any pair).
   action. A conflicting nonempty stored host is refused. Missing host wiring
   itself is unchanged, and a timestamp is neither an audit event nor proof
   that remote work stopped.
+  An interrupted entry without a terminal row and without a stored host
+  remains unreachable through CLI recovery. Supplying a host cannot establish
+  that identity; this change does not repair that existing library-path limit.
 
   Recover selects only unfinished transactions with no terminal record.
   Newly unresolved terminal recovery does not ship. Terminal outcomes remain

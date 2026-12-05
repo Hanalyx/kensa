@@ -321,6 +321,9 @@ Current phase. Indicates:
   For a terminal entry that operation performs no restoration; the operator
   then uses manual rollback. Resolve by UUID even when stored host identity
   is empty; refuse a conflicting known host. No host wiring is repaired.
+  An interrupted entry without a terminal row and without a stored host
+  remains unreachable through CLI recovery. Supplying a host cannot establish
+  that identity; this change does not repair that existing library-path limit.
   Open PREPARE entries retain their records and explicitly linked session;
   terminal outcomes remain prunable with atomic journal/marker deletion.
   ExecutePlan journals intent and takes the existing recovery fence, returning
