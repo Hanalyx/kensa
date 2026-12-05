@@ -31,7 +31,7 @@ func TestHistoryPruneReportsRetainedUnresolved(t *testing.T) {
 	}
 	var stdout, stderr bytes.Buffer
 	err = runHistoryPrune(context.Background(), path, 7, true, true, nil, &stdout, &stderr)
-	if err != nil || stdout.Len() != 0 || !strings.Contains(stderr.String(), "unresolved retained: 1") {
+	if err != nil || stdout.Len() != 0 || !strings.Contains(stderr.String(), "open PREPARE retained: 1") {
 		t.Fatalf("retention audit missing: stdout=%q stderr=%q error=%v", stdout.String(), stderr.String(), err)
 	}
 	var n int

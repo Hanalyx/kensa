@@ -794,6 +794,45 @@ func TestUnverifiableCancelIsNotSuccess(t *testing.T) {
 	}
 }
 
+// A direct-SSH transport can report a lost channel as a nil Go error with
+// process exit 255. That is not proof that systemctl stopped the timer.
+//
+// @spec deadman-timer
+// @ac AC-19
+func TestCancelTreatsExit255AsUnknown(t *testing.T) {
+	t.Run("deadman-timer/AC-19", func(t *testing.T) {})
+
+	for _, trigger := range []string{"test -e", "systemctl stop", "ActiveState"} {
+		t.Run(trigger, func(t *testing.T) {
+			tp := bothSchedulersTP()
+			a := deadman.New(120*time.Second, handler.Default())
+			txn := uuid.New()
+			if _, _, err := a.Arm(context.Background(), tp, txn, realPreStates()); err != nil {
+				t.Fatalf("Arm: %v", err)
+			}
+			tp.Hook = func(cmd string) (*api.CommandResult, bool) {
+				if strings.Contains(cmd, trigger) {
+					return &api.CommandResult{ExitCode: 255}, true
+				}
+				if strings.Contains(cmd, "ActiveState") {
+					return &api.CommandResult{Stdout: "ActiveState=inactive\nLastTriggerUSecMonotonic=0\n"}, true
+				}
+				return nil, false
+			}
+			if err := a.Cancel(context.Background(), tp, txn); err == nil || !strings.Contains(err.Error(), "completion unknown") {
+				t.Fatalf("Cancel accepted SSH exit 255 from %q: %v", trigger, err)
+			}
+
+			// A failed cancel retains the in-memory job so a later confirmed attempt can
+			// still remove it. Deleting it would turn uncertainty into false completion.
+			tp.Hook = nil
+			if err := a.Cancel(context.Background(), tp, txn); err != nil {
+				t.Fatalf("retained timer could not be retried: %v", err)
+			}
+		})
+	}
+}
+
 // TestCancelNeverStopsTheBareUnit: `systemctl stop kensa-rollback-<uuid>`
 // resolves to the .service, and once the timer has elapsed that service IS the
 // rollback. Stopping it mid-flight leaves the host partially reverted, which is

@@ -22,6 +22,26 @@ type nearExpiryTimer struct {
 	arm         func()
 }
 
+type retainedFailureTimer struct {
+	arms      int
+	cancels   int
+	firesAt   time.Time
+	cancelErr error
+}
+
+func (d *retainedFailureTimer) Arm(context.Context, api.Transport, uuid.UUID, []api.PreState) (string, int64, error) {
+	d.arms++
+	if d.firesAt.IsZero() {
+		d.firesAt = time.Now().Add(2 * time.Minute)
+	}
+	return "retained", d.firesAt.Unix(), nil
+}
+
+func (d *retainedFailureTimer) Cancel(context.Context, api.Transport, uuid.UUID) error {
+	d.cancels++
+	return d.cancelErr
+}
+
 func (d *nearExpiryTimer) Arm(context.Context, api.Transport, uuid.UUID, []api.PreState) (string, int64, error) {
 	if d.arm != nil {
 		d.arm()
@@ -74,6 +94,98 @@ func TestNearExpiryKeepsRestorerAndMarker(t *testing.T) {
 	}
 	if r.HostUnchanged || r.Status != api.StatusRollbackFailed || r.Error == nil {
 		t.Fatalf("unrestored host misreported: %+v", r)
+	}
+}
+
+// @spec engine-transaction
+// @ac AC-49
+func TestRetainedUnexpiredTimerBlocksLaterHostMutation(t *testing.T) {
+	t.Log("// @spec engine-transaction\n// @ac AC-49")
+	ctx := context.Background()
+	s, err := store.OpenSQLite(ctx, filepath.Join(t.TempDir(), "store.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	h := &FakeHandler{HandlerName: "retained-failure", IsCapturable: true, ApplyErr: errors.New("ordinary Apply failure")}
+	reg := handler.NewRegistry()
+	reg.Register(h)
+	timer := &retainedFailureTimer{}
+	e := New(WithStore(s), WithRegistry(reg), WithDeadman(timer))
+	first := &api.Transaction{
+		ID: uuid.New(), HostID: "shared-host", RuleID: "retained-first",
+		Transactional: true, StartedAt: time.Now().UTC(),
+		Steps: []api.Step{{Index: 0, Mechanism: h.Name()}},
+	}
+	pre := []api.PreState{{StepIndex: 0, Mechanism: h.Name(), Capturable: true, Data: map[string]interface{}{"before": true}}}
+	if err := e.prepare(ctx, first, pre); err != nil {
+		t.Fatal(err)
+	}
+	failed := e.executePrepared(e.withExecution(ctx, first), NewFakeTransport(), first, first.StartedAt, pre, true)
+	if failed.Status != api.StatusRollbackFailed || timer.arms != 1 || timer.cancels != 0 {
+		t.Fatalf("fixture did not retain its timer: result=%+v arms=%d cancels=%d", failed, timer.arms, timer.cancels)
+	}
+	capturesBeforeSecond := h.CaptureCalls
+
+	h.ApplyErr = nil
+	second := &api.Transaction{
+		ID: uuid.New(), HostID: first.HostID, RuleID: "retained-second",
+		Transactional: true, StartedAt: time.Now().UTC(),
+		Steps: []api.Step{{Index: 0, Mechanism: h.Name()}},
+	}
+	refused, err := e.Run(ctx, NewFakeTransport(), second, false)
+	if err != nil || refused == nil || refused.Status != api.StatusErrored || !refused.HostUnchanged ||
+		refused.Error == nil || !strings.Contains(refused.Error.Error(), first.ID.String()) ||
+		h.ApplyCalls != 1 || h.CaptureCalls != capturesBeforeSecond || timer.arms != 1 {
+		t.Fatalf("later mutation was not refused before host work: result=%+v error=%v apply=%d capture=%d arms=%d",
+			refused, err, h.ApplyCalls, h.CaptureCalls, timer.arms)
+	}
+
+	if err := s.AcknowledgeQuiescence(ctx, first.ID, first.HostID); err != nil {
+		t.Fatal(err)
+	}
+	third := &api.Transaction{
+		ID: uuid.New(), HostID: first.HostID, RuleID: "retained-third",
+		Transactional: true, StartedAt: time.Now().UTC(),
+		Steps: []api.Step{{Index: 0, Mechanism: h.Name()}},
+	}
+	admitted, err := e.Run(ctx, NewFakeTransport(), third, false)
+	if err != nil || admitted == nil || admitted.Status != api.StatusCommitted || h.ApplyCalls != 2 {
+		t.Fatalf("explicit timer clearance did not release the host gate: result=%+v error=%v apply=%d", admitted, err, h.ApplyCalls)
+	}
+}
+
+// @spec engine-transaction
+// @ac AC-50
+func TestTimerCancelFailureRetainsUnresolvedIntent(t *testing.T) {
+	t.Log("// @spec engine-transaction\n// @ac AC-50")
+	ctx := context.Background()
+	s, err := store.OpenSQLite(ctx, filepath.Join(t.TempDir(), "store.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	h := &FakeHandler{HandlerName: "cancel-255", IsCapturable: true}
+	reg := handler.NewRegistry()
+	reg.Register(h)
+	timer := &retainedFailureTimer{cancelErr: errors.New("SSH completion unknown: exit 255")}
+	e := New(WithStore(s), WithRegistry(reg), WithDeadman(timer))
+	txn := &api.Transaction{
+		ID: uuid.New(), HostID: "fixture", RuleID: "cancel-255",
+		Transactional: true, StartedAt: time.Now().UTC(),
+		Steps: []api.Step{{Index: 0, Mechanism: h.Name()}},
+	}
+	pre := []api.PreState{{StepIndex: 0, Mechanism: h.Name(), Capturable: true, Data: map[string]interface{}{"before": true}}}
+	if err := e.prepare(ctx, txn, pre); err != nil {
+		t.Fatal(err)
+	}
+	result := e.executePrepared(e.withExecution(ctx, txn), NewFakeTransport(), txn, txn.StartedAt, pre, true)
+	marker, err := s.LoadResolution(ctx, txn.ID)
+	if err != nil || marker == nil || marker.Resolved || !marker.QuiescenceUnknown || len(marker.Pending) != 1 ||
+		result.HostUnchanged || result.Error == nil || !strings.Contains(result.Error.Error(), "exit 255") ||
+		timer.arms != 1 || timer.cancels != 1 {
+		t.Fatalf("failed timer cancellation was resolved: result=%+v marker=%+v error=%v arms=%d cancels=%d",
+			result, marker, err, timer.arms, timer.cancels)
 	}
 }
 

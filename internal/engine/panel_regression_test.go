@@ -62,6 +62,71 @@ func terminalFileFixture(t *testing.T) *cancellationFixture {
 	return f
 }
 
+// terminalFailedApplyFixture records a terminal transaction whose final
+// capturable Apply failed and remains pending after quiescence was established.
+// Earlier steps, when present, completed successfully and are still eligible
+// for ordinary manual restoration.
+func terminalFailedApplyFixture(t *testing.T, stepCount int) *cancellationFixture {
+	t.Helper()
+	ctx := context.Background()
+	f := newCancellationFixture(t)
+	f.txn.Steps = f.txn.Steps[:stepCount]
+	pre := make([]api.PreState, 0, stepCount)
+	steps := make([]api.StepResult, 0, stepCount)
+	for i := range stepCount {
+		captured, err := filecontent.New().Capture(ctx, f.transport, f.txn.Steps[i].Params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		captured.StepIndex = i
+		pre = append(pre, *captured)
+		if err := os.WriteFile(f.files[i], []byte(fmt.Sprintf("changed-%d\n", i)), 0600); err != nil {
+			t.Fatal(err)
+		}
+		steps = append(steps, api.StepResult{
+			StepIndex:  i,
+			Mechanism:  "file_content",
+			Capturable: true,
+			Success:    i != stepCount-1,
+		})
+	}
+	now := time.Now().UTC().Add(-time.Second)
+	f.txn.StartedAt = now
+	if err := f.store.PrepareTransaction(ctx, api.JournalEntry{
+		TxnID: f.txn.ID, HostID: f.txn.HostID, RuleID: f.txn.RuleID,
+		Transactional: true, Phase: "applying", Cursor: stepCount - 1,
+		Intent: f.txn.Steps, CreatedAt: now,
+	}, pre); err != nil {
+		t.Fatal(err)
+	}
+	env := &api.EvidenceEnvelope{
+		SchemaVersion: "v2", TransactionID: f.txn.ID, HostID: f.txn.HostID,
+		RuleID: f.txn.RuleID, Severity: "critical", Decision: api.StatusRollbackFailed,
+		StartedAt: now, FinishedAt: now.Add(time.Millisecond), PreStateBundle: pre,
+		ApplySteps: steps,
+	}
+	signer, err := evidence.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig, key, err := signer.Sign(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.Signature = sig
+	env.SigningKeyID = key
+	result := &api.TransactionResult{
+		TransactionID: f.txn.ID, Status: api.StatusRollbackFailed,
+		StartedAt: env.StartedAt, FinishedAt: env.FinishedAt,
+		Error: errors.New("failed Apply left an effect"), Steps: steps,
+		PreStates: pre, Envelope: env,
+	}
+	if err := f.store.PersistOutcome(ctx, result, store.Resolution{Pending: []int{stepCount - 1}}); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
 // @spec engine-transaction
 // @ac AC-41
 func TestManualRollbackClosesRecoveryState(t *testing.T) {
@@ -82,6 +147,41 @@ func TestManualRollbackClosesRecoveryState(t *testing.T) {
 		t.Fatalf("manual restore was replayed: %+v %v", report, err)
 	}
 	f.expectMarker(t, true, false)
+}
+
+// @spec engine-transaction
+// @ac AC-48
+func TestManualRollbackCannotClosePendingFailedStep(t *testing.T) {
+	t.Log("// @spec engine-transaction\n// @ac AC-48")
+	for _, stepCount := range []int{1, 2} {
+		t.Run(fmt.Sprintf("steps-%d", stepCount), func(t *testing.T) {
+			f := terminalFailedApplyFixture(t, stepCount)
+			ctx := context.Background()
+			record, err := f.store.Get(ctx, f.txn.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result, err := f.engine.RollbackTransaction(ctx, f.transport, record)
+			pending := stepCount - 1
+			if err != nil || result == nil || result.Success ||
+				!strings.Contains(result.Detail, fmt.Sprintf("pending step indices [%d]", pending)) ||
+				strings.Contains(result.Detail, "host unchanged") {
+				t.Fatalf("pending failed step closed or misreported: result=%+v error=%v", result, err)
+			}
+			for i := 0; i < pending; i++ {
+				f.expectFile(t, i, true)
+			}
+			f.expectFile(t, pending, false)
+			stored, err := f.store.Get(ctx, f.txn.ID)
+			if err != nil || stored.Status != api.StatusRollbackFailed {
+				t.Fatalf("terminal status changed with pending work: %+v %v", stored, err)
+			}
+			marker, err := f.store.LoadResolution(ctx, f.txn.ID)
+			if err != nil || marker == nil || marker.Resolved || len(marker.Pending) != 1 || marker.Pending[0] != pending {
+				t.Fatalf("pending marker closed: %+v %v", marker, err)
+			}
+		})
+	}
 }
 
 type panelFactory struct{ tr api.Transport }
