@@ -144,6 +144,9 @@ type ScannerWithTarget interface {
 	// like [ScannerWithOverrides.RemediateWithOverrides] with
 	// target.Capabilities otherwise.
 	//
+	// An implementation built for a host of its own may use that host only
+	// when target.HostID is empty.
+	//
 	// An implementation may refuse a target that contradicts its own
 	// configuration, for example a host it was built for. It must refuse
 	// before running any transaction, and return a nil result with the error.
