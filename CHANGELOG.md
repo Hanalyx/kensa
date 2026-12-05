@@ -38,6 +38,19 @@ any pair).
   The release snapshot check now expects the marker in each package payload
   and checks that it equals `VERSION`. `api/` is unchanged.
 
+- **`api.ScannerWithTarget` and `api.RemediationTarget` tell a scanner which
+  host and fleet it is remediating, and `api.Plan.FleetID` carries a plan's
+  fleet.** `api.ScannerBackend.Remediate` carries
+  no host, so a scanner could not label its transactions. `Kensa.Remediate`
+  now prefers a scanner that implements `ScannerWithTarget` and passes it a
+  `RemediationTarget` built from the `HostConfig` it connected: the hostname,
+  the fleet ID and the capability overrides. The target holds no credential,
+  so a password or key path never reaches a scanner. `api.Plan` gains a
+  `FleetID` field beside `HostID`; `Kensa.Plan` leaves both empty, as it
+  already did for `HostID`. All three are new; no existing `api/` signature
+  or meaning changes, and a scanner that does not implement the interface is
+  dispatched as before.
+
 ### Changed
 
 - **`api.Kensa.Remediate` and `pkg/kensa.Service.RemediateWithProgress`
@@ -125,6 +138,45 @@ any pair).
   Ubuntu listing was measured. The record test ran on RHEL 10.2 only.
 
 ### Fixed
+
+- **Every remediation transaction now carries its host and fleet.** The scanner `pkg/kensa` wires into `api.Kensa` had no
+  host, so each transaction's record, crash-recovery journal entry, events,
+  signed envelope and engine lock key carried an empty host and fleet. This
+  is the path for every embedder, and for `kensa remediate` with `-o` or a
+  `--format` other than text or table. A remediation interrupted there left a journal
+  entry that `kensa recover --host` never found, and every host remediated
+  through one `api.Kensa` shared one lock, so they ran one at a time. The
+  shipped scanner now stamps `HostConfig.Hostname` and `HostConfig.FleetID`
+  on each transaction before anything is persisted, on the plain and the
+  capability-override paths, and hosts lock separately. A scanner built for
+  one host and asked to remediate another refuses before sending any
+  command; no in-tree caller builds one. Two other paths had the same gap.
+  `api.Kensa.Execute` ran a plan whose host is always empty from
+  `Kensa.Plan`, and recorded no fleet; it now fills an empty plan host and
+  fleet from the host it connected, on its own copy, so the caller's plan is
+  unchanged. A host or fleet the caller set on the plan is kept, even when it
+  differs from the connected host. `pkg/kensa.Service.RemediateWithProgress`,
+  the path for `kensa remediate` with streamed text output, recorded the
+  host but not the fleet; it now records both.
+  - **Limit, `api.Kensa.Execute`.** Execute writes no recovery journal
+    entry, takes no per-host lock and no recover fence, so an interrupted
+    Execute is not found by recover, whatever its host. The host and fleet
+    are now recorded on the transaction.
+  - **Limit, entries written before this fix.** Journal entries and records
+    already written with an empty host are not repaired. `kensa recover`
+    requires `--host`, so it still cannot reach an open entry with an empty
+    host, and no `kensa` command lists such entries. They are the rows of the
+    store's `recover_journal` table with an empty `host_id` and no matching
+    row in `transactions`.
+  - **Limit, a scanner that does not implement `api.ScannerWithTarget`.**
+    `Kensa.Remediate` cannot pass it the host, so its transactions carry
+    whatever host it sets itself. Custom `ScannerBackend` implementations
+    have not been assessed.
+  - **Compatibility.** OpenWatch builds its service with
+    `pkg/kensa.DefaultWithTransportFactory`, so it gets the fix with no code
+    change. Its records and events for remediations now carry the host and
+    fleet instead of empty strings, and remediations of different hosts
+    through one service can now run in parallel.
 
 - **`audit_rule_exists` no longer passes on a loaded rule that repeats a
   field.** The kernel requires every field of a rule to match. The check kept
