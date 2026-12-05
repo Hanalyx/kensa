@@ -16,8 +16,9 @@ spec:
       the events, the signed envelope and the engine's per-host lock key. `kensa
       recover --host H` filters journal entries by host, so it never found an
       interrupted transaction from this path. Transaction.FleetID was left empty
-      the same way, although HostConfig.FleetID is documented to reach the
-      transaction log and api.Kensa.Transact puts it there.
+      too, so the transaction record and the signed envelope, the only surfaces
+      with a fleet field, had none, although HostConfig.FleetID is documented to
+      reach the transaction log and api.Kensa.Transact puts it there.
 
       api.Kensa.Plan returns a plan with an empty HostID, and api.Kensa.Execute
       stamped the transaction from the plan, so a transaction run through
@@ -36,9 +37,10 @@ spec:
       FleetID from the host, on its own copy of the plan.
   objective:
     summary: Every transaction run through api.Kensa.Remediate with the shipped runner, through
-      Service.RemediateWithProgress or through api.Kensa.Execute carries its host and fleet before
-      anything is persisted, a runner whose construction host disagrees with the call is refused before
-      any work, and a scanner without the new interface behaves exactly as before.
+      Service.RemediateWithProgress or through api.Kensa.Execute is stamped with its host and fleet before
+      anything is persisted, so the host reaches every surface that has a host field and the fleet reaches
+      the transaction record and signed envelope; a runner whose construction host disagrees with the call
+      is refused before any work, and a scanner without the new interface behaves exactly as before.
     scope:
       includes:
         - api.ScannerWithTarget, a new optional interface
@@ -51,7 +53,8 @@ spec:
         - pkg/kensa.Service.RemediateWithProgress stamping the fleet
       excludes:
         - any change to an existing api/ signature, including ScannerBackend and ScannerWithOverrides
-        - repairing journal entries already written with an empty host or fleet
+        - repairing journal entries and records already written with an empty host, or records
+          written with an empty fleet
         - api.Kensa.Plan, whose returned HostID and FleetID stay empty
         - refusing a plan whose HostID or FleetID differs from the host Execute connected to
         - a recovery journal entry, a per-host lock and a recover fence on the Execute path
@@ -84,13 +87,21 @@ spec:
     - id: C-03
       description: |
         The shipped runner MUST stamp each transaction's HostID and FleetID before
-        handing it to the engine, so the engine's lock key, journal entry, events,
-        transaction record and signed envelope all carry them. The stamped host is
+        handing it to the engine. The host then reaches the transaction record and
+        the signed envelope (AC-04, AC-05, AC-09), the events (AC-04, AC-05), the
+        crash-recovery journal entry (AC-06) and the engine's per-host lock key
+        (AC-07, AC-08). The fleet reaches the transaction record and the signed
+        envelope only (AC-04, AC-05, AC-09): api.JournalEntry and api.Event have no
+        fleet field, and the lock is keyed on the host alone. The stamped host is
         target.HostID when the runner's construction host is empty or equal to it,
         and the construction host when target.HostID is empty. When both are empty
         the HostID stays empty, as before; that is a stated limit, not a refusal.
         The runner has no construction-time fleet, so the stamped FleetID is
         target.FleetID.
+
+        Stated limit: the crash-recovery journal entry carries no fleet, so a
+        transaction that recovery restores is recorded with an empty fleet, and a
+        log query by fleet does not return it. Its host is kept (AC-06).
       type: technical
       enforcement: error
     - id: C-04
@@ -114,7 +125,11 @@ spec:
     - id: C-06
       description: |
         The api/ change MUST be additive. No existing api/ type, method or
-        function changes its signature or meaning.
+        function changes its signature, and no existing field changes its
+        meaning. Behavior does change: api.Kensa.Remediate now persists the host
+        and fleet and takes a lock per host, and api.Kensa.Execute now persists
+        the connected host and fleet when the plan has none. The CHANGELOG's
+        Compatibility bullet states this.
       type: technical
       enforcement: error
     - id: C-07
@@ -123,7 +138,8 @@ spec:
         an empty plan FleetID from host.FleetID before the engine persists
         anything, on its own shallow copy, so the caller's plan is unchanged. A
         value the caller set is kept, with no refusal, even when it names a
-        different host; that is a stated limit. The engine's ExecutePlan MUST
+        different host; that is a stated limit, and such a record carries the
+        caller's host with the connected host's fleet. The engine's ExecutePlan MUST
         stamp plan.FleetID on the transaction as it already stamps
         plan.HostID. api.Kensa.Plan is unchanged and returns both empty.
 
@@ -136,7 +152,8 @@ spec:
     - id: C-08
       description: |
         pkg/kensa.Service.RemediateWithProgress MUST stamp host.FleetID on
-        every transaction, as well as host.Hostname.
+        every transaction, as well as host.Hostname. The kensa CLI sets no
+        HostConfig.FleetID, so records written by the CLI keep an empty fleet.
       type: technical
       enforcement: error
   acceptance_criteria:
@@ -232,6 +249,7 @@ spec:
       expected_output:
         selected_implementation: the one gated on the override
         envelope_host_id: kn-host-a
+        envelope_fleet_id: kn-fleet-1
         stored_record_host_id: kn-host-a
         stored_record_fleet_id: kn-fleet-1
         event_host_ids: kn-host-a
@@ -242,7 +260,8 @@ spec:
     - id: AC-06
       description: pkg/kensa-wired api.Kensa.Remediate. A transaction interrupted by the process exiting
         during apply leaves an open journal entry carrying the host, and RecoverReport for that host finds
-        and restores it. RecoverReport for another host does not.
+        and restores it. RecoverReport for another host does not. The recovered record keeps the host and
+        has an empty fleet, the stated limit in C-03.
       inputs:
         entry_point: api.Kensa.Remediate through pkg/kensa.DefaultWithTransportFactory, in a child process
         interruption: the child exits with status 137 on the first apply command
@@ -251,6 +270,8 @@ spec:
         open_journal_entry_host_id: kn-host-a
         recover_report_for_host: one restored result for the transaction, no refusal
         recover_report_for_other_host: empty
+        recovered_record_host_id: kn-host-a
+        recovered_record_fleet_id: ''
       references_constraints:
         - C-03
       priority: critical
@@ -347,8 +368,8 @@ spec:
       priority: critical
     - id: AC-12
       description: pkg/kensa-wired api.Kensa.Plan then Execute. A plan with no host or fleet is executed
-        with both filled from the connected host, in the stored record, the log query by host, the envelope
-        and the events.
+        with both filled from the connected host. The host appears in the stored record, the log query by
+        host, the envelope and the events; the fleet appears in the stored record and the envelope.
       inputs:
         entry_point: api.Kensa.Plan, then api.Kensa.Execute, through pkg/kensa.DefaultWithTransportFactory
         host:
@@ -365,7 +386,8 @@ spec:
       priority: critical
     - id: AC-13
       description: pkg/kensa-wired api.Kensa.Execute. A HostID the embedder set on the plan is kept, and
-        only the empty fleet is filled. This is a control for the host.
+        only the empty fleet is filled, so the record carries the embedder's host with the connected
+        host's fleet. This is a control for the host.
       inputs:
         plan_host_id: kn-embedder-host
         connected_host: kn-host-a
@@ -390,7 +412,8 @@ spec:
       priority: high
     - id: AC-15
       description: pkg/kensa.Service.RemediateWithProgress over the real SSH transport. The transaction
-        carries the fleet as well as the host, in the stored record, the envelope and the events.
+        carries the fleet an embedder set on HostConfig in its stored record and envelope, and the host in
+        its stored record, envelope and events. The kensa CLI sets no fleet.
       inputs:
         entry_point: pkg/kensa.Service.RemediateWithProgress through pkg/kensa.DefaultWithEngineOptions
         transport: real SSH transport running a fixture ssh executable that accepts only enumerated
