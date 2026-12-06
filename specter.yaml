@@ -24,6 +24,7 @@ domains:
             - engine-event-bus
             - api-event-rule-id
             - remediation-partial-result
+            - remediation-host-id
             - progress-types
             - progress-emission
             - deadman-timer

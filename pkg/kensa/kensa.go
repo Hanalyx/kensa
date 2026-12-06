@@ -77,7 +77,8 @@ func (s *Service) RemediateWithProgress(ctx context.Context, host api.HostConfig
 	defer func() { _ = transport.Close() }()
 
 	runner := scan.New(s.eng, scan.WithProgress(sink), scan.WithHostID(host.Hostname))
-	result, err := runner.RemediateWithOverrides(ctx, transport, rules, host.Capabilities)
+	target := api.RemediationTarget{HostID: host.Hostname, FleetID: host.FleetID, Capabilities: host.Capabilities}
+	result, err := runner.RemediateForTarget(ctx, transport, target, rules)
 	if result == nil {
 		if err == nil {
 			err = fmt.Errorf("remediate: runner returned neither a result nor an error")

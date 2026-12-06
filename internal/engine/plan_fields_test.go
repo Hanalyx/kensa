@@ -27,6 +27,8 @@ import (
 var reservedPlanFields = map[string]string{
 	"HostID": "the planner does not receive the host identity; the caller " +
 		"knows which host it planned against",
+	"FleetID": "the planner does not receive the fleet identity; Kensa.Execute " +
+		"fills it from the host it connects to when the caller left it empty",
 	"Capabilities": "capability detection runs on the scan path, not the plan " +
 		"path; the planner has no CapabilitySet to record",
 	"Validators": "the validate phase re-runs the rule's own check rather than " +

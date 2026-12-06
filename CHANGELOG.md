@@ -38,6 +38,21 @@ any pair).
   The release snapshot check now expects the marker in each package payload
   and checks that it equals `VERSION`. `api/` is unchanged.
 
+- **`api.ScannerWithTarget` and `api.RemediationTarget` tell a scanner which
+  host and fleet it is remediating, and `api.Plan.FleetID` carries a plan's
+  fleet.** `api.ScannerBackend.Remediate` carries
+  no host, so a scanner could not label its transactions. `Kensa.Remediate`
+  now prefers a scanner that implements `ScannerWithTarget` and passes it a
+  `RemediationTarget` built from the `HostConfig` it connected: the hostname,
+  the fleet ID and the capability overrides. The target holds no credential,
+  so a password or key path never reaches a scanner. `api.Plan` gains a
+  `FleetID` field beside `HostID`; `Kensa.Plan` leaves both empty, as it
+  already did for `HostID`. All three are new. No existing `api/` signature
+  changes and no existing field changes its meaning, and a scanner that does
+  not implement the interface is dispatched as before. `Kensa.Remediate` and
+  `Kensa.Execute` do behave differently; see the Compatibility bullet under
+  Fixed.
+
 ### Changed
 
 - **`api.Kensa.Remediate` and `pkg/kensa.Service.RemediateWithProgress`
@@ -125,6 +140,97 @@ any pair).
   Ubuntu listing was measured. The record test ran on RHEL 10.2 only.
 
 ### Fixed
+
+- **`Kensa.Remediate` transactions now carry their host and fleet, so
+  `kensa recover --host` finds an interrupted one; `Service.RemediateWithProgress`
+  transactions now also carry the fleet.** The scanner `pkg/kensa` wires into `api.Kensa`
+  had no host, so each transaction's record, crash-recovery journal entry,
+  events, signed envelope and engine lock key carried an empty host, and the
+  record and envelope, the only places with a fleet field, carried an empty
+  fleet. This is the path for every embedder that calls `Kensa.Remediate`,
+  and for `kensa remediate` with `-o` or a `--format` other than text or
+  table. A remediation interrupted
+  there left a journal entry that `kensa recover --host` never found, and
+  every host remediated through one `api.Kensa` shared one lock, so they ran
+  one at a time. The shipped scanner now stamps `HostConfig.Hostname` and
+  `HostConfig.FleetID` on each transaction before anything is persisted, on
+  the plain and the capability-override paths. The host reaches the record,
+  journal entry, events, envelope and lock key, so hosts lock separately; the
+  fleet reaches the record and envelope. A scanner built for one host and
+  asked to remediate another refuses before sending any command; no in-tree
+  caller builds one. Two other paths had the same gap. `api.Kensa.Execute`
+  ran a plan whose host is always empty from `Kensa.Plan`, and recorded no
+  fleet; it now fills an empty plan host and fleet from the host it
+  connected, on its own copy, so the caller's plan is unchanged. The plan
+  JSON from `kensa plan --format json` gains a `FleetID` key, empty like
+  `HostID`. `pkg/kensa.Service.RemediateWithProgress`, the path for `kensa remediate`
+  with streamed text output, recorded the host but not the fleet; it now also
+  records the fleet an embedder sets on `HostConfig`. The `kensa` CLI sets no
+  fleet, so records it writes keep an empty fleet.
+  - **Limit, recovered transactions lose their fleet.** The crash-recovery
+    journal entry carries no fleet, so a transaction that recovery restores
+    is recorded with an empty fleet, and a log query by fleet does not
+    return it. Its host is kept.
+  - **Limit, `api.Kensa.Execute`.** Execute writes no recovery journal
+    entry, takes no per-host lock and no recover fence, so an interrupted
+    Execute is not found by recover, whatever its host. The host and fleet
+    are now recorded on the transaction. A host the caller set on the plan
+    is kept, even when it differs from the connected host, while an empty
+    fleet is filled from the connected host, so such a record names the
+    caller's host with the connected host's fleet.
+  - **Limit, host identity is the hostname as given.** The recorded host is
+    `HostConfig.Hostname`, without the port or user, and `kensa recover
+    --host H` does not check that the machine it reaches through `H` and
+    `--port` is the one the entry was written on. Two machines reached
+    through one name, for example behind one address on different forwarded
+    ports, share their entries. A recovery pointed at the wrong one
+    overwrites it with the other machine's pre-state, records and signs the
+    transaction as recovered (or `rollback_failed` if a rollback step
+    fails), and closes the journal entry; the interrupted machine stays
+    changed, and `kensa recover` can no longer reach it. When it records
+    `recovered`, the misdirected recovery reports the host unchanged, and
+    its signed envelope says the post-state matches the pre-state. `kensa rollback --txn` for that
+    transaction, pointed at the interrupted machine, also reports success
+    with the host unchanged while that machine stays changed. This
+    fix exposes entries from `Kensa.Remediate` and from `kensa remediate`
+    with `-o` or a non-text format to that outcome; before it they carried
+    no host and recovery never reached them. Entries from `kensa remediate`
+    with streamed text output and from `Kensa.Transact` already carried the
+    hostname and already had this exposure.
+  - **Limit, entries written before this fix.** Journal entries and records
+    already written with an empty host are not repaired. `kensa recover`
+    requires `--host`, so it still cannot reach an open entry with an empty
+    host, and no `kensa` command lists such entries. They are the rows of the
+    store's `recover_journal` table with an empty `host_id` and no matching
+    row in `transactions`.
+  - **Limit, a scanner that does not implement `api.ScannerWithTarget`.**
+    `Kensa.Remediate` cannot pass it the host, so its transactions carry
+    whatever host it sets itself. Custom `ScannerBackend` implementations
+    have not been assessed.
+  - **Compatibility.** This is a bug fix, not a breaking change: it makes
+    `Kensa.Remediate` meet contracts already documented, that
+    `HostConfig.FleetID` reaches the transaction log and that the engine
+    locks per host, and makes `Kensa.Execute` meet the first of them.
+    `Kensa.Remediate` now persists the host and fleet and takes a per-host
+    lock for each transaction; `Kensa.Execute` now persists the host and
+    fleet and still takes no lock (see the Execute limit). OpenWatch builds its service with
+    `pkg/kensa.DefaultWithTransportFactory`, so it gets the fix with no code
+    change. Its remediation records, envelopes, journal entries and events
+    now carry the host instead of an empty string, and its records and
+    envelopes carry the fleet it sets. Remediations of different hosts
+    through one service can now run in parallel. The lock is keyed on the
+    hostname as given, so two names for one machine, such as a hostname and
+    its IP address, take separate locks and can remediate it at the same
+    time, as `Kensa.Transact` already allowed. A `Kensa.Remediate` and a
+    `Kensa.Transact` for the same host now take the same per-host lock, so
+    a `Kensa.Transact` called with `WithNonBlocking` can now get
+    `ErrHostBusy` while a transaction of a `Remediate` of that host holds
+    it. A recovered
+    transaction is recorded with an empty `FleetID` (see the first limit),
+    so an embedder that keeps a per-host identifier in `FleetID`, as
+    OpenWatch does, keeps only the hostname or address on that record.
+    `Kensa.Execute` now records the connected host and fleet when the plan
+    has none.
 
 - **`audit_rule_exists` no longer passes on a loaded rule that repeats a
   field.** The kernel requires every field of a rule to match. The check kept

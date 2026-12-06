@@ -94,6 +94,65 @@ type ScannerWithOverrides interface {
 	RemediateWithOverrides(ctx context.Context, transport Transport, rules []*Rule, overrides CapabilitySet) (*RemediationResult, error)
 }
 
+// RemediationTarget is what [Kensa.Remediate] tells a [ScannerWithTarget]
+// about the host it is remediating. It holds only the identity a scanner
+// needs to label and select the transactions it runs. It deliberately holds
+// no credential: the transport is already connected when the scanner is
+// called, and a scanner builds records, events and error text, where a
+// credential must never appear. A new field is a reviewed addition.
+type RemediationTarget struct {
+	// HostID is stamped on every transaction the scanner runs.
+	// [Kensa.Remediate] sets it from [HostConfig.Hostname].
+	HostID string
+
+	// FleetID is stamped on every transaction the scanner runs.
+	// [Kensa.Remediate] sets it from [HostConfig.FleetID].
+	FleetID string
+
+	// Capabilities are operator overrides, merged over the detected
+	// capabilities before implementation selection exactly as
+	// [ScannerWithOverrides] merges them. Empty or nil means the detected
+	// capabilities are used as they are. [Kensa.Remediate] sets it from
+	// [HostConfig.Capabilities].
+	Capabilities CapabilitySet
+}
+
+// ScannerWithTarget is the optional surface through which [Kensa.Remediate]
+// tells a [ScannerBackend] which host and fleet it is remediating. The frozen
+// [ScannerBackend.Remediate] carries no host, and a transport does not expose
+// one, so without this surface a scanner cannot label its transactions.
+//
+// When the configured Scanner implements ScannerWithTarget, [Kensa.Remediate]
+// calls RemediateForTarget for every call, with or without capability
+// overrides, and calls neither [ScannerBackend.Remediate] nor
+// [ScannerWithOverrides.RemediateWithOverrides]. A Scanner that does not
+// implement it is dispatched exactly as before this surface existed, and its
+// transactions carry whatever host and fleet the Scanner sets itself.
+//
+// Provided as an optional extension rather than amending [ScannerBackend],
+// so existing in-tree and out-of-tree backends continue to satisfy the
+// original contract.
+type ScannerWithTarget interface {
+	// RemediateForTarget checks every rule against the host reachable via
+	// transport and runs a transaction for each rule whose check fails. It
+	// stamps target.HostID and target.FleetID on each transaction before
+	// running it. The host reaches the transaction record, the signed
+	// envelope, the crash-recovery journal entry, the events and the per-host
+	// lock. The fleet reaches the transaction record and the signed envelope,
+	// the only surfaces with a fleet field. Apart from that it behaves
+	// like [ScannerBackend.Remediate] when target.Capabilities is empty, and
+	// like [ScannerWithOverrides.RemediateWithOverrides] with
+	// target.Capabilities otherwise.
+	//
+	// An implementation built for a host of its own may use that host only
+	// when target.HostID is empty.
+	//
+	// An implementation may refuse a target that contradicts its own
+	// configuration, for example a host it was built for. It must refuse
+	// before running any transaction, and return a nil result with the error.
+	RemediateForTarget(ctx context.Context, transport Transport, target RemediationTarget, rules []*Rule) (*RemediationResult, error)
+}
+
 // Engine is the interface [Kensa] delegates execution methods to. The
 // production implementation lives in internal/engine; tests may
 // substitute a fake by implementing this interface directly.
@@ -325,6 +384,14 @@ func scanWithOptionalOverrides(ctx context.Context, scanner ScannerBackend, tran
 // Remediate runs full transactions for every rule whose check fails
 // during the scan phase and returns a [RemediationResult].
 //
+// When [Config.Scanner] implements [ScannerWithTarget], every transaction
+// carries host.Hostname as its HostID and host.FleetID as its FleetID before
+// anything is persisted, so `kensa recover --host` finds an interrupted one
+// and transactions on different hosts take different per-host locks. The
+// recovery journal has no fleet field, so a transaction that recovery
+// restores is recorded without its fleet. A Scanner that does not implement
+// it is dispatched as before.
+//
 // An error may accompany a partial result. The error is authoritative;
 // the result records progress, not success, and gives no permission to replay
 // the operation. Every non-nil result carries host.Hostname as its HostID.
@@ -350,7 +417,7 @@ func (k *Kensa) Remediate(ctx context.Context, host HostConfig, rules []*Rule, o
 	}
 	defer func() { _ = transport.Close() }()
 
-	result, err := remediateWithOptionalOverrides(ctx, k.config.Scanner, transport, rules, host.Capabilities)
+	result, err := remediateDispatch(ctx, k.config.Scanner, transport, host, rules)
 	if result == nil {
 		if err == nil {
 			err = fmt.Errorf("remediate: backend returned neither a result nor an error")
@@ -359,6 +426,35 @@ func (k *Kensa) Remediate(ctx context.Context, host HostConfig, rules []*Rule, o
 	}
 	result.HostID = host.Hostname
 	return result, err
+}
+
+// planForHost returns plan with an empty HostID or FleetID filled from host.
+// It fills a shallow copy, so the caller's plan is not changed, and returns
+// plan itself when nothing needs filling. The copy shares the plan's slices
+// and pointers; the engine only reads them.
+func planForHost(plan *Plan, host HostConfig) *Plan {
+	if plan == nil || (plan.HostID != "" && plan.FleetID != "") {
+		return plan
+	}
+	stamped := *plan
+	if stamped.HostID == "" {
+		stamped.HostID = host.Hostname
+	}
+	if stamped.FleetID == "" {
+		stamped.FleetID = host.FleetID
+	}
+	return &stamped
+}
+
+// remediateDispatch prefers [ScannerWithTarget], giving it only the
+// non-secret identity in a [RemediationTarget]. Any other scanner goes
+// through [remediateWithOptionalOverrides] exactly as before.
+func remediateDispatch(ctx context.Context, scanner ScannerBackend, transport Transport, host HostConfig, rules []*Rule) (*RemediationResult, error) {
+	if st, ok := scanner.(ScannerWithTarget); ok {
+		target := RemediationTarget{HostID: host.Hostname, FleetID: host.FleetID, Capabilities: host.Capabilities}
+		return st.RemediateForTarget(ctx, transport, target, rules)
+	}
+	return remediateWithOptionalOverrides(ctx, scanner, transport, rules, host.Capabilities)
 }
 
 // remediateWithOptionalOverrides mirrors [scanWithOptionalOverrides]
@@ -432,6 +528,13 @@ func (k *Kensa) Plan(ctx context.Context, host HostConfig, rule *Rule) (*Plan, e
 // [PlanStaleError] if host state has diverged since planning; the
 // caller must re-plan and seek fresh approval before retrying.
 //
+// The transaction carries the plan's HostID and FleetID. When either is
+// empty, Execute fills it from host.Hostname or host.FleetID on its own
+// shallow copy of the plan, so the caller's plan is not changed. A value
+// the caller set is kept, even when it differs from host, so a plan with a
+// caller-set HostID and no FleetID is recorded with the caller's host and
+// host.FleetID.
+//
 // Returns [ErrNotYetImplemented] when [Config.Engine] or
 // [Config.TransportFactory] is nil.
 func (k *Kensa) Execute(ctx context.Context, host HostConfig, plan *Plan, opts ...RunOption) (*TransactionResult, error) {
@@ -443,6 +546,7 @@ func (k *Kensa) Execute(ctx context.Context, host HostConfig, plan *Plan, opts .
 		return nil, err
 	}
 	defer func() { _ = transport.Close() }()
+	plan = planForHost(plan, host)
 	// nonBlocking is accepted for API consistency but ExecutePlan does
 	// not currently expose the flag (the staleness check provides its
 	// own fast-fail path).

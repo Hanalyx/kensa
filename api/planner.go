@@ -44,10 +44,23 @@ type Plan struct {
 	RuleID string
 	// HostID identifies the target host.
 	//
-	// RESERVED: the planner does not receive the host identity, so this is
-	// always empty today. The caller knows which host it planned against.
-	// Do not render it as the plan's target.
+	// RESERVED: the planner does not receive the host identity, so
+	// [Kensa.Plan] always returns it empty. The caller knows which host it
+	// planned against. Do not render it as the plan's target.
+	//
+	// [Kensa.Execute] stamps it on the transaction it runs. When it is empty,
+	// Execute fills it from [HostConfig.Hostname] on its own copy of the
+	// plan, so the caller's plan is not changed. A value the caller set is
+	// kept, even when it names a different host than the one Execute
+	// connected to.
 	HostID string
+	// FleetID identifies the fleet the target host belongs to.
+	//
+	// RESERVED: [Kensa.Plan] always returns it empty. [Kensa.Execute] stamps
+	// it on the transaction it runs. When it is empty, Execute fills it from
+	// [HostConfig.FleetID] on its own copy of the plan, so the caller's plan
+	// is not changed. A value the caller set is kept.
+	FleetID string
 	// SelectedImpl is the capability-gated [Implementation] chosen by
 	// the planner for this host.
 	SelectedImpl *Implementation

@@ -1,0 +1,446 @@
+spec:
+  id: remediation-host-id
+  version: 0.1.0
+  status: draft
+  tier: 1
+  context:
+    system: kensa
+    feature: remediation transaction host and fleet identity
+    description: |
+      api.ScannerBackend.Remediate(ctx, transport, rules) carries no host, and the
+      transport does not expose one. The shipped scan runner stamps a transaction
+      with a host only when it was built with scan.WithHostID. pkg/kensa wires
+      api.Kensa once, at construction, with a runner that has no host. So every
+      transaction run through api.Kensa.Remediate was persisted with an empty
+      Transaction.HostID: the transaction record, the crash-recovery journal entry,
+      the events, the signed envelope and the engine's per-host lock key. `kensa
+      recover --host H` filters journal entries by host, so it never found an
+      interrupted transaction from this path. Transaction.FleetID was left empty
+      too, so the transaction record and the signed envelope, the only surfaces
+      with a fleet field, had none, although HostConfig.FleetID is documented to
+      reach the transaction log and api.Kensa.Transact puts it there.
+
+      api.Kensa.Plan returns a plan with an empty HostID, and api.Kensa.Execute
+      stamped the transaction from the plan, so a transaction run through
+      Execute was persisted with no host and, since api.Plan had no fleet
+      field, no fleet. Service.RemediateWithProgress stamped the host but not
+      the fleet.
+
+      This spec adds an optional interface, api.ScannerWithTarget, following the
+      api.ScannerWithOverrides pattern, and a struct, api.RemediationTarget, that
+      carries only the non-secret identity a scanner needs: host ID, fleet ID and
+      capability overrides. api.Kensa.Remediate prefers the interface when the
+      configured scanner implements it and builds the target from the HostConfig
+      it connected the transport to. The shipped runner implements it and stamps
+      every transaction before the engine persists anything. It adds
+      api.Plan.FleetID, and api.Kensa.Execute fills an empty plan HostID and
+      FleetID from the host, on its own copy of the plan.
+  objective:
+    summary: Every transaction run through api.Kensa.Remediate with the shipped runner, through
+      Service.RemediateWithProgress or through api.Kensa.Execute is stamped with its host and fleet before
+      anything is persisted, so the host reaches every surface that has a host field and the fleet reaches
+      the transaction record and signed envelope; a runner whose construction host disagrees with the call
+      is refused before any work, and a scanner without the new interface behaves exactly as before.
+    scope:
+      includes:
+        - api.ScannerWithTarget, a new optional interface
+        - api.RemediationTarget, a new struct
+        - api.Kensa.Remediate dispatch
+        - the scan runner's RemediateForTarget
+        - api.Plan.FleetID, a new field
+        - api.Kensa.Execute filling an empty plan HostID and FleetID
+        - engine ExecutePlan carrying the plan's FleetID
+        - pkg/kensa.Service.RemediateWithProgress stamping the fleet
+      excludes:
+        - any change to an existing api/ signature, including ScannerBackend and ScannerWithOverrides
+        - repairing journal entries and records already written with an empty host, or records
+          written with an empty fleet
+        - api.Kensa.Plan, whose returned HostID and FleetID stay empty
+        - refusing a plan whose HostID or FleetID differs from the host Execute connected to
+        - a recovery journal entry, a per-host lock and a recover fence on the Execute path
+        - RemediateWithProgress connecting through the bundled SSH factory instead of the service's
+          transport factory
+        - the RemediationResult and error contract on error paths
+        - scan-only paths, which run no transactions
+        - CLI flags and release versions
+  constraints:
+    - id: C-01
+      description: |
+        api.Kensa.Remediate MUST call RemediateForTarget whenever the configured
+        scanner implements api.ScannerWithTarget, for empty, nil and non-empty
+        HostConfig.Capabilities alike. The target is built from the HostConfig it
+        passed to TransportFactory.Connect: HostID from Hostname, FleetID from
+        FleetID and Capabilities from Capabilities. A scanner that does not
+        implement the interface MUST be dispatched exactly as before: Remediate
+        when Capabilities is empty, RemediateWithOverrides otherwise, and the same
+        error when overrides are requested from a scanner without
+        ScannerWithOverrides.
+      type: technical
+      enforcement: error
+    - id: C-02
+      description: |
+        api.RemediationTarget MUST carry no credential or credential path. Its
+        fields are the host ID, the fleet ID and the capability overrides. A later
+        field is an explicit, reviewed addition.
+      type: security
+      enforcement: error
+    - id: C-03
+      description: |
+        The shipped runner MUST stamp each transaction's HostID and FleetID before
+        handing it to the engine. The host then reaches the transaction record and
+        the signed envelope (AC-04, AC-05, AC-09), the events (AC-04, AC-05), the
+        crash-recovery journal entry (AC-06) and the engine's per-host lock key
+        (AC-07, AC-08). The fleet reaches the transaction record and the signed
+        envelope only (AC-04, AC-05, AC-09): api.JournalEntry and api.Event have no
+        fleet field, and the lock is keyed on the host alone. The stamped host is
+        target.HostID when the runner's construction host is empty or equal to it,
+        and the construction host when target.HostID is empty. When both are empty
+        the HostID stays empty, as before; that is a stated limit, not a refusal.
+        The runner has no construction-time fleet, so the stamped FleetID is
+        target.FleetID.
+
+        Stated limit: the crash-recovery journal entry carries no fleet, so a
+        transaction that recovery restores is recorded with an empty fleet, and a
+        log query by fleet does not return it. Its host is kept (AC-06).
+      type: technical
+      enforcement: error
+    - id: C-04
+      description: |
+        When the runner's construction host and target.HostID are both non-empty
+        and differ, RemediateForTarget MUST return an error naming both before it
+        runs any transport command or engine call. No transaction record, journal
+        entry or event is written and no host lock is taken. The error is not
+        exported from api/.
+      type: technical
+      enforcement: error
+    - id: C-05
+      description: |
+        Apart from the host and fleet stamps, RemediateForTarget MUST behave
+        exactly like the path it replaces: Remediate when Capabilities is empty or
+        nil, and RemediateWithOverrides with the same capabilities otherwise. That
+        covers the commands sent to the host, capability selection and every
+        result.
+      type: technical
+      enforcement: error
+    - id: C-06
+      description: |
+        The api/ change MUST be additive. No existing api/ type, method or
+        function changes its signature, and no existing field changes its
+        meaning. Behavior does change: api.Kensa.Remediate now persists the host
+        and fleet and takes a lock per host, and api.Kensa.Execute now persists
+        the connected host and fleet when the plan has none. The CHANGELOG's
+        Compatibility bullet states this.
+      type: technical
+      enforcement: error
+    - id: C-07
+      description: |
+        api.Kensa.Execute MUST fill an empty plan HostID from host.Hostname and
+        an empty plan FleetID from host.FleetID before the engine persists
+        anything, on its own shallow copy, so the caller's plan is unchanged. A
+        value the caller set is kept, with no refusal, even when it names a
+        different host; that is a stated limit, and such a record carries the
+        caller's host with the connected host's fleet. The engine's ExecutePlan MUST
+        stamp plan.FleetID on the transaction as it already stamps
+        plan.HostID. api.Kensa.Plan is unchanged and returns both empty.
+
+        Stated limit: Execute writes no recovery journal entry, takes no
+        per-host lock and no recover fence, so an interrupted Execute is not
+        found by recover, whatever its host. The host and fleet are now
+        recorded on the transaction.
+      type: technical
+      enforcement: error
+    - id: C-08
+      description: |
+        pkg/kensa.Service.RemediateWithProgress MUST stamp host.FleetID on
+        every transaction, as well as host.Hostname. The kensa CLI sets no
+        HostConfig.FleetID, so records written by the CLI keep an empty fleet.
+      type: technical
+      enforcement: error
+  acceptance_criteria:
+    - id: AC-01
+      description: api.Kensa.Remediate. A scanner implementing ScannerWithTarget receives a target built
+        from the connected HostConfig through RemediateForTarget for nil, empty and non-empty Capabilities,
+        and neither legacy method is called.
+      inputs:
+        host:
+          hostname: target
+          fleet_id: fleet-1
+        capabilities:
+          - null
+          - {}
+          - sysctl: true
+        scanner: recording ScannerWithTarget
+      expected_output:
+        remediate_for_target_calls: 1 per Remediate
+        target:
+          host_id: target
+          fleet_id: fleet-1
+          capabilities: the HostConfig's Capabilities
+        legacy_calls: 0
+        result_host_id: target
+      references_constraints:
+        - C-01
+      priority: critical
+    - id: AC-02
+      description: api.Kensa.Remediate. A scanner without ScannerWithTarget keeps today's dispatch,
+        including the error for overrides on a scanner without ScannerWithOverrides. This is a control.
+      inputs:
+        scanners:
+          - plain ScannerBackend
+          - ScannerBackend with ScannerWithOverrides
+        capabilities:
+          - null
+          - {}
+          - sysctl: true
+      expected_output:
+        empty_capabilities: Remediate
+        non_empty_with_overrides: RemediateWithOverrides with the same capabilities
+        non_empty_without_overrides: the existing error, and no backend call
+      references_constraints:
+        - C-01
+        - C-06
+      priority: critical
+    - id: AC-03
+      description: api.RemediationTarget has exactly the fields HostID, FleetID and Capabilities, and none
+        of them can hold a credential.
+      inputs:
+        type: api.RemediationTarget, by reflection
+      expected_output:
+        fields:
+          - HostID string
+          - FleetID string
+          - Capabilities api.CapabilitySet
+      references_constraints:
+        - C-02
+      priority: critical
+    - id: AC-04
+      description: pkg/kensa-wired api.Kensa.Remediate, plain path. A committed transaction carries the
+        host in its signed envelope, its stored record, the log query by host and its started and
+        committed events, and carries the fleet in its envelope and stored record.
+      inputs:
+        entry_point: api.Kensa.Remediate through pkg/kensa.DefaultWithTransportFactory
+        host:
+          hostname: kn-host-a
+          fleet_id: kn-fleet-1
+        capabilities: null
+        transport: stateful sysctl host answering only enumerated commands
+      expected_output:
+        transaction_status: committed
+        envelope_host_id: kn-host-a
+        envelope_fleet_id: kn-fleet-1
+        stored_record_host_id: kn-host-a
+        stored_record_fleet_id: kn-fleet-1
+        query_by_host: the transaction
+        event_host_ids: kn-host-a
+      references_constraints:
+        - C-01
+        - C-03
+      priority: critical
+    - id: AC-05
+      description: pkg/kensa-wired api.Kensa.Remediate, capability-override path. The same host and fleet
+        fields as AC-04, with the override applied to selection.
+      inputs:
+        entry_point: api.Kensa.Remediate through pkg/kensa.DefaultWithTransportFactory
+        host:
+          hostname: kn-host-a
+          fleet_id: kn-fleet-1
+        capabilities:
+          a capability the host's probes report false: true
+      expected_output:
+        selected_implementation: the one gated on the override
+        envelope_host_id: kn-host-a
+        envelope_fleet_id: kn-fleet-1
+        stored_record_host_id: kn-host-a
+        stored_record_fleet_id: kn-fleet-1
+        event_host_ids: kn-host-a
+      references_constraints:
+        - C-01
+        - C-03
+      priority: critical
+    - id: AC-06
+      description: pkg/kensa-wired api.Kensa.Remediate. A transaction interrupted by the process exiting
+        during apply leaves an open journal entry carrying the host, and RecoverReport for that host finds
+        it and restores the host from its post-apply state to its pre-state, with status recovered.
+        RecoverReport for another host does not act on it. The recovered record keeps the host and has an
+        empty fleet, the stated limit in C-03.
+      inputs:
+        entry_point: api.Kensa.Remediate through pkg/kensa.DefaultWithTransportFactory, in a child process
+        interruption: the child exits with status 137 on the first apply command
+        host: kn-host-a
+        host_state_at_recovery: post-apply, runtime value 0 and the persist file written
+      expected_output:
+        open_journal_entry_host_id: kn-host-a
+        recover_report_for_host: one result for the transaction, status recovered, no refusal
+        host_state_after_recovery: pre-state, runtime value 1 and no persist file
+        recover_report_for_other_host: empty
+        recovered_record_host_id: kn-host-a
+        recovered_record_fleet_id: ''
+      references_constraints:
+        - C-03
+      priority: critical
+    - id: AC-07
+      description: pkg/kensa-wired api.Kensa.Remediate. Two hosts remediated concurrently through one
+        api.Kensa take different per-host locks, so the second host commits while the first is held
+        inside apply.
+      inputs:
+        hosts:
+          - kn-host-a, held on its first apply command
+          - kn-host-b
+      expected_output:
+        host_b: committed while kn-host-a is still held
+        host_a: committed after release
+      references_constraints:
+        - C-03
+      priority: critical
+    - id: AC-08
+      description: pkg/kensa-wired api.Kensa.Remediate. Two remediations of the same host through one
+        api.Kensa still serialize. This is a control.
+      inputs:
+        hosts:
+          - kn-host-a, held on its first apply command
+          - kn-host-a again
+      expected_output:
+        second_run: does not reach apply while the first is held
+      references_constraints:
+        - C-03
+      priority: high
+    - id: AC-09
+      description: Scan runner RemediateForTarget. The stamped host follows the host table for every
+        combination of construction host and target host that is not a mismatch, and the stamped fleet is
+        the target's.
+      inputs:
+        cases:
+          - construction: ''
+            target: kn-host-a
+          - construction: kn-host-a
+            target: kn-host-a
+          - construction: kn-host-a
+            target: ''
+          - construction: ''
+            target: ''
+        target_fleet: kn-fleet-1
+      expected_output:
+        stamped_host:
+          - kn-host-a
+          - kn-host-a
+          - kn-host-a
+          - ''
+        stamped_fleet: kn-fleet-1
+      references_constraints:
+        - C-03
+      priority: critical
+    - id: AC-10
+      description: Scan runner RemediateForTarget over a real engine and store. A construction host that
+        differs from the target's host is refused before any work.
+      inputs:
+        construction: kn-host-a
+        target: kn-host-b
+      expected_output:
+        error: names kn-host-a and kn-host-b
+        result: null
+        transport_commands: 0
+        engine_runs: 0
+        transaction_records: 0
+        open_journal_entries: 0
+        events: 0
+      references_constraints:
+        - C-04
+      priority: critical
+    - id: AC-11
+      description: pkg/kensa-wired api.Kensa.Remediate. The same rules through RemediateForTarget and
+        through the path it replaces send the same commands and return the same results, apart from the
+        host and fleet stamps, with and without capability overrides.
+      inputs:
+        rules:
+          - already compliant
+          - failing, remediated
+          - not applicable to the platform
+          - no applicable implementation
+        capabilities:
+          - null
+          - {}
+          - a capability the host's probes report false: true
+        compared_paths:
+          - RemediateForTarget
+          - Remediate or RemediateWithOverrides, reached through a wrapper that hides RemediateForTarget
+      expected_output:
+        commands: identical sequences
+        results: equal after clearing host and fleet fields
+      references_constraints:
+        - C-05
+      priority: critical
+    - id: AC-12
+      description: pkg/kensa-wired api.Kensa.Plan then Execute. A plan with no host or fleet is executed
+        with both filled from the connected host. The host appears in the stored record, the log query by
+        host, the envelope and the events; the fleet appears in the stored record and the envelope.
+      inputs:
+        entry_point: api.Kensa.Plan, then api.Kensa.Execute, through pkg/kensa.DefaultWithTransportFactory
+        host:
+          hostname: kn-host-a
+          fleet_id: kn-fleet-1
+      expected_output:
+        transaction_status: committed
+        stored_record_host_id: kn-host-a
+        stored_record_fleet_id: kn-fleet-1
+        query_by_host: the transaction
+        envelope_host_id: kn-host-a
+        envelope_fleet_id: kn-fleet-1
+        event_host_ids: kn-host-a
+      references_constraints:
+        - C-07
+      priority: critical
+    - id: AC-13
+      description: pkg/kensa-wired api.Kensa.Execute. A HostID the embedder set on the plan is kept, and
+        only the empty fleet is filled, so the record carries the embedder's host with the connected
+        host's fleet. This is a control for the host.
+      inputs:
+        plan_host_id: kn-embedder-host
+        connected_host: kn-host-a
+      expected_output:
+        stored_record_host_id: kn-embedder-host
+        stored_record_fleet_id: kn-fleet-1
+      references_constraints:
+        - C-07
+      priority: high
+    - id: AC-14
+      description: pkg/kensa-wired api.Kensa.Execute. The caller's plan comes back unchanged after a
+        committed Execute and after a stale one, and the stale error carries the caller's plan ID.
+      inputs:
+        runs:
+          - a committed Execute
+          - an Execute after the host changed since planning
+      expected_output:
+        caller_plan: unchanged in both runs
+        stale_error_plan_id: the caller's plan ID
+      references_constraints:
+        - C-07
+      priority: high
+    - id: AC-15
+      description: pkg/kensa.Service.RemediateWithProgress over the real SSH transport. The transaction
+        carries the fleet an embedder set on HostConfig in its stored record and envelope, and the host in
+        its stored record, envelope and events. The kensa CLI sets no fleet.
+      inputs:
+        entry_point: pkg/kensa.Service.RemediateWithProgress through pkg/kensa.DefaultWithEngineOptions
+        transport: real SSH transport running a fixture ssh executable that accepts only enumerated
+          arguments and commands
+        host:
+          hostname: kn-host-a
+          fleet_id: kn-fleet-1
+      expected_output:
+        stored_record_host_id: kn-host-a
+        stored_record_fleet_id: kn-fleet-1
+        envelope_fleet_id: kn-fleet-1
+        event_host_ids: kn-host-a
+      references_constraints:
+        - C-08
+      priority: critical
+  depends_on:
+    - spec_id: engine-transaction
+      relationship: requires
+    - spec_id: recovery-journal
+      relationship: requires
+  tags:
+    - scan
+    - api
+    - recovery
+    - tier-1

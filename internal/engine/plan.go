@@ -98,6 +98,7 @@ func (e *Engine) ExecutePlan(ctx context.Context, transport api.Transport, plan 
 		Implementations: []api.Implementation{*plan.SelectedImpl},
 	}, plan.SelectedImpl)
 	txn.HostID = plan.HostID
+	txn.FleetID = plan.FleetID
 
 	// Verify staleness: re-capture and compare to plan.PreStates.
 	freshPreStates, err := e.capture(ctx, transport, txn)
