@@ -54,6 +54,48 @@ func schema4(t *testing.T, path string) *sql.DB {
 	return db
 }
 
+// This is the byte-for-byte migration-4 body from the round-3 candidate
+// 193dc65. It predates deadman_fires_at. Migration 5 must upgrade databases
+// that were actually opened by that candidate, not only databases assembled
+// from the current migration-4 string.
+const round3Migration4 = `
+CREATE TABLE IF NOT EXISTS transaction_resolution (
+    txn_id              TEXT PRIMARY KEY,
+    resolved            INTEGER NOT NULL DEFAULT 0 CHECK (resolved IN (0, 1)),
+    quiescence_unknown  INTEGER NOT NULL DEFAULT 0 CHECK (quiescence_unknown IN (0, 1)),
+    pending_json        TEXT,
+    unrestorable        INTEGER NOT NULL DEFAULT 0 CHECK (unrestorable IN (0, 1)),
+    residual_status     TEXT NOT NULL DEFAULT '',
+    clearance_at        TEXT,
+    CHECK (resolved = 0 OR quiescence_unknown = 0)
+);
+ALTER TABLE schema_version RENAME TO schema_migration_history;
+CREATE VIEW IF NOT EXISTS schema_version AS SELECT 'kensa-store:4' AS version;
+`
+
+func round3Schema4(t *testing.T, path string) *sql.DB {
+	t.Helper()
+	db, err := sql.Open("sqlite", dsn(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ {
+		if _, err := db.Exec(migrations[i]); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec("INSERT INTO schema_version(version) VALUES(?)", i+1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec(round3Migration4); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO schema_migration_history(version) VALUES(4)"); err != nil {
+		t.Fatal(err)
+	}
+	return db
+}
+
 // @spec transaction-log
 // @ac AC-14
 // @ac AC-16
@@ -151,6 +193,39 @@ func TestDeadmanIdentityMigrationPreservesSchema4Gate(t *testing.T) {
 	retained, err := s.RetainedDeadmen(ctx, "host", uuid.Nil)
 	if err != nil || len(retained) != 1 || retained[0].TransactionID != id {
 		t.Fatalf("expired schema-4 fire time bypassed the identity gate: %+v %v", retained, err)
+	}
+}
+
+func TestDeadmanIdentityMigrationUpgradesRound3Schema4(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "round3-schema4.db")
+	raw := round3Schema4(t, path)
+	id := uuid.New()
+	if _, err := raw.Exec(`INSERT INTO recover_journal
+		(txn_id,host_id,rule_id,transactional,phase,cursor,intent_json,created_at)
+		VALUES (?,'round3-host','round3',1,'terminal',0,'[]','2026-12-04T00:00:00Z')`, id.String()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`INSERT INTO transaction_resolution
+		(txn_id,resolved,quiescence_unknown,pending_json)
+		VALUES (?,0,1,'[]')`, id.String()); err != nil {
+		t.Fatal(err)
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := OpenSQLite(ctx, path)
+	if err != nil {
+		t.Fatalf("round-3 schema-4 store did not upgrade: %v", err)
+	}
+	defer s.Close()
+	var version int
+	if err := s.db.QueryRow("SELECT MAX(version) FROM schema_migration_history").Scan(&version); err != nil || version != 5 {
+		t.Fatalf("migration version=%d error=%v", version, err)
+	}
+	marker, err := s.LoadResolution(ctx, id)
+	if err != nil || marker == nil || !marker.QuiescenceUnknown {
+		t.Fatalf("round-3 marker changed: %+v %v", marker, err)
 	}
 }
 

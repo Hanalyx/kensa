@@ -18,17 +18,26 @@ func TestSSHCompletionClassifiesExit255(t *testing.T) {
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	tr := &Transport{cfg: Config{Host: "fixture.invalid", Port: 22}}
-	for _, code := range []string{"0", "42", "255"} {
-		t.Run(code, func(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		command string
+		unknown bool
+	}{
+		{name: "0", command: "exit 0"},
+		{name: "42", command: "exit 42"},
+		{name: "255", command: "exit 255", unknown: true},
+		{name: "negative", command: "kill -TERM $$", unknown: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			ctx, finish := tr.BeginTransactionCall(context.Background())
-			result, err := tr.Run(ctx, "exit "+code)
+			result, err := tr.Run(ctx, tc.command)
 			if err != nil || result == nil {
 				t.Fatalf("Run changed its return convention: result=%+v err=%v", result, err)
 			}
 			ack, problem := finish()
-			if code == "255" {
+			if tc.unknown {
 				if ack || problem == nil {
-					t.Fatalf("ambiguous 255 admitted: ack=%v problem=%v", ack, problem)
+					t.Fatalf("ambiguous completion admitted: result=%+v ack=%v problem=%v", result, ack, problem)
 				}
 			} else if !ack || problem != nil {
 				t.Fatalf("acknowledged exit lost: ack=%v problem=%v", ack, problem)

@@ -316,6 +316,120 @@ func TestUnconfirmedArmBlocksSameHost(t *testing.T) {
 
 // @spec engine-transaction
 // @ac AC-49
+func TestControlChannelTransactionRequiresHostBeforeArm(t *testing.T) {
+	t.Log("// @spec engine-transaction\n// @ac AC-49")
+	ctx := context.Background()
+	s, err := store.OpenSQLite(ctx, filepath.Join(t.TempDir(), "store.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	h := &FakeHandler{HandlerName: "command_exec", IsCapturable: true}
+	reg := handler.NewRegistry()
+	reg.Register(h)
+	timer := &retainedFailureTimer{}
+	e := New(WithStore(s), WithRegistry(reg), WithDeadman(timer))
+	txn := &api.Transaction{
+		ID: uuid.New(), RuleID: "missing-host", Transactional: true,
+		Steps: []api.Step{{Index: 0, Mechanism: h.Name()}},
+	}
+	result, runErr := e.Run(ctx, NewFakeTransport(), txn, false)
+	if runErr != nil || result == nil || result.Status != api.StatusErrored || !result.HostUnchanged ||
+		result.Error == nil || !strings.Contains(result.Error.Error(), "host identity") {
+		t.Fatalf("missing host was not refused cleanly: result=%+v error=%v", result, runErr)
+	}
+	if timer.arms != 0 || h.CaptureCalls != 0 || h.ApplyCalls != 0 {
+		t.Fatalf("missing host reached host work: arms=%d capture=%d apply=%d", timer.arms, h.CaptureCalls, h.ApplyCalls)
+	}
+}
+
+// @spec engine-transaction
+// @ac AC-49
+func TestEmptyHostAdmissionRefusesAnyRetainedDeadman(t *testing.T) {
+	t.Log("// @spec engine-transaction\n// @ac AC-49")
+	ctx := context.Background()
+	s, err := store.OpenSQLite(ctx, filepath.Join(t.TempDir(), "store.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	blocker := uuid.New()
+	if err := s.PrepareTransaction(ctx, api.JournalEntry{
+		TxnID: blocker, HostID: "known-host", RuleID: "blocker", Phase: "prepared", Cursor: -1, CreatedAt: time.Now().UTC(),
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordDeadman(ctx, blocker, []store.DeadmanLeg{{Scheduler: "opaque", JobID: "known-host-leg"}}, time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	h := &FakeHandler{HandlerName: "plain-empty-host", IsCapturable: true}
+	reg := handler.NewRegistry()
+	reg.Register(h)
+	e := New(WithStore(s), WithRegistry(reg))
+	txn := &api.Transaction{
+		ID: uuid.New(), RuleID: "empty-host", Transactional: true,
+		Steps: []api.Step{{Index: 0, Mechanism: h.Name()}},
+	}
+	result, runErr := e.Run(ctx, NewFakeTransport(), txn, false)
+	if runErr != nil || result == nil || result.Status != api.StatusErrored || !result.HostUnchanged ||
+		result.Error == nil || !strings.Contains(result.Error.Error(), blocker.String()) {
+		t.Fatalf("empty host did not fail closed across retained hosts: result=%+v error=%v", result, runErr)
+	}
+	if h.CaptureCalls != 0 || h.ApplyCalls != 0 {
+		t.Fatalf("empty-host refusal followed host work: capture=%d apply=%d", h.CaptureCalls, h.ApplyCalls)
+	}
+}
+
+// @spec deadman-timer
+// @ac AC-21
+// @spec engine-transaction
+// @ac AC-49
+func TestRetainedDeadmanRefusalListsEveryLegIdentity(t *testing.T) {
+	t.Log("// @spec deadman-timer\n// @ac AC-21\n// @spec engine-transaction\n// @ac AC-49")
+	ctx := context.Background()
+	s, err := store.OpenSQLite(ctx, filepath.Join(t.TempDir(), "store.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	id := uuid.New()
+	host := "identity-host"
+	marker := "/var/lib/kensa/deadman/recorded.marker"
+	if err := s.PrepareTransaction(ctx, api.JournalEntry{
+		TxnID: id, HostID: host, RuleID: "identity", Phase: "prepared", Cursor: -1, CreatedAt: time.Now().UTC(),
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordDeadman(ctx, id, []store.DeadmanLeg{
+		{Scheduler: "systemd-run", JobID: "kensa-rollback-recorded"},
+		{Scheduler: "at", JobID: "73", Marker: marker},
+	}, time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	h := &FakeHandler{HandlerName: "identity-refusal", IsCapturable: true}
+	reg := handler.NewRegistry()
+	reg.Register(h)
+	result, runErr := New(WithStore(s), WithRegistry(reg)).Run(ctx, NewFakeTransport(), &api.Transaction{
+		ID: uuid.New(), HostID: host, RuleID: "later", Transactional: true,
+		Steps: []api.Step{{Index: 0, Mechanism: h.Name()}},
+	}, false)
+	if runErr != nil || result == nil || result.Error == nil {
+		t.Fatalf("retained record was not refused: result=%+v error=%v", result, runErr)
+	}
+	message := result.Error.Error()
+	for _, want := range []string{
+		host, "kensa-rollback-recorded.timer", "kensa-rollback-recorded.service",
+		"at job 73", marker, "/var/lib/kensa/deadman/kensa-rollback-" + id.String() + ".sh",
+		"remote work has stopped", "completed its rollback", "gone without running",
+	} {
+		if !strings.Contains(message, want) {
+			t.Errorf("refusal omits %q: %s", want, message)
+		}
+	}
+}
+
+// @spec engine-transaction
+// @ac AC-49
 func TestConcurrentArmsCannotBothReachApply(t *testing.T) {
 	t.Log("// @spec engine-transaction\n// @ac AC-49")
 	ctx := context.Background()
