@@ -16,7 +16,6 @@ import (
 	"github.com/Hanalyx/kensa/internal/engine"
 	"github.com/Hanalyx/kensa/internal/engine/deadman"
 	"github.com/Hanalyx/kensa/internal/handler"
-	"github.com/Hanalyx/kensa/internal/store"
 
 	// Register sysctlset so dry-run rollback tests can use it.
 	_ "github.com/Hanalyx/kensa/internal/handlers/sysctlset"
@@ -115,6 +114,9 @@ func (f *substringFakeTransport) Run(_ context.Context, cmd string) (*api.Comman
 		if r, handled := f.Hook(cmd); handled {
 			return r, nil
 		}
+	}
+	if strings.Contains(cmd, "systemctl show") && strings.Contains(cmd, "ActiveState") {
+		return &api.CommandResult{Stdout: "LoadState=not-found\nActiveState=inactive\n"}, nil
 	}
 	if _, pinned := f.Results["atq"]; !pinned {
 		if r, handled := f.atSpool(cmd); handled {
@@ -534,90 +536,6 @@ func TestDeadman_D005_AgentCancelRejectsExecutionBegan(t *testing.T) {
 	}
 	if err := a.Cancel(context.Background(), nilTransport{}, txnID); err == nil || !strings.Contains(strings.ToLower(err.Error()), "execution") {
 		t.Fatalf("agent rollback start was accepted as a clean cancel: %v", err)
-	}
-}
-
-// @spec deadman-timer
-// @ac AC-21
-func TestDeadman_DurableLegConfirmationUsesSchedulerIdentity(t *testing.T) {
-	t.Log("// @spec deadman-timer\n// @ac AC-21")
-	txnID := uuid.New()
-	marker := "/run/kensa/deadman/txn.fired"
-	state := store.RetainedDeadman{TransactionID: txnID, Legs: []store.DeadmanLeg{
-		{Scheduler: "systemd-run", JobID: "kensa-rollback-txn"},
-		{Scheduler: "at", JobID: "42", Marker: marker},
-	}}
-	queued := true
-	reused := false
-	serviceActive := false
-	rollbackScriptPresent := false
-	tp := newSubTP()
-	tp.Hook = func(cmd string) (*api.CommandResult, bool) {
-		switch {
-		case strings.Contains(cmd, "systemctl show") && strings.Contains(cmd, ".service") && serviceActive:
-			return &api.CommandResult{ExitCode: 0, Stdout: "LoadState=loaded\nActiveState=active\n"}, true
-		case strings.Contains(cmd, "systemctl show"):
-			return &api.CommandResult{ExitCode: 0, Stdout: "LoadState=loaded\nActiveState=inactive\n"}, true
-		case strings.HasPrefix(cmd, "atq"):
-			if queued {
-				return &api.CommandResult{ExitCode: 0, Stdout: "42\tFri Dec  5 22:00:00 2026 a root\n"}, true
-			}
-			return &api.CommandResult{ExitCode: 0}, true
-		case strings.HasPrefix(cmd, "at -c"):
-			body := ": " + marker + "; sh /run/kensa/deadman/txn.sh\n"
-			if reused {
-				body = "echo unrelated\n"
-			}
-			return &api.CommandResult{ExitCode: 0, Stdout: body}, true
-		case strings.HasPrefix(cmd, "test ! -e "):
-			if rollbackScriptPresent {
-				return &api.CommandResult{ExitCode: 1}, true
-			}
-			return &api.CommandResult{ExitCode: 0}, true
-		}
-		return nil, false
-	}
-	a := deadman.New(0, handler.Default())
-	if err := a.ConfirmDeadmanGone(context.Background(), tp, state); err == nil || !strings.Contains(err.Error(), "still queued") {
-		t.Fatalf("live at leg admitted after systemd leg ended: %v", err)
-	}
-	queued = false
-	serviceActive = true
-	if err := a.ConfirmDeadmanGone(context.Background(), tp, state); err == nil || !strings.Contains(err.Error(), ".service") {
-		t.Fatalf("running systemd rollback service was admitted: %v", err)
-	}
-	serviceActive = false
-	rollbackScriptPresent = true
-	if err := a.ConfirmDeadmanGone(context.Background(), tp, state); err == nil || !strings.Contains(err.Error(), "may still run") {
-		t.Fatalf("running at rollback script was admitted: %v", err)
-	}
-	rollbackScriptPresent = false
-	if err := a.ConfirmDeadmanGone(context.Background(), tp, state); err != nil {
-		t.Fatalf("gone mixed legs refused: %v", err)
-	}
-	queued = true
-	reused = true
-	if err := a.ConfirmDeadmanGone(context.Background(), tp, state); err != nil {
-		t.Fatalf("reused at job number was mistaken for the recorded leg: %v", err)
-	}
-}
-
-// @spec deadman-timer
-// @ac AC-21
-func TestDeadman_AgentLegConfirmationIsReadOnly(t *testing.T) {
-	t.Log("// @spec deadman-timer\n// @ac AC-21")
-	fake := &fakeAgentDeadmanClient{cancelActive: true}
-	a := deadman.New(0, handler.Default())
-	a.UseAgentClient(fake)
-	state := store.RetainedDeadman{
-		TransactionID: uuid.New(),
-		Legs:          []store.DeadmanLeg{{Scheduler: "agent", JobID: uuid.NewString()}},
-	}
-	if err := a.ConfirmDeadmanGone(context.Background(), nilTransport{}, state); err == nil || !strings.Contains(err.Error(), "read-only") {
-		t.Fatalf("agent leg did not fail closed without a status RPC: %v", err)
-	}
-	if fake.cancelCalled != 0 {
-		t.Fatalf("admission canceled another transaction's live agent timer: calls=%d", fake.cancelCalled)
 	}
 }
 

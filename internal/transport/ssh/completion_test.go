@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/Hanalyx/kensa/internal/completion"
 )
 
 // @spec engine-transaction
@@ -43,5 +45,16 @@ func TestSSHCompletionClassifiesExit255(t *testing.T) {
 				t.Fatalf("acknowledged exit lost: ack=%v problem=%v", ack, problem)
 			}
 		})
+	}
+}
+
+// @spec engine-transaction
+// @ac AC-29
+func TestSSHCompletionRejectsNilResult(t *testing.T) {
+	ctx, finish := completion.Begin(context.Background())
+	classifyRemoteCompletion(ctx, nil, nil)
+	acknowledged, err := finish()
+	if acknowledged || err == nil {
+		t.Fatalf("nil result admitted: acknowledged=%v error=%v", acknowledged, err)
 	}
 }

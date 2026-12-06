@@ -108,13 +108,11 @@ type DeadmanArmer interface {
 	Cancel(ctx context.Context, transport api.Transport, txnID uuid.UUID) error
 }
 
-// DeadmanStateProvider exposes the concrete scheduled legs after Arm and can
-// prove, from a later process, that every durable leg is gone. The production
-// armer implements it. An armer without this capability is recorded as an
-// opaque leg and therefore fails closed until operator acknowledgment.
+// DeadmanStateProvider exposes the concrete scheduled legs after Arm. The
+// production armer implements it. An armer without this capability is recorded
+// as an opaque leg and therefore fails closed until operator acknowledgment.
 type DeadmanStateProvider interface {
 	DeadmanState(txnID uuid.UUID) (store.RetainedDeadman, bool)
-	ConfirmDeadmanGone(ctx context.Context, transport api.Transport, state store.RetainedDeadman) error
 }
 
 // EventBus is the engine's connection to the event stream that

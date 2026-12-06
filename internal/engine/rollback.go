@@ -114,7 +114,7 @@ func (e *Engine) RollbackTransaction(ctx context.Context, transport api.Transpor
 		return nil, rerr
 	}
 	defer recRelease()
-	if err := e.retainedDeadmanRefusal(ctx, transport, record.HostID, uuid.Nil); err != nil {
+	if err := e.retainedDeadmanRefusal(ctx, record.HostID, uuid.Nil); err != nil {
 		return nil, fmt.Errorf("manual rollback refused by retained deadman: %w", err)
 	}
 
@@ -130,7 +130,7 @@ func (e *Engine) RollbackTransaction(ctx context.Context, transport api.Transpor
 			if record.HostID != "" {
 				command = fmt.Sprintf("kensa recover --host %s --txn %s --acknowledge-quiescence", record.HostID, record.ID)
 			}
-			return nil, fmt.Errorf("manual rollback refused: remote quiescence unknown; check the host then use %s", command)
+			return nil, fmt.Errorf("manual rollback refused: remote quiescence unknown; %s, then use %s", store.QuiescenceAcknowledgmentPrecondition, command)
 		}
 	}
 

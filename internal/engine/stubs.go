@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	"fmt"
 	"sync"
 	"time"
 
@@ -55,7 +54,7 @@ func (s *inMemoryStore) RetainedDeadmen(_ context.Context, host string, exclude 
 	defer s.mu.Unlock()
 	var out []store.RetainedDeadman
 	for id, record := range s.deadmen {
-		if id != exclude && record.HostID == host {
+		if id != exclude && (host == "" || record.HostID == host) {
 			out = append(out, record)
 		}
 	}
@@ -162,13 +161,6 @@ func (noopDeadman) Cancel(_ context.Context, _ api.Transport, _ uuid.UUID) error
 
 func (noopDeadman) DeadmanState(id uuid.UUID) (store.RetainedDeadman, bool) {
 	return store.RetainedDeadman{TransactionID: id}, true
-}
-
-func (noopDeadman) ConfirmDeadmanGone(_ context.Context, _ api.Transport, state store.RetainedDeadman) error {
-	if len(state.Legs) == 0 {
-		return nil
-	}
-	return fmt.Errorf("noop deadman cannot confirm retained legs")
 }
 
 // noopEventBus is a no-op [EventBus] used when the caller does not wire

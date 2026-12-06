@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -51,7 +52,7 @@ type retainedDeadmanStore interface {
 	RetainedDeadmen(context.Context, string, uuid.UUID) ([]store.RetainedDeadman, error)
 }
 
-func (e *Engine) retainedDeadmanRefusal(ctx context.Context, transport api.Transport, host string, exclude uuid.UUID) error {
+func (e *Engine) retainedDeadmanRefusal(ctx context.Context, host string, exclude uuid.UUID) error {
 	rs, ok := e.store.(retainedDeadmanStore)
 	if !ok {
 		return nil
@@ -60,32 +61,34 @@ func (e *Engine) retainedDeadmanRefusal(ctx context.Context, transport api.Trans
 	if err != nil {
 		return fmt.Errorf("check retained deadman for host %q: %w", host, err)
 	}
-	provider, inspectable := e.deadman.(DeadmanStateProvider)
+	var records []string
 	for _, record := range retained {
-		var confirmationErr error
-		if inspectable && transport != nil {
-			confirmationErr = provider.ConfirmDeadmanGone(ctx, transport, record)
-			if confirmationErr == nil {
-				if err := rs.ClearDeadman(ctx, record.TransactionID); err != nil {
-					return fmt.Errorf("clear confirmed deadman for transaction %s: %w", record.TransactionID, err)
-				}
-				continue
+		var legs []string
+		for _, leg := range record.Legs {
+			switch leg.Scheduler {
+			case "systemd-run":
+				legs = append(legs, fmt.Sprintf("systemd units %s.timer and %s.service", leg.JobID, leg.JobID))
+			case "at":
+				legs = append(legs, fmt.Sprintf("at job %s (marker %s; script /var/lib/kensa/deadman/kensa-rollback-%s.sh)",
+					leg.JobID, leg.Marker, record.TransactionID))
+			default:
+				legs = append(legs, fmt.Sprintf("%s leg %s", leg.Scheduler, leg.JobID))
 			}
 		}
-		info := ""
+		fire := ""
 		if !record.FiresAt.IsZero() {
-			info = fmt.Sprintf(" (informational fire time %s)", record.FiresAt.Format(time.RFC3339Nano))
+			fire = fmt.Sprintf("; informational fire time %s", record.FiresAt.Format(time.RFC3339Nano))
 		}
 		command := fmt.Sprintf("kensa recover --txn %s --acknowledge-quiescence", record.TransactionID)
-		if host != "" {
-			command = fmt.Sprintf("kensa recover --host %s --txn %s --acknowledge-quiescence", host, record.TransactionID)
+		if record.HostID != "" {
+			command = fmt.Sprintf("kensa recover --host %s --txn %s --acknowledge-quiescence", record.HostID, record.TransactionID)
 		}
-		reason := "automatic on-host confirmation was unavailable"
-		if confirmationErr != nil {
-			reason = confirmationErr.Error()
-		}
-		return fmt.Errorf("host %q has a retained deadman for transaction %s%s (%s); confirm on the host that every recorded timer fired or is gone, then use %s before starting new work",
-			host, record.TransactionID, info, reason, command)
+		records = append(records, fmt.Sprintf("transaction %s (recorded host %q%s): %s; acknowledge with %s",
+			record.TransactionID, record.HostID, fire, strings.Join(legs, ", "), command))
+	}
+	if len(records) > 0 {
+		return fmt.Errorf("host %q has retained deadman work: %s; %s before starting new work",
+			host, strings.Join(records, "; "), store.QuiescenceAcknowledgmentPrecondition)
 	}
 	return nil
 }

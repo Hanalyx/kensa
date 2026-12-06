@@ -111,7 +111,7 @@ func (e *Engine) executePrepared(ctx context.Context, tr api.Transport, txn *api
 		if err == nil {
 			// The host-side cancel is confirmed even if clearing the local durable
 			// record fails. Do not issue a second cancel against a finished leg;
-			// keep the record fail-closed for later on-host confirmation instead.
+			// keep the record fail-closed for explicit acknowledgment instead.
 			armed = false
 			err = clearRecordedDeadman()
 			x.issue(err)
@@ -121,10 +121,13 @@ func (e *Engine) executePrepared(ctx context.Context, tr api.Transport, txn *api
 		return err
 	}
 	if armed {
-		// Close the cross-process check-then-write window. Every process records
-		// its own arm first; a process that then sees another live record refuses
-		// before its first Apply. At most one contender can pass this check.
-		if err := e.retainedDeadmanRefusal(ctx, tr, txn.HostID, txn.ID); err != nil {
+		// Between contenders that both arm, close the cross-process
+		// check-then-write window. Every armed process records its own arm first;
+		// one that then sees another live record refuses before first Apply. An
+		// unarmed mutation has no durable admission record, and the per-host lock
+		// is in-process only; this check makes no claim about that mixed race.
+		// Two armed contenders may both refuse rather than electing one winner.
+		if err := e.retainedDeadmanRefusal(ctx, txn.HostID, txn.ID); err != nil {
 			cancelErr := cancelDeadman()
 			return e.errored(ctx, txn, start, api.PhaseCapture, errors.Join(err, cancelErr))
 		}

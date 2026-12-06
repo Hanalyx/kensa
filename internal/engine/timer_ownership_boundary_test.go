@@ -52,10 +52,6 @@ func (inertStateTimer) Cancel(context.Context, api.Transport, uuid.UUID) error {
 func (inertStateTimer) DeadmanState(id uuid.UUID) (store.RetainedDeadman, bool) {
 	return store.RetainedDeadman{TransactionID: id}, true
 }
-func (inertStateTimer) ConfirmDeadmanGone(context.Context, api.Transport, store.RetainedDeadman) error {
-	return nil
-}
-
 func (d *inspectArmTimer) Arm(ctx context.Context, _ api.Transport, _ uuid.UUID, _ []api.PreState) (string, int64, error) {
 	marker, err := d.store.LoadResolution(ctx, d.txnID)
 	if err != nil {
@@ -340,6 +336,23 @@ func TestControlChannelTransactionRequiresHostBeforeArm(t *testing.T) {
 	}
 	if timer.arms != 0 || h.CaptureCalls != 0 || h.ApplyCalls != 0 {
 		t.Fatalf("missing host reached host work: arms=%d capture=%d apply=%d", timer.arms, h.CaptureCalls, h.ApplyCalls)
+	}
+
+	rule := &api.Rule{ID: "missing-plan-host", Transactional: true, Implementations: []api.Implementation{{
+		Default: true, Remediation: api.Remediation{Steps: []api.RemediationStep{{Mechanism: h.Name()}}},
+	}}}
+	plan, err := e.PlanTransaction(ctx, NewFakeTransport(), rule)
+	if err != nil || plan.HostID != "" {
+		t.Fatalf("anonymous plan fixture: plan=%+v error=%v", plan, err)
+	}
+	h.CaptureCalls = 0
+	result, runErr = e.ExecutePlan(ctx, NewFakeTransport(), plan)
+	if runErr != nil || result == nil || result.Status != api.StatusErrored || !result.HostUnchanged ||
+		result.Error == nil || !strings.Contains(result.Error.Error(), "host identity") {
+		t.Fatalf("anonymous ExecutePlan was not refused cleanly: result=%+v error=%v", result, runErr)
+	}
+	if timer.arms != 0 || h.CaptureCalls != 0 || h.ApplyCalls != 0 {
+		t.Fatalf("anonymous ExecutePlan reached host work: arms=%d capture=%d apply=%d", timer.arms, h.CaptureCalls, h.ApplyCalls)
 	}
 }
 

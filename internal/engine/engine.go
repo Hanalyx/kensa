@@ -111,6 +111,14 @@ type DeadmanAgentClient interface {
 	CancelDeadman(ctx context.Context, txnID string) (wasActive bool, err error)
 }
 
+// DeadmanCancelStateClient is the wire capability required to prove a clean
+// agent-mode cancel. An older client that reports only whether an arm existed
+// cannot distinguish a queued timer from rollback execution that already
+// began, so the deadman armer fails closed when this capability is absent.
+type DeadmanCancelStateClient interface {
+	CancelDeadmanState(ctx context.Context, txnID string) (wasActive, executionBegan bool, err error)
+}
+
 // AgentAwareDeadmanArmer is the optional capability
 // interface a DeadmanArmer can satisfy to receive the
 // engine's AgentClient. D-005 deliverable: when WithAgentClient
@@ -327,7 +335,10 @@ func (e *Engine) Run(ctx context.Context, transport api.Transport, txn *api.Tran
 	}
 	defer recRelease()
 	ctx = e.withExecution(ctx, txn)
-	if err := e.retainedDeadmanRefusal(ctx, transport, txn.HostID, txn.ID); err != nil {
+	if shouldArmDeadman(txn, e.registry) && txn.HostID == "" {
+		return e.errored(ctx, txn, startedAt, api.PhaseCapture, errors.New("control-channel transaction requires a non-empty host identity before deadman arm")), nil
+	}
+	if err := e.retainedDeadmanRefusal(ctx, txn.HostID, txn.ID); err != nil {
 		return e.errored(ctx, txn, startedAt, api.PhaseCapture, err), nil
 	}
 

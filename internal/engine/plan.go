@@ -114,9 +114,12 @@ func (e *Engine) ExecutePlan(ctx context.Context, transport api.Transport, plan 
 	}
 	defer release()
 	ctx = e.withExecution(ctx, txn)
-	if err := e.retainedDeadmanRefusal(ctx, transport, txn.HostID, txn.ID); err != nil {
-		startedAt := time.Now().UTC()
-		txn.StartedAt = startedAt
+	startedAt := time.Now().UTC()
+	txn.StartedAt = startedAt
+	if shouldArmDeadman(txn, e.registry) && txn.HostID == "" {
+		return e.errored(ctx, txn, startedAt, api.PhaseCapture, fmt.Errorf("control-channel plan requires a non-empty host identity before deadman arm")), nil
+	}
+	if err := e.retainedDeadmanRefusal(ctx, txn.HostID, txn.ID); err != nil {
 		return e.errored(ctx, txn, startedAt, api.PhaseCapture, err), nil
 	}
 	if err := ctx.Err(); err != nil {
@@ -173,9 +176,6 @@ func (e *Engine) ExecutePlan(ctx context.Context, transport api.Transport, plan 
 	if err := e.preflight(txn); err != nil {
 		return e.errored(ctx, txn, time.Now().UTC(), api.PhaseCapture, err), nil
 	}
-
-	startedAt := time.Now().UTC()
-	txn.StartedAt = startedAt
 
 	if err := ctx.Err(); err != nil {
 		return e.errored(ctx, txn, startedAt, api.PhaseCapture, err), nil

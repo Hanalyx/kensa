@@ -127,19 +127,6 @@ func terminalFailedApplyFixture(t *testing.T, stepCount int) *cancellationFixtur
 	return f
 }
 
-type panelDeadmanInspector struct{ err error }
-
-func (panelDeadmanInspector) Arm(context.Context, api.Transport, uuid.UUID, []api.PreState) (string, int64, error) {
-	return "", 0, nil
-}
-func (panelDeadmanInspector) Cancel(context.Context, api.Transport, uuid.UUID) error { return nil }
-func (panelDeadmanInspector) DeadmanState(uuid.UUID) (store.RetainedDeadman, bool) {
-	return store.RetainedDeadman{}, false
-}
-func (p panelDeadmanInspector) ConfirmDeadmanGone(context.Context, api.Transport, store.RetainedDeadman) error {
-	return p.err
-}
-
 func injectPanelDeadman(t *testing.T, f *cancellationFixture, job string) {
 	t.Helper()
 	db, err := sql.Open("sqlite", f.db)
@@ -245,19 +232,19 @@ func TestRetainedTimerGatesManualRollbackAndRecovery(t *testing.T) {
 		f.expectFile(t, 0, false)
 	})
 
-	t.Run("manual-confirmed-gone", func(t *testing.T) {
+	t.Run("manual-acknowledged", func(t *testing.T) {
 		f := terminalFileFixture(t)
-		injectPanelDeadman(t, f, "gone")
-		reg := handler.NewRegistry()
-		reg.Register(filecontent.New())
-		e := engine.New(engine.WithStore(f.store), engine.WithRegistry(reg), engine.WithDeadman(panelDeadmanInspector{}))
+		injectPanelDeadman(t, f, "acknowledged")
+		if err := f.store.AcknowledgeQuiescence(context.Background(), f.txn.ID, f.txn.HostID); err != nil {
+			t.Fatalf("timer acknowledgment failed: %v", err)
+		}
 		record, err := f.store.Get(context.Background(), f.txn.ID)
 		if err != nil {
 			t.Fatal(err)
 		}
-		result, err := e.RollbackTransaction(context.Background(), f.transport, record)
+		result, err := f.engine.RollbackTransaction(context.Background(), f.transport, record)
 		if err != nil || result == nil || !result.Success {
-			t.Fatalf("confirmed-gone timer did not release manual rollback: result=%+v error=%v", result, err)
+			t.Fatalf("acknowledged timer did not release manual rollback: result=%+v error=%v", result, err)
 		}
 		f.expectFile(t, 0, true)
 	})
@@ -294,7 +281,7 @@ func TestRetainedTimerGatesManualRollbackAndRecovery(t *testing.T) {
 		f.expectFile(t, 0, false)
 	})
 
-	t.Run("crash-recovery-confirmed-gone", func(t *testing.T) {
+	t.Run("crash-recovery-acknowledged", func(t *testing.T) {
 		f := newCancellationFixture(t)
 		ctx := context.Background()
 		f.txn.Steps = f.txn.Steps[:1]
@@ -310,12 +297,9 @@ func TestRetainedTimerGatesManualRollbackAndRecovery(t *testing.T) {
 			t.Fatal(err)
 		}
 		injectPanelDeadman(t, f, "gone")
-		reg := handler.NewRegistry()
-		reg.Register(filecontent.New())
-		e := engine.New(engine.WithStore(f.store), engine.WithRegistry(reg), engine.WithDeadman(panelDeadmanInspector{}))
-		report, err := e.RecoverReport(ctx, f.transport, f.txn.HostID)
+		report, err := f.engine.RecoverAcknowledged(ctx, f.transport, f.txn.HostID, f.txn.ID)
 		if err != nil || len(report.Results) != 1 || len(report.Refusals) != 0 {
-			t.Fatalf("confirmed-gone timer did not release recovery: report=%+v error=%v", report, err)
+			t.Fatalf("acknowledged timer did not release recovery: report=%+v error=%v", report, err)
 		}
 		f.expectFile(t, 0, true)
 	})

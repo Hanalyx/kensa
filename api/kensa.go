@@ -480,8 +480,9 @@ func remediateWithOptionalOverrides(ctx context.Context, scanner ScannerBackend,
 // txnID, using pre-state loaded from the transaction log. Returns
 // the [RollbackResult] for the operation.
 // Recorded unknown quiescence and a retained deadman are refused. Kensa first
-// checks exact scheduler identities on the host; otherwise the operator checks
-// that remote work stopped and every timer fired or is gone, then uses
+// lists each retained scheduler identity; the operator confirms on that host
+// that remote work stopped and every listed timer completed its rollback or is
+// gone without running, then uses
 // kensa recover --host H --txn UUID --acknowledge-quiescence.
 // This refusal can return an error even when no inverse ran.
 //

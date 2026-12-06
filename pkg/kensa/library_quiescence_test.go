@@ -70,7 +70,7 @@ func TestLibraryRemediateUnknownClearsByID(t *testing.T) {
 		t.Fatalf("not an unknown transaction: %+v %v", tx, err)
 	}
 	record, err := svc.store.Get(context.Background(), tx.TransactionID)
-	if err != nil || record.HostID != "" {
+	if err != nil || record.HostID != "caller-target" {
 		t.Fatalf("host wiring changed: %+v %v", record, err)
 	}
 	_, err = svc.Rollback(context.Background(), api.HostConfig{Hostname: "caller-target"}, tx.TransactionID)
@@ -93,5 +93,5 @@ func TestLibraryRemediateUnknownClearsByID(t *testing.T) {
 	if err != nil || m.QuiescenceUnknown || m.Resolved {
 		t.Fatalf("wrong cleared state: %+v %v", m, err)
 	}
-	t.Logf("real Remediate/runner path retained empty host; UUID-only clear did no restore; elapsed=%s", time.Since(started))
+	t.Logf("real Remediate/runner path retained the connected host; UUID-only clear did no restore; elapsed=%s", time.Since(started))
 }

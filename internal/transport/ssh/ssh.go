@@ -361,16 +361,7 @@ func (t *Transport) reuseArgs() []string {
 // `sudo -S -p ” sh -c '...'` with the password fed over stdin when one
 // is. The password is never placed in argv; see [sudoWrap].
 func (t *Transport) Run(ctx context.Context, command string) (result *api.CommandResult, runErr error) {
-	defer func() {
-		switch {
-		case runErr != nil:
-			completion.Unknown(ctx, runErr)
-		case result == nil || result.ExitCode < 0 || result.ExitCode == 255:
-			completion.Unknown(ctx, fmt.Errorf("ssh: remote completion not established: result=%v", result))
-		default:
-			completion.Acknowledge(ctx)
-		}
-	}()
+	defer func() { classifyRemoteCompletion(ctx, result, runErr) }()
 	t.mu.Lock()
 	if t.closed {
 		t.mu.Unlock()
@@ -413,6 +404,17 @@ func (t *Transport) Run(ctx context.Context, command string) (result *api.Comman
 		Stderr:   trimNewline(stderr.String()),
 		Duration: duration,
 	}, nil
+}
+
+func classifyRemoteCompletion(ctx context.Context, result *api.CommandResult, runErr error) {
+	switch {
+	case runErr != nil:
+		completion.Unknown(ctx, runErr)
+	case result == nil || result.ExitCode < 0 || result.ExitCode == 255:
+		completion.Unknown(ctx, fmt.Errorf("ssh: remote completion not established: result=%v", result))
+	default:
+		completion.Acknowledge(ctx)
+	}
 }
 
 // Put uploads a local file to remotePath on the target host. The mode

@@ -47,7 +47,7 @@ func runRecover(ctx context.Context, dbPath string, args []string) error {
 	fs.BoolVarP(&quiet, "quiet", ShortQuiet, false, "suppress default output")
 
 	fs.StringVar(&txnText, "txn", "", "recover one transaction after checking remote quiescence; requires --acknowledge-quiescence")
-	fs.BoolVar(&acknowledge, "acknowledge-quiescence", false, "confirm remote work stopped and every retained timer fired or is gone")
+	fs.BoolVar(&acknowledge, "acknowledge-quiescence", false, store.QuiescenceAcknowledgmentPrecondition)
 
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, pflag.ErrHelp) {
@@ -247,8 +247,9 @@ func printRecoverUsage(w io.Writer) {
 
 Compensate only interrupted transactions without a terminal record, using the
 durable recovery journal. Terminal outcomes are never automatically restored.
-Default recovery refuses detected unknown quiescence. After checking that remote
-work stopped and any retained deadman fired or is gone, use --txn UUID with
+Default recovery refuses detected unknown quiescence. After confirming on the
+host that remote work stopped and every listed timer either completed its
+rollback or is gone without running, use --txn UUID with
 --acknowledge-quiescence to clear one flag and its host-admission gate.
 For a terminal transaction this only records an unsigned clearance timestamp:
 no inverse runs. Then use kensa rollback --txn UUID as a separate operator action;
@@ -279,7 +280,7 @@ change to the same settings.
       --sudo-password string   sudo password for non-NOPASSWD hosts
       --strict-host-keys       verify SSH host keys; reject unknown
       --txn UUID               clear one unknown transaction by ID; requires acknowledgment
-      --acknowledge-quiescence  confirm remote work stopped and every retained timer fired or is gone
+      --acknowledge-quiescence  confirm on the host that remote work has stopped and every listed timer either completed its rollback or is gone without running
   -q, --quiet                  suppress default output
   -D, --db string              SQLite transaction-log path (default: .kensa/results.db)
 

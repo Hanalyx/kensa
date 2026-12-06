@@ -603,3 +603,29 @@ func TestClient_CloseRejectsInFlight(t *testing.T) {
 		t.Fatal("in-flight Apply did not return within 2s of Close")
 	}
 }
+
+// @spec deadman-timer
+// @ac AC-19
+func TestClientCancelDeadmanRequiresExecutionState(t *testing.T) {
+	t.Log("// @spec deadman-timer\n// @ac AC-19")
+	handler := func(req *wirev1.Request) *wirev1.Response {
+		return &wirev1.Response{
+			SchemaVersion: req.GetSchemaVersion(),
+			CorrelationId: req.GetCorrelationId(),
+			Payload: &wirev1.Response_CancelDeadmanResp{CancelDeadmanResp: &wirev1.CancelDeadmanResponse{
+				WasActive: true,
+			}},
+		}
+	}
+	clientIn, clientOut, cleanup := runCustomServer(t, handler)
+	defer cleanup()
+	c, err := Open(clientIn, clientOut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	active, began, err := c.CancelDeadmanState(context.Background(), "legacy-agent")
+	if err == nil || active || began || !errors.Is(err, ErrVariantMismatch) {
+		t.Fatalf("missing execution state admitted: active=%v began=%v error=%v", active, began, err)
+	}
+}

@@ -196,7 +196,10 @@ func TestDeadmanIdentityMigrationPreservesSchema4Gate(t *testing.T) {
 	}
 }
 
+// @spec transaction-log
+// @ac AC-20
 func TestDeadmanIdentityMigrationUpgradesRound3Schema4(t *testing.T) {
+	t.Log("// @spec transaction-log\n// @ac AC-20")
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "round3-schema4.db")
 	raw := round3Schema4(t, path)

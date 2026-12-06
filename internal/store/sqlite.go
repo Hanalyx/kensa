@@ -150,7 +150,7 @@ func (s *SQLite) migrate(ctx context.Context) error {
 	var current int
 	var err error
 	for {
-		current, err = readSchemaVersion(ctx, s.db)
+		current, err = readSchemaVersionSnapshot(ctx, s.db)
 		if err == nil {
 			break
 		}
@@ -210,6 +210,11 @@ func (s *SQLite) migrate(ctx context.Context) error {
 		return err
 	}
 	for v := current; v < schemaVersion; v++ {
+		if v+1 == 5 {
+			if err := ensureRound3ResolutionColumns(ctx, conn); err != nil {
+				return fmt.Errorf("store: prepare migration 5: %w", err)
+			}
+		}
 		if _, err := conn.ExecContext(ctx, migrations[v]); err != nil {
 			return fmt.Errorf("store: migration %d failed: %w", v+1, err)
 		}
@@ -235,6 +240,35 @@ func (s *SQLite) currentSchemaVersion(ctx context.Context) (int, error) {
 
 type schemaQuerier interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+// readSchemaVersionSnapshot keeps the history-table probe and its legacy
+// fallback in one SQLite snapshot. Without that boundary, a concurrent first
+// opener can create/rename the two schema objects between SELECTs and make a
+// fresh database appear malformed.
+func readSchemaVersionSnapshot(ctx context.Context, db *sql.DB) (int, error) {
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	return readSchemaVersion(ctx, tx)
+}
+
+// ensureRound3ResolutionColumns repairs the exact schema-4 shape written by
+// the round-3 review candidate. That shape predates deadman_fires_at, while
+// migration 5 uses the column to preserve an existing conservative gate.
+func ensureRound3ResolutionColumns(ctx context.Context, conn *sql.Conn) error {
+	var present bool
+	if err := conn.QueryRowContext(ctx,
+		`SELECT EXISTS(SELECT 1 FROM pragma_table_info('transaction_resolution') WHERE name='deadman_fires_at')`).Scan(&present); err != nil {
+		return err
+	}
+	if present {
+		return nil
+	}
+	_, err := conn.ExecContext(ctx, `ALTER TABLE transaction_resolution ADD COLUMN deadman_fires_at INTEGER`)
+	return err
 }
 
 func readSchemaVersion(ctx context.Context, q schemaQuerier) (int, error) {
@@ -445,7 +479,7 @@ func (s *SQLite) PersistRollback(ctx context.Context, txnID uuid.UUID, results [
 		return markerErr
 	}
 	if marker.QuiescenceUnknown {
-		return fmt.Errorf("manual rollback refused: quiescence unknown for %s; use kensa recover with --txn and --acknowledge-quiescence", txnID)
+		return fmt.Errorf("manual rollback refused: quiescence unknown for %s; %s, then use kensa recover with --txn and --acknowledge-quiescence", txnID, QuiescenceAcknowledgmentPrecondition)
 	}
 	if pending.Valid {
 		if err := json.Unmarshal([]byte(pending.String), &marker.Pending); err != nil {

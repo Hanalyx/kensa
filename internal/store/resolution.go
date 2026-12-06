@@ -19,8 +19,8 @@ type Resolution struct {
 	Resolved          bool
 	QuiescenceUnknown bool
 	// WorkQuiescenceUnknown distinguishes an uncertain Apply/rollback from
-	// uncertainty about the deadman itself. Confirming every recorded timer
-	// leg gone clears only the latter.
+	// uncertainty about the deadman itself. Owning-path cancellation or an
+	// explicit operator acknowledgment clears only the latter.
 	WorkQuiescenceUnknown bool
 	Pending               []int
 	Unrestorable          bool
@@ -46,6 +46,13 @@ type RetainedDeadman struct {
 	FiresAt       time.Time
 	Legs          []DeadmanLeg
 }
+
+// QuiescenceAcknowledgmentPrecondition is the one operator-facing statement
+// used everywhere Kensa refuses work behind an unresolved remote operation or
+// retained deadman. A fired marker records that rollback started, not that it
+// completed, so the operator must distinguish completion from a timer that is
+// gone without ever running.
+const QuiescenceAcknowledgmentPrecondition = "confirm on the host that remote work has stopped and every listed timer either completed its rollback or is gone without running"
 
 func pendingJSON(indices []int) (string, error) {
 	if indices == nil {
@@ -228,8 +235,9 @@ func (s *SQLite) RecordDeadman(ctx context.Context, id uuid.UUID, legs []Deadman
 	return nil
 }
 
-// ClearDeadman removes only the admission record after a confirmed cancel or
-// an on-host confirmation that every recorded leg is gone.
+// ClearDeadman removes only the admission record after the owning process has
+// confirmed cancellation. Admission never clears another process's record;
+// operator acknowledgment uses AcknowledgeQuiescence instead.
 func (s *SQLite) ClearDeadman(ctx context.Context, id uuid.UUID) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE transaction_resolution
 	        SET deadman_legs_json=NULL,deadman_fires_at=NULL,
@@ -248,8 +256,8 @@ func (s *SQLite) RetainedDeadmen(ctx context.Context, host string, exclude uuid.
 	        FROM transaction_resolution m
 	        JOIN recover_journal j ON j.txn_id=m.txn_id
 	        WHERE m.resolved=0 AND m.deadman_legs_json IS NOT NULL
-	          AND m.deadman_legs_json!='[]' AND j.host_id=? AND m.txn_id!=?
-	        ORDER BY j.created_at,m.txn_id`, host, exclude.String())
+	          AND m.deadman_legs_json!='[]' AND (?='' OR j.host_id=?) AND m.txn_id!=?
+	        ORDER BY j.created_at,m.txn_id`, host, host, exclude.String())
 	if err != nil {
 		return nil, fmt.Errorf("store: query retained deadman: %w", err)
 	}
