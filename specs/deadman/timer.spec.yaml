@@ -1,6 +1,6 @@
 spec:
     id: deadman-timer
-    version: 0.3.0
+    version: 0.3.1
     status: draft
     tier: 1
 
@@ -230,15 +230,17 @@ spec:
               Returning early on the first failure would guarantee the
               untracked survivor.
 
-              An elapsed one-shot timer is not `active`, so an ActiveState
-              check alone cannot tell a cancelled timer from a fired one --
-              opposite outcomes, since the second means the host has already
-              been reverted while the engine is about to record it committed.
-              LastTriggerUSecMonotonic is zero until the timer fires and MUST
-              be consulted. Properties MUST be read BY NAME: `systemctl show
-              --value` prints in systemd's order, not the requested order, and
-              reading it positionally is the live defect in the service
-              handlers.
+              The rollback script's fired marker records execution start, not
+              successful completion. Cancel MUST read it before cancellation
+              and after every cancellation stage. systemd verification MUST
+              check both the exact .timer and .service and reject empty,
+              partial or active state. An at(1) job that atrm reports as
+              already running, or whose fired marker appears during cancel,
+              is not cleanly canceled even when atrm exits zero.
+
+              Agent cancellation MUST carry whether rollback execution began.
+              A missing state member from an older agent, execution_began=true,
+              or was_active=false is unknown rather than a clean cancel.
 
               An unverifiable cancel is NOT a successful cancel. The engine
               answers a cancel error with an in-band rollback, so a false
@@ -282,15 +284,13 @@ spec:
           description: |
               The armer MUST expose the identity of every scheduled restorer for durable
               admission: the exact systemd unit, and the at(1) job number together with the
-              transaction marker carried in its queued body. A later process MUST confirm each
-              identity on the host rather than infer absence from elapsed time. A queued at job
-              bearing the marker, a present rollback script, and an active systemd timer or
-              service are still live. A reused at job number without the marker is not the
-              recorded queue leg, but its transaction's rollback script must also be gone.
-              Admission MUST NOT use a destructive agent cancellation RPC as a status check;
-              without a read-only query, a retained agent leg requires explicit acknowledgment.
-              Any nil, negative-exit, exit-255, nonzero or incomplete verification is unknown
-              and MUST refuse.
+              transaction marker carried in its queued body. A retained record is never
+              cleared by a later process's scheduler query. Admission MUST refuse and print
+              the recorded host, both systemd unit names, and each at job number, marker and
+              script path. It clears only through the owning transaction's confirmed cancel or
+              explicit operator acknowledgment. The stated precondition is that remote work
+              stopped and every listed timer either completed its rollback or is gone without
+              running. Fire time is informational only.
           type: security
           enforcement: error
 
@@ -424,16 +424,21 @@ spec:
               Cancel removes every armed timer and attempts all of them even
               after one fails; a timer that had already fired is reported as
               fired rather than cancelled; an unverifiable cancel fails; and no
-              cancel command stops a bare unit name.
+              cancel command stops a bare unit name. It checks both the timer and service,
+              rereads the fired marker after each stage, rejects atrm's running-job success,
+              and rejects an agent response whose rollback execution began or is unreported.
 
               Locked by TestCancelRemovesEveryArmedTimer,
               TestPartialCancelFailsTheCancel (which fails the FIRST scheduler,
               so "was the other still attempted" is actually discriminating),
               TestCancelReportsATimerThatAlreadyFired,
-              TestUnverifiableCancelIsNotSuccess and
-              TestCancelNeverStopsTheBareUnit. TestCancelTreatsExit255AsUnknown
-              and TestCancelTreatsNegativeExitAsUnknown lock the direct-SSH
-              completion rule.
+              TestUnverifiableCancelIsNotSuccess,
+              TestCancelNeverStopsTheBareUnit,
+              TestCancelRejectsAtJobThatStartsDuringAtrm,
+              TestCancelRequiresCompleteSystemdTimerAndServiceState and
+              TestDeadman_D005_AgentCancelRejectsExecutionBegan.
+              TestCancelTreatsExit255AsUnknown and
+              TestCancelTreatsNegativeExitAsUnknown lock the direct-SSH completion rule.
           references_constraints: [C-11]
           priority: critical
 
@@ -452,17 +457,17 @@ spec:
 
         - id: AC-21
           description: |
-              Durable leg confirmation uses scheduler identity, not a fire-time bound.
+              Durable admission exposes every scheduler identity and never clears by time or a later query.
           inputs:
               fixture: |
-                  A cancelled systemd timer paired with a running service or a still-queued at
-                  job; then an absent at job, a present rollback script, a reused at job number
-                  whose body lacks the transaction marker, and a retained agent leg.
+                  Retain one transaction with a systemd unit and at(1) job, marker and script;
+                  then attempt later work on that host. Include an empty-host admission attempt.
           expected_output:
               assertions: |
-                  The running service, queued marked job, present script and agent leg refuse.
-                  Exact absence admits. Reuse without the marker is not mistaken for the
-                  original queue leg. Unknown command completion refuses.
+                  Admission performs no scheduler query and refuses before mutation. Its message
+                  lists the recorded host, timer, service, job number, marker and script and
+                  states the acknowledgment precondition. An empty host refuses behind any
+                  retained record. Only owning cancellation or acknowledgment clears the gate.
           references_constraints: [C-13]
           priority: critical
 

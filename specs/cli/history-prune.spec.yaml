@@ -1,6 +1,6 @@
 spec:
     id: cli-history-prune
-    version: 0.4.0
+    version: 0.4.1
     status: draft
     tier: 3
 
@@ -149,9 +149,10 @@ spec:
               session header when the journal explicitly links one, including detected unknown
               open work. Terminal rows are prunable as at base, including unknown or pending
               metadata, unless a durable deadman leg can still gate host mutation. Retain that
-              terminal, its recovery data and its linked session until all legs are confirmed
-              gone or explicitly acknowledged; report the retained count separately. Delete
-              other terminal journal and marker metadata atomically with the transaction.
+              terminal, its recovery data and its linked session until the owning path confirms
+              cancellation or the operator explicitly acknowledges; report the retained count
+              separately. Delete other terminal journal and marker metadata atomically with the
+              transaction.
               Legacy journals lacking session linkage do not establish session retention.
 
           type: security

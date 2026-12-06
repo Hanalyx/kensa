@@ -304,8 +304,9 @@ crash-recovery note in [10-mechanisms](10-mechanisms.md).
 
 `--host` is required for actual open-entry restoration. For one terminal
 transaction with detected unknown quiescence, `--txn UUID` and
-`--acknowledge-quiescence` must be supplied together. After the operator checks
-that remote work stopped and every retained timer fired or is gone, that form
+`--acknowledge-quiescence` must be supplied together. After the operator confirms
+that remote work stopped and every listed timer completed its rollback or is
+gone without running, that form
 records metadata only and can omit `--host`; it makes no host connection and
 runs no inverse. Manual rollback is a separate command and reports any pending
 indices it cannot restore.
@@ -324,7 +325,7 @@ kensa recover [flags]
 | | `--sudo-password` | `string` | | Sudo password for non-NOPASSWD hosts |
 | | `--strict-host-keys` | | | Verify SSH host keys; reject unknown |
 | | `--txn` | `UUID` | | Select one unknown transaction; requires `--acknowledge-quiescence` |
-| | `--acknowledge-quiescence` | | | Assert remote work stopped and every retained timer fired or is gone; requires `--txn` |
+| | `--acknowledge-quiescence` | | | Assert remote work stopped and every listed timer completed its rollback or is gone without running; requires `--txn` |
 | `-q` | `--quiet` | | | Suppress default output |
 | `-D` | `--db` | `string` | `.kensa/results.db` | SQLite transaction-log path |
 

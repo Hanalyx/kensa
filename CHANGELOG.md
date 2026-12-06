@@ -90,15 +90,17 @@ any pair).
   recovery and manual rollback refuse that unknown state. After checking remote
   work has stopped, an operator uses paired --txn UUID and
   --acknowledge-quiescence flags. A terminal transaction can be identified by
-  UUID without --host, including when library host identity was not stored.
+  UUID without --host. Current shipped Remediate and Execute paths store the
+  connected host; older or custom records can still have an empty host.
   This clears only its flag and records an unsigned timestamp; no restoration
-  runs. It also clears the admission gate only after the operator has checked
-  on the host that every retained timer fired or is gone. Then use
+  runs. It also clears the admission gate only after the operator confirms on
+  the host that remote work stopped and every listed timer either completed
+  its rollback or is gone without running. Then use
   kensa rollback --txn as a separate operator action. That rollback restores
   eligible successful steps but returns non-success, preserves the original
   terminal status and names any pending failed-step indices it cannot restore.
-  A conflicting nonempty stored host is refused. Missing host wiring itself is
-  unchanged, and a timestamp is neither an audit event nor machine proof.
+  A conflicting nonempty stored host is refused. Existing empty-host records
+  are not repaired, and a timestamp is neither an audit event nor machine proof.
   An interrupted entry without a terminal row and without a stored host
   remains unreachable through CLI recovery. Supplying a host cannot establish
   that identity; this change does not repair that existing library-path limit.
@@ -110,27 +112,28 @@ any pair).
   that journal. Legacy open entries without such a link do not protect a
   session header. Terminal outcomes remain prunable unless they still carry a
   durable timer identity. Prune retains that transaction, recovery data and
-  linked session, and reports it separately, until Kensa confirms the timer
-  gone or the operator acknowledges it. Other terminal journal and marker data
-  are deleted atomically. A fully successful manual restore resolves its
-  marker atomically, preventing later automatic replay.
+  linked session, and reports it separately, until its owning transaction
+  confirms cancellation or the operator acknowledges it. Other terminal
+  journal and marker data are deleted atomically. A fully successful manual
+  restore resolves its marker atomically, preventing later automatic replay.
 
   On a failure path, an unrestored or uncertain admitted effect keeps its
   direct-SSH deadman armed as the restorer of last resort. Kensa writes an
   arming sentinel before the remote Arm call, then records the exact systemd
   unit and each at(1) job number plus its transaction marker before the first
-  Apply. An inert Arm records no gate. Run, ExecutePlan, manual rollback and
+  Apply. A successful inert Arm clears its sentinel and records no gate; a
+  crash between the sentinel write and that reply leaves a conservative gate
+  that needs acknowledgment. Run, ExecutePlan, manual rollback and
   recovery restoration refuse later mutation on the same recorded host while
   any recorded leg may remain. Fire time is informational only and never clears
-  the gate. It clears only after every leg is confirmed canceled, Kensa confirms
-  each exact identity gone on the host, or an operator explicitly acknowledges
-  after making that same host check. Systemd confirmation includes the exact
-  timer and service. A reused at job number is trusted only when its queued body
-  lacks the recorded marker and the transaction's rollback script is gone.
-  Unknown checks refuse. The agent protocol has no read-only deadman-status
-  query, so a retained agent leg requires explicit acknowledgment; admission
-  never cancels another process's live agent timer. An already-fired or
-  disappeared agent response is not accepted as a clean commit-path cancel.
+  the gate. It clears only after the owning commit path confirms cancellation,
+  or an operator explicitly acknowledges after making the stated host checks.
+  Admission never queries or clears another process's record. Commit-path
+  systemd cancellation verifies both the timer and service and rejects empty or
+  partial state. The at(1) path rereads the fired marker after each cancellation
+  stage and rejects a job that atrm says is already running. Agent cancellation
+  reports whether rollback execution began; an already-started, already-fired,
+  disappeared or older state-less response is not accepted as a clean cancel.
   Safety-marker writes and failed arm cleanup own independent budgets outside
   the near-expiry clamp. If arm cleanup cannot be confirmed, the result is
   unsafe and unknown rather than HostUnchanged=true. Direct-SSH cancellation
@@ -139,7 +142,20 @@ any pair).
   120 seconds. A shortfall alone is a diagnostic, not a transaction error;
   uncanceled commits do not warn about unused clamps. Concurrent first store
   opens serialize only an actual migration. Opening an already-current store
-  reads the version without taking a write lock.
+  reads both schema probes in one snapshot without taking a write lock.
+
+  Admission requires one nonempty host identity before arming a control-channel
+  transaction. Current shipped Remediate, streamed Remediate and Execute paths
+  stamp the connected host. An anonymous caller-supplied ExecutePlan transport
+  can still supply no identity; that transaction now refuses before remote Arm
+  or other host work. An empty admission key fails closed behind any retained
+  record rather than treating the empty string as a shared machine identity.
+
+  The cross-process admission rule is scoped to contenders that both arm and
+  persist scheduler identities. Each armed contender checks again before its
+  first Apply; two contenders may both refuse. Unarmed mutation has no durable
+  admission record, and the per-host lock coordinates only one process, so no
+  cross-process serialization claim is made for a mixed armed/unarmed race.
 
   TransactionResult.Error can accompany rollback_failed or partially_applied,
   and a resolved committed, staged, rolled_back or recovered outcome whose
@@ -162,11 +178,12 @@ any pair).
   itself has not been built or run against this change. Written consumer
   clearance and the independent review/release gates remain required.
 
-  Default SSH ExecutePlan derives an empty legacy plan host from its connected
-  transport before applying the gate. A caller-supplied transport that exposes
-  no host identity and supplies a plan with no host identity retains legacy
-  empty-host grouping. Records written before host identity was available keep
-  their stored grouping; this migration does not rewrite signed history.
+  When a plan has no host identity, default SSH ExecutePlan derives the
+  connected host from its transport before applying the gate. A caller-supplied
+  transport that exposes no host identity and supplies a plan with no host
+  identity is refused before a control-channel arm. Records written before host
+  identity was available keep their stored grouping; this migration does not
+  rewrite signed history.
 
   **Migration:** stop all Kensa processes and close old database handles,
   take a consistent backup including outstanding WAL data, then upgrade.

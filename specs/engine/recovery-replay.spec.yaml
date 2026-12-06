@@ -1,6 +1,6 @@
 spec:
     id: recovery-replay
-    version: 0.4.1
+    version: 0.4.2
     status: draft
     tier: 1
 
@@ -409,15 +409,20 @@ spec:
           priority: critical
         - id: AC-18
           description: |
-              ID-only acknowledgment accepts empty stored host and refuses conflicting known host.
+              ID-only acknowledgment accepts a terminal record by UUID; current Remediate stores its host, while legacy empty-host records remain clearable.
 
           inputs:
               fixture: |
-                  Unknown terminal from the real library Remediate path has empty host_id; control has known stored host.
+                  Unknown terminal from the real library Remediate path carries its connected
+                  host; a constructed legacy terminal has empty host_id; control supplies a
+                  conflicting known host.
 
           expected_output:
               assertions: |
-                  UUID-only clearance succeeds without host mutation or host wiring change. Nonempty conflicting host is refused before clearance or dispatch.
+                  The current library record keeps its connected host. UUID-only clearance
+                  succeeds without host mutation or host wiring change for both current and
+                  legacy terminal rows. A nonempty conflicting host is refused before clearance
+                  or dispatch.
 
           references_constraints: [C-08]
           priority: critical

@@ -118,13 +118,11 @@ Detected unknown quiescence refuses default open recovery and manual rollback.
 If that transaction retained a deadman, its durable scheduler identities also
 block Run, ExecutePlan, manual rollback and recovery restoration on the same
 recorded host before mutation. This gate never clears because a computed fire
-time passed. A later operation checks the exact systemd timer and service or the
-at(1) job number together with its transaction marker and rollback script; an
-unknown check refuses. If Kensa confirms every leg gone, it clears only the
-timer uncertainty and keeps any independent unknown remote work. The agent
-protocol has no read-only deadman-status query, so a retained agent leg cannot
-be cleared automatically. Otherwise, after checking that remote work stopped
-and every retained timer has fired or is gone, clear one transaction with:
+time passed, and a later operation does not query or clear it automatically.
+The refusal lists the recorded host, each systemd timer and service, and each
+at(1) job number with its marker and rollback script. After confirming on that
+host that remote work stopped and every listed timer either completed its
+rollback or is gone without running, clear one transaction with:
 
 ```bash
 kensa recover --txn UUID --acknowledge-quiescence
@@ -133,11 +131,13 @@ kensa recover --txn UUID --acknowledge-quiescence
 For a terminal transaction this is metadata only: no host connection or
 inverse runs. It stores an unsigned clearance timestamp, not an append-only
 audit event or machine proof, and clears the retained-timer admission gate.
-An already-fired or disappeared agent response is not a clean commit-path
-cancel, and admission never uses the destructive agent cancel RPC as a status
-check. UUID lookup works even when the library's stored host is empty. A
-supplied host must not contradict a nonempty stored host. Then use the separate
-manual rollback command with the actual target:
+An agent response that says execution began, already fired or disappeared is
+not a clean commit-path cancel. Admission never uses the destructive agent
+cancel RPC as a status check. UUID lookup also works for older or custom
+terminal records whose stored host is empty; current shipped Remediate and
+Execute paths store the connected host. A supplied host must not contradict a
+nonempty stored host. Then use the separate manual rollback command with the
+actual target:
 
 ```bash
 kensa rollback --host HOST --txn UUID
@@ -162,7 +162,7 @@ automatic replay is introduced.
 |---|---|
 | `--host` | Target for interrupted restoration; optional for terminal UUID clearance. |
 | `--txn UUID` | Select one unknown transaction; use with acknowledgment. |
-| `--acknowledge-quiescence` | Assert the selected remote work stopped and every retained timer fired or is gone. |
+| `--acknowledge-quiescence` | Assert remote work stopped and every listed timer completed its rollback or is gone without running. |
 | `--user`, `--port`, `--key` | SSH connection settings for actual restoration. |
 | `--sudo` | Use sudo for host operations. |
 | `--quiet` | Suppress normal output; refusals and required attention still appear. |
@@ -268,10 +268,12 @@ Cancellation stops new work. Admitted completion and recording remain owned;
 each inverse gets its own bound after cancellation and no new active-caller
 deadline. An unrestored or uncertain step keeps its deadman armed on a failure
 path. Before remote Arm, Kensa stores an arming sentinel; before first Apply it
-replaces that sentinel with exact scheduler identities. An inert Arm leaves no
-gate. Fire time is informational only. The default timer stays 120 seconds.
-Failure to confirm arm cleanup or cancellation, including nil completion, exit
-below zero or exit 255, is unknown, never a clean unchanged host.
+replaces that sentinel with exact scheduler identities. A successful inert Arm
+clears the sentinel, but a crash in that reply window leaves a conservative
+gate for acknowledgment. Fire time is informational only. The default timer
+stays 120 seconds. Failure to confirm arm cleanup or cancellation, including
+nil completion, exit below zero or exit 255, is unknown, never a clean unchanged
+host.
 
 Only unfinished no-terminal entries are automatically replayed. A terminal
 unknown can be cleared by UUID, with no restoration; manual rollback is a

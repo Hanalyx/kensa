@@ -333,15 +333,14 @@ Current phase. Indicates:
   Never cancel a failure-path timer while any admitted effect is unrestored
   or uncertain. Persist an arming sentinel before remote Arm, replace it with
   exact scheduler identities before first Apply, and never clear admission from
-  a computed fire time. Clear only after confirmed cancellation, exact on-host
-  absence, or explicit acknowledgment whose host-check precondition is stated.
+  a computed fire time. Clear only after the owning path confirms cancellation
+  or after explicit acknowledgment whose host-check precondition is stated.
   Detection-marker writes and failed-arm cleanup own independent budgets
   outside the fire-window clamp. Unconfirmed arm cleanup is unsafe.
   Report shortfalls as diagnostics, not Error without an actual failure or
   cutoff; do not warn about a clamped phase on an uncanceled commit. Keep the
-  120-second default. A controller crash after the arming sentinel is durable
-  can leave a conservative timer gate; automatic on-host confirmation or the
-  explicit acknowledgment releases it.
+  120-second default. A controller crash after the durable arming sentinel can
+  leave a conservative timer gate; explicit acknowledgment releases it.
 
   This scope adds no public signature or field and changes neither
   `Capturable`, the capture payload nor the evidence schema. It does not

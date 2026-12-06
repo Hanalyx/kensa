@@ -1,6 +1,6 @@
 spec:
     id: transaction-log
-    version: 0.5.0
+    version: 0.5.1
     status: draft
     tier: 1
 
@@ -386,12 +386,16 @@ spec:
               Concurrent first opens serialize version read and DDL.
           inputs:
               fixture: |
-                  Four independent first openers share a new or schema-3 database in repeated barrier-start trials.
+                  Four independent first openers share a new or schema-3 database in repeated
+                  barrier-start trials. Separately open the exact schema-4 shape written by the
+                  round-3 candidate, which has no deadman_fires_at column.
           expected_output:
               assertions: |
-                  Every open succeeds; versions 4 and 5 each exist exactly once; signed legacy
-                  bytes and old-reader refusal remain intact. Opening an already-current store
-                  remains read-only and does not wait behind an unrelated writer.
+                  Every open succeeds; the two schema probes observe one snapshot; versions 4
+                  and 5 each exist exactly once; signed legacy bytes and old-reader refusal
+                  remain intact. Migration 5 adds the missing round-3 column before using it.
+                  Opening an already-current store remains read-only and does not wait behind an
+                  unrelated writer.
           references_constraints: [C-06]
           priority: critical
 
