@@ -1,6 +1,6 @@
 spec:
     id: recovery-journal
-    version: 0.1.0
+    version: 0.4.0
     status: draft
     tier: 1
 
@@ -8,24 +8,12 @@ spec:
         system: kensa
         feature: crash-recovery-intent-journal
         description: |
-            The crash-recovery intent journal makes an interrupted transaction
-            recoverable. In the PREPARE phase the engine writes a journal entry
-            — the transaction intent — into the durable store in the SAME
-            atomic, synchronous commit as the captured pre-states, BEFORE any
-            host mutation. This is the write-ahead barrier: if the engine
-            process dies mid-apply, the intent and pre-state are on disk, so
-            out-of-band recovery can find the transaction and compensate it
-            (roll it back).
+            The PREPARE journal and capture commit before mutation. Only detected uncertainty
+            sets the unknown marker; crashes alone retain base replay. Recovery selects only
+            entries with no terminal row. Terminal outcomes are never replayed; an explicit
+            UUID acknowledgment can clear their unknown flag without restoration. Prune may
+            delete terminal history and its marker/journal atomically, but retains open work.
 
-            A journal entry is "open" while its transaction has no terminal
-            record (the persisted transactions row is the commit marker). An
-            open entry is precisely a transaction the engine started but never
-            finished — the recovery target. When a transaction reaches a
-            terminal status the entry leaves the open set (and the engine
-            clears it for hygiene). Journaling is an OPTIONAL store capability
-            (JournalStore), asserted by type; a store without it falls back to
-            a plain pre-state write with no recovery, so existing stores are
-            unaffected.
         related_specs:
             - engine-transaction
             - transaction-log
@@ -40,7 +28,7 @@ spec:
         scope:
             includes:
                 - Atomic PREPARE write (journal entry + pre-states, one commit)
-                - Open-entry query (entries with no terminal transaction record)
+                - Base open-entry query plus new terminal entries with restorable work remaining
                 - Cursor advance and entry clear
                 - Engine wiring (PREPARE write, terminal clear) via the optional capability
             excludes:
@@ -50,23 +38,21 @@ spec:
     constraints:
         - id: C-01
           description: |
-              In the PREPARE phase the engine MUST write the journal entry and
-              the captured pre-states in ONE atomic, synchronous store commit,
-              before any apply step mutates the host. A store that implements
-              the optional JournalStore capability MUST be used for this; a
-              store without it falls back to a plain pre-state write (no
-              journaling), and existing behavior is unchanged.
+              For a JournalStore, PREPARE atomically and synchronously writes intent, captured
+              pre-states and internal unresolved metadata before Run or ExecutePlan mutates.
+              ExecutePlan runs stale-plan checks first. A store without the optional journal
+              capability retains the pre-existing fallback; add no public field or new
+              admission-policy refusal.
           type: security
           enforcement: error
         - id: C-02
           description: |
-              A journal entry is OPEN if and only if its transaction has no
-              terminal record in the store. LoadOpenJournalEntries MUST return
-              exactly the open entries (the recovery targets). Persisting a
-              terminal result MUST remove the entry from the open set; on a
-              durable terminal record the engine also clears the entry. If
-              persisting the terminal result FAILS, the entry MUST remain open
-              so recovery still sees the in-flight transaction.
+              PREPARE and detection metadata protect unfinished open work. A terminal row is
+              a replay barrier regardless of private pending indices. Terminal unknown flags
+              are retained for manual rollback admission and explicit UUID clearance, never
+              automatic restoration. Terminal rows and child journal/marker are prunable
+              together. Open PREPARE entries retain their journal/pre-state/session.
+
           type: security
           enforcement: error
         - id: C-03
@@ -80,33 +66,95 @@ spec:
           type: technical
           enforcement: error
 
+        - id: C-04
+          description: |
+              Internal resolution/quiescence metadata is not an api field. PREPARE creates an
+              unresolved marker without pre-marking uncertainty. When the running engine detects
+              grace kill, owned timeout, built-in SSH 255/disconnect or broken stream, write
+              quiescence_unknown immediately on an owned context and again atomically with the
+              terminal row. Surface an early write failure. Add no per-step write-ahead
+              uncertainty barrier: a crash before detection or durable flagging retains base's
+              open-entry recovery path, without claiming that the remote writer stopped.
+              Crash-time quiescence belongs to the remote job-owner follow-up.
+          type: security
+          enforcement: error
+        - id: C-05
+          description: |
+              PREPARE and detection metadata protect unfinished open work. A terminal row is
+              a replay barrier regardless of private pending indices. Terminal unknown flags
+              are retained for manual rollback admission and explicit UUID clearance, never
+              automatic restoration. Terminal rows and child journal/marker are prunable
+              together. Open PREPARE entries retain their journal/pre-state/session.
+
+          type: security
+          enforcement: error
+        - id: C-06
+          description: |
+              Apply new selection rules only to new marker-era outcomes. Migration leaves legacy
+              terminal rows, signatures and leftover-journal eligibility unchanged. Existing
+              legacy open entries keep the existing identity-checked path without a new claim of
+              quiescence proof.
+          type: security
+          enforcement: error
+
     acceptance_criteria:
         - id: AC-01
           description: |
-              PrepareTransaction writes the journal entry and the pre-states in
-              one commit; both are readable back, and LoadOpenJournalEntries
-              returns the entry while the transaction has no terminal record.
+              PREPARE atomically writes intent, captured pre-states and the new transaction's
+              unresolved marker before mutation, without pre-marking uncertainty. Later detected
+              uncertainty changes recovery eligibility; no terminal row alone does not imply
+              that quiescence was proved.
+          inputs:
+              fixture: |
+                  Prepare T1 with intent indices [0,1] and matching captured pre-states on
+                  SQLite.
+          expected_output:
+              assertions: |
+                  Journal, pre-states and unresolved marker commit together with
+                  quiescence_unknown=false; the open entry keeps base selection unless
+                  quiescence_unknown is later durably set on detection.
           references_constraints: [C-01, C-02]
           priority: critical
         - id: AC-02
           description: |
-              After a terminal TransactionResult is persisted for the
-              transaction, LoadOpenJournalEntries no longer returns its entry
-              (the terminal record removes it from the open set).
+              A terminal row is a replay barrier even with leftover journal.
+
+          inputs:
+              fixture: |
+                  New and legacy terminals have known/unknown/pending private metadata; open PREPARE is a control.
+
+          expected_output:
+              assertions: |
+                  No terminal is selected. The open unresolved control remains a candidate; detection refuses it when unknown.
+
           references_constraints: [C-02]
           priority: critical
         - id: AC-03
           description: |
-              A full engine Run that commits writes the journal entry in
-              PREPARE and clears it at terminal: after Run, no open journal
-              entry remains for the transaction.
+              A successful journal-capable Run writes PREPARE before Apply, then commits its
+              terminal row and resolved marker atomically before deleting journal data. No
+              eligible entry remains, even when the final deletion fails.
+          inputs:
+              fixture: |
+                  Run T1 commits with healthy store and acknowledged completion.
+          expected_output:
+              assertions: |
+                  PREPARE precedes Apply; terminal row and resolved marker commit together; no
+                  eligible journal entry remains after Run.
           references_constraints: [C-01, C-02]
           priority: critical
         - id: AC-04
           description: |
-              AdvanceJournalCursor updates the entry's cursor (visible on the
-              open entry), and ClearJournalEntry removes the entry from the
-              store.
+              Journal cleanup cannot remove open recovery intent.
+
+          inputs:
+              fixture: |
+                  Open PREPARE versus terminal rows with leftover journal and known/unknown markers.
+
+          expected_output:
+              assertions: |
+                  Open journal/pre-state remain. Known terminal journals may be cleared; unknown terminal journal remains only for explicit flag clearance and is never replayed.
+
           references_constraints: [C-03, C-02]
           priority: high
         - id: AC-05
@@ -116,8 +164,105 @@ spec:
               BEFORE step N's mutation runs, in step order. The advance is
               engine-driven during APPLY and gated on the optional JournalStore
               capability; a store without it is unaffected.
+          inputs:
+              fixture: |
+                  Run T1 has steps [0,1]; recording store observes cursor-write and Apply
+                  invocation order.
+          expected_output:
+              assertions: |
+                  For each index N, cursor write is attempted before Apply(N); cursor remains
+                  forensic and is not the sole authority for replay.
           references_constraints: [C-03]
           priority: high
+
+        - id: AC-06
+          description: |
+              Terminal row and resolution state share one durable commit.
+          inputs:
+              fixture: |
+                  Persist T1 terminal outcome with resolved=true; inject failure before commit,
+                  then successful commit.
+          expected_output:
+              assertions: |
+                  Failed commit publishes neither new terminal row nor resolved marker;
+                  successful commit publishes both; no intermediate state permits an unresolved
+                  outcome to disappear.
+          references_constraints: [C-02, C-05]
+          priority: critical
+        - id: AC-07
+          description: |
+              Only detected uncertainty is flagged; normal execution and a crash without
+              detection keep base recovery behavior.
+          inputs:
+              fixture: |
+                  Prepare T1 with quiescence_unknown=false; inspect immediately before and
+                  during Apply. Arm A detects a disconnect after a partial write; arm B crashes
+                  mid-Apply before detection; arm C makes the early detection write fail with
+                  errFlag before a healthy terminal write.
+          expected_output:
+              assertions: |
+                  No arm pre-marks uncertainty before Apply. A writes unknown immediately on an
+                  owned context and again with terminal outcome; a subsequent crash retains the
+                  durable flag and default refusal. B follows base open-entry selection with
+                  identity checks, without quiescence proof. C surfaces errFlag and retries the
+                  flag with terminal persistence; a crash before durable flagging retains the
+                  inherited gap.
+          references_constraints: [C-04]
+          priority: critical
+        - id: AC-08
+          description: |
+              Failed required terminal persistence preserves intent and pre-state.
+          inputs:
+              fixture: |
+                  Prepared T1 is unresolved; PersistResult/resolution transaction returns
+                  errPersist.
+          expected_output:
+              assertions: |
+                  T1 intent/pre-state and prior marker remain readable; no journal delete;
+                  explicit persistence error; no resolved marker is invented.
+          references_constraints: [C-05]
+          priority: critical
+        - id: AC-09
+          description: |
+              Physical delete failure cannot replay resolved work.
+          inputs:
+              fixture: |
+                  T1 terminal row and resolved marker committed; ClearJournalEntry returns
+                  errDelete; repeat recovery twice.
+          expected_output:
+              assertions: |
+                  T1 never dispatched; resolved marker remains authoritative; cleanup error is
+                  surfaced without changing physical outcome.
+          references_constraints: [C-02, C-05]
+          priority: critical
+        - id: AC-10
+          description: |
+              Terminal history is never reopened by private resolution metadata.
+
+          inputs:
+              fixture: |
+                  New terminal markers encode known pending, unknown pending, no work or resolved; legacy terminal lacks marker.
+
+          expected_output:
+              assertions: |
+                  Every terminal is absent from LoadOpenJournalEntries; no-terminal unknown control remains visible for default refusal.
+
+          references_constraints: [C-02, C-06]
+          priority: critical
+        - id: AC-11
+          description: |
+              Open crash intent survives; terminal outcomes are excluded.
+
+          inputs:
+              fixture: |
+                  Crash cuts around PREPARE, detected uncertainty and atomic terminal publication.
+
+          expected_output:
+              assertions: |
+                  Only no-terminal entries are replayable; detected open unknown refuses; terminal rows prevent replay even with leftover journal.
+
+          references_constraints: [C-01, C-04, C-05]
+          priority: critical
 
     depends_on:
         - spec_id: engine-transaction

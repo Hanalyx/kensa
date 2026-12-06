@@ -19,6 +19,9 @@ import (
 func (e *Engine) capture(ctx context.Context, transport api.Transport, txn *api.Transaction) ([]api.PreState, error) {
 	preStates := make([]api.PreState, 0, len(txn.Steps))
 	for _, step := range txn.Steps {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		h := e.mustLookupHandler(step.Mechanism)
 		now := time.Now().UTC()
 

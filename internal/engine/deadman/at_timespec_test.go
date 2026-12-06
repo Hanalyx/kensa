@@ -2,6 +2,7 @@ package deadman_test
 
 import (
 	"context"
+	"errors"
 	"regexp"
 	"strconv"
 	"strings"
@@ -763,6 +764,83 @@ func TestCancelChecksTheFiredMarkerBeforeDestroyingIt(t *testing.T) {
 	}
 }
 
+// Real at-3.1.23 can return success from atrm after the job started. The
+// fired marker therefore has to be checked again after atrm, not only before
+// the first cancel command.
+//
+// @spec deadman-timer
+// @ac AC-19
+func TestCancelRejectsAtJobThatStartsDuringAtrm(t *testing.T) {
+	t.Run("deadman-timer/AC-19", func(t *testing.T) {})
+	tp := bothSchedulersTP()
+	a := deadman.New(120*time.Second, handler.Default())
+	txn := uuid.New()
+	if _, _, err := a.Arm(context.Background(), tp, txn, realPreStates()); err != nil {
+		t.Fatal(err)
+	}
+	fired := false
+	baseHook := tp.Hook
+	tp.Hook = func(cmd string) (*api.CommandResult, bool) {
+		switch {
+		case strings.HasPrefix(cmd, "atrm "):
+			tp.atRemoved = true
+			fired = true
+			return &api.CommandResult{Stderr: "Warning: deleting running job"}, true
+		case fired && strings.Contains(cmd, ".fired") && strings.Contains(cmd, "test -e"):
+			return &api.CommandResult{Stdout: "__FIRED__"}, true
+		case strings.Contains(cmd, "ActiveState"):
+			return &api.CommandResult{Stdout: "LoadState=not-found\nActiveState=inactive\n"}, true
+		}
+		if baseHook != nil {
+			return baseHook(cmd)
+		}
+		return nil, false
+	}
+	if err := a.Cancel(context.Background(), tp, txn); err == nil || !strings.Contains(strings.ToLower(err.Error()), "fired") {
+		t.Fatalf("running at job was accepted as a confirmed cancel: %v", err)
+	}
+}
+
+// @spec deadman-timer
+// @ac AC-19
+func TestCancelRequiresCompleteSystemdTimerAndServiceState(t *testing.T) {
+	t.Run("deadman-timer/AC-19", func(t *testing.T) {})
+	for _, tc := range []struct {
+		name  string
+		timer string
+		svc   string
+	}{
+		{name: "service-active", timer: "LoadState=loaded\nActiveState=inactive\n", svc: "LoadState=loaded\nActiveState=active\n"},
+		{name: "empty-timer", timer: "", svc: "LoadState=not-found\nActiveState=inactive\n"},
+		{name: "partial-service", timer: "LoadState=loaded\nActiveState=inactive\n", svc: "ActiveState=inactive\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tp := bothSchedulersTP()
+			a := deadman.New(120*time.Second, handler.Default())
+			txn := uuid.New()
+			if _, _, err := a.Arm(context.Background(), tp, txn, realPreStates()); err != nil {
+				t.Fatal(err)
+			}
+			baseHook := tp.Hook
+			tp.Hook = func(cmd string) (*api.CommandResult, bool) {
+				switch {
+				case strings.Contains(cmd, "systemctl show") && strings.Contains(cmd, ".timer") && strings.Contains(cmd, "ActiveState"):
+					return &api.CommandResult{Stdout: tc.timer}, true
+				case strings.Contains(cmd, "systemctl show") && strings.Contains(cmd, ".service"):
+					return &api.CommandResult{Stdout: tc.svc}, true
+				}
+				if baseHook != nil {
+					return baseHook(cmd)
+				}
+				return nil, false
+			}
+			if err := a.Cancel(context.Background(), tp, txn); err == nil {
+				t.Fatal("incomplete or active systemd state was accepted as a confirmed cancel")
+			}
+		})
+	}
+}
+
 // TestUnverifiableCancelIsNotSuccess: the verification used to return nil on a
 // transport error, recording "could not check" as "canceled". That is the one
 // direction a safety gate must never fail in. The engine answers a cancel error
@@ -791,6 +869,106 @@ func TestUnverifiableCancelIsNotSuccess(t *testing.T) {
 
 	if err := a.Cancel(context.Background(), tp, txn); err == nil {
 		t.Fatal("Cancel reported success although its verification could not run")
+	}
+}
+
+// A direct-SSH transport can report a lost channel as a nil Go error with
+// process exit 255. That is not proof that systemctl stopped the timer.
+//
+// @spec deadman-timer
+// @ac AC-19
+func TestCancelTreatsExit255AsUnknown(t *testing.T) {
+	t.Run("deadman-timer/AC-19", func(t *testing.T) {})
+
+	for _, trigger := range []string{"test -e", "systemctl stop", "ActiveState", "atrm ", "atq"} {
+		t.Run(trigger, func(t *testing.T) {
+			tp := bothSchedulersTP()
+			a := deadman.New(120*time.Second, handler.Default())
+			txn := uuid.New()
+			if _, _, err := a.Arm(context.Background(), tp, txn, realPreStates()); err != nil {
+				t.Fatalf("Arm: %v", err)
+			}
+			tp.Hook = func(cmd string) (*api.CommandResult, bool) {
+				if strings.Contains(cmd, trigger) {
+					return &api.CommandResult{ExitCode: 255}, true
+				}
+				if strings.Contains(cmd, "ActiveState") {
+					return &api.CommandResult{Stdout: "ActiveState=inactive\nLastTriggerUSecMonotonic=0\n"}, true
+				}
+				return nil, false
+			}
+			if err := a.Cancel(context.Background(), tp, txn); err == nil || !strings.Contains(err.Error(), "completion unknown") {
+				t.Fatalf("Cancel accepted SSH exit 255 from %q: %v", trigger, err)
+			}
+
+			// A failed cancel retains the in-memory job so a later confirmed attempt can
+			// still remove it. Deleting it would turn uncertainty into false completion.
+			tp.Hook = nil
+			if err := a.Cancel(context.Background(), tp, txn); err != nil {
+				t.Fatalf("retained timer could not be retried: %v", err)
+			}
+		})
+	}
+}
+
+// @spec deadman-timer
+// @ac AC-19
+func TestArmCleanupTreatsNegativeExitAsUnknown(t *testing.T) {
+	t.Run("deadman-timer/AC-19", func(t *testing.T) {})
+	tp := sdrHostTP()
+	a := deadman.New(120*time.Second, handler.Default())
+	tp.Hook = func(cmd string) (*api.CommandResult, bool) {
+		switch {
+		case strings.Contains(cmd, "LoadState"):
+			return &api.CommandResult{ExitCode: 1, Stdout: "not-found"}, true
+		case strings.Contains(cmd, "systemctl stop"):
+			return &api.CommandResult{ExitCode: -1}, true
+		case strings.Contains(cmd, "ActiveState"):
+			return &api.CommandResult{Stdout: "ActiveState=inactive\nLastTriggerUSecMonotonic=0\n"}, true
+		default:
+			return nil, false
+		}
+	}
+	_, _, err := a.Arm(context.Background(), tp, uuid.New(), realPreStates())
+	if err == nil {
+		t.Fatal("arm cleanup accepted exit -1")
+	}
+	var unsafe interface{ UnconfirmedDeadman() bool }
+	if !errors.As(err, &unsafe) || !unsafe.UnconfirmedDeadman() {
+		t.Fatalf("exit -1 cleanup was not classified as unconfirmed: %v", err)
+	}
+}
+
+// A context-killed ssh process is returned as exit -1 with a nil Go error by
+// the transport result path. It is the same unknown completion class as exit
+// 255, at every read and write in cancellation.
+//
+// @spec deadman-timer
+// @ac AC-19
+func TestCancelTreatsNegativeExitAsUnknown(t *testing.T) {
+	t.Run("deadman-timer/AC-19", func(t *testing.T) {})
+
+	for _, trigger := range []string{"test -e", "systemctl stop", "ActiveState", "atrm ", "atq"} {
+		t.Run(trigger, func(t *testing.T) {
+			tp := bothSchedulersTP()
+			a := deadman.New(120*time.Second, handler.Default())
+			txn := uuid.New()
+			if _, _, err := a.Arm(context.Background(), tp, txn, realPreStates()); err != nil {
+				t.Fatalf("Arm: %v", err)
+			}
+			tp.Hook = func(cmd string) (*api.CommandResult, bool) {
+				if strings.Contains(cmd, trigger) {
+					return &api.CommandResult{ExitCode: -1}, true
+				}
+				if strings.Contains(cmd, "ActiveState") {
+					return &api.CommandResult{Stdout: "ActiveState=inactive\nLastTriggerUSecMonotonic=0\n"}, true
+				}
+				return nil, false
+			}
+			if err := a.Cancel(context.Background(), tp, txn); err == nil || !strings.Contains(err.Error(), "completion unknown") {
+				t.Fatalf("Cancel accepted SSH exit -1 from %q: %v", trigger, err)
+			}
+		})
 	}
 }
 

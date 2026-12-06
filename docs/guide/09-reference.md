@@ -290,16 +290,26 @@ kensa rollback --txn 9d4b... -H rhel9-host.example.com -u admin --sudo   # legac
 
 ## recover
 
-Compensate transactions interrupted before they reached a terminal
-status, using the durable crash-recovery journal. Each open transaction
-is rolled back from its captured pre-state and recorded as recovered, unless
-its journal and captured pre-states do not agree step for step or name a
-mechanism this kensa does not register. Such a transaction is refused:
-nothing is restored, it stays open, and the command exits 1.
+Compensate only transactions interrupted before they reached a terminal
+status, using the durable crash-recovery journal. Terminal outcomes are never
+selected automatically. Each eligible open transaction is rolled back from
+captured pre-state and recorded with its actual recovery result. Identity
+mismatch, unknown quiescence, missing state, an unregistered mechanism, or a
+failed inverse is refused or reported as failed; nothing is called recovered
+unless restoration succeeded.
 Holds an exclusive recover lock, so it never races a live kensa on the
 same store. Run it after a crash, when no live kensa is operating the
 host. See [05-rollback-and-history](05-rollback-and-history.md) and the
 crash-recovery note in [10-mechanisms](10-mechanisms.md).
+
+`--host` is required for actual open-entry restoration. For one terminal
+transaction with detected unknown quiescence, `--txn UUID` and
+`--acknowledge-quiescence` must be supplied together. After the operator confirms
+that remote work stopped and every listed timer completed its rollback or is
+gone without running, that form
+records metadata only and can omit `--host`; it makes no host connection and
+runs no inverse. Manual rollback is a separate command and reports any pending
+indices it cannot restore.
 
 ```
 kensa recover [flags]
@@ -307,13 +317,15 @@ kensa recover [flags]
 
 | Short | Long | Argument | Default | Meaning |
 |---|---|---|---|---|
-| `-H` | `--host` | `string` | | Scope recovery to this host (also the SSH target; required) |
+| `-H` | `--host` | `string` | | Scope recovery to this host; required for restoration, optional for terminal UUID acknowledgment |
 | `-u` | `--user` | `string` | current user | SSH user |
 | `-P` | `--port` | `int` | `22` | SSH port |
 | | `--key` | `string` | | SSH private key path |
 | | `--sudo` | | | Wrap commands in sudo |
 | | `--sudo-password` | `string` | | Sudo password for non-NOPASSWD hosts |
 | | `--strict-host-keys` | | | Verify SSH host keys; reject unknown |
+| | `--txn` | `UUID` | | Select one unknown transaction; requires `--acknowledge-quiescence` |
+| | `--acknowledge-quiescence` | | | Assert remote work stopped and every listed timer completed its rollback or is gone without running; requires `--txn` |
 | `-q` | `--quiet` | | | Suppress default output |
 | `-D` | `--db` | `string` | `.kensa/results.db` | SQLite transaction-log path |
 
@@ -337,7 +349,7 @@ kensa history [flags]
 | `-T` | `--txn` | `string` | | Get a single transaction by UUID |
 | `-a` | `--aggregate` | `string` | | Aggregate key: `by_host`, `by_rule`, `by_framework_control` |
 | | `--stats` | | | Print summary stats (sessions, transactions, by status / severity / host) and exit |
-| | `--prune` | `int` | | Delete sessions and cascade older than N days (destructive; long-only) |
+| | `--prune` | `int` | | Delete eligible history and its journal/resolution metadata older than N days (destructive; long-only) |
 | | `--force` | | | Skip the confirmation prompt for `--prune` (required in non-interactive runs) |
 | `-q` | `--quiet` | | | Suppress default output |
 

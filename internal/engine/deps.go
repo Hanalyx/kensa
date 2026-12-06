@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/store"
 )
 
 // Store persists transactions and their pre-state bundles to durable
@@ -48,10 +49,11 @@ type JournalStore interface {
 	// (durability follows the store's synchronous pragma; forensic — nothing
 	// reads the cursor for a recovery decision).
 	AdvanceJournalCursor(ctx context.Context, txnID uuid.UUID, cursor int) error
-	// LoadOpenJournalEntries returns entries whose transaction never reached
-	// a terminal status — the recovery targets.
+	// LoadOpenJournalEntries returns unfinished entries with no terminal row.
+	// Detected unknown open entries remain visible for reporting and refusal.
 	LoadOpenJournalEntries(ctx context.Context) ([]api.JournalEntry, error)
-	// ClearJournalEntry removes an entry once its transaction is terminal.
+	// ClearJournalEntry removes completed intent. A store with resolution
+	// metadata rejects deletion while that intent can still require recovery.
 	ClearJournalEntry(ctx context.Context, txnID uuid.UUID) error
 }
 
@@ -104,6 +106,13 @@ type DeadmanArmer interface {
 	// longer appears in the host's job list. Failure to verify is
 	// recorded as a transaction anomaly per deadman-timer spec C-04.
 	Cancel(ctx context.Context, transport api.Transport, txnID uuid.UUID) error
+}
+
+// DeadmanStateProvider exposes the concrete scheduled legs after Arm. The
+// production armer implements it. An armer without this capability is recorded
+// as an opaque leg and therefore fails closed until operator acknowledgment.
+type DeadmanStateProvider interface {
+	DeadmanState(txnID uuid.UUID) (store.RetainedDeadman, bool)
 }
 
 // EventBus is the engine's connection to the event stream that

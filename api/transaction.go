@@ -276,9 +276,14 @@ type TransactionResult struct {
 	// and any [StatusPartiallyApplied] outcome. Consumers use it to tell
 	// a clean abort apart from a mutated-but-errored host.
 	HostUnchanged bool
-	// Error is non-nil only when Status is [StatusErrored]. For
-	// committed and rolled-back transactions the engine considers
-	// the outcome a success and returns nil.
+	// Error reports a phase, restoration, recording, or cleanup failure.
+	// It can be non-nil on [StatusRollbackFailed] and [StatusPartiallyApplied],
+	// and on a resolved [StatusCommitted], [StatusStaged], [StatusRolledBack], or
+	// [StatusRecovered] outcome whose cleanup failed, as well as [StatusErrored]. An unknown remote completion
+	// has an explicit Error. Inspect Status, HostUnchanged, and Error together;
+	// neither a nil Error nor the enclosing call's nil error proves restoration.
+	// Budget shortfalls alone are diagnostics; Error requires an actual failure
+	// or cutoff within these documented cases.
 	Error error
 }
 

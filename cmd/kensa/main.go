@@ -1837,7 +1837,13 @@ func runRollback(ctx context.Context, dbPath string, args []string) error {
 		return err
 	}
 	jw, _ := output.JSONValueWriterFor("json")
-	return jw.WriteJSONValue(bodyOut(quiet), result)
+	if err := jw.WriteJSONValue(bodyOut(quiet), result); err != nil {
+		return err
+	}
+	if result != nil && (!result.Success || result.PartialRestore) {
+		return fmt.Errorf("rollback incomplete: %s", result.Detail)
+	}
+	return nil
 }
 
 // buildRollbackHostCfg validates --host / strict-host-keys
@@ -1925,7 +1931,7 @@ func runHistory(ctx context.Context, dbPath string, args []string) error {
 	fs.StringVarP(&txnIDStr, "txn", ShortTransaction, "", "get a single transaction by UUID")
 	fs.StringVarP(&aggregate, "aggregate", ShortAggregate, "", "aggregate key: by_host, by_rule, by_framework_control")
 	fs.BoolVar(&stats, "stats", false, "print summary stats (sessions, transactions, by status / severity / host) and exit")
-	fs.IntVar(&pruneDays, "prune", 0, "delete sessions and cascade older than N days (destructive; long-only)")
+	fs.IntVar(&pruneDays, "prune", 0, "delete eligible history and its recovery metadata older than N days (destructive; long-only)")
 	fs.BoolVar(&force, "force", false, "skip the confirmation prompt for --prune (required in non-interactive runs)")
 	fs.BoolVarP(&quiet, "quiet", ShortQuiet, false, "suppress default output (errors still go to stderr)")
 

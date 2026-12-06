@@ -56,13 +56,17 @@ func (s *SQLite) PrepareTransaction(ctx context.Context, entry api.JournalEntry,
 			return fmt.Errorf("store: insert pre-state %d: %w", p.StepIndex, err)
 		}
 	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO transaction_resolution
+        (txn_id, resolved, quiescence_unknown) VALUES (?,0,0)`, entry.TxnID.String()); err != nil {
+		return fmt.Errorf("store: prepare resolution marker: %w", err)
+	}
 	return tx.Commit()
 }
 
 // AdvanceJournalCursor records, WRITE-AHEAD of the step it guards, the highest
 // step index whose mutation may have begun (durability follows the store's
 // `synchronous` pragma — do not assume an fsync barrier here). The cursor is FORENSIC:
-// recovery (engine.recoverRollback) compensates every captured pre-state in
+// legacy open-entry recovery compensates every captured pre-state in
 // reverse order regardless of the cursor, so a stale or missing cursor cannot
 // make recovery skip a step. The write-ahead ordering is maintained for
 // forensic fidelity and so a future cursor-bounded recovery could rely on it;
@@ -77,19 +81,38 @@ func (s *SQLite) AdvanceJournalCursor(ctx context.Context, txnID uuid.UUID, curs
 	return nil
 }
 
-// LoadOpenJournalEntries returns every journal entry whose transaction never
-// reached a terminal status — i.e. a row in recover_journal with no
-// corresponding transactions row. These are the recovery targets: a
-// transaction the engine started (intent durable, pre-state captured) but
-// crashed before writing its terminal record.
+// LoadOpenJournalEntries selects only unfinished entries without a terminal.
+// A resolved marker excludes replay despite a failed physical journal deletion.
 func (s *SQLite) LoadOpenJournalEntries(ctx context.Context) ([]api.JournalEntry, error) {
-	rows, err := s.db.QueryContext(ctx, `
-        SELECT rj.txn_id, rj.host_id, rj.rule_id, rj.transactional,
-               rj.session_id, rj.phase, rj.cursor, rj.intent_json, rj.created_at
-        FROM recover_journal rj
-        LEFT JOIN transactions t ON t.id = rj.txn_id
-        WHERE t.id IS NULL
-        ORDER BY rj.created_at`)
+	return s.loadJournalEntries(ctx, `SELECT rj.txn_id,rj.host_id,rj.rule_id,rj.transactional,rj.session_id,rj.phase,rj.cursor,rj.intent_json,rj.created_at
+ FROM recover_journal rj
+ LEFT JOIN transactions t ON t.id=rj.txn_id
+ LEFT JOIN transaction_resolution m ON m.txn_id=rj.txn_id
+ WHERE t.id IS NULL AND COALESCE(m.resolved,0)=0 ORDER BY rj.created_at`)
+}
+
+// LoadJournalEntry resolves an explicit UUID independently of host wiring.
+// It does not make a terminal entry eligible for restoration.
+func (s *SQLite) LoadJournalEntry(ctx context.Context, id uuid.UUID) (api.JournalEntry, error) {
+	entries, err := s.loadJournalEntries(ctx, `SELECT txn_id,host_id,rule_id,transactional,session_id,phase,cursor,intent_json,created_at FROM recover_journal WHERE txn_id=?`, id.String())
+	if err != nil {
+		return api.JournalEntry{}, err
+	}
+	if len(entries) != 1 {
+		record, err := s.Get(ctx, id)
+		if err != nil {
+			return api.JournalEntry{}, err
+		}
+		entry := api.JournalEntry{TxnID: id, HostID: record.HostID, RuleID: record.RuleID, Transactional: record.Transactional, CreatedAt: record.StartedAt}
+		for _, step := range record.Steps {
+			entry.Intent = append(entry.Intent, api.Step{Index: step.StepIndex, Mechanism: step.Mechanism})
+		}
+		return entry, nil
+	}
+	return entries[0], nil
+}
+func (s *SQLite) loadJournalEntries(ctx context.Context, query string, args ...any) ([]api.JournalEntry, error) {
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("store: query open journal entries: %w", err)
 	}
@@ -130,10 +153,18 @@ func (s *SQLite) LoadOpenJournalEntries(ctx context.Context) ([]api.JournalEntry
 	return out, rows.Err()
 }
 
-// ClearJournalEntry deletes a journal entry once its transaction has reached
-// a terminal status (the persisted result is the commit marker). Deleting a
-// non-existent entry is not an error.
+// ClearJournalEntry deletes completed intent and rejects an unresolved marker.
+// Legacy entries without a marker keep their existing deletion convention.
+// Deleting a non-existent entry is not an error.
 func (s *SQLite) ClearJournalEntry(ctx context.Context, txnID uuid.UUID) error {
+	var actionable bool
+	err := s.db.QueryRowContext(ctx, `SELECT (m.quiescence_unknown=1 OR m.deadman_legs_json IS NOT NULL OR (m.resolved=0 AND NOT EXISTS(SELECT 1 FROM transactions t WHERE t.id=m.txn_id))) FROM transaction_resolution m WHERE txn_id=?`, txnID.String()).Scan(&actionable)
+	if err != nil && err != sql.ErrNoRows {
+		return err
+	}
+	if err == nil && actionable {
+		return fmt.Errorf("store: cannot delete actionable unresolved intent %s", txnID)
+	}
 	if _, err := s.db.ExecContext(ctx,
 		`DELETE FROM recover_journal WHERE txn_id = ?`, txnID.String(),
 	); err != nil {

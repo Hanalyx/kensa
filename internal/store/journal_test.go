@@ -122,6 +122,15 @@ func TestJournal_AC04_AdvanceCursorAndClear(t *testing.T) {
 		t.Errorf("cursor not advanced; got %+v", e)
 	}
 
+	if err := s.ClearJournalEntry(ctx, txnID); err == nil {
+		t.Fatal("unresolved intent was deleted")
+	}
+	result := sampleTransaction(t, api.StatusCommitted, "test-rule", "host-c")
+	result.TransactionID = txnID
+	result.Envelope.TransactionID = txnID
+	if err := s.PersistResult(ctx, result); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.ClearJournalEntry(ctx, txnID); err != nil {
 		t.Fatalf("ClearJournalEntry: %v", err)
 	}

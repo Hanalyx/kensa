@@ -64,7 +64,7 @@ func runHistoryPrune(
 			return NewUsageError("--prune is destructive; pass --force to confirm in non-interactive runs")
 		}
 		fmt.Fprintf(stderr,
-			"This will delete sessions older than %d day(s) and cascade through transactions, steps, pre_states, framework_refs, rollback_events.\n",
+			"This will delete eligible sessions older than %d day(s), their transactions and child evidence, plus recovery journal and resolution metadata for each deleted transaction.\n",
 			days)
 		fmt.Fprint(stderr, "Proceed? [y/N]: ")
 		reader := bufio.NewReader(stdin)
@@ -133,6 +133,8 @@ func writePruneReport(w io.Writer, r store.PruneReport, days int) {
 	} else {
 		fmt.Fprintf(w, "  transactions:   %d\n", r.TransactionsDeleted)
 	}
+	fmt.Fprintf(w, "  open PREPARE retained: %d\n", r.UnresolvedTransactionsRetained)
+	fmt.Fprintf(w, "  active deadman retained: %d\n", r.DeadmanTransactionsRetained)
 	fmt.Fprintf(w, "  steps:          %d\n", r.StepsDeleted)
 	fmt.Fprintf(w, "  pre_states:     %d\n", r.PreStatesDeleted)
 	fmt.Fprintf(w, "  framework_refs: %d\n", r.FrameworkRefsDeleted)

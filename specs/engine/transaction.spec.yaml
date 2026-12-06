@@ -1,6 +1,6 @@
 spec:
     id: engine-transaction
-    version: 0.5.0
+    version: 0.10.1
     status: draft
     tier: 1
 
@@ -20,24 +20,18 @@ spec:
             - transaction-log
             - evidence-envelope
         assumptions:
-            - Transport is a working SSH connection with sudo access
+            - Transport may be caller-supplied or built-in Kensa SSH/agent; classification is internal
             - Target host has at or systemd-run available for deadman timer
             - SQLite transaction log is on durable storage (synchronous=FULL)
 
     objective:
         summary: |
-            Execute a rule's remediation as an atomic transaction. The engine
-            captures pre-state for every capturable step, applies steps in
-            order, validates, and commits or rolls back. Every transaction
-            ends in exactly one terminal Status from the closed set
-            {Committed, RolledBack, PartiallyApplied, Errored, RollbackFailed,
-            Recovered}, and EVERY terminal outcome — including Errored and a
-            signer failure — leaves a durable record in the transaction log so
-            no outcome is ever silently unrecorded. RollbackFailed and
-            Recovered are reserved honest-outcome states produced by later
-            milestones (verified-rollback barrier; out-of-band recovery
-            replay); they are part of the contract now so consumers learn the
-            full status set in one additive surface.
+            Execute capture, Apply, validation and commit-or-rollback with truthful existing
+            terminal statuses. Caller cancellation stops new admission; admitted work uses owned
+            completion and restoration contexts. Qualified failed-step reversal may establish a
+            verified RolledBack outcome. Unknown completion and unqualified/unrestored effects
+            are explicit unresolved outcomes. Required store failures must be reported; do not
+            fabricate durable recording.
         scope:
             includes:
                 - Four-phase transaction execution
@@ -53,21 +47,18 @@ spec:
     constraints:
         - id: C-01
           description: |
-              The engine MUST return a TransactionResult with exactly one
-              terminal Status from the closed set {Committed, RolledBack,
-              PartiallyApplied, Errored, RollbackFailed, Recovered}. No other
-              terminal state is permitted. RollbackFailed (a rollback whose
-              per-step results were not all clean) IS produced by the engine
-              per C-11. Recovered (an interrupted transaction reversed by
-              out-of-band recovery replay) remains reserved by this contract
-              and produced by a later milestone; consumers MUST accept it.
+              Return exactly one existing TransactionStatus: Committed, RolledBack,
+              PartiallyApplied, Errored, RollbackFailed, Recovered or Staged. Do not introduce a
+              new public status. Recovery visibility is independent of whether a terminal status
+              exists.
           type: technical
           enforcement: error
         - id: C-02
           description: |
-              Pre-state MUST be persisted to the transaction log BEFORE any
-              apply step executes. Crash between persist and apply MUST leave
-              pre-state recoverable for out-of-band rollback.
+              Persist captured pre-state before any Apply. With a journal-capable store, Run and
+              ExecutePlan use atomic PREPARE for intent, pre-state and unresolved resolution
+              metadata; ExecutePlan does so after its stale-plan checks. Preserve the legacy
+              plain-pre-state fallback without adding an admission-policy refusal.
           type: security
           enforcement: error
         - id: C-03
@@ -103,24 +94,21 @@ spec:
           enforcement: error
         - id: C-07
           description: |
-              The engine MUST NOT leave a system in an indeterminate state.
-              If the engine cannot complete capture, apply, validate, commit,
-              OR rollback within the transaction deadline, it MUST record
-              Status=Errored with a typed error identifying the phase that
-              could not complete, AND persist a durable transaction-log row
-              for that errored outcome. No terminal outcome — including
-              Errored — may be silently unrecorded.
+              Caller cancellation stops new admission. Admitted work owns its completion,
+              compensation and recording contexts. An uncertain step is not compensated inline,
+              but earlier eligible steps are restored as at base. Unknown completion returns
+              RollbackFailed, HostUnchanged=false, quiescence_unknown=true and explicit Error;
+              preserve intent. Required recording failure is explicit even if no terminal row
+              can be written.
           type: security
           enforcement: error
         - id: C-08
           description: |
-              A failure to durably persist a terminal TransactionResult MUST
-              NOT be silently discarded. A Committed or RolledBack result
-              whose store write fails MUST be demoted to Errored with the
-              persistence error surfaced in TransactionResult.Error: the
-              engine MUST NOT return a Committed or RolledBack result that was
-              never durably recorded ("evidence written to the transaction
-              log" must be a fact, not a claim).
+              Do not discard required persistence or cleanup errors. Failed required persistence
+              demotes otherwise Committed, RolledBack or Staged to Errored and preserves
+              physical HostUnchanged evidence. On RollbackFailed or PartiallyApplied attach the
+              error without erasing the physical status. Resolved cleanup failure can accompany
+              its truthful existing status in TransactionResult.Error.
           type: security
           enforcement: error
         - id: C-09
@@ -134,118 +122,236 @@ spec:
               signer/persist failure AFTER a successful apply and any
               PartiallyApplied outcome. Consumers use HostUnchanged to
               distinguish a clean abort from a mutated-but-errored host.
+              A manual rollback result MUST NOT claim success or that the host
+              is unchanged while its resolution marker still names pending or
+              unrestorable work.
           type: security
           enforcement: error
         - id: C-10
           description: |
-              When the engine reverses applied steps, the per-step
-              RollbackResult set (Success, PartialRestore, Source) MUST be
-              carried on both the TransactionResult and the evidence envelope,
-              so the signed record proves what restoration was attempted and
-              its outcome rather than discarding it after the rollback runs.
+              Carry actual attempted compensation outcomes on both TransactionResult and its
+              envelope, including a qualified failed step. Never rewrite the failed
+              StepResult.Success or invent a rollback for an unstarted step.
           type: technical
           enforcement: error
         - id: C-13
           description: |
-              At a terminal apply or rollback, the engine MUST re-read the
-              post-transaction state of every capturable step (re-invoking its
-              CaptureHandler) into the evidence envelope's PostStateBundle, so
-              the signed record proves a RE-MEASURED end state, not only the
-              attempted apply steps. The recapture MUST run BEFORE the envelope
-              is signed (the signature covers the post-state). It MUST NOT fail
-              the transaction: a re-read that errors is recorded as an
-              "unobserved" post-state entry and the terminal status is
-              unchanged. It MUST run on a context detached from the
-              transaction's deadline/cancellation, bounded by its own timeout.
-              For rollback outcomes the engine MUST record, per reversed step,
-              whether the recaptured post-state byte-matches the captured
-              pre-state — independent proof of restoration beyond the
-              handler's self-report (recorded for audit; it does not by itself
-              change the verdict).
+              Recapture remains detached from caller cancellation before signing. Before
+              cancellation it retains its independent 30-second bound; after cancellation its
+              owned bound is clamped to the time remaining before the deadman fire window.
+              Ordinary failed audit recapture records an unobserved entry without changing a
+              committed verdict. Required verification for newly compensated failed qualified
+              effects cannot use an unobserved/divergent projection as restoration proof;
+              retain the unresolved outcome instead.
           type: security
           enforcement: error
         - id: C-12
           description: |
-              After a successful apply, the VALIDATE phase MUST re-run the
-              selected implementation's own check against the live host
-              (post-apply desired-state verification) and gate commit on it: a
-              clean Passed == false MUST drive rollback ("verifies the result"
-              / "validation fails -> restore"). ERROR != FAIL — if the
-              re-check returns a transport/tool ERROR (the host state could not
-              be read), the engine MUST NOT roll back; the transaction is
-              committed-but-unverified, with the unverified outcome recorded in
-              the ValidatorResults. The re-check runs over the same transport
-              the pre-check used, so it reads with the same privilege
-              (privilege symmetry). The behavior is on by default and may be
-              disabled by configuration for cautious rollout.
+              Without pending caller cancellation or uncertain mutating completion, preserve the
+              existing post-Apply validation rule: clean Passed=false drives compensation, while
+              a read-only transport/tool error commits unverified with ValidatorResults
+              evidence. This rule must not override cancellation-triggered compensation or the
+              prohibition on compensating the uncertain step; earlier eligible steps still
+              receive base-equivalent compensation.
           type: security
           enforcement: error
         - id: C-11
           description: |
-              The terminal status of a transaction that rolled back MUST be a
-              VERDICT over the per-step RollbackResults AND the apply results,
-              not a constant. The status is RolledBack only when no invoked
-              Apply reported failure and every reversed step restored cleanly
-              (Success == true AND PartialRestore == false). If any reversed
-              step failed or reported a partial restore, or any invoked Apply
-              reported failure, the host is in an unconfirmed state and the
-              status MUST be RollbackFailed (with HostUnchanged == false and
-              the per-step divergence carried in RollbackResults and Steps) —
-              the engine MUST NOT report RolledBack / "the host is unchanged"
-              for a restoration it did not confirm, and it does not attempt to
-              reverse a failed step, so it cannot confirm one. A clean
-              rollback with no failed apply that left stranded non-capturable
-              steps (transactional:false) is PartiallyApplied.
+              The rollback verdict includes actual attempted effects and qualification. Preserve
+              base-equivalent compensation on unclassified transports under C-20. RolledBack
+              requires clean reversal of successful capturable effects and verified reversal of
+              any qualified failed effect acknowledged by a classified transport, with no
+              stranded work. An unqualified/unrestored failed Apply, unclean reversal or unknown
+              mutating completion remains RollbackFailed and HostUnchanged=false. Clean
+              capturable reversal with successful non-capturable stranded work is
+              PartiallyApplied.
           type: security
           enforcement: error
         - id: C-14
           description: |
-              When an apply step reports Staged (StepResult.Staged == true) —
-              the mechanism wrote a reboot-deferred persist change it could not
-              converge at runtime, e.g. audit_rule_set on an immutable audit
-              config — the engine MUST terminate the transaction StatusStaged
-              WITHOUT running the post-apply runtime re-check (which would fail
-              on a change that only loads at reboot) and WITHOUT rolling back.
-              A staged terminal result MUST be signed and durably persisted like
-              a committed one (a persist failure demotes it to Errored), MUST
-              set neither CommittedAt nor RolledBackAt, and MUST report
-              HostUnchanged == false (the persist layer was written). The staged
-              change remains reversible via `kensa rollback` from captured
-              pre-state.
+              Without pending caller cancellation or uncertain completion, preserve the existing
+              staged path: StepResult.Staged gives StatusStaged, no runtime recheck or inline
+              rollback, signed/durable evidence, no success timestamp and HostUnchanged=false. A
+              staged effect remains manually reversible. Pending caller cancellation instead
+              follows the admitted-work restoration/unknown-completion rules.
           type: technical
+          enforcement: error
+
+        - id: C-15
+          description: |
+              Check caller ctx before capture, before PREPARE and before each unstarted step.
+              After admission, Apply receives an owned context with no newly imposed deadline
+              while caller ctx remains active. Caller cancellation starts a bounded grace
+              period; subsequent restoration/recording uses independent owned budgets.
+          type: security
+          enforcement: error
+        - id: C-16
+          description: |
+              Classify completion internally for handler invocations inside transactions (Apply,
+              Rollback and recapture), not Scan or checks; ordinary read-only recapture errors
+              retain C-13's audit behavior. On built-in SSH, ambiguous exit 255, disconnect or
+              timeout makes the affected mutating invocation unknown; broken agent streams and
+              Kensa-ended calls (grace expiry or owned deadline) do likewise. Latch uncertainty
+              for that invocation even if Apply reports success. Skip inline compensation of the
+              uncertain step only; restore earlier eligible steps in reverse order as at base.
+              Overlapping footprints retain the inherited race with the uncertain writer; remote
+              job ownership is follow-up work. C-20 defines base-equivalent completion on
+              unclassified transports.
+          type: security
+          enforcement: error
+        - id: C-17
+          description: |
+              Failed-step restoration qualification is internal and independent of Capturable.
+              New failed-step compensation additionally requires acknowledgment from classified
+              built-in SSH or Kensa's agent client. No production handler is qualified in
+              this release; only a test-only handler with a controlled complete footprint
+              exercises this path. Production handlers and failed steps on unclassified transports keep their
+              admission behavior and failed-step skip; record unresolved effects honestly.
+          type: security
+          enforcement: error
+        - id: C-18
+          description: |
+              Keep the 120-second default and configured fire time. No new compensation
+              deadline exists before cancellation. On cancellation each inverse gets its own
+              owned budget (starting value 30s). Other starting values: grace 10s, audit recapture
+              30s, persistence 10s, cancel 5s, cleanup 5s, margin 10s. Size canceled-phase bounds
+              from only reachable work before timer cancellation. An active commit-path cancel
+              keeps base timing. Clear firesAt once cancellation succeeds. Report shortfall as a
+              diagnostic; Error requires an actual failure or cutoff, never a timing warning.
+              Do not extend the timer. The existing fire-versus-inline race remains a stated limit.
+          type: security
+          enforcement: error
+        - id: C-19
+          description: |
+              Manual rollback uses owned restoration and recording contexts and surfaces
+              failures through its existing result/detail/error conventions. Add no manual
+              restoration intent/identity or public result field in this change.
+              Manual rollback writes no new quiescence marker or durable manual intent.
+
+          type: security
+          enforcement: error
+
+        - id: C-20
+          description: |
+              A caller-supplied transport without Kensa's completion-classification capability
+              is unclassified. A call returning normally under its owned context counts as
+              completion for base-equivalent compensation of earlier successful capturable
+              steps, even when Apply returns an error or Success=false. Keep base's failed-step
+              skip; new qualified failed-step restoration requires classified built-in SSH or
+              Kensa agent acknowledgment. If Kensa ends the call through grace expiry or an
+              owned deadline, the affected step is unknown on every transport.
+          type: technical
+          enforcement: error
+
+        - id: C-21
+          description: |
+              ExecutePlan takes the existing shared recovery lock before capture and PREPARE.
+              If an exclusive recover holds it, return api.ErrRecoverActive immediately with no
+              Capture, Apply or Rollback dispatch. Preserve the stale-plan check on an admitted
+              plan. Do not add a wait or a per-host locking policy.
+          type: security
+          enforcement: error
+
+        - id: C-22
+          description: |
+              Manual restoration refuses recorded unknown quiescence and names the exact recovery acknowledgment command.
+              A fully successful manual restore atomically closes only the pending steps it
+              actually restores, with its rollback evidence. While any pending index or
+              unrestorable work remains, preserve the original terminal status and return a
+              non-success result naming the pending indices; never claim the host is unchanged.
+              Compensation imposes no new deadline before caller cancellation; canceled compensation has a per-step bound.
+              Timer phase sizing considers only reachable work, clears firesAt on successful cancel, and reports
+              shortfall as a diagnostic, never as Error without an actual failure or cutoff.
+              A failed timer cancel keeps even zero-attempt intent unresolved and unsafe for automatic replay.
+          type: security
+          enforcement: error
+
+        - id: C-23
+          description: |
+              Keep the failure-path timer armed while any admitted effect is unrestored or
+              quiescence-unknown. Safety-marker recording has its own owned bound outside
+              the fire-window clamp. Arm-failure cleanup owns an independent context and
+              verifies removal; an unconfirmed timer is unsafe, unresolved and never a
+              HostUnchanged=true result. Nil completion, SSH exit below zero, and SSH exit 255
+              during timer cancellation or verification are unconfirmed, never successful
+              cancellation.
+
+              Before remote Arm, persist an arming sentinel. After successful or unconfirmed
+              Arm and before the first Apply, replace it with every concrete scheduled leg:
+              systemd unit identity, and at(1) job number plus its transaction marker. An inert
+              Arm clears the sentinel and records no gate after its reply; a crash before that
+              clearance leaves a conservative gate. Fire time is informational only and never
+              admits work. Run, ExecutePlan, manual rollback and recovery restoration refuse
+              mutation on the same recorded host while any leg may remain. Admission never
+              queries or clears another process's record. Only the owning path's confirmed
+              cancellation or explicit operator acknowledgment clears it. The acknowledgment
+              precondition is that remote work stopped and every listed timer either completed
+              its rollback or is gone without running.
+              Ordinary failed Apply can create this gate. Direct-SSH timers can outlive the
+              controller; an agent timer belongs to its client and an execution-began,
+              already-fired or disappeared response is not a clean commit-path cancel. These
+              rules do not cancel a timer that is restoring.
+
+              A control-channel transaction MUST have a nonempty host before remote Arm. An
+              empty host refuses before host work. An empty admission key fails closed when any
+              retained record exists. The cross-process before-Apply check covers contenders
+              that both arm and persist identities; two may both refuse. It does not serialize
+              an armed transaction against unarmed mutation, and the per-host lock is
+              in-process only.
+          type: security
           enforcement: error
 
     acceptance_criteria:
         - id: AC-01
           description: |
-              Run returns TransactionResult{Status: Committed} when every
-              apply step succeeds and every validator passes.
+              With no caller cancellation before the terminal decision, Run returns Committed
+              when every Apply succeeds and all validators pass.
+          inputs:
+              fixture: |
+                  Run T1 with two capturable steps; both Apply calls succeed; post-apply check
+                  Passed=true; caller is not canceled; store/signer succeed.
+          expected_output:
+              assertions: |
+                  Status=committed; Steps indices=[0,1] both Success=true; Go error=nil;
+                  terminal row exists.
           references_constraints: [C-01]
           priority: critical
         - id: AC-02
           description: |
-              When any apply step fails, every PRECEDING applied capturable
-              step is reversed in reverse order using its captured pre-state.
-              The failed step itself is not reversed, so its effects are
-              unresolved and Run returns TransactionResult{Status:
-              RollbackFailed} with HostUnchanged false, even when every
-              reversed step restored cleanly. This criterion stated
-              RolledBack until the failed-apply reporting correction; the
-              engine reported a restoration it had not performed.
+              After Apply failure, restore earlier eligible successful capturable steps in
+              reverse order. Compensate the failed step only if qualified and acknowledged by a
+              classified transport; verified restoration can yield RolledBack. Otherwise keep
+              the failed-step skip and RollbackFailed/HostUnchanged=false. If that step is
+              uncertain, skip only it and preserve earlier-step compensation under C-16/C-20.
+          inputs:
+              fixture: |
+                  A classified transport acknowledges step 0 success and an unqualified
+                  capturable step 1 failure; both pre-states were captured.
+          expected_output:
+              assertions: |
+                  Rollback calls=[0]; step 1 Success=false is preserved; Status=rollback_failed;
+                  HostUnchanged=false; resolution unresolved. No failed-step restoration is
+                  invented.
           references_constraints: [C-01, C-02]
           priority: critical
         - id: AC-05
           description: |
-              For rules declared transactional:false, non-capturable steps
-              that have already executed are NOT reversed on failure. Where
-              no invoked Apply reported failure and every reversed step
-              restored cleanly, the outcome is Status=PartiallyApplied with
-              per-step stranded flags in the result. Where an invoked Apply
-              failed, or a reversed step failed or reported a partial
-              restore, the outcome is RollbackFailed and the stranded flags
-              are still set: an unconfirmed host outranks the stranded-step
-              verdict without erasing its evidence (see AC-26 for the full
-              precedence). The flags are never set on a step that failed.
+              Non-capturable successful steps in transactional:false work are not reversed.
+              Clean reversal of the capturable attempted prefix, including any qualified failed
+              step that is verified-restored, leaves PartiallyApplied while successful
+              non-capturable work remains stranded. Unqualified/unrestored failed Apply or
+              unclean reversal yields RollbackFailed. Preserve stranded evidence on successful
+              non-capturable steps only.
+          inputs:
+              fixture: |
+                  transactional=false; step 0 is a successful non-capturable write; step 1 is
+                  capturable. Cases: validation failure after successful Apply, or an
+                  unqualified step 1 Apply failure.
+          expected_output:
+              assertions: |
+                  Clean capturable reversal with no failed Apply => partially_applied.
+                  Unqualified failed Apply => rollback_failed. In both, only step 0 has
+                  Stranded=true; HostUnchanged=false; unresolved intent remains.
           references_constraints: [C-01]
           priority: high
 
@@ -274,6 +380,14 @@ spec:
               Concurrent Run calls against the same host block on the
               per-host mutex until the in-flight transaction completes.
               Concurrent calls against different hosts proceed in parallel.
+          inputs:
+              fixture: |
+                  Start Run A and Run B for host-a with A held inside Apply; concurrently start
+                  Run C for host-b.
+          expected_output:
+              assertions: |
+                  B does not enter capture/Apply until A releases the host-a mutex; C can enter
+                  while A is held.
           references_constraints: [C-05]
           priority: high
         - id: AC-08
@@ -281,6 +395,12 @@ spec:
               When Run is called with WithNonBlocking() against a host with
               an in-flight transaction, the call returns ErrHostBusy
               immediately without waiting.
+          inputs:
+              fixture: |
+                  Run A owns host-a; call Run B for host-a with nonblocking=true.
+          expected_output:
+              assertions: |
+                  B returns api.ErrHostBusy without capture or Apply; A remains in flight.
           references_constraints: [C-05]
           priority: medium
         - id: AC-09
@@ -288,6 +408,14 @@ spec:
               Every TransactionResult includes an EvidenceEnvelope whose
               Ed25519 signature verifies against the deployment's signing
               key using api.Kensa.VerifyEnvelope.
+          inputs:
+              fixture: |
+                  One committed and one rolled_back transaction; signing key K; both envelopes
+                  are non-empty and signable.
+          expected_output:
+              assertions: |
+                  Both envelopes verify with K's public key; modifying an authenticated field
+                  makes verification fail.
           references_constraints: [C-06]
           priority: critical
         - id: AC-10
@@ -295,6 +423,14 @@ spec:
               A CAPTURE-phase failure aborts the transaction before any
               apply step runs. The result is Status=Errored with
               ErrCaptureIncomplete and no post-state change on the host.
+          inputs:
+              fixture: |
+                  Capture of step 0 returns api.ErrCaptureIncomplete before Apply; terminal
+                  store is healthy.
+          expected_output:
+              assertions: |
+                  Status=errored; errors.Is(result.Error, api.ErrCaptureIncomplete)=true; Apply
+                  calls=0; HostUnchanged=true; no post-mutation event.
           references_constraints: [C-02, C-07]
           priority: critical
         - id: AC-11
@@ -302,15 +438,30 @@ spec:
               Pre-flight rejects an implementation whose
               transactional:true rule contains a non-capturable mechanism.
               The error identifies which step is non-capturable.
+          inputs:
+              fixture: |
+                  transactional=true with capturable step 0 and non-capturable command_exec at
+                  step 1.
+          expected_output:
+              assertions: |
+                  Preflight refuses step 1; capture calls=0; Apply calls=0; error identifies
+                  index 1/mechanism command_exec.
           references_constraints: [C-03]
           priority: critical
         - id: AC-12
           description: |
-              An Errored outcome persists a durable transaction-log row. A
-              transaction that errors (including with a nil/unsigned envelope)
-              is readable back from the store afterwards, marked so
-              verification tooling treats it as unsigned-errored rather than a
-              valid signed record.
+              With a functioning terminal store, an Errored outcome, including an unsigned error
+              envelope, has a readable durable record. If the required store write fails, return
+              its explicit error and preserve already-durable recovery intent; never claim a
+              successful write or a resolved marker.
+          inputs:
+              fixture: |
+                  Pre-Apply capture failure and a separate signer failure; terminal store
+                  remains writable; unsigned envelope signature may be empty.
+          expected_output:
+              assertions: |
+                  Each errored outcome has a readable transaction row; unsigned outcome is
+                  identifiable and never accepted as a valid signed envelope.
           references_constraints: [C-07, C-06]
           priority: critical
         - id: AC-13
@@ -320,23 +471,49 @@ spec:
               to Errored and surfaces the persistence error in
               TransactionResult.Error; it does not return a Committed result
               that was never durably written.
+          inputs:
+              fixture: |
+                  Healthy Apply/rollback and signer; PersistResult returns errPersist for
+                  otherwise committed, rolled_back, or staged outcomes.
+          expected_output:
+              assertions: |
+                  Final Status=errored; errors.Is(result.Error, errPersist)=true;
+                  CommittedAt=nil and RolledBackAt=nil; no resolved marker or journal deletion
+                  is claimed.
           references_constraints: [C-08]
           priority: critical
         - id: AC-14
           description: |
-              HostUnchanged is true on a CAPTURE-phase (pre-apply) failure and
-              on a machine-verified RolledBack outcome, and false when a
-              mutation was applied and not verified-reversed — specifically a
-              signer failure after a successful apply yields Errored with
-              HostUnchanged=false.
+              HostUnchanged is true for a pre-Apply failure and a verified complete reversal,
+              including qualified failed-step restoration. It is false for unresolved/unobserved
+              mutation, stranded non-capturable work, and signer failure after unreversed Apply.
+              Later evidence/persistence failure does not erase independently established
+              physical restoration.
+          inputs:
+              fixture: |
+                  Cases: capture fails before mutation; all attempted capturable changes
+                  verified-restored; signer fails after successful Apply.
+          expected_output:
+              assertions: |
+                  HostUnchanged values=[true,true,false]; the signer-failure result is errored,
+                  and a later recording error does not erase physical restoration proof.
           references_constraints: [C-09]
           priority: critical
         - id: AC-15
           description: |
-              After the engine reverses applied steps, the per-step
-              RollbackResult set is present on both TransactionResult and the
-              evidence envelope (RollbackResults), preserving Success /
-              PartialRestore / Source for the audit record.
+              Carry the actual reverse traversal, including a compensated qualified failed step,
+              in both TransactionResult.RollbackResults and Envelope.RollbackResults, preserving
+              Success, PartialRestore and Source. Keep StepResult.Success as the original Apply
+              outcome.
+          inputs:
+              fixture: |
+                  Attempted capturable steps [0,1]; step 1 is qualified and fails after a
+                  partial write; acknowledged completion and clean verified reverse traversal.
+          expected_output:
+              assertions: |
+                  Result.RollbackResults and Envelope.RollbackResults each contain indices [1,0]
+                  with identical Success/PartialRestore/Source values; step 1 Apply Success
+                  remains false.
           references_constraints: [C-10]
           priority: high
         - id: AC-16
@@ -346,21 +523,32 @@ spec:
               RollbackFailed (not RolledBack), HostUnchanged is false, and the
               diverging step is present in RollbackResults. The engine does not
               report a clean rollback for an unconfirmed restoration.
+          inputs:
+              fixture: |
+                  Rollback of step 1 returns either Success=false or PartialRestore=true.
+          expected_output:
+              assertions: |
+                  Status=rollback_failed; HostUnchanged=false; step 1 failure/partial detail
+                  remains in RollbackResults; marker unresolved.
           references_constraints: [C-11, C-09]
           priority: critical
         - id: AC-17
           description: |
-              When no invoked Apply reported failure, every reversed step
-              restores cleanly (Success == true and PartialRestore == false),
-              and no successful non-capturable step remains stranded, the
-              terminal Status is RolledBack and HostUnchanged is true. With
-              stranded steps remaining and everything else clean, the Status
-              is PartiallyApplied (AC-05); with any failed apply or unclean
-              reversal, it is RollbackFailed (AC-26). The clean-rollback
-              verdict is otherwise unchanged from prior behavior; the
-              failed-apply qualifier is the correction, since a clean
-              reversal of the steps that DID apply says nothing about the
-              one that did not.
+              After acknowledged completion and clean, verified compensation of every attempted
+              capturable effect, RolledBack with HostUnchanged=true is allowed even when a
+              qualified Apply originally failed. Successful stranded non-capturable work instead
+              gives PartiallyApplied. Unqualified/unrestored failed Apply, unclean reversal or
+              required verification failure gives RollbackFailed.
+          inputs:
+              fixture: |
+                  Acknowledged attempted prefix [0,1] is restored; any failed step is qualified
+                  and verified-restored; compare cases with/without a successful stranded
+                  non-capturable step.
+          expected_output:
+              assertions: |
+                  Without stranded work: rolled_back and HostUnchanged=true. With stranded work:
+                  partially_applied and HostUnchanged=false. Unqualified/unrestored failure
+                  still yields rollback_failed.
           references_constraints: [C-11]
           priority: critical
         - id: AC-18
@@ -369,6 +557,14 @@ spec:
               own check Passes, the transaction is Committed and the
               ValidatorResults include a passing "post-apply-recheck" entry
               recording that desired state was verified on the live host.
+          inputs:
+              fixture: |
+                  Apply succeeds; caller not canceled before terminal decision; rule re-check
+                  Passed=true.
+          expected_output:
+              assertions: |
+                  Status=committed; ValidatorResults contains post-apply-recheck with
+                  Passed=true.
           references_constraints: [C-12]
           priority: critical
         - id: AC-19
@@ -378,15 +574,30 @@ spec:
               the engine rolls the transaction back (Status RolledBack on a
               clean reversal), with the failing re-check recorded in
               ValidatorResults.
+          inputs:
+              fixture: |
+                  Apply succeeds; post-apply re-check returns Passed=false with no transport
+                  error; rollback is clean.
+          expected_output:
+              assertions: |
+                  Status=rolled_back; failing post-apply-recheck is present in ValidatorResults;
+                  captured state is restored.
           references_constraints: [C-12]
           priority: critical
         - id: AC-20
           description: |
-              When the post-apply re-check returns a transport/tool ERROR (the
-              host state could not be read), the engine does NOT roll back: the
-              transaction is Committed and the re-check is recorded as
-              unverified (ERROR != FAIL). A read that could not be performed is
-              not evidence the change failed.
+              Without pending caller cancellation or uncertainty about the mutating Apply's
+              completion, a transport/tool error only in the post-Apply read check does not by
+              itself trigger compensation. Commit as unverified with that error in
+              ValidatorResults, preserving the existing ERROR-not-FAIL behavior.
+          inputs:
+              fixture: |
+                  Apply completion is acknowledged; caller not canceled; only the post-apply
+                  read check returns errRead.
+          expected_output:
+              assertions: |
+                  No compensation solely because of errRead; Status=committed; ValidatorResults
+                  records the re-check as unverified.
           references_constraints: [C-12]
           priority: critical
         - id: AC-21
@@ -395,6 +606,14 @@ spec:
               transaction whose re-check would have failed still Commits and no
               "post-apply-recheck" ValidatorResult is produced — the kill
               switch fully suppresses the re-check.
+          inputs:
+              fixture: |
+                  Post-apply re-check disabled; its fixture would return Passed=false if called;
+                  no caller cancellation.
+          expected_output:
+              assertions: |
+                  Status=committed; re-check calls=0; no post-apply-recheck ValidatorResult
+                  exists.
           references_constraints: [C-12]
           priority: high
         - id: AC-22
@@ -403,48 +622,455 @@ spec:
               PostStateBundle with a recaptured post-state for every capturable
               step (the signed record is a re-measurement of the end state, not
               only the attempted apply steps).
+          inputs:
+              fixture: |
+                  One committed transaction with two capturable steps and successful post-state
+                  captures.
+          expected_output:
+              assertions: |
+                  Envelope.PostStateBundle contains both step indices and their remeasured Data;
+                  those values are inside the signed payload.
           references_constraints: [C-13]
           priority: critical
         - id: AC-23
           description: |
-              A rolled-back transaction's envelope carries a populated
-              PostStateBundle, and each RollbackResult records whether the
-              recaptured post-state matches the captured pre-state
-              (independent restoration proof).
+              A rolled-back outcome carries remeasured PostStateBundle values and per-step match
+              annotations. For a newly compensated qualified failed step, required verification
+              of its complete captured footprint must match before the transaction can claim
+              verified restoration.
+          inputs:
+              fixture: |
+                  Qualified failed test-only fixture at step 1; both step states are recaptured after
+                  restoration and match captured Data.
+          expected_output:
+              assertions: |
+                  Envelope.PostStateBundle has both indices; each RollbackResult reports a
+                  matching post-state; failed-step verification permits rolled_back only after
+                  the match.
           references_constraints: [C-13]
           priority: critical
         - id: AC-24
           description: |
-              When the post-state recapture errors for a step, the
-              transaction's terminal status is UNCHANGED (recapture never fails
-              the transaction) and that step's PostStateBundle entry is marked
-              unobserved.
+              An ordinary audit recapture error remains an unobserved PostStateBundle entry and
+              does not demote a committed outcome. It is not restoration proof: if verification
+              required to discharge a qualified failed Apply is unavailable or diverges,
+              preserve RollbackFailed, HostUnchanged=false and unresolved intent.
+          inputs:
+              fixture: |
+                  Cases: an otherwise committed transaction's audit recapture fails; a qualified
+                  failed-step restoration cannot obtain required verification.
+          expected_output:
+              assertions: |
+                  Committed audit case retains committed and stores an unobserved marker.
+                  Required failed-step verification case stays rollback_failed,
+                  HostUnchanged=false and unresolved.
           references_constraints: [C-13]
           priority: critical
         - id: AC-25
           description: |
-              An apply step reporting Staged (Staged == true) terminates the
-              transaction StatusStaged: no rollback is invoked, CommittedAt and
-              RolledBackAt are both nil, HostUnchanged is false, and the signed
-              evidence envelope records Decision == staged.
+              In the absence of a pending caller cancellation, acknowledged Staged Apply keeps
+              existing semantics: StatusStaged, no runtime re-check or rollback, signed/durable
+              outcome, neither success timestamp set and HostUnchanged=false. The
+              no-cancellation staged path receives no new Apply deadline.
+          inputs:
+              fixture: |
+                  No pending caller cancellation; acknowledged Apply reports Staged=true;
+                  signer/store succeed.
+          expected_output:
+              assertions: |
+                  Status=staged; validation calls=0; rollback calls=0; signed durable envelope;
+                  both success timestamps nil; HostUnchanged=false.
           references_constraints: [C-14]
           priority: critical
         - id: AC-26
           description: |
-              An invoked Apply that reports failure, by returned error or by
-              a Success:false result, yields StatusRollbackFailed with
-              HostUnchanged=false, whether or not the reversible steps rolled
-              back cleanly. Successful non-capturable steps in the same
-              transaction keep their Stranded flag.
-
-              When Apply fully succeeds and validation fails, any reported
-              rollback failure or partial restoration yields
-              StatusRollbackFailed. Otherwise, remaining successful
-              non-capturable steps yield StatusPartiallyApplied; with none
-              remaining, clean reported rollback yields StatusRolledBack and
-              HostUnchanged=true. A successful transaction sets no Stranded
-              flag.
+              An invoked failed Apply stays failed in Steps. It is unresolved unless a
+              classified transport acknowledges completion and a qualified handler's
+              compensation is verified. Such reversal can give RolledBack (or PartiallyApplied
+              with stranded work); otherwise RollbackFailed/HostUnchanged=false. Unknown
+              completion skips only that step's inline compensation, preserving earlier eligible
+              rollback.
+          inputs:
+              fixture: |
+                  Apply at step 1 fails by returned error or Success=false after step 0
+                  succeeds. Compare classified qualified+acknowledged+verified restoration,
+                  unqualified, unverified and transport-unknown cases.
+          expected_output:
+              assertions: |
+                  Qualified verified compensation can yield rolled_back, preserving Apply
+                  Success=false. Unqualified/unverified => rollback_failed. Unknown =>
+                  rollback_failed with earlier eligible step 0 restored and no compensation of
+                  step 1. Stranded flags are never assigned to a failed step.
           references_constraints: [C-09, C-11]
+          priority: critical
+
+        - id: AC-27
+          description: |
+              Caller cancellation at an admission boundary starts no new mutation, while
+              required error recording uses an owned context.
+          inputs:
+              fixture: |
+                  Cancel before capture, then in a separate arm after capture but before
+                  PREPARE; healthy store.
+          expected_output:
+              assertions: |
+                  Apply calls=0 in both; capture calls=[0,1]; Status=errored,
+                  HostUnchanged=true; context error preserved in result.Error; owned terminal
+                  recording succeeds.
+          references_constraints: [C-02, C-07, C-15]
+          priority: critical
+        - id: AC-28
+          description: |
+              An admitted step that acknowledges completion within cancellation grace is
+              compensated before returning, and no later step starts.
+          inputs:
+              fixture: |
+                  Capturable steps [0,1,2] use a classified transport; step 1 is a test-only qualified
+                  fixture. Step 0 succeeds; cancel caller during step 1 after its write;
+                  step 1 acknowledges within 10 ms fixture grace; restoration/store succeed.
+          expected_output:
+              assertions: |
+                  Apply order=[0,1]; rollback order=[1,0]; step 2 calls=0; original footprint
+                  restored; Status=rolled_back, HostUnchanged=true, Error=nil and Go error=nil;
+                  durable resolved marker.
+          references_constraints: [C-07, C-11, C-15, C-16]
+          priority: critical
+        - id: AC-29
+          description: |
+              Loss of acknowledgment skips compensation of the uncertain step, preserves
+              earlier-step rollback and records detected uncertainty.
+          inputs:
+              fixture: |
+                  Steps [0,1,2]: step 0 succeeds with acknowledged completion; step 1 writes
+                  then separately loses completion through grace expiry, owned-deadline timeout,
+                  built-in SSH 255/disconnect or broken agent stream. Include an ordinary
+                  no-cancel SSH-255 arm and an Apply-success return after that ambiguous
+                  command. Step 2 never starts.
+          expected_output:
+              assertions: |
+                  Inline rollback order=[0]; zero Rollback calls for uncertain step 1 or
+                  unstarted step 2; step 0's captured state is restored and each original Apply
+                  Success value is preserved. Status=rollback_failed, HostUnchanged=false, Error
+                  non-nil, resolved=false, quiescence_unknown=true. Record uncertainty on
+                  detection with an owned context and again with the terminal row; default
+                  recovery refuses. Any early marker-write error is surfaced, not hidden.
+          references_constraints: [C-07, C-16]
+          priority: critical
+        - id: AC-30
+          description: |
+              A qualified partial or failed test-only fixture Apply is restored without rewriting its
+              Apply outcome.
+          inputs:
+              fixture: |
+                  A test-only qualified fixture uses a classified transport. Step 0 succeeds;
+                  step 1 writes bytes then acknowledges remote exit 42; complete capture
+                  covers the fixture's controlled regular-file footprint. No production
+                  qualification or full metadata preservation is implied.
+          expected_output:
+              assertions: |
+                  Compensation order=[1,0]; captured footprint verified-restored; step 1 Success
+                  remains false; Status=rolled_back, HostUnchanged=true; marker resolved.
+          references_constraints: [C-10, C-11, C-17]
+          priority: critical
+        - id: AC-31
+          description: |
+              Unqualified failed handlers keep today's admission and skip behavior with an
+              unresolved result.
+          inputs:
+              fixture: |
+                  Unqualified capturable fixture is admitted and acknowledges a failed Apply at
+                  step 1 after successful step 0.
+          expected_output:
+              assertions: |
+                  Apply is not refused; rollback order=[0], never 1; Status=rollback_failed,
+                  HostUnchanged=false, resolved=false, quiescence_unknown=false; preserve the
+                  Apply error when present. If no restorable work remains after step 0 is
+                  restored, later recover does not select this terminal entry or fail because of
+                  it.
+          references_constraints: [C-11, C-17]
+          priority: critical
+        - id: AC-32
+          description: |
+              Persistence and cleanup failures are not hidden by a physical terminal status.
+          inputs:
+              fixture: |
+                  Cases: errPersist with rollback_failed/partially_applied; errPersist after
+                  clean rolled_back; errDelete after durable resolved committed/rolled_back.
+          expected_output:
+              assertions: |
+                  Failure statuses are preserved and include errPersist; clean rolled_back
+                  persist failure becomes errored with physical HostUnchanged=true; resolved
+                  cleanup failure retains its truthful status with errDelete and stays
+                  non-replayable.
+          references_constraints: [C-08]
+          priority: critical
+        - id: AC-33
+          description: |
+              Caller cancellation cannot revoke an admitted manual rollback or hide its
+              recording warning.
+          inputs:
+              fixture: |
+                  Cancel caller during a manual restore that acknowledges within its owned
+                  restoration budget; compare healthy PersistRollback with errRecord after
+                  physical restoration.
+          expected_output:
+              assertions: |
+                  Captured state restored; RollbackResult.Success=true in both; healthy case
+                  reports success, recording-failure case includes explicit warning; preserve
+                  existing Go-error convention; create no new manual intent/identity.
+          references_constraints: [C-19]
+          priority: critical
+        - id: AC-34
+          description: |
+              ExecutePlan uses PREPARE after freshness validation and before mutation.
+          inputs:
+              fixture: |
+                  Valid fresh plan for T1 with a JournalStore; compare stale plan and errPrepare
+                  arms.
+          expected_output:
+              assertions: |
+                  Valid order is freshness check, atomic PREPARE, Apply; stale or failed PREPARE
+                  arm invokes Apply zero times; prepared crash data includes
+                  intent/pre-state/unresolved marker.
+          references_constraints: [C-02]
+          priority: critical
+        - id: AC-35
+          description: |
+              Engine-owned agent waiting retains correlation through caller cancellation.
+          inputs:
+              fixture: |
+                  Step 0 finishes successfully with acknowledged completion. Block agent
+                  response for step 1's request 7; cancel only the caller, then send a matching
+                  validated response within grace. In another arm break the stream after step 1
+                  starts.
+          expected_output:
+              assertions: |
+                  First arm retains request 7 until response and can compensate acknowledged
+                  qualified work. Broken-stream arm marks step 1 unknown, skips its Rollback and
+                  restores earlier eligible step 0; Status=rollback_failed, HostUnchanged=false
+                  and explicit Error. No public or wire field changes.
+          references_constraints: [C-15, C-16]
+          priority: critical
+        - id: AC-36
+          description: |
+              An uncanceled Apply gets no new fixed execution timeout or admission policy.
+          inputs:
+              fixture: |
+                  Caller stays active while a fixture Apply runs beyond the configured
+                  cancellation-grace duration; no sensitive deadman is armed.
+          expected_output:
+              assertions: |
+                  Owned Apply context has no new deadline; the operation finishes normally and
+                  commits; qualification adds no initial refusal.
+          references_constraints: [C-15, C-17]
+          priority: critical
+        - id: AC-37
+          description: |
+              Owned finalization survives cancellation without retroactively undoing a selected
+              commit.
+          inputs:
+              fixture: |
+                  Arm A cancels during persistence of an already-restored validation-failure
+                  result. Arm B cancels after the committed decision was selected and its owned
+                  finalization started.
+          expected_output:
+              assertions: |
+                  A persists rolled_back/resolved with original state restored. B persists
+                  committed/resolved without batch undo. Neither loses recording merely because
+                  caller ctx ended; Go error stays unchanged.
+          references_constraints: [C-07, C-08, C-15]
+          priority: critical
+        - id: AC-38
+          description: |
+              Canceled-phase budgets consider reachable work and emit diagnostics without extending fire time.
+          inputs:
+              fixture: |
+                  Default window is 120s. Use per-step canceled compensation and a 10s margin. Compare
+                  remaining times 120s, 60s and 5s, keeping the original firesAt in each arm.
+          expected_output:
+              assertions: |
+                  Compare 120s, 60s and 5s windows; phase bounds are nonnegative and
+                  never exceed their configured values. A shortfall is diagnostic only;
+                  Error remains nil without an actual failure. Background compensation
+                  receives no deadline and no arm changes firesAt.
+          references_constraints: [C-18]
+          priority: critical
+
+        - id: AC-39
+          description: |
+              An unclassified caller-supplied transport keeps base-equivalent rollback without
+              gaining failed-step restoration.
+          inputs:
+              fixture: |
+                  A fixture implements only api.Transport, with no completion-classification
+                  capability. Step 0 succeeds; qualified test-only fixture step 1 writes then returns
+                  normally under the owned context, once with an Apply error and once with
+                  Success=false. Kensa has not ended the call.
+          expected_output:
+              assertions: |
+                  In both arms rollback order=[0], never 1; earlier captured state is restored
+                  and the failed step keeps base's skip despite handler qualification.
+                  Status=rollback_failed, HostUnchanged=false, resolved=false; normal
+                  unclassified return alone does not set quiescence_unknown. Kensa-ended calls
+                  instead obey AC-29 on every transport.
+          references_constraints: [C-11, C-16, C-17, C-20]
+          priority: critical
+
+        - id: AC-40
+          description: |
+              ExecutePlan is fenced against another process running recovery.
+          inputs:
+              fixture: |
+                  A separate process holds the exclusive recover lock beside the store. Execute
+                  a valid plan through an engine configured with that lock path; then release
+                  the lock and retry. Also retry a stale plan without contention.
+          expected_output:
+              assertions: |
+                  Contention returns api.ErrRecoverActive immediately with zero Capture and
+                  mutation calls and no PREPARE. After release, a fresh plan can execute with
+                  PREPARE before Apply. The stale plan still returns PlanStaleError before
+                  PREPARE or mutation. No wait or new per-host lock is introduced.
+          references_constraints: [C-02, C-21]
+          priority: critical
+
+        - id: AC-41
+          description: |
+              Manual rollback resolves only the pending recovery state it actually restores,
+              atomically.
+          inputs:
+              fixture: |
+                  Unresolved terminal with successful Apply and a failed inverse; then manual restore succeeds.
+          expected_output:
+              assertions: |
+                  Marker closes only after no pending or unrestorable work remains; subsequent
+                  recovery dispatches no handler; injected marker failure rolls back the
+                  status/events.
+          references_constraints: [C-22]
+          priority: critical
+        - id: AC-42
+          description: |
+              Manual unknown refusal names usable transaction-ID clearance.
+
+          inputs:
+              fixture: |
+                  Unknown record passed through API and CLI rollback; one arm has empty stored host.
+
+          expected_output:
+              assertions: |
+                  No inverse runs; error names --txn UUID --acknowledge-quiescence and never an empty --host. Terminal acknowledgment only clears; manual rollback is a separate operator action.
+
+          references_constraints: [C-22]
+          priority: critical
+        - id: AC-43
+          description: |
+              Uncanceled compensation has no new deadline; cancellation starts a per-step budget.
+          inputs:
+              fixture: |
+                  Background caller and two slow successful inverses; separately cancel during the first inverse.
+          expected_output:
+              assertions: |
+                  Both background inverses finish without a new deadline or 30-second shared cutoff; each canceled inverse has its own owned limit.
+          references_constraints: [C-22]
+          priority: critical
+        - id: AC-44
+          description: |
+              Commit-path timer cancellation does not reserve unreachable rollback budgets.
+          inputs:
+              fixture: |
+                  Armed fire window is short, timer cancel succeeds after 500 ms, caller stays active.
+          expected_output:
+              assertions: |
+                  Status remains committed and Error nil; cancel is not prematurely cut off; firesAt clears; any shortfall is a diagnostic.
+          references_constraints: [C-22]
+          priority: critical
+        - id: AC-45
+          description: |
+              A failed timer cancel cannot resolve a zero-attempt transaction.
+          inputs:
+              fixture: |
+                  Cancel after arm and before Apply; the timer cancel returns an error.
+          expected_output:
+              assertions: |
+                  No Apply runs; error is explicit, marker stays unresolved/unknown and automatic recover refuses; no HostUnchanged proof is invented.
+          references_constraints: [C-22]
+          priority: critical
+
+        - id: AC-46
+          description: |
+              An unrestored or uncertain step keeps the deadman armed.
+          inputs:
+              fixture: |
+                  Caller cancels near expiry; rollback budget clamps to zero; marker store remains writable.
+          expected_output:
+              assertions: |
+                  No timer Cancel call; the unknown marker is written on its own independent budget; last-resort timer may restore the host.
+          references_constraints: [C-23]
+          priority: critical
+
+        - id: AC-47
+          description: |
+              Failed arm cleanup owns its context; uncertain cleanup cannot report clean.
+          inputs:
+              fixture: |
+                  A fake scheduler accepts a timer then loses verification while caller cancels; cleanup succeeds or cannot be confirmed.
+          expected_output:
+              assertions: |
+                  Cleanup is not revoked by caller cancellation. Unconfirmed cleanup marks timer unsafe, unknown and unresolved; HostUnchanged is false and no Apply runs.
+          references_constraints: [C-23]
+          priority: critical
+
+        - id: AC-48
+          description: |
+              Manual rollback cannot close or report success for a terminal transaction whose
+              failed step remains pending.
+          inputs:
+              fixture: |
+                  A terminal rollback_failed transaction with one pending failed step; repeat
+                  with an earlier successful capturable step followed by the pending failed step.
+          expected_output:
+              assertions: |
+                  The one-step arm restores nothing and returns non-success. The two-step arm
+                  restores only the earlier successful step and returns non-success. Both name
+                  the pending failed index, preserve the original status and never say the host
+                  is unchanged.
+          references_constraints: [C-09, C-22]
+          priority: critical
+
+        - id: AC-49
+          description: |
+              A durable scheduled-restorer identity fences later mutation on the same host
+              without relying on a clock.
+          inputs:
+              fixture: |
+                  Cover a timer later than its computed fire time, an unconfirmed arm, two
+                  concurrent armed contenders, an inert arm, concrete mixed systemd/at
+                  identities, and empty-host admission. Exercise Run, ExecutePlan, manual
+                  rollback and recovery restoration.
+          expected_output:
+              assertions: |
+                  The durable sentinel exists before remote Arm and concrete identities exist
+                  before the first Apply. Armed contenders cannot both reach Apply; both may
+                  refuse. No claim is made for mixed armed/unarmed cross-process work.
+                  An active or unknown leg refuses before mutation even after its fire time.
+                  Only owning-path confirmed cancellation or explicit acknowledgment clears
+                  the gate; acknowledgment lists every leg and names the host-check
+                  precondition. A successful inert arm leaves no gate, while its crash window
+                  remains conservative. Empty host refuses before arm or host work.
+          references_constraints: [C-23]
+          priority: critical
+
+        - id: AC-50
+          description: |
+              Unknown deadman cancellation retains unresolved intent.
+          inputs:
+              fixture: |
+                  A committed-path timer Cancel or its verification reports SSH exit 255.
+          expected_output:
+              assertions: |
+                  Cancellation fails explicitly; the marker stays unresolved and
+                  quiescence-unknown with the pending step; the result does not claim
+                  HostUnchanged and the retained timer remains a host admission gate.
+          references_constraints: [C-22, C-23]
           priority: critical
 
     depends_on:
@@ -456,5 +1082,6 @@ spec:
           relationship: requires
         - spec_id: evidence-envelope
           relationship: requires
+
 
     tags: [engine, atomicity, tier-1, load-bearing]

@@ -5,44 +5,41 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/store"
 )
 
-// rollback reverses every successfully applied capturable step in
-// reverse order, using the captured pre-state. Non-capturable steps
-// that ran successfully are skipped (engine-transaction spec AC-05);
-// for transactional:false rules they remain stranded and the
-// transaction is recorded StatusPartiallyApplied.
-//
-// The source argument identifies which path drove rollback: "inline"
-// (engine ran it during commit-or-rollback), "deadman" (the scheduled
-// out-of-band script ran), or "manual" (kensa rollback --start). It
-// surfaces via [api.RollbackResult.Source] for audit.
-func (e *Engine) rollback(ctx context.Context, transport api.Transport, applyResults []api.StepResult, preStates []api.PreState, source string) []api.RollbackResult {
+// rollback preserves base compensation for earlier successful steps. Only
+// a qualified failed step with classified acknowledgment gains compensation.
+func (e *Engine) rollback(ctx context.Context, transport api.Transport, applyResults []api.StepResult, preStates []api.PreState, sourceName string) []api.RollbackResult {
+	x := executionOf(ctx)
+	source := e.completionSource(transport)
 	results := make([]api.RollbackResult, 0, len(applyResults))
-
-	// Iterate apply results in reverse. Only successfully-applied
-	// capturable steps get reversed.
 	for i := len(applyResults) - 1; i >= 0; i-- {
 		ar := applyResults[i]
-		if !ar.Success || !ar.Capturable {
+		if !ar.Capturable {
 			continue
 		}
-
+		var state *attemptedStep
+		if x != nil {
+			x.mu.Lock()
+			state = x.steps[ar.StepIndex]
+			x.mu.Unlock()
+		}
+		if state != nil && state.unknown {
+			continue
+		}
+		if !ar.Success && (state == nil || !state.qualified || !state.classified || !state.ack) {
+			continue
+		}
 		h := e.mustLookupHandler(ar.Mechanism)
 		rh, ok := h.(api.RollbackHandler)
 		if !ok {
-			results = append(results, api.RollbackResult{
-				StepIndex: ar.StepIndex,
-				Mechanism: ar.Mechanism,
-				Success:   false,
-				Detail:    "handler does not implement RollbackHandler despite Capturable() returning true",
-				Source:    source,
-			})
+			results = append(results, api.RollbackResult{StepIndex: ar.StepIndex, Mechanism: ar.Mechanism, Success: false, Detail: "handler does not implement RollbackHandler despite Capturable() returning true", Source: sourceName})
 			continue
 		}
-
-		// Locate the matching PreState. Aligned by index.
 		var pre *api.PreState
 		for j := range preStates {
 			if preStates[j].StepIndex == ar.StepIndex {
@@ -52,42 +49,50 @@ func (e *Engine) rollback(ctx context.Context, transport api.Transport, applyRes
 			}
 		}
 		if pre == nil {
-			results = append(results, api.RollbackResult{
-				StepIndex: ar.StepIndex,
-				Mechanism: ar.Mechanism,
-				Success:   false,
-				Detail:    "no captured pre-state for this step",
-				Source:    source,
-			})
+			results = append(results, api.RollbackResult{StepIndex: ar.StepIndex, Mechanism: ar.Mechanism, Success: false, Detail: "no captured pre-state for this step", Source: sourceName})
 			continue
 		}
-
-		rr, err := rh.Rollback(ctx, transport, pre)
-		if err != nil {
-			results = append(results, api.RollbackResult{
-				StepIndex: ar.StepIndex,
-				Mechanism: ar.Mechanism,
-				Success:   false,
-				Detail:    err.Error(),
-				Source:    source,
-			})
-			continue
+		var detect func(error)
+		if x != nil {
+			detect = func(err error) { x.detect(ar.StepIndex, err) }
+		}
+		if x != nil {
+			left := 0
+			for j := i; j >= 0; j-- {
+				s := applyResults[j]
+				state := x.steps[s.StepIndex]
+				if s.Capturable && (state == nil || !state.unknown) && (s.Success || (state != nil && state.qualified && state.classified && state.ack)) {
+					left++
+				}
+			}
+			x.mu.Lock()
+			x.rollbackLeft = left
+			x.mu.Unlock()
+		}
+		owned, done := compensationContext(ctx)
+		rr, ack, unknown, err := invoke(owned, source, detect, func(call context.Context) (*api.RollbackResult, error) { return rh.Rollback(call, transport, pre) })
+		done()
+		if err != nil || unknown || (!ar.Success && !ack) {
+			detail := "restoration completion was not acknowledged"
+			if err != nil {
+				detail = err.Error()
+			}
+			rr = &api.RollbackResult{Success: false, Detail: detail}
 		}
 		if rr == nil {
-			rr = &api.RollbackResult{
-				StepIndex: ar.StepIndex,
-				Mechanism: ar.Mechanism,
-				Success:   true,
-				Source:    source,
-			}
+			rr = &api.RollbackResult{Success: true}
 		}
-		// Stamp index/mechanism/source in case the handler omitted them.
 		rr.StepIndex = ar.StepIndex
 		rr.Mechanism = ar.Mechanism
 		if rr.Source == "" {
-			rr.Source = source
+			rr.Source = sourceName
 		}
 		results = append(results, *rr)
+		if state != nil {
+			x.mu.Lock()
+			state.restored = rr.Success && !rr.PartialRestore && !unknown
+			x.mu.Unlock()
+		}
 	}
 	return results
 }
@@ -109,6 +114,25 @@ func (e *Engine) RollbackTransaction(ctx context.Context, transport api.Transpor
 		return nil, rerr
 	}
 	defer recRelease()
+	if err := e.retainedDeadmanRefusal(ctx, record.HostID, uuid.Nil); err != nil {
+		return nil, fmt.Errorf("manual rollback refused by retained deadman: %w", err)
+	}
+
+	var resolution *store.Resolution
+	if rs, ok := e.store.(resolutionStore); ok {
+		marker, err := rs.LoadResolution(ctx, record.ID)
+		if err != nil {
+			return nil, fmt.Errorf("load rollback safety: %w", err)
+		}
+		resolution = marker
+		if marker != nil && marker.QuiescenceUnknown {
+			command := fmt.Sprintf("kensa recover --txn %s --acknowledge-quiescence", record.ID)
+			if record.HostID != "" {
+				command = fmt.Sprintf("kensa recover --host %s --txn %s --acknowledge-quiescence", record.HostID, record.ID)
+			}
+			return nil, fmt.Errorf("manual rollback refused: remote quiescence unknown; %s, then use %s", store.QuiescenceAcknowledgmentPrecondition, command)
+		}
+	}
 
 	// Build a slice of StepResult from the record's step outcomes.
 	applyResults := make([]api.StepResult, len(record.Steps))
@@ -123,12 +147,17 @@ func (e *Engine) RollbackTransaction(ctx context.Context, transport api.Transpor
 	// rollback is NOT persisted as rolled-back — the host is in a mixed
 	// state and the transaction stays committed for the operator to inspect.
 	for i := range rbResults {
-		if !rbResults[i].Success {
+		if !rbResults[i].Success || rbResults[i].PartialRestore {
 			return &rbResults[i], nil
 		}
 	}
 
 	rolledBackAt := time.Now().UTC()
+	if len(rbResults) == 0 {
+		if incomplete := incompleteManualRollback(resolution, rolledBackAt, nil); incomplete != nil {
+			return incomplete, nil
+		}
+	}
 
 	// Record the rollback outcome durably so the transaction log reflects
 	// reality: the row is marked rolled-back, per-step events are written,
@@ -162,10 +191,27 @@ func (e *Engine) RollbackTransaction(ctx context.Context, transport api.Transpor
 	}
 
 	detail := "all rollback steps succeeded"
+	var persistErr error
 	if rs, ok := e.store.(RollbackStore); ok {
-		if err := rs.PersistRollback(ctx, record.ID, rbResults, rolledBackAt); err != nil {
+		pc, done := ownedPhase(ctx, persistBudget)
+		defer done()
+		if err := rs.PersistRollback(pc, record.ID, rbResults, rolledBackAt); err != nil {
+			persistErr = err
 			detail = fmt.Sprintf("all rollback steps succeeded; WARNING: host reverted but recording the rollback outcome to the transaction log failed: %v", err)
 		}
+	}
+	if persistErr == nil {
+		if rs, ok := e.store.(resolutionStore); ok {
+			marker, err := rs.LoadResolution(ctx, record.ID)
+			if err != nil {
+				persistErr = fmt.Errorf("reload rollback safety: %w", err)
+			} else {
+				resolution = marker
+			}
+		}
+	}
+	if incomplete := incompleteManualRollback(resolution, rolledBackAt, persistErr); incomplete != nil {
+		return incomplete, nil
 	}
 
 	return &api.RollbackResult{
@@ -176,4 +222,24 @@ func (e *Engine) RollbackTransaction(ctx context.Context, transport api.Transpor
 		Source:     "manual",
 		ExecutedAt: rolledBackAt,
 	}, nil
+}
+
+func incompleteManualRollback(marker *store.Resolution, at time.Time, recordingErr error) *api.RollbackResult {
+	if marker == nil || (len(marker.Pending) == 0 && !marker.Unrestorable) {
+		return nil
+	}
+	detail := fmt.Sprintf("manual rollback incomplete; pending step indices %v remain unrestored; original transaction status retained", marker.Pending)
+	if marker.Unrestorable {
+		detail += fmt.Sprintf("; residual status %s is unrestorable", marker.Residual)
+	}
+	if recordingErr != nil {
+		detail += fmt.Sprintf("; recording warning: %v", recordingErr)
+	}
+	return &api.RollbackResult{
+		StepIndex:  -1,
+		Success:    false,
+		Detail:     detail,
+		Source:     "manual",
+		ExecutedAt: at,
+	}
 }

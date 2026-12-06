@@ -33,6 +33,7 @@ import (
 	"time"
 
 	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/completion"
 )
 
 // Config configures [Connect].
@@ -112,6 +113,10 @@ type Transport struct {
 
 	ccSensitive bool
 }
+
+// HostID returns the target identity used to build this connection. Engine
+// execution uses it only when a prebuilt plan predates host identity wiring.
+func (t *Transport) HostID() string { return t.cfg.Host }
 
 // ControlSocket returns the path to this transport's live ControlMaster
 // socket, or "" once the transport is closed.
@@ -355,7 +360,8 @@ func (t *Transport) reuseArgs() []string {
 // prompt fails immediately) when no sudo password is configured, or
 // `sudo -S -p ” sh -c '...'` with the password fed over stdin when one
 // is. The password is never placed in argv; see [sudoWrap].
-func (t *Transport) Run(ctx context.Context, command string) (*api.CommandResult, error) {
+func (t *Transport) Run(ctx context.Context, command string) (result *api.CommandResult, runErr error) {
+	defer func() { classifyRemoteCompletion(ctx, result, runErr) }()
 	t.mu.Lock()
 	if t.closed {
 		t.mu.Unlock()
@@ -400,12 +406,30 @@ func (t *Transport) Run(ctx context.Context, command string) (*api.CommandResult
 	}, nil
 }
 
+func classifyRemoteCompletion(ctx context.Context, result *api.CommandResult, runErr error) {
+	switch {
+	case runErr != nil:
+		completion.Unknown(ctx, runErr)
+	case result == nil || result.ExitCode < 0 || result.ExitCode == 255:
+		completion.Unknown(ctx, fmt.Errorf("ssh: remote completion not established: result=%v", result))
+	default:
+		completion.Acknowledge(ctx)
+	}
+}
+
 // Put uploads a local file to remotePath on the target host. The mode
 // is applied via chmod after upload.
 //
 // Implementation uses scp(1) over the existing ControlMaster socket so
 // the upload reuses the multiplexed connection.
-func (t *Transport) Put(ctx context.Context, localPath, remotePath string, mode fs.FileMode) error {
+func (t *Transport) Put(ctx context.Context, localPath, remotePath string, mode fs.FileMode) (putErr error) {
+	defer func() {
+		if putErr != nil {
+			completion.Unknown(ctx, putErr)
+		} else {
+			completion.Acknowledge(ctx)
+		}
+	}()
 	t.mu.Lock()
 	if t.closed {
 		t.mu.Unlock()
@@ -440,7 +464,14 @@ func (t *Transport) Put(ctx context.Context, localPath, remotePath string, mode 
 
 // Get downloads remotePath to localPath via scp over the existing
 // ControlMaster socket.
-func (t *Transport) Get(ctx context.Context, remotePath, localPath string) error {
+func (t *Transport) Get(ctx context.Context, remotePath, localPath string) (getErr error) {
+	defer func() {
+		if getErr != nil {
+			completion.Unknown(ctx, getErr)
+		} else {
+			completion.Acknowledge(ctx)
+		}
+	}()
 	t.mu.Lock()
 	if t.closed {
 		t.mu.Unlock()
@@ -484,6 +515,12 @@ func (t *Transport) SetControlChannelSensitive(v bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.ccSensitive = v
+}
+
+// BeginTransactionCall supplies internal acknowledgment tracking without
+// changing api.Transport or hiding the connection's optional capabilities.
+func (t *Transport) BeginTransactionCall(ctx context.Context) (context.Context, func() (bool, error)) {
+	return completion.Begin(ctx)
 }
 
 // Close terminates the ControlMaster connection and removes the
