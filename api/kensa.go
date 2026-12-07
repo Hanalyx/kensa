@@ -415,7 +415,11 @@ func scanWithOptionalOverrides(ctx context.Context, scanner ScannerBackend, tran
 // A host with retained deadman work from an earlier transaction refuses
 // new work before any host change: each refused transaction has Status
 // errored, HostUnchanged true, and an Error naming the retained timers. The
-// check covers the host named here and the host the connection reports.
+// check covers the host named here, under exactly that name, and, on the
+// bundled SSH transport, the name that transport dials. It never asks the
+// machine which host it is, so another name or address for the same
+// machine is not matched. An empty host name is checked against the
+// retained work of every host.
 // There is no library call that acknowledges retained work; run
 // kensa --db STORE recover --host H --txn UUID --acknowledge-quiescence
 // against the same store.
@@ -493,7 +497,9 @@ func remediateWithOptionalOverrides(ctx context.Context, scanner ScannerBackend,
 // gone without running, then uses
 // kensa recover --host H --txn UUID --acknowledge-quiescence,
 // which cancels the recorded timers on the host first and is refused unless
-// the host confirms each one gone. There is no library call for it.
+// the host confirms each one gone; only a root session (--sudo) can confirm
+// one. A timer held by the kensa agent process is not checked, and is
+// reported as not checked. There is no library call for it.
 // This refusal can return an error even when no inverse ran.
 //
 // Returns [ErrNotYetImplemented] when [Config.Log] is nil or
@@ -560,7 +566,11 @@ func (k *Kensa) Plan(ctx context.Context, host HostConfig, rule *Rule) (*Plan, e
 // A host with retained deadman work from an earlier transaction refuses
 // new work before any host change: each refused transaction has Status
 // errored, HostUnchanged true, and an Error naming the retained timers. The
-// check covers the host named here and the host the connection reports.
+// check covers the host named here, under exactly that name, and, on the
+// bundled SSH transport, the name that transport dials. It never asks the
+// machine which host it is, so another name or address for the same
+// machine is not matched. An empty host name is checked against the
+// retained work of every host.
 // There is no library call that acknowledges retained work; run
 // kensa --db STORE recover --host H --txn UUID --acknowledge-quiescence
 // against the same store.

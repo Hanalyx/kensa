@@ -297,8 +297,8 @@ kensa rollback --txn 9d4b... -H rhel9-host.example.com -u admin --sudo   # legac
 
 Compensate only transactions interrupted before they reached a terminal
 status, using the durable crash-recovery journal. Terminal outcomes are never
-replayed, with one exception: a recovery that lost its connection partway
-resumes, restoring only its pending steps. Each eligible open transaction is
+replayed, with one exception: a recovery that did not finish resumes,
+restoring only its pending steps. Each eligible open transaction is
 rolled back from captured pre-state and recorded with its actual recovery
 result. Identity mismatch, unknown quiescence, missing state, an unregistered
 mechanism, or a failed inverse is refused or reported as failed; nothing is
@@ -310,10 +310,14 @@ crash-recovery note in [10-mechanisms](10-mechanisms.md).
 
 A transaction whose deadman timers are still recorded gates new work on the
 host. The gate is checked under the host the caller names or the record
-stores and under the host identity the connection reports; a name for the
-same machine that neither reports is not matched. When a transaction's own
-recorded timers are all that keeps it from recovery, recovery cancels them on
-the host and restores only when the host confirms every one gone.
+stores and, on the bundled SSH transport, under the name that transport
+dials; another name or address for the same machine is not matched, and an
+empty host name is checked against every host's records. While recovery
+restores a transaction, the host stays gated until an outcome with nothing
+pending is recorded. When a transaction's own recorded timers are all that
+keeps it from recovery, recovery cancels them on the host and restores only
+when the host confirms every one gone; only a root session (`--sudo`) can
+confirm one.
 
 `--host` is required for restoration. For one transaction with detected
 unknown quiescence, `--txn UUID` and `--acknowledge-quiescence` must be

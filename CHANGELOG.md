@@ -93,21 +93,28 @@ any pair).
   transaction has recorded deadman timers, the acknowledgment first cancels
   them on the host and is refused unless the host confirms each one gone, so
   the host must be reachable; when it is not, nothing is acknowledged and the
-  gate stays. Timers held by the kensa agent process are not checked: the
+  gate stays. Only a root session's answers count: over a connection whose
+  id -u is not 0, nothing is confirmed gone and the refusal says to rerun
+  with --sudo. An at(1) timer is found by the marker its queued job carries,
+  never by its job number alone, since at(1) reuses numbers; a job without the
+  marker is never removed. Timers held by the kensa agent process are not checked: the
   acknowledgment rests on the operator's confirmation, which is safe only once
   the host has rebooted since the connection was lost. A timer whose rollback
   already ran is reported as fired, not canceled. A timer reads as gone on any
   machine without it; recovery does not check that the connection reached the
   machine that armed it. There is no way to clear the record of a host that
-  can no longer be reached; the gate refuses only new work under that host's
-  name.
+  can no longer be reached. The gate then keeps refusing new work under that
+  host's name, whether the caller names it or the SSH transport dials it, and
+  any new work whose host name is empty, which is checked against every
+  host's records.
 
   After any cancel, the acknowledgment restores an unfinished transaction
   from captured pre-state, which can overwrite changes made on the host since,
-  and resumes a recovery that did not finish (see below). The refusal's
-  acknowledgment hint always names a host and the connection flags. For any other terminal transaction it clears the flag and the
-  admission gate, records an unsigned timestamp and runs no inverse; one with
-  no recorded timers is cleared by UUID without --host or a connection. Then
+  and resumes a recovery that did not finish (see below). For any other
+  terminal transaction it clears the flag and the admission gate, records an
+  unsigned timestamp and runs no inverse; one with no recorded timers is
+  cleared by UUID without --host or a connection. The refusal's
+  acknowledgment hint always names a host and the connection flags. Then
   use kensa rollback --txn as a separate operator action. That rollback
   restores eligible successful steps but returns non-success, preserves the
   original terminal status and names any pending failed-step indices it
@@ -132,11 +139,18 @@ any pair).
   and names the acknowledgment; otherwise it resumes. The resume restores only
   the pending steps and records the outcome as manual rollback does, so the
   transaction becomes rolled_back only when nothing is left; a cut during the
-  resume keeps the step pending and marks it unknown again. When recovery
-  canceled the transaction's recorded timers before a restoration whose
-  completion was lost, the record keeps a gate leg recorded as "opaque" for
-  that transaction, so new work on the host stays refused until the
-  acknowledgment. Recover never resumes a run's own outcome. Other terminal outcomes remain honestly
+  resume keeps the step pending and marks it unknown again. While recovery
+  restores a transaction, the host is gated. Before its first restoring
+  command, recovery records a gate leg recorded as "opaque" for that
+  transaction and marks the restoration's completion unknown, in the same
+  write that drops the timers it confirmed canceled or records the
+  acknowledgment. Only the write that records an outcome with nothing pending
+  removes the leg, so new work on the host is refused until then. A recovery
+  killed while restoring leaves the leg and the unknown mark, and only the
+  acknowledgment resumes it. A restoration that fails cleanly keeps the leg
+  with its outcome known, and a plain recover resumes it. A restoration that
+  fails with a definite error keeps its journal entry while a step is
+  pending. Recover never resumes a run's own outcome. Other terminal outcomes remain honestly
   recorded, and manual rollback retains its existing failed-step skip.
 
   Pruning keeps open PREPARE data and a session explicitly linked from that
@@ -165,9 +179,10 @@ any pair).
   timer as the only leg. Run, ExecutePlan, Remediate,
   Execute, manual rollback and recovery restoration refuse later mutation on
   the same host while any recorded leg may remain. The gate is checked under
-  every host name in play: the host the caller named or the record stores, and
-  the host name the connection reports. A name for the same machine that
-  neither the caller nor the connection reports is not matched. When the
+  the host name the caller gave or the record stores, and, on the bundled SSH
+  transport, under the name that transport dials. It never asks the machine
+  which host it is, so another name or address for the same machine is not
+  matched. An empty host name is checked against every host's records. When the
   gate cannot read its records, it refuses the same way. Fire time is
   informational only and never clears the gate. It clears only after the
   owning commit path confirms cancellation, recovery confirms on the host that

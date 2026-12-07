@@ -116,11 +116,20 @@ did not finish. When the connection is lost while recovery is restoring a
 transaction, the outcome recovery records (rollback_failed, or errored if
 its evidence could not be signed) keeps the unrestored steps pending, and
 recovery prints which steps were restored and which restorations may or
-may not have run. If recovery canceled the transaction's recorded deadman
-timers before that restoration, the transaction keeps a gate leg recorded
-as "opaque", so new work on the host stays refused until the
-acknowledgment. A later `recover` resumes that transaction and restores
-only its pending steps. Any other terminal outcome, including a
+may not have run. A later `recover` resumes that transaction and restores
+only its pending steps.
+
+While recovery restores a transaction, new work on the host is refused.
+Before its first restoring command, recovery records a gate leg recorded
+as "opaque" for that transaction and marks the restoration's completion
+unknown. Only the outcome with nothing left pending removes the leg:
+
+- A recovery killed while restoring leaves the leg and the unknown mark.
+  Only the acknowledgment resumes it.
+- A restoration that fails cleanly keeps the leg with its outcome known.
+  A plain `recover` resumes it.
+- A restoration that fails with a definite error keeps its journal entry
+  while a step is pending. Any other terminal outcome, including a
 rollback_failed or partially_applied run, stays an operator decision
 through `kensa rollback --txn`; manual rollback keeps the existing
 failed-step skip.
@@ -130,10 +139,11 @@ failed-step skip.
 Detected unknown quiescence refuses default recovery and manual rollback.
 If a transaction retained a deadman, its recorded timers also block new
 work on the host before any mutation: Run, ExecutePlan, Remediate, Execute,
-manual rollback and recovery restoration. The gate is checked under every
-host name in play: the host the caller named or the record stores, and the
-host identity the connection reports. A name for the same machine that
-neither the caller nor the connection reports is not matched.
+manual rollback and recovery restoration. The gate is checked under the
+host name the caller gave or the record stores, and, on the bundled SSH
+transport, under the name that transport dials. It never asks the machine
+which host it is, so another name or address for the same machine is not
+matched. An empty host name is checked against every host's records.
 
 `kensa remediate` prints each refused rule to stderr and exits `1`. The
 refusal lists the recorded host, each systemd timer and service, each at(1)
@@ -162,7 +172,12 @@ kensa recover --host HOST --txn UUID --acknowledge-quiescence
 
 When the transaction has recorded timers, the acknowledgment first cancels
 them on the host and is refused unless the host confirms each one gone;
-the refusal says so, and the gate stays. Timers held by the kensa agent
+the refusal says so, and the gate stays. Only a root session's answers
+count: over a connection whose `id -u` is not 0, nothing is confirmed gone
+and the refusal says to rerun with `--sudo`. An at(1) timer is found by
+the marker its queued job carries, never by its job number alone, since
+at(1) reuses numbers; a job without the marker is never removed. Timers
+held by the kensa agent
 process are not checked: the acknowledgment rests on your confirmation,
 which is safe only once the host has rebooted since the connection was
 lost, and the agent may run the inverses during that reboot's shutdown.
@@ -175,8 +190,10 @@ does not check that the connection reached the machine that armed it.
 
 Recorded timers need the host reachable. When it cannot be reached,
 nothing is acknowledged and the gate stays. There is no way to clear the
-record of a host that can no longer be reached; the gate refuses only new
-work sent under that host's name.
+record of a host that can no longer be reached. The gate then keeps
+refusing new work under that host's name, whether you name it or the SSH
+transport dials it, and any new work whose host name is empty, which is
+checked against every host's records.
 
 What happens next depends on the transaction:
 
