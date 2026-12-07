@@ -118,6 +118,13 @@ func hostKeys(tr api.Transport, primary string) []string {
 	return keys
 }
 
+// RetainedDeadmanError is the refusal of work on a host with retained
+// deadman work. Its text names each retained leg and the acknowledgment
+// that releases it.
+type RetainedDeadmanError struct{ msg string }
+
+func (e *RetainedDeadmanError) Error() string { return e.msg }
+
 // retainedDeadmanRefusal refuses new work while any transaction other than
 // exclude has retained deadman work recorded under any of the host keys.
 func (e *Engine) retainedDeadmanRefusal(ctx context.Context, keys []string, exclude uuid.UUID) error {
@@ -156,8 +163,8 @@ func (e *Engine) retainedDeadmanRefusal(ctx context.Context, keys []string, excl
 			}
 			label += " (also reached as " + strings.Join(quoted, ", ") + ")"
 		}
-		return fmt.Errorf("%s has retained deadman work: %s; %s before starting new work",
-			label, strings.Join(records, "; "), store.QuiescenceAcknowledgmentPrecondition)
+		return &RetainedDeadmanError{msg: fmt.Sprintf("%s has retained deadman work: %s; %s before starting new work",
+			label, strings.Join(records, "; "), store.QuiescenceAcknowledgmentPrecondition)}
 	}
 	return nil
 }

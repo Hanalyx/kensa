@@ -1588,6 +1588,35 @@ func runRemediate(ctx context.Context, dbPath string, args []string) error {
 	if _, err := svc.RecordRemediateSession(ctx, host, result); err != nil {
 		fmt.Fprintf(os.Stderr, "warn: record rollback session: %v\n", err)
 	}
+	return reportGateRefusals(os.Stderr, result)
+}
+
+// reportGateRefusals writes to w, for every rule refused because the host
+// has retained deadman work, the refusal: it names each retained leg and
+// the acknowledgment that releases it. Every output format leaves stdout
+// as it was, so the reason reaches the operator here. When any rule was
+// refused this way the command could not proceed, and the returned error
+// makes it exit 1.
+func reportGateRefusals(w io.Writer, result *api.RemediationResult) error {
+	if result == nil {
+		return nil
+	}
+	refused := 0
+	for _, txr := range result.Transactions {
+		var gate *engine.RetainedDeadmanError
+		if txr.Error == nil || !errors.As(txr.Error, &gate) {
+			continue
+		}
+		refused++
+		rule := txr.TransactionID.String()
+		if txr.Envelope != nil && txr.Envelope.RuleID != "" {
+			rule = txr.Envelope.RuleID
+		}
+		fmt.Fprintf(w, "kensa remediate: %s refused: %s\n", rule, gate.Error())
+	}
+	if refused > 0 {
+		return fmt.Errorf("remediate could not proceed: %d rule(s) refused because the host has retained deadman work; see the refusals above", refused)
+	}
 	return nil
 }
 
