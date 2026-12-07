@@ -254,7 +254,7 @@ func (h *Handler) Capturable() bool { return true }
 // Apply writes the rule file to /etc/audit/rules.d/ and reloads
 // the audit subsystem via `augenrules --load`. Idempotent: writing
 // the same rule content twice is a no-op for augenrules.
-func (h *Handler) Apply(ctx context.Context, transport api.Transport, params api.Params, _ *api.PreState) (*api.StepResult, error) {
+func (h *Handler) Apply(ctx context.Context, transport api.Transport, params api.Params, pre *api.PreState) (*api.StepResult, error) {
 	p, err := decodeParams(params)
 	if err != nil {
 		return nil, err
@@ -270,7 +270,7 @@ func (h *Handler) Apply(ctx context.Context, transport api.Transport, params api
 		return res, nil
 	}
 	if at, ok := transport.(auditnl.AuditTransport); ok {
-		res, err := h.applyNetlink(ctx, at, p)
+		res, err := h.applyNetlink(ctx, at, p, pre)
 		if !errors.Is(err, auditnl.ErrAuditUnavailable) {
 			return res, err
 		}
@@ -357,9 +357,21 @@ func (h *Handler) guardConflict(ctx context.Context, transport api.Transport, p 
 	return nil
 }
 
-// applyNetlink loads each rule line into the kernel via AUDIT_ADD_RULE and
-// writes the drop-in atomically.
-func (h *Handler) applyNetlink(ctx context.Context, at auditnl.AuditTransport, p *Params) (*api.StepResult, error) {
+// applyNetlink loads into the kernel, via AUDIT_ADD_RULE, each rule line that
+// is not already loaded, and writes the drop-in atomically.
+//
+// A failed Apply leaves no change. The engine reverses only the steps that
+// succeeded, so this handler owns the undo of its own partial loads: when a
+// load or the drop-in write fails after some lines were loaded, it unloads
+// those lines before it returns the failure. The drop-in is written only
+// after every load has succeeded, so a load failure leaves it as it was.
+//
+// Which lines to load is decided by unloadedLines, the same test Capture
+// used to record added_rules, which are the lines Rollback unloads. When pre
+// is a captured pre-state, Apply refuses, before loading anything, a kernel
+// whose rule list no longer gives the set Capture recorded: loading a
+// different set would leave Rollback unloading the wrong rules.
+func (h *Handler) applyNetlink(ctx context.Context, at auditnl.AuditTransport, p *Params, pre *api.PreState) (*api.StepResult, error) {
 	c, err := at.AuditClient()
 	if err != nil {
 		return nil, err // ErrAuditUnavailable propagates for fallback
@@ -379,16 +391,40 @@ func (h *Handler) applyNetlink(ctx context.Context, at auditnl.AuditTransport, p
 		return h.stagePersistNetlink(ctx, at, p)
 	}
 
-	for _, line := range auditnl.RuleLines(p.Rule) {
-		wire, berr := auditnl.BuildRule(line)
-		if berr != nil {
-			// A malformed rule line is a non-compliant outcome, not a
-			// transport error.
-			return &api.StepResult{Success: false, Detail: fmt.Sprintf("audit_rule_set: %v", berr)}, nil
+	loaded, gerr := c.GetRules()
+	if gerr != nil {
+		return &api.StepResult{Success: false, Detail: fmt.Sprintf(
+			"audit_rule_set: not applied: cannot list the loaded audit rules: %v", gerr)}, nil
+	}
+	toLoad, berr := unloadedLines(auditnl.RuleLines(p.Rule), loaded)
+	if berr != nil {
+		// A malformed rule line is a non-compliant outcome, not a
+		// transport error.
+		return &api.StepResult{Success: false, Detail: fmt.Sprintf("audit_rule_set: %v", berr)}, nil
+	}
+	if pre != nil && pre.Data != nil {
+		want := addedRules(pre.Data["added_rules"])
+		if got := lineTexts(toLoad); !sameLines(want, got) {
+			return &api.StepResult{Success: false, Detail: fmt.Sprintf(
+				"audit_rule_set: not applied: the loaded audit rules changed since capture "+
+					"(capture found %d line(s) to load, %s; the kernel now gives %d, %s)",
+				len(want), quoteLines(want), len(got), quoteLines(got))}, nil
 		}
-		if aerr := c.AddRule(wire); aerr != nil && !errors.Is(aerr, unix.EEXIST) {
-			return &api.StepResult{Success: false, Detail: fmt.Sprintf("audit_rule_set: load rule %q: %v", line, aerr)}, nil
+	}
+
+	// A line already loaded with the same wire is skipped above, so any
+	// AddRule error is a failure. That includes go-libaudit's "rule exists",
+	// which it returns as a plain error that does not wrap EEXIST: here it
+	// means the kernel holds this rule in another form, such as auditctl's
+	// form after a reboot. Tolerating it would leave the line in added_rules,
+	// and Rollback would then unload a rule that predates this change.
+	var done []pendingLine
+	for _, pl := range toLoad {
+		if aerr := c.AddRule(pl.wire); aerr != nil {
+			return &api.StepResult{Success: false, Detail: fmt.Sprintf(
+				"audit_rule_set: load rule %q: %v; %s", pl.line, aerr, undoLoads(c, done))}, nil
 		}
+		done = append(done, pl)
 	}
 
 	// Merge this rule's lines into the (possibly shared) drop-in rather than
@@ -396,16 +432,101 @@ func (h *Handler) applyNetlink(ctx context.Context, at auditnl.AuditTransport, p
 	// grouped into the same file by CIS convention.
 	existing, _, rerr := at.ReadFileIfExists(p.RuleFile)
 	if rerr != nil {
-		return nil, fmt.Errorf("audit_rule_set: read %s for merge: %w", p.RuleFile, rerr)
+		return nil, fmt.Errorf("audit_rule_set: read %s for merge: %w; %s", p.RuleFile, rerr, undoLoads(c, done))
 	}
 	merged, _ := mergeRuleLines(existing, auditnl.RuleLines(p.Rule))
 	if werr := kernelio.WriteFile(ctx, at, p.RuleFile, auditFileMode, []byte(merged)); werr != nil {
-		return nil, fmt.Errorf("audit_rule_set: persist write: %w", werr)
+		return nil, fmt.Errorf("audit_rule_set: persist write: %w; %s", werr, undoLoads(c, done))
 	}
 	return &api.StepResult{
 		Success: true,
 		Detail:  fmt.Sprintf("audit_rule_set: loaded rules into kernel + merged into %s (netlink)", p.RuleFile),
 	}, nil
+}
+
+// pendingLine is a rule line with the kernel wire BuildRule makes of it.
+type pendingLine struct {
+	line string
+	wire []byte
+}
+
+// unloadedLines is the one test of "already loaded" that Capture and Apply
+// share: a line counts as loaded only when the wire BuildRule makes of it is
+// byte-equal to a rule in the kernel's list. It returns the lines that are
+// not loaded, in rule order. Capture records their text as added_rules, and
+// Apply loads exactly them, so Rollback unloads only what Apply loaded.
+func unloadedLines(lines []string, loaded [][]byte) ([]pendingLine, error) {
+	var out []pendingLine
+	for _, line := range lines {
+		wire, err := auditnl.BuildRule(line)
+		if err != nil {
+			return nil, err
+		}
+		if !containsWire(loaded, wire) {
+			out = append(out, pendingLine{line: line, wire: wire})
+		}
+	}
+	return out, nil
+}
+
+// undoLoads unloads the lines this Apply loaded, newest first, and reports
+// whether a read-back of the kernel's list shows them gone. The read-back is
+// what decides: go-libaudit v2.6.2's DeleteRule does not read the kernel's
+// reply, so it returns nil even when the kernel refuses the unload. The
+// lines were loaded with exactly these wires, so a wire compare is exact.
+func undoLoads(c auditnl.AuditClient, done []pendingLine) string {
+	if len(done) == 0 {
+		return "nothing was loaded, the kernel's rule list is unchanged"
+	}
+	for i := len(done) - 1; i >= 0; i-- {
+		_ = c.DeleteRule(done[i].wire)
+	}
+	listed, err := c.GetRules()
+	if err != nil {
+		return fmt.Sprintf("unloaded the %d rule(s) this apply loaded, but could not list the rules to verify it "+
+			"(%v), so these may still be loaded: %s", len(done), err, quoteLines(lineTexts(done)))
+	}
+	var left []string
+	for _, pl := range done {
+		if containsWire(listed, pl.wire) {
+			left = append(left, pl.line)
+		}
+	}
+	if len(left) > 0 {
+		return fmt.Sprintf("the undo failed, these rule(s) this apply loaded are still loaded: %s", quoteLines(left))
+	}
+	return fmt.Sprintf("unloaded the %d rule(s) this apply loaded, verified; the kernel's rule list is unchanged", len(done))
+}
+
+func lineTexts(pls []pendingLine) []string {
+	out := make([]string, 0, len(pls))
+	for _, pl := range pls {
+		out = append(out, pl.line)
+	}
+	return out
+}
+
+func sameLines(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func quoteLines(lines []string) string {
+	if len(lines) == 0 {
+		return "none"
+	}
+	q := make([]string, len(lines))
+	for i, l := range lines {
+		q[i] = fmt.Sprintf("%q", l)
+	}
+	return strings.Join(q, ", ")
 }
 
 // stagePersistNetlink merges the rule into the (possibly shared) drop-in and
@@ -597,15 +718,13 @@ func (h *Handler) captureNetlink(ctx context.Context, at auditnl.AuditTransport,
 	staged := immutableStaged || p.PersistOnly
 	var added []string
 	if !staged {
-		for _, line := range auditnl.RuleLines(p.Rule) {
-			wire, berr := auditnl.BuildRule(line)
-			if berr != nil {
-				return nil, fmt.Errorf("audit_rule_set: capture %w: %v", api.ErrCaptureIncomplete, berr)
-			}
-			if !containsWire(loaded, wire) {
-				added = append(added, line) // we will add it → rollback unloads it
-			}
+		// unloadedLines is the test Apply repeats before it loads: a line is
+		// loaded only when its BuildRule wire is byte-equal to a listed rule.
+		pending, berr := unloadedLines(auditnl.RuleLines(p.Rule), loaded)
+		if berr != nil {
+			return nil, fmt.Errorf("audit_rule_set: capture %w: %v", api.ErrCaptureIncomplete, berr)
 		}
+		added = lineTexts(pending) // we will add them → rollback unloads them
 	}
 
 	content, existed, err := at.ReadFileIfExists(p.RuleFile)
@@ -651,7 +770,9 @@ func (h *Handler) captureShell(ctx context.Context, transport api.Transport, p *
 
 // preState builds the canonical PreState. added is the netlink-path set of
 // rule lines to unload from the kernel on rollback (nil/empty on the shell
-// path). fileAdded is the set of this rule's lines that were NOT already in the
+// path): the lines unloadedLines found not loaded, by a byte-equal compare of
+// each line's BuildRule wire with the kernel's list. Apply makes the same
+// test before it loads and refuses when the result differs from added. fileAdded is the set of this rule's lines that were NOT already in the
 // drop-in at capture — the lines rollback removes from the (possibly shared)
 // file, so a sibling rule's line survives. prior_content and file_existed
 // are what rollback restores the file from (restoreFile).

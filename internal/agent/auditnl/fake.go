@@ -2,6 +2,7 @@ package auditnl
 
 import (
 	"encoding/hex"
+	"errors"
 
 	"github.com/Hanalyx/kensa/internal/agent/kernelio"
 )
@@ -35,6 +36,14 @@ type FakeAuditTransport struct {
 	// rejects the load (e.g. EPERM on an immutable config that a caller
 	// reached without a GetStatus pre-check).
 	AddErr error
+	// AddFailAt, when positive, makes the AddFailAt-th AddRule call (counted
+	// from 1 over the fake's life) fail with AddFailErr, or with a generic
+	// error when AddFailErr is nil, without loading the rule. It models a
+	// load that the kernel refuses partway through a multi-line rule.
+	AddFailAt  int
+	AddFailErr error
+	// AddCalls counts AddRule calls, including refused ones.
+	AddCalls int
 	// GetRulesErr, when set, is returned by GetRules, modeling a rule
 	// listing that cannot be read.
 	GetRulesErr error
@@ -67,9 +76,25 @@ type fakeAuditClient struct{ t *FakeAuditTransport }
 
 func key(wire []byte) string { return hex.EncodeToString(wire) }
 
+// ErrFakeRuleExists is the error AddRule returns for a rule that is already
+// loaded. It is a plain error, not one that wraps EEXIST, because that is
+// what go-libaudit v2.6.2 returns: its AddRule replaces the kernel's EEXIST
+// with errors.New("rule exists").
+var ErrFakeRuleExists = errors.New("rule exists")
+
 func (c *fakeAuditClient) AddRule(wire []byte) error {
+	c.t.AddCalls++
 	if c.t.AddErr != nil {
 		return c.t.AddErr // kernel rejected the load (e.g. EPERM on immutable)
+	}
+	if c.t.AddFailAt > 0 && c.t.AddCalls == c.t.AddFailAt {
+		if c.t.AddFailErr != nil {
+			return c.t.AddFailErr
+		}
+		return errors.New("error adding audit rule: fake refusal")
+	}
+	if _, ok := c.t.Loaded[key(wire)]; ok {
+		return ErrFakeRuleExists
 	}
 	c.t.Loaded[key(wire)] = append([]byte(nil), wire...)
 	return nil
