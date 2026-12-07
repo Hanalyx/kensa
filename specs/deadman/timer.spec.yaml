@@ -556,6 +556,23 @@ spec:
           references_constraints: [C-11, C-13]
           priority: critical
 
+        - id: AC-26
+          description: |
+              A root session reads a missing fired-marker directory as not fired when the
+              nearest existing ancestor is a real directory it can search.
+          inputs:
+              fixture: |
+                  The AC-23 stand-in with id -u answered as 0 and an at leg: without
+                  /var/lib/kensa; without /var; with /var/lib a symlink; and with /var/lib not
+                  searchable.
+          expected_output:
+              assertions: |
+                  Without /var/lib/kensa or without /var, the leg is gone and not fired. When
+                  the nearest existing ancestor is a symlink or cannot be searched, the leg is
+                  kept and the refusal names the fired marker.
+          references_constraints: [C-11, C-13]
+          priority: critical
+
     # Deferred ACs — moved out of strict-coverage scope; track in
     # backlog for future deliverables. The spec keeps the AC IDs
     # reserved so re-introduction (when implemented) preserves the

@@ -3,7 +3,6 @@ package deadman
 import (
 	"context"
 	"fmt"
-	"path"
 	"strings"
 
 	"github.com/google/uuid"
@@ -248,22 +247,30 @@ func rollbackNotRunning(ctx context.Context, transport api.Transport, txnID uuid
 
 // firedMarkerAnswered reads the fired marker and accepts only an explicit
 // answer either way: a reply that says neither is an error.
+//
+// test -e is false for a marker in a directory the session cannot search,
+// so absence counts only from a directory it can search. A host where no
+// deadman ever ran has no marker directory, and often no /var/lib/kensa:
+// there the marker cannot exist when the nearest existing ancestor is a
+// real directory, not a symlink, that the session can search.
 func firedMarkerAnswered(ctx context.Context, transport api.Transport, txnID uuid.UUID) (bool, error) {
-	// test -e is false for a marker in a directory the session cannot
-	// search. Absence counts only when the directory, or for a missing
-	// directory its parent, is searchable.
-	res, err := transport.Run(ctx, fmt.Sprintf("M=%s; D=%s; P=%s; "+
+	res, err := transport.Run(ctx, fmt.Sprintf("M=%s; D=%s; "+
 		"if [ -e \"$M\" ]; then echo __FIRED__; "+
 		"elif [ -d \"$D\" ] && [ -x \"$D\" ]; then echo __NOT_FIRED__; "+
-		"elif [ ! -e \"$D\" ] && [ ! -L \"$D\" ] && [ -d \"$P\" ] && [ -x \"$P\" ]; then echo __NOT_FIRED__; "+
-		"else echo __MARKER_UNREADABLE__; fi",
-		shellQuote(firedMarkerPath(txnID)), shellQuote(scriptDir), shellQuote(path.Dir(scriptDir))))
+		"elif [ -e \"$D\" ] || [ -L \"$D\" ]; then echo __MARKER_UNREADABLE__; "+
+		"else A=$D; while [ ! -e \"$A\" ] && [ ! -L \"$A\" ]; do A=$(dirname \"$A\"); done; "+
+		"if [ ! -L \"$A\" ] && [ -d \"$A\" ] && [ -x \"$A\" ]; then echo __NOT_FIRED__; "+
+		"else echo \"__ANCESTOR_UNREADABLE__:$A\"; fi; fi",
+		shellQuote(firedMarkerPath(txnID)), shellQuote(scriptDir)))
 	if err != nil {
 		return false, err
 	}
 	switch {
 	case strings.Contains(res.Stdout, "__MARKER_UNREADABLE__"):
-		return false, fmt.Errorf("the fired marker's directory %s cannot be searched", scriptDir)
+		return false, fmt.Errorf("the fired marker's directory %s exists but cannot be searched", scriptDir)
+	case strings.Contains(res.Stdout, "__ANCESTOR_UNREADABLE__:"):
+		ancestor := strings.TrimSpace(res.Stdout[strings.Index(res.Stdout, "__ANCESTOR_UNREADABLE__:")+len("__ANCESTOR_UNREADABLE__:"):])
+		return false, fmt.Errorf("the fired marker's directory %s does not exist, and its nearest existing ancestor %s is not a directory this session can search", scriptDir, ancestor)
 	case strings.Contains(res.Stdout, "__NOT_FIRED__"):
 		return false, nil
 	case strings.Contains(res.Stdout, "__FIRED__"):

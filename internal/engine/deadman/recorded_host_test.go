@@ -404,3 +404,68 @@ func TestAHostWithoutSystemdAsPID1ArmsAtAlone(t *testing.T) {
 		}
 	})
 }
+
+// A host where no deadman ever ran has no /var/lib/kensa. A root session
+// reads a missing marker directory as "not fired" when the nearest
+// existing ancestor is a real directory it can search; an ancestor that is
+// a symlink or that the session cannot search is no answer.
+//
+// @spec deadman-timer
+// @ac AC-26
+func TestAMissingMarkerDirectoryIsNotFiredUnderASearchableAncestor(t *testing.T) {
+	t.Log("// @spec deadman-timer\n// @ac AC-26")
+	ctx := context.Background()
+	txn := uuid.New()
+	legs := []store.DeadmanLeg{{Scheduler: "at", JobID: "7"}}
+	gone := func(t *testing.T, h *shellHost) {
+		t.Helper()
+		got, err := deadman.New(0, nil).CancelRecorded(ctx, h, txn, legs)
+		if err != nil || len(got.Remaining) != 0 || got.Fired {
+			t.Fatalf("a host with no marker directory under a searchable ancestor kept the leg: %+v %v", got, err)
+		}
+	}
+	kept := func(t *testing.T, h *shellHost) {
+		t.Helper()
+		got, err := deadman.New(0, nil).CancelRecorded(ctx, h, txn, legs)
+		keptAll(t, got, err, legs, "fired marker")
+	}
+	removeAll := func(t *testing.T, p string) {
+		t.Helper()
+		if err := os.RemoveAll(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("no /var/lib/kensa", func(t *testing.T) {
+		h := newShellHost(t)
+		h.rootID = true
+		removeAll(t, h.path("/var/lib/kensa"))
+		gone(t, h)
+	})
+	t.Run("no /var at all", func(t *testing.T) {
+		h := newShellHost(t)
+		h.rootID = true
+		removeAll(t, h.path("/var"))
+		gone(t, h)
+	})
+	t.Run("the nearest existing ancestor is a symlink", func(t *testing.T) {
+		h := newShellHost(t)
+		h.rootID = true
+		removeAll(t, h.path("/var/lib"))
+		if err := os.Symlink(t.TempDir(), h.path("/var/lib")); err != nil {
+			t.Fatal(err)
+		}
+		kept(t, h)
+	})
+	t.Run("the nearest existing ancestor cannot be searched", func(t *testing.T) {
+		h := newShellHost(t)
+		h.rootID = true
+		removeAll(t, h.path("/var/lib/kensa"))
+		lib := h.path("/var/lib")
+		if err := os.Chmod(lib, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(lib, 0o700) })
+		kept(t, h)
+	})
+}
