@@ -1,30 +1,19 @@
 id: usbguard-block-unauthorized
-title: Ensure USBGuard blocks unauthorized peripheral devices
+title: Ensure the USBGuard service is active and enabled
 description: >
-  USBGuard must be installed and active to block unauthorized USB
-  peripheral devices before they can be connected to the system.
+  The usbguard service must be active and enabled. This rule checks the
+  service state only. It does not read the USBGuard policy, so it does not
+  show that unauthorized devices are blocked; usbguard-policy-configured
+  checks the policy.
 rationale: >
-  Unauthorized USB devices can be used to exfiltrate data, inject
-  malware, or perform BadUSB attacks. USBGuard enforces a whitelist
-  policy that blocks all USB devices not explicitly authorized,
-  preventing these attack vectors.
+  USBGuard can enforce a device authorization policy only while its daemon
+  runs. A running daemon is necessary for blocking unauthorized USB
+  devices, but not sufficient: the policy decides what is blocked.
 severity: medium
 category: services
 tags: [usbguard, usb, peripherals, security]
 
 references:
-  stig:
-    rhel9:
-      vuln_id: "V-258038"
-      stig_id: "RHEL-09-291030"
-      severity: "CAT II"
-    rhel8:
-      vuln_id: "V-230524"
-      severity: "CAT II"
-    rhel10:
-      vuln_id: "V-280962"
-      stig_id: "RHEL-10-200560"
-      severity: "CAT II"
   nist_800_53: ["CM-7", "SI-3"]
 
 platforms:
