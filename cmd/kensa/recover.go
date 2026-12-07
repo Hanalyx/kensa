@@ -102,22 +102,40 @@ func runRecover(ctx context.Context, dbPath string, args []string) error {
 			return errors.New("selected transaction belongs to another host")
 		}
 		_, readErr = s.Get(ctx, selected)
-		if readErr == nil {
+		if readErr != nil && !errors.Is(readErr, sql.ErrNoRows) {
+			return fmt.Errorf("read selected transaction: %w", readErr)
+		}
+		marker, markerErr := s.LoadResolution(ctx, selected)
+		if markerErr != nil {
+			return fmt.Errorf("read selected transaction's safety record: %w", markerErr)
+		}
+		legs := marker != nil && len(marker.DeadmanLegs) > 0
+		switch {
+		case readErr == nil && !legs:
+			// A finished transaction with no recorded legs needs no
+			// connection: only its flag is acknowledged.
 			report, clearErr := engine.New(engine.WithStore(s)).RecoverAcknowledged(ctx, nil, host, selected)
 			if clearErr != nil {
 				return clearErr
 			}
 			printQuiescenceReceipt(os.Stderr, report, selected, entry.HostID)
 			return renderRecoverReport(bodyOut(quiet), os.Stderr, report, entry.HostID)
-		}
-		if !errors.Is(readErr, sql.ErrNoRows) {
-			return fmt.Errorf("read selected transaction: %w", readErr)
-		}
-		if entry.HostID == "" {
-			return NewUsageError("the interrupted entry has no stored host; a supplied host cannot establish the restoration target")
-		}
-		if host == "" {
-			host = entry.HostID
+		case readErr == nil:
+			// Its recorded legs are canceled over a connection to the host
+			// before anything is acknowledged.
+			if host == "" {
+				host = entry.HostID
+			}
+			if host == "" {
+				return NewUsageError("the transaction has retained deadman legs and no stored host; pass --host so recovery can cancel them there")
+			}
+		default:
+			if entry.HostID == "" {
+				return NewUsageError("the interrupted entry has no stored host; a supplied host cannot establish the restoration target")
+			}
+			if host == "" {
+				host = entry.HostID
+			}
 		}
 	}
 	resolvedSudoPwd, err := resolveSudoPasswordFor(fs, sudoPassword, sudo, os.Stdin, os.Stderr)
@@ -139,7 +157,7 @@ func runRecover(ctx context.Context, dbPath string, args []string) error {
 		// Private ControlMaster; see the remediate path for why the tag matters.
 		bootstrap, err := ssh.Factory{SocketTag: "agent"}.Connect(ctx, hostCfg)
 		if err != nil {
-			return fmt.Errorf("connect for agent bootstrap: %w", err)
+			return fmt.Errorf("connect for agent bootstrap: %w; %s", err, unreachableRecovery)
 		}
 		defer func() { _ = bootstrap.Close() }()
 		agentClient, cleanup, err := dispatcher.OpenAgent(ctx, bootstrap, host, dispatcher.Options{
@@ -154,7 +172,7 @@ func runRecover(ctx context.Context, dbPath string, args []string) error {
 
 	transport, err := ssh.Factory{}.Connect(ctx, hostCfg)
 	if err != nil {
-		return fmt.Errorf("connect: %w", err)
+		return fmt.Errorf("connect: %w; %s", err, unreachableRecovery)
 	}
 	defer func() { _ = transport.Close() }()
 
@@ -187,11 +205,20 @@ func printQuiescenceReceipt(w io.Writer, report *engine.RecoveryReport, selected
 	}
 }
 
+// unreachableRecovery is what a recovery that cannot reach its host did.
+const unreachableRecovery = "the host could not be reached, so nothing was recovered or acknowledged, no retained deadman leg was canceled, and any retained-deadman gate on the host stays"
+
 // renderRecoverReport prints what a recovery run did and turns any refusal
 // into a non-nil error, so the command exits non-zero. Compensated entries
 // go to out (suppressed by --quiet); refusals always go to errOut, because
 // an operator has to act on them.
 func renderRecoverReport(out, errOut io.Writer, report *engine.RecoveryReport, host string) error {
+	for _, id := range report.Fired {
+		fmt.Fprintf(errOut, "kensa recover: the deadman rollback of %s ran on the host (its fired marker is present), so the host may already be restored; its legs are not reported as canceled\n", id)
+	}
+	for _, id := range report.LegsCanceled {
+		fmt.Fprintf(errOut, "kensa recover: the recorded deadman legs of %s were confirmed gone on the host this connection reached; recovery does not check that it is the machine that armed them\n", id)
+	}
 	if len(report.Results) == 0 && len(report.Refusals) == 0 {
 		if len(report.Acknowledged) > 0 {
 			for _, id := range report.Acknowledged {

@@ -186,6 +186,25 @@ func (e *Engine) recoverReport(ctx context.Context, transport api.Transport, hos
 		if !terminal && transport == nil {
 			return nil, fmt.Errorf("interrupted transaction needs a transport before restoration")
 		}
+		if marker != nil && !marker.QuiescenceUnknown && len(marker.DeadmanLegs) > 0 && selected == uuid.Nil && !terminal {
+			// The entry's own recorded legs are its only obstacle. Cancel
+			// them over this connection; restoration goes on only when every
+			// one is confirmed gone.
+			if detail := e.cancelRecordedLegs(ctx, transport, entry, marker, report, false); detail != "" {
+				refuse([]RecoveryFinding{{Code: FindingQuiescenceUnknown, StepIndex: -1, Detail: detail}})
+				continue
+			}
+			if rs, ok := e.store.(retainedDeadmanStore); ok {
+				pc, done := safetyContext(ctx)
+				clearErr := rs.ClearDeadman(pc, entry.TxnID)
+				done()
+				if clearErr != nil {
+					refuse([]RecoveryFinding{{Code: FindingQuiescenceUnknown, StepIndex: -1, Detail: "the retained deadman legs were confirmed gone but their record could not be cleared; the gate stays: " + clearErr.Error()}})
+					continue
+				}
+			}
+			marker.DeadmanLegs = nil
+		}
 		if marker != nil && (marker.QuiescenceUnknown || len(marker.DeadmanLegs) > 0) {
 			if selected == uuid.Nil {
 				detail := "remote completion is unknown; " + store.QuiescenceAcknowledgmentPrecondition + ", then use --txn with --acknowledge-quiescence for this transaction only"
@@ -196,6 +215,14 @@ func (e *Engine) recoverReport(ctx context.Context, transport api.Transport, hos
 				}
 				refuse([]RecoveryFinding{{Code: FindingQuiescenceUnknown, StepIndex: -1, Detail: detail}})
 				continue
+			}
+			if len(marker.DeadmanLegs) > 0 {
+				// The legs are canceled, and confirmed gone, before the
+				// acknowledgment drops them from the record.
+				if detail := e.cancelRecordedLegs(ctx, transport, entry, marker, report, true); detail != "" {
+					refuse([]RecoveryFinding{{Code: FindingQuiescenceUnknown, StepIndex: -1, Detail: detail}})
+					continue
+				}
 			}
 			pc, done := ownedPhase(ctx, persistBudget)
 			err = e.store.(resolutionStore).AcknowledgeQuiescence(pc, entry.TxnID, hostID)

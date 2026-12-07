@@ -282,7 +282,10 @@ func TestRetainedTimerGatesManualRollbackAndRecovery(t *testing.T) {
 	})
 
 	t.Run("crash-recovery-acknowledged", func(t *testing.T) {
-		f := newCancellationFixture(t)
+		// An acknowledgment first cancels the recorded legs over the
+		// connection; this host confirms them gone.
+		timer := &legsGone{}
+		f := newCancellationFixture(t, engine.WithDeadman(timer))
 		ctx := context.Background()
 		f.txn.Steps = f.txn.Steps[:1]
 		pre, err := filecontent.New().Capture(ctx, f.transport, f.txn.Steps[0].Params)
@@ -298,11 +301,23 @@ func TestRetainedTimerGatesManualRollbackAndRecovery(t *testing.T) {
 		}
 		injectPanelDeadman(t, f, "gone")
 		report, err := f.engine.RecoverAcknowledged(ctx, f.transport, f.txn.HostID, f.txn.ID)
-		if err != nil || len(report.Results) != 1 || len(report.Refusals) != 0 {
+		if err != nil || len(report.Results) != 1 || len(report.Refusals) != 0 || timer.calls != 1 {
 			t.Fatalf("acknowledged timer did not release recovery: report=%+v error=%v", report, err)
 		}
 		f.expectFile(t, 0, true)
 	})
+}
+
+// legsGone is a deadman whose host confirms every recorded leg gone.
+type legsGone struct{ calls int }
+
+func (*legsGone) Arm(context.Context, api.Transport, uuid.UUID, []api.PreState) (string, int64, error) {
+	return "", 0, nil
+}
+func (*legsGone) Cancel(context.Context, api.Transport, uuid.UUID) error { return nil }
+func (d *legsGone) CancelRecorded(context.Context, api.Transport, uuid.UUID, []store.DeadmanLeg) (engine.RecordedCancel, error) {
+	d.calls++
+	return engine.RecordedCancel{}, nil
 }
 
 type panelFactory struct{ tr api.Transport }

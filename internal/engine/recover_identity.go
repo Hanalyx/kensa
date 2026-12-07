@@ -64,6 +64,12 @@ type RecoveryReport struct {
 	Acknowledged []uuid.UUID
 	Results      []*api.TransactionResult
 	Refusals     []RecoveryRefusal
+	// LegsCanceled are transactions whose recorded deadman legs this run
+	// confirmed gone on the host its connection reached.
+	LegsCanceled []uuid.UUID
+	// Fired are transactions whose deadman rollback ran on the host: the
+	// fired marker is present, so the host may already be restored.
+	Fired []uuid.UUID
 }
 
 // validateRecoveryIdentity decides whether recovery can establish, one to

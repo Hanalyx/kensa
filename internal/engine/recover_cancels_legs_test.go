@@ -1,0 +1,205 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/handler"
+	"github.com/Hanalyx/kensa/internal/store"
+)
+
+// recordedTimer cancels recorded legs as told: confirmed gone, kept, or
+// fired.
+type recordedTimer struct {
+	confirm bool
+	fired   bool
+	calls   int
+}
+
+func (*recordedTimer) Arm(context.Context, api.Transport, uuid.UUID, []api.PreState) (string, int64, error) {
+	return "", 0, nil
+}
+func (*recordedTimer) Cancel(context.Context, api.Transport, uuid.UUID) error { return nil }
+func (d *recordedTimer) CancelRecorded(_ context.Context, _ api.Transport, _ uuid.UUID, legs []store.DeadmanLeg) (RecordedCancel, error) {
+	d.calls++
+	if d.confirm {
+		return RecordedCancel{Fired: d.fired}, nil
+	}
+	problems := make([]string, len(legs))
+	for i := range problems {
+		problems[i] = "no answer"
+	}
+	return RecordedCancel{Remaining: legs, Problems: problems, Fired: d.fired}, errors.New("the host gave no usable answer")
+}
+
+// Recovery cancels a transaction's recorded deadman legs over its
+// connection before it restores the host or acknowledges the transaction,
+// and keeps every leg it cannot confirm gone: the gate stays, and new work
+// on the host is refused.
+//
+// @spec engine-transaction
+// @ac AC-47
+func TestRecoveryCancelsRecordedLegsBeforeItClearsThem(t *testing.T) {
+	t.Log("// @spec engine-transaction\n// @ac AC-47")
+	ctx := context.Background()
+	legs := []store.DeadmanLeg{{Scheduler: "at", JobID: "42", Marker: "/m"}}
+	setup := func(t *testing.T, timer *recordedTimer, unknown bool) (*store.SQLite, *Engine, *FakeHandler, uuid.UUID) {
+		s, err := store.OpenSQLite(ctx, filepath.Join(t.TempDir(), "s.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { s.Close() })
+		h := &FakeHandler{HandlerName: "owned", IsCapturable: true}
+		reg := handler.NewRegistry()
+		reg.Register(h)
+		e := New(WithStore(s), WithRegistry(reg), WithDeadman(timer))
+		txn := &api.Transaction{ID: uuid.New(), HostID: "h", RuleID: "interrupted", Transactional: true, StartedAt: time.Now().UTC(),
+			Steps: []api.Step{{Index: 0, Mechanism: h.Name()}}}
+		if err := e.prepare(ctx, txn, []api.PreState{{StepIndex: 0, Mechanism: h.Name(), Capturable: true, Data: map[string]interface{}{"fake": true}}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.RecordDeadman(ctx, txn.ID, legs, time.Time{}); err != nil {
+			t.Fatal(err)
+		}
+		if unknown {
+			if err := s.MarkQuiescenceUnknown(ctx, txn.ID, store.Resolution{QuiescenceUnknown: true, DeadmanLegs: legs}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return s, e, h, txn.ID
+	}
+	newWork := func(e *Engine, h *FakeHandler) *api.TransactionResult {
+		r, _ := e.Run(ctx, NewFakeTransport(), &api.Transaction{ID: uuid.New(), HostID: "h", RuleID: "new", Transactional: true,
+			Steps: []api.Step{{Index: 0, Mechanism: h.Name()}}}, false)
+		return r
+	}
+	gated := func(r *api.TransactionResult) bool {
+		var gate *RetainedDeadmanError
+		return r != nil && r.Status == api.StatusErrored && errors.As(r.Error, &gate)
+	}
+
+	t.Run("recover confirms the legs gone, then restores", func(t *testing.T) {
+		timer := &recordedTimer{confirm: true}
+		s, e, h, id := setup(t, timer, false)
+		report, err := e.RecoverReport(ctx, NewFakeTransport(), "h")
+		if err != nil || len(report.Results) != 1 || len(report.Refusals) != 0 || timer.calls != 1 || len(report.LegsCanceled) != 1 {
+			t.Fatalf("recovery did not cancel and restore: %+v, %v, calls=%d", report, err, timer.calls)
+		}
+		if m, _ := s.LoadResolution(ctx, id); m != nil && len(m.DeadmanLegs) != 0 {
+			t.Fatalf("confirmed-gone legs are still recorded: %+v", m)
+		}
+		if r := newWork(e, h); gated(r) {
+			t.Fatalf("new work is refused after the legs were confirmed gone: %v", r.Error)
+		}
+	})
+	t.Run("recover cannot confirm the legs gone", func(t *testing.T) {
+		timer := &recordedTimer{}
+		s, e, h, id := setup(t, timer, false)
+		report, err := e.RecoverReport(ctx, NewFakeTransport(), "h")
+		if err != nil || len(report.Results) != 0 || len(report.Refusals) != 1 || timer.calls != 1 {
+			t.Fatalf("recovery restored past legs it could not confirm gone: %+v, %v", report, err)
+		}
+		if d := report.Refusals[0].Findings[0].Detail; !strings.Contains(d, "could not be reached") || !strings.Contains(d, "gate stays") || !strings.Contains(d, "at job 42") {
+			t.Fatalf("the refusal does not say the host was not reached and the gate stays: %s", d)
+		}
+		if m, _ := s.LoadResolution(ctx, id); m == nil || len(m.DeadmanLegs) != 1 {
+			t.Fatalf("the unconfirmed legs were dropped: %+v", m)
+		}
+		if r := newWork(e, h); !gated(r) {
+			t.Fatalf("new work was admitted past legs not confirmed gone: %+v", r)
+		}
+	})
+	t.Run("an acknowledgment confirms the legs gone first", func(t *testing.T) {
+		timer := &recordedTimer{confirm: true}
+		s, e, h, id := setup(t, timer, true)
+		report, err := e.RecoverAcknowledged(ctx, NewFakeTransport(), "h", id)
+		if err != nil || len(report.Acknowledged) != 1 || timer.calls != 1 {
+			t.Fatalf("the acknowledgment did not cancel first: %+v, %v, calls=%d", report, err, timer.calls)
+		}
+		if m, _ := s.LoadResolution(ctx, id); m != nil && len(m.DeadmanLegs) != 0 {
+			t.Fatalf("legs are still recorded after a confirmed acknowledgment: %+v", m)
+		}
+		if r := newWork(e, h); gated(r) {
+			t.Fatalf("new work is refused after a confirmed acknowledgment: %v", r.Error)
+		}
+	})
+	t.Run("an acknowledgment that cannot confirm the legs gone", func(t *testing.T) {
+		timer := &recordedTimer{}
+		s, e, h, id := setup(t, timer, true)
+		report, err := e.RecoverAcknowledged(ctx, NewFakeTransport(), "h", id)
+		if err != nil || len(report.Acknowledged) != 0 || len(report.Refusals) != 1 {
+			t.Fatalf("an acknowledgment dropped legs it could not confirm gone: %+v, %v", report, err)
+		}
+		if m, _ := s.LoadResolution(ctx, id); m == nil || len(m.DeadmanLegs) != 1 || !m.QuiescenceUnknown {
+			t.Fatalf("the record changed although nothing was acknowledged: %+v", m)
+		}
+		if r := newWork(e, h); !gated(r) {
+			t.Fatalf("new work was admitted: %+v", r)
+		}
+	})
+	t.Run("an acknowledgment with no connection", func(t *testing.T) {
+		timer := &recordedTimer{confirm: true}
+		_, e, _, id := setup(t, timer, true)
+		report, err := e.RecoverAcknowledged(ctx, nil, "h", id)
+		if timer.calls != 0 || (err == nil && (report == nil || len(report.Acknowledged) != 0 || len(report.Refusals) != 1)) {
+			t.Fatalf("legs were acknowledged or canceled with no connection: %+v, %v, calls=%d", report, err, timer.calls)
+		}
+	})
+	t.Run("an acknowledgment rests an agent leg on the operator", func(t *testing.T) {
+		timer := &recordedTimer{}
+		s, e, _, id := setup(t, timer, true)
+		agent := []store.DeadmanLeg{{Scheduler: "agent", JobID: id.String()}}
+		if err := s.RecordDeadman(ctx, id, agent, time.Time{}); err != nil {
+			t.Fatal(err)
+		}
+		report, err := e.RecoverAcknowledged(ctx, NewFakeTransport(), "h", id)
+		if err != nil || len(report.Acknowledged) != 1 || timer.calls != 0 {
+			t.Fatalf("an agent-only record cannot be acknowledged: %+v, %v, calls=%d", report, err, timer.calls)
+		}
+	})
+	t.Run("recover without acknowledgment keeps an agent leg", func(t *testing.T) {
+		timer := &recordedTimer{confirm: true}
+		s, e, h, id := setup(t, timer, false)
+		if err := s.RecordDeadman(ctx, id, []store.DeadmanLeg{{Scheduler: "agent", JobID: id.String()}}, time.Time{}); err != nil {
+			t.Fatal(err)
+		}
+		timer.confirm = false
+		report, err := e.RecoverReport(ctx, NewFakeTransport(), "h")
+		if err != nil || len(report.Results) != 0 || len(report.Refusals) != 1 {
+			t.Fatalf("recovery restored past an agent leg: %+v, %v", report, err)
+		}
+		if r := newWork(e, h); !gated(r) {
+			t.Fatalf("new work was admitted past an agent leg: %+v", r)
+		}
+	})
+	t.Run("a mixed acknowledgment that cannot confirm keeps every leg", func(t *testing.T) {
+		timer := &recordedTimer{}
+		s, e, _, id := setup(t, timer, true)
+		mixed := []store.DeadmanLeg{legs[0], {Scheduler: "agent", JobID: id.String()}}
+		if err := s.RecordDeadman(ctx, id, mixed, time.Time{}); err != nil {
+			t.Fatal(err)
+		}
+		report, err := e.RecoverAcknowledged(ctx, NewFakeTransport(), "h", id)
+		if err != nil || len(report.Acknowledged) != 0 || len(report.Refusals) != 1 {
+			t.Fatalf("a mixed record was acknowledged: %+v, %v", report, err)
+		}
+		if m, _ := s.LoadResolution(ctx, id); m == nil || len(m.DeadmanLegs) != 2 {
+			t.Fatalf("legs were dropped although nothing was acknowledged: %+v", m)
+		}
+	})
+	t.Run("a fired rollback is reported as fired, not canceled", func(t *testing.T) {
+		timer := &recordedTimer{confirm: true, fired: true}
+		_, e, _, _ := setup(t, timer, false)
+		report, err := e.RecoverReport(ctx, NewFakeTransport(), "h")
+		if err != nil || len(report.Fired) != 1 || len(report.LegsCanceled) != 0 {
+			t.Fatalf("a fired rollback was reported as canceled: %+v, %v", report, err)
+		}
+	})
+}

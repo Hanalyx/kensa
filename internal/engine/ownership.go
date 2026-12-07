@@ -118,6 +118,98 @@ func hostKeys(tr api.Transport, primary string) []string {
 	return keys
 }
 
+// RecordedCancel is the outcome of canceling a transaction's recorded
+// deadman legs from their record alone.
+type RecordedCancel struct {
+	// Remaining are the legs not confirmed gone. They stay recorded.
+	Remaining []store.DeadmanLeg
+	// Fired reports that the fired marker shows the rollback script ran on
+	// the host, so the host may already be restored. A fired leg is never
+	// reported as canceled.
+	Fired bool
+	// Problems says why each remaining leg was kept.
+	Problems []string
+}
+
+// RecordedDeadmanCanceller cancels a transaction's deadman legs from their
+// record, for a process that did not arm them. Only a positive answer from
+// the host counts as gone.
+type RecordedDeadmanCanceller interface {
+	CancelRecorded(context.Context, api.Transport, uuid.UUID, []store.DeadmanLeg) (RecordedCancel, error)
+}
+
+// cancelRecordedLegs cancels an entry's recorded legs over the recovery
+// connection. It returns a refusal detail when any leg is not confirmed
+// gone; the legs not confirmed stay recorded and the host stays gated.
+//
+// An agent leg is a timer in the memory of the kensa agent process and
+// cannot be canceled from the record. Under an operator's acknowledgment
+// it rests on the operator's assertion that the process has ended; without
+// one it keeps the entry refused.
+func (e *Engine) cancelRecordedLegs(ctx context.Context, transport api.Transport, entry api.JournalEntry, marker *store.Resolution, report *RecoveryReport, acknowledged bool) string {
+	record := func(legs []store.DeadmanLeg) store.RetainedDeadman {
+		return store.RetainedDeadman{TransactionID: entry.TxnID, HostID: entry.HostID, FiresAt: marker.DeadmanFiresAt, Legs: legs}
+	}
+	legs := marker.DeadmanLegs
+	if acknowledged {
+		legs = nil
+		for _, leg := range marker.DeadmanLegs {
+			if leg.Scheduler != "agent" {
+				legs = append(legs, leg)
+			}
+		}
+		if len(legs) == 0 {
+			return ""
+		}
+	}
+	canceller, ok := e.deadman.(RecordedDeadmanCanceller)
+	if !ok || transport == nil {
+		return "recovery has no connection to the host that can cancel the retained deadman legs, so nothing was acknowledged and the gate stays: " + describeRetained(record(marker.DeadmanLegs))
+	}
+	owned, done := ownedPhase(ctx, cancelBudget)
+	out, err := canceller.CancelRecorded(owned, transport, entry.TxnID, legs)
+	done()
+	if out.Fired {
+		report.Fired = append(report.Fired, entry.TxnID)
+	}
+	if err == nil && len(out.Remaining) == 0 {
+		// A fired rollback ran; its legs are gone but were not canceled.
+		if !out.Fired {
+			report.LegsCanceled = append(report.LegsCanceled, entry.TxnID)
+		}
+		return ""
+	}
+	remaining := out.Remaining
+	if len(remaining) == 0 {
+		remaining = legs
+	}
+	if acknowledged {
+		// Nothing is acknowledged, so the agent legs stay recorded too.
+		for _, leg := range marker.DeadmanLegs {
+			if leg.Scheduler == "agent" {
+				remaining = append(remaining, leg)
+			}
+		}
+	}
+	if len(remaining) < len(marker.DeadmanLegs) {
+		if rs, ok := e.store.(interface {
+			RecordDeadman(context.Context, uuid.UUID, []store.DeadmanLeg, time.Time) error
+		}); ok {
+			pc, finish := safetyContext(ctx)
+			if recErr := rs.RecordDeadman(pc, entry.TxnID, remaining, marker.DeadmanFiresAt); recErr != nil {
+				remaining = marker.DeadmanLegs
+			}
+			finish()
+		}
+	}
+	reason := "they are not confirmed gone"
+	if err != nil {
+		reason = err.Error()
+	}
+	return fmt.Sprintf("the host could not be reached or did not confirm that the retained deadman legs are gone (%s), so nothing was acknowledged and the gate stays: %s",
+		reason, describeRetained(record(remaining)))
+}
+
 // RetainedDeadmanError is the refusal of work on a host with retained
 // deadman work. Its text names each retained leg and the acknowledgment
 // that releases it.
