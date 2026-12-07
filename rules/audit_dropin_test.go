@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/agent/auditnl"
@@ -30,11 +31,93 @@ type auditWrite struct {
 // for that reason, so such a pair can never both remediate. When two rules
 // need one line, they name the same drop-in: the handler adds only lines the
 // file lacks, so the second apply changes nothing.
-//
-// Lines are compared as the handler compares them: trimmed, with blank and
-// comment lines dropped. The guard's kernel-identity check is wider; this test
-// catches the exact-text case.
 func TestAuditRuleLinesHaveOneDropin(t *testing.T) {
+	problems, n, err := auditDropinProblems(FS())
+	if err != nil {
+		t.Fatalf("walk corpus: %v", err)
+	}
+	if n == 0 {
+		t.Fatal("found no audit_rule_set rules; the corpus walk is broken")
+	}
+	for _, p := range problems {
+		t.Error(p)
+	}
+}
+
+// TestAuditDropinProblems_Fixtures exercises the parts of the check the
+// corpus does not reach today.
+func TestAuditDropinProblems_Fixtures(t *testing.T) {
+	const line = "-w /etc/kensa-fixture -p wa -k fixture"
+	rhel8 := "platforms:\n  - family: rhel\n    min_version: 8\n"
+	top := func(id, platforms, rule, file string) string {
+		return "id: " + id + "\n" + platforms + "implementations:\n  - default: true\n    remediation:\n" +
+			"      mechanism: audit_rule_set\n      rule: \"" + rule + "\"\n      persist_file: " + file + "\n"
+	}
+	cases := []struct {
+		name  string
+		rules map[string]string
+		want  int
+	}{
+		{"same line, different drop-ins", map[string]string{
+			"a": top("a", rhel8, line, "/etc/audit/rules.d/50-a.rules"),
+			"b": top("b", rhel8, line, "/etc/audit/rules.d/50-b.rules"),
+		}, 1},
+		{"same line, same drop-in", map[string]string{
+			"a": top("a", rhel8, line, "/etc/audit/rules.d/50-a.rules"),
+			"b": top("b", rhel8, line, "/etc/audit/rules.d/50-a.rules"),
+		}, 0},
+		{"surrounding whitespace is trimmed", map[string]string{
+			"a": top("a", rhel8, "  "+line+"  ", "/etc/audit/rules.d/50-a.rules"),
+			"b": top("b", rhel8, line, "/etc/audit/rules.d/50-b.rules"),
+		}, 1},
+		{"different families never overlap", map[string]string{
+			"a": top("a", rhel8, line, "/etc/audit/rules.d/50-a.rules"),
+			"b": top("b", "platforms:\n  - family: ubuntu\n    min_version: 22\n", line, "/etc/audit/rules.d/50-b.rules"),
+		}, 0},
+		{"disjoint versions never overlap", map[string]string{
+			"a": top("a", "platforms:\n  - family: rhel\n    min_version: 8\n    max_version: 8\n", line, "/etc/audit/rules.d/50-a.rules"),
+			"b": top("b", "platforms:\n  - family: rhel\n    min_version: 9\n", line, "/etc/audit/rules.d/50-b.rules"),
+		}, 0},
+		{"duplicate written through a step", map[string]string{
+			"a": top("a", rhel8, line, "/etc/audit/rules.d/50-a.rules"),
+			"b": "id: b\n" + rhel8 + "implementations:\n  - default: true\n    remediation:\n      steps:\n" +
+				"        - mechanism: audit_rule_set\n          rule: \"" + line + "\"\n" +
+				"          persist_file: /etc/audit/rules.d/50-b.rules\n",
+		}, 1},
+		{"duplicate in a non-default implementation", map[string]string{
+			"a": top("a", rhel8, line, "/etc/audit/rules.d/50-a.rules"),
+			"b": "id: b\n" + rhel8 + "implementations:\n  - when: apt\n    remediation:\n" +
+				"      mechanism: audit_rule_set\n      rule: \"" + line + "\"\n" +
+				"      persist_file: /etc/audit/rules.d/50-b.rules\n" +
+				"  - default: true\n    remediation:\n      mechanism: file_absent\n      path: /tmp/kensa-fixture\n",
+		}, 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fsys := fstest.MapFS{}
+			for id, body := range tc.rules {
+				fsys["audit/"+id+".yml"] = &fstest.MapFile{Data: []byte(body)}
+			}
+			problems, n, err := auditDropinProblems(fsys)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if n != len(tc.rules) {
+				t.Fatalf("parsed %d audit_rule_set rules, want %d", n, len(tc.rules))
+			}
+			if len(problems) != tc.want {
+				t.Errorf("got %d problems, want %d: %v", len(problems), tc.want, problems)
+			}
+		})
+	}
+}
+
+// auditDropinProblems reports each audit line that rules applying to the same
+// OS write to more than one drop-in, and how many rules write audit lines.
+// Lines are compared as the handler compares them: trimmed, with blank and
+// comment lines dropped. The guard's kernel-identity check is wider; this
+// catches the exact-text case.
+func auditDropinProblems(fsys fs.FS) ([]string, int, error) {
 	type ruleInfo struct {
 		id        string
 		platforms []api.Platform
@@ -43,11 +126,11 @@ func TestAuditRuleLinesHaveOneDropin(t *testing.T) {
 	var all []ruleInfo
 	breakpoints := map[string]map[int]bool{} // family -> versions where applicability can change
 
-	err := fs.WalkDir(FS(), ".", func(p string, d fs.DirEntry, err error) error {
+	err := fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() || !strings.HasSuffix(p, ".yml") {
 			return err
 		}
-		b, err := fs.ReadFile(FS(), p)
+		b, err := fs.ReadFile(fsys, p)
 		if err != nil {
 			return err
 		}
@@ -88,10 +171,7 @@ func TestAuditRuleLinesHaveOneDropin(t *testing.T) {
 		return nil
 	})
 	if err != nil {
-		t.Fatalf("walk corpus: %v", err)
-	}
-	if len(all) == 0 {
-		t.Fatal("found no audit_rule_set rules; the corpus walk is broken")
+		return nil, 0, err
 	}
 
 	// Applicability changes only at a platform bound, so checking each bound
@@ -136,9 +216,7 @@ func TestAuditRuleLinesHaveOneDropin(t *testing.T) {
 		}
 	}
 	sort.Strings(problems)
-	for _, p := range problems {
-		t.Error(p)
-	}
+	return problems, len(all), nil
 }
 
 type auditRemediation struct {
