@@ -218,14 +218,14 @@ func cancelAtJobsCarrying(ctx context.Context, transport api.Transport, token st
 
 // rollbackNotRunning confirms no copy of the transaction's rollback script
 // holds its lock: the lock is absent, or its holder is no longer alive.
-// A lock without a readable pid may be one that is starting, and counts as
-// running.
+// A lock without a readable, non-empty pid may be one that is starting, and
+// counts as running.
 func rollbackNotRunning(ctx context.Context, transport api.Transport, txnID uuid.UUID) error {
 	lock := fmt.Sprintf("%s/kensa-rollback-%s.lock", lockDir, txnID)
 	// kill -0 fails for a live process the session may not signal (EPERM)
 	// as well as for a dead one. Only root's failure means the holder is
-	// gone.
-	cmd := fmt.Sprintf("L=%s; if [ ! -d \"$L\" ]; then echo __IDLE__; elif [ -r \"$L/pid\" ]; then "+
+	// gone. An empty pid file is one caught mid-write, and counts as running.
+	cmd := fmt.Sprintf("L=%s; if [ ! -d \"$L\" ]; then echo __IDLE__; elif [ -r \"$L/pid\" ] && [ -s \"$L/pid\" ]; then "+
 		"if kill -0 \"$(cat \"$L/pid\")\" 2>/dev/null; then echo __RUNNING__; "+
 		"elif [ \"$(id -u)\" = 0 ]; then echo __IDLE__; else echo __KILL_REFUSED__; fi; "+
 		"else echo __RUNNING__; fi",

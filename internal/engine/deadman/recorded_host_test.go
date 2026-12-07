@@ -105,6 +105,17 @@ func newShellHost(t *testing.T) *shellHost {
 	return h
 }
 
+// rootShell makes every id -u on the host, inside scripts too, answer 0:
+// a root session, for the branches only root takes.
+func (h *shellHost) rootShell() *shellHost {
+	h.t.Helper()
+	h.rootID = true
+	if err := os.WriteFile(filepath.Join(h.bin, "id"), []byte("#!/bin/sh\necho 0\n"), 0o755); err != nil {
+		h.t.Fatal(err)
+	}
+	return h
+}
+
 // withoutSystemd makes the host one whose PID 1 is not systemd: no
 // /run/systemd/system, and systemd-run and systemctl answer as such a host
 // does.
@@ -270,6 +281,23 @@ func TestCancelRecordedNeedsAPositiveAnswerAsRoot(t *testing.T) {
 		// PID 1 belongs to root: kill -0 from this user fails with EPERM,
 		// which says the process exists.
 		if err := os.WriteFile(filepath.Join(lock, "pid"), []byte("1\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got, err := deadman.New(0, nil).CancelRecorded(ctx, h, txn, legs[:1])
+		keptAll(t, got, err, legs[:1], "may still be running")
+	})
+
+	t.Run("an empty pid file, caught mid-write, keeps the legs of a fired rollback", func(t *testing.T) {
+		h := newShellHost(t).rootShell()
+		marker := h.path(fmt.Sprintf("/var/lib/kensa/deadman/kensa-rollback-%s.fired", txn))
+		lock := h.path(fmt.Sprintf("/run/kensa/deadman/kensa-rollback-%s.lock", txn))
+		if err := os.WriteFile(marker, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(lock, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(lock, "pid"), nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
 		got, err := deadman.New(0, nil).CancelRecorded(ctx, h, txn, legs[:1])
