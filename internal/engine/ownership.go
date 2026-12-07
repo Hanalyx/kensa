@@ -95,10 +95,17 @@ func describeRetained(record store.RetainedDeadman) string {
 	if !record.FiresAt.IsZero() {
 		fire = fmt.Sprintf("; informational fire time %s", record.FiresAt.Format(time.RFC3339Nano))
 	}
-	command := fmt.Sprintf("kensa recover --txn %s --acknowledge-quiescence", record.TransactionID)
-	if record.HostID != "" {
-		command = fmt.Sprintf("kensa recover --host %s --txn %s --acknowledge-quiescence", record.HostID, record.TransactionID)
+	// The acknowledgment cancels the legs over a connection, so it always
+	// names a host and the connection flags.
+	host := record.HostID
+	if host == "" {
+		host = "HOST"
 	}
+	command := fmt.Sprintf("kensa recover --host %s --txn %s --acknowledge-quiescence", host, record.TransactionID)
+	if record.HostID == "" {
+		command += ", where HOST is the machine the transaction ran on"
+	}
+	command += ", with the --user, --key and --sudo flags you use to reach it"
 	return fmt.Sprintf("transaction %s (recorded host %q%s): %s; acknowledge with %s",
 		record.TransactionID, record.HostID, fire, strings.Join(legs, ", "), command)
 }
