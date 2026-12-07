@@ -95,13 +95,23 @@ func (e *Engine) recoverReport(ctx context.Context, transport api.Transport, hos
 		// No journaling capability: nothing to recover.
 		return report, nil
 	}
-	entries, err := js.LoadOpenJournalEntries(ctx)
+	// Entries on one host restore newest first, so a file two entries
+	// changed ends at its bytes from before both.
+	var entries []api.JournalEntry
+	var err error
 	if rs, ok := e.store.(interface {
-		LoadResumableJournalEntries(context.Context) ([]api.JournalEntry, error)
-	}); ok && err == nil && selected == uuid.Nil {
-		var resumable []api.JournalEntry
-		resumable, err = rs.LoadResumableJournalEntries(ctx)
-		entries = append(entries, resumable...)
+		LoadRecoverableJournalEntries(context.Context) ([]api.JournalEntry, error)
+	}); ok && selected == uuid.Nil {
+		entries, err = rs.LoadRecoverableJournalEntries(ctx)
+	} else {
+		entries, err = js.LoadOpenJournalEntries(ctx)
+		if rs, ok := e.store.(interface {
+			LoadResumableJournalEntries(context.Context) ([]api.JournalEntry, error)
+		}); ok && err == nil && selected == uuid.Nil {
+			var resumable []api.JournalEntry
+			resumable, err = rs.LoadResumableJournalEntries(ctx)
+			entries = append(entries, resumable...)
+		}
 	}
 	if selected != uuid.Nil {
 		lookup, ok := e.store.(interface {
@@ -210,15 +220,22 @@ func (e *Engine) recoverReport(ctx context.Context, transport api.Transport, hos
 		// restoring.
 		gs, gating := e.store.(restorationGateStore)
 		gated, checked := false, false
-		// otherWork reports, and refuses, another transaction's retained
-		// work on the host. It runs once, before any restoring command, and
+		// otherWork reports, and refuses, a newer entry on the host whose
+		// restoration is pending, and another transaction's retained work
+		// on the host. It runs once, before any restoring command, and
 		// after this entry's own legs are confirmed gone, so two entries on
 		// one host do not refuse each other forever. parked: this entry's
 		// legs are confirmed gone and its record is not yet gated, so its
 		// own gate replaces them and keeps new work out.
 		otherWork := func(parked bool) bool {
 			checked = true
-			refusal := e.restorationRefusal(ctx, hostKeys(transport, entry.HostID), entry.TxnID)
+			keys := hostKeys(transport, entry.HostID)
+			code := FindingNewerRestorationPending
+			refusal := e.newerRestorationRefusal(ctx, keys, entry.TxnID)
+			if refusal == nil {
+				code = FindingQuiescenceUnknown
+				refusal = e.restorationRefusal(ctx, keys, entry.TxnID)
+			}
 			if refusal == nil {
 				return false
 			}
@@ -230,7 +247,7 @@ func (e *Engine) recoverReport(ctx context.Context, transport api.Transport, hos
 				}
 				done()
 			}
-			refuse([]RecoveryFinding{{Code: FindingQuiescenceUnknown, StepIndex: -1, Detail: detail}})
+			refuse([]RecoveryFinding{{Code: code, StepIndex: -1, Detail: detail}})
 			return true
 		}
 		if marker != nil && !marker.QuiescenceUnknown && len(marker.DeadmanLegs) > 0 && selected == uuid.Nil && restoring {
@@ -278,15 +295,13 @@ func (e *Engine) recoverReport(ctx context.Context, transport api.Transport, hos
 					continue
 				}
 			}
-			// A refused acknowledgment records nothing: its legs, agent
-			// legs included, stay recorded and keep the host gated.
-			if restoring && otherWork(false) {
-				continue
-			}
+			// The acknowledgment lands before other work is checked: its
+			// legs, confirmed gone, are replaced by the entry's idle
+			// restoration gate, which keeps new work out while the
+			// restoration waits its turn.
 			pc, done := ownedPhase(ctx, persistBudget)
 			if restoring && gating {
 				err = gs.AcknowledgeQuiescenceForRestoration(pc, entry.TxnID, hostID)
-				gated = err == nil
 			} else {
 				err = e.store.(resolutionStore).AcknowledgeQuiescence(pc, entry.TxnID, hostID)
 			}

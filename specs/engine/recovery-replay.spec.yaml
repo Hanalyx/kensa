@@ -567,6 +567,50 @@ spec:
           references_constraints: [C-01, C-06, C-07]
           priority: critical
 
+        - id: AC-26
+          description: |
+              Entries on one host restore newest first, by the order they were prepared, and
+              every acknowledgment lands.
+          inputs:
+              fixture: |
+                  Two entries on one host that changed one file, the newer after the older:
+                  neither with recorded timers; the older with its completion unknown and an
+                  at leg, the newer with an at leg; and both with their completion unknown.
+          expected_output:
+              assertions: |
+                  With no timers, one plain recovery restores the newer and then the older.
+                  With the older unknown, a plain recovery, the older's acknowledgment and
+                  plain recoveries settle both. With both unknown, both acknowledgments land,
+                  plain recoveries settle both, and new work is then admitted. Each arm ends
+                  with the file at its bytes from before both entries.
+          references_constraints: [C-01, C-06, C-07]
+          priority: critical
+
+        - id: AC-27
+          description: |
+              An entry is refused while a newer entry on its host may still be restored, and
+              the refusal names that entry as the one to recover first. Its acknowledgment
+              still lands.
+          inputs:
+              fixture: |
+                  An older entry with an at leg and its completion unknown, and a newer entry
+                  on the same host with no legs. Separately, an older open entry beside a
+                  newer one that waits for an acknowledgment, a newer one whose outcome a run
+                  wrote as rollback_failed with a step pending, and a newer one on another
+                  host.
+          expected_output:
+              assertions: |
+                  The older entry's acknowledgment is refused with the newer transaction named
+                  to recover first, the host is unchanged, and the older entry's record holds
+                  only its restoration gate with its completion known; new work is still
+                  refused. A plain recovery then restores the newer entry first and the file
+                  ends at its bytes from before both. Beside a newer entry that waits for an
+                  acknowledgment, the older one is refused with newer_restoration_pending and
+                  nothing is restored. A run's own failed outcome, which kensa rollback --txn
+                  restores, and an entry on another host do not hold the older one back.
+          references_constraints: [C-01, C-06, C-07]
+          priority: critical
+
         - id: AC-28
           description: |
               The restoration gate has its own kind: an unconfirmed arm's opaque leg is

@@ -161,7 +161,10 @@ CREATE INDEX IF NOT EXISTS idx_recover_journal_host ON recover_journal(host_id);
 	// fail-closed guard for old readers. transaction_resolution records
 	// whether a transaction is resolved, whether its remote work or its
 	// deadman's state is unknown, its pending restoration steps, and the
-	// identity of each deadman leg that may remain on the host. The numeric
+	// identity of each deadman leg that may remain on the host.
+	// recover_journal gains start_seq, the order in which entries were
+	// prepared, so entries on one host restore newest first; existing rows
+	// take their insertion order. The numeric
 	// migration history moves to schema_migration_history, and
 	// schema_version becomes a view whose text value old integer-reading
 	// openers cannot parse, so they refuse the store at open.
@@ -179,6 +182,9 @@ CREATE TABLE transaction_resolution (
     deadman_legs_json       TEXT,
     CHECK (resolved = 0 OR quiescence_unknown = 0)
 );
+ALTER TABLE recover_journal ADD COLUMN start_seq INTEGER;
+UPDATE recover_journal SET start_seq = rowid;
+CREATE INDEX idx_recover_journal_host_seq ON recover_journal(host_id, start_seq);
 ALTER TABLE schema_version RENAME TO schema_migration_history;
 CREATE VIEW schema_version AS SELECT 'kensa-store:4' AS version;
 `,

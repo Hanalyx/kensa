@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -32,8 +33,8 @@ func (s *SQLite) PrepareTransaction(ctx context.Context, entry api.JournalEntry,
 
 	if _, err := tx.ExecContext(ctx, `
         INSERT OR REPLACE INTO recover_journal
-            (txn_id, host_id, rule_id, transactional, session_id, phase, cursor, intent_json, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            (txn_id, host_id, rule_id, transactional, session_id, phase, cursor, intent_json, created_at, start_seq)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(start_seq), 0) + 1 FROM recover_journal))`,
 		entry.TxnID.String(), entry.HostID, entry.RuleID, boolToInt(entry.Transactional),
 		nullString(entry.SessionID), entry.Phase, entry.Cursor, string(intentJSON),
 		entry.CreatedAt.UTC().Format(time.RFC3339Nano),
@@ -102,6 +103,71 @@ func (s *SQLite) LoadResumableJournalEntries(ctx context.Context) ([]api.Journal
  JOIN transaction_resolution m ON m.txn_id=rj.txn_id
  WHERE t.status IN ('rollback_failed','errored') AND m.resolved=0 AND m.pending_json IS NOT NULL AND m.pending_json<>'[]'
  ORDER BY rj.created_at`)
+}
+
+// LoadRecoverableJournalEntries returns the entries LoadOpenJournalEntries
+// and LoadResumableJournalEntries select, newest first by the order they
+// were prepared, so that entries on one host restore newest first: two
+// entries that changed one file then leave it at its bytes from before both.
+func (s *SQLite) LoadRecoverableJournalEntries(ctx context.Context) ([]api.JournalEntry, error) {
+	return s.loadJournalEntries(ctx, `SELECT txn_id,host_id,rule_id,transactional,session_id,phase,cursor,intent_json,created_at FROM (
+ SELECT rj.*
+ FROM recover_journal rj
+ LEFT JOIN transactions t ON t.id=rj.txn_id
+ LEFT JOIN transaction_resolution m ON m.txn_id=rj.txn_id
+ WHERE t.id IS NULL AND COALESCE(m.resolved,0)=0
+ UNION ALL
+ SELECT rj.*
+ FROM recover_journal rj
+ JOIN transactions t ON t.id=rj.txn_id
+ JOIN transaction_resolution m ON m.txn_id=rj.txn_id
+ WHERE t.status IN ('rollback_failed','errored') AND m.resolved=0 AND m.pending_json IS NOT NULL AND m.pending_json<>'[]'
+ ) ORDER BY start_seq DESC, txn_id`)
+}
+
+// NewerJournalEntries returns, newest first, the entries recorded under any
+// of hosts that were prepared after id and that recovery may still restore:
+// an entry with no terminal record, or a rollback_failed or errored one
+// whose safety record is unresolved with steps pending. The caller decides
+// which of the latter are restorations that did not finish. An id with no
+// journal entry is an error.
+func (s *SQLite) NewerJournalEntries(ctx context.Context, id uuid.UUID, hosts []string) ([]uuid.UUID, error) {
+	var seq sql.NullInt64
+	if err := s.db.QueryRowContext(ctx, `SELECT start_seq FROM recover_journal WHERE txn_id=?`, id.String()).Scan(&seq); err != nil {
+		return nil, fmt.Errorf("store: read the start order of %s: %w", id, err)
+	}
+	if !seq.Valid || len(hosts) == 0 {
+		return nil, fmt.Errorf("store: %s has no recorded start order", id)
+	}
+	args := []any{seq.Int64}
+	marks := make([]string, 0, len(hosts))
+	for _, h := range hosts {
+		marks = append(marks, "?")
+		args = append(args, h)
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT rj.txn_id FROM recover_journal rj
+ LEFT JOIN transactions t ON t.id=rj.txn_id
+ LEFT JOIN transaction_resolution m ON m.txn_id=rj.txn_id
+ WHERE rj.start_seq > ? AND rj.host_id IN (`+strings.Join(marks, ",")+`) AND COALESCE(m.resolved,0)=0
+   AND (t.id IS NULL OR (t.status IN ('rollback_failed','errored') AND m.pending_json IS NOT NULL AND m.pending_json<>'[]'))
+ ORDER BY rj.start_seq DESC`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("store: read newer entries than %s: %w", id, err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []uuid.UUID
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		newer, err := uuid.Parse(raw)
+		if err != nil {
+			return nil, fmt.Errorf("store: parse journal txn_id %q: %w", raw, err)
+		}
+		out = append(out, newer)
+	}
+	return out, rows.Err()
 }
 
 // LoadJournalEntry resolves an explicit UUID independently of host wiring.

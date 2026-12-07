@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -256,6 +257,55 @@ func (e *RetainedDeadmanError) Unwrap() error { return e.cause }
 // exclude has retained deadman work recorded under any of the host keys.
 func (e *Engine) retainedDeadmanRefusal(ctx context.Context, keys []string, exclude uuid.UUID) error {
 	return e.retainedWorkRefusal(ctx, keys, exclude, false)
+}
+
+// newerRestorationRefusal refuses the restoration of id while an entry
+// recorded under one of the host keys, prepared after id, may still be
+// restored: entries on one host restore newest first, so two entries that
+// changed one file leave it at its bytes from before both. A newer entry
+// with no terminal record is pending, and so is a recovery outcome that did
+// not finish. A store that cannot tell refuses.
+func (e *Engine) newerRestorationRefusal(ctx context.Context, keys []string, id uuid.UUID) error {
+	ns, ok := e.store.(interface {
+		NewerJournalEntries(context.Context, uuid.UUID, []string) ([]uuid.UUID, error)
+	})
+	if !ok {
+		return nil
+	}
+	refuse := func(why string) error {
+		return fmt.Errorf("entries on one host restore newest first, and %s", why)
+	}
+	newer, err := ns.NewerJournalEntries(ctx, id, keys)
+	if err != nil {
+		return refuse("the entries prepared after this one could not be read, so nothing was restored: " + err.Error())
+	}
+	reader, _ := e.store.(interface {
+		Get(context.Context, uuid.UUID, ...api.GetOption) (*api.TransactionRecord, error)
+	})
+	rs, _ := e.store.(resolutionStore)
+	for _, other := range newer {
+		pending := true
+		if reader != nil {
+			record, err := reader.Get(ctx, other)
+			switch {
+			case errors.Is(err, sql.ErrNoRows):
+			case err != nil:
+				return refuse(fmt.Sprintf("transaction %s, prepared after this one, could not be read: %v", other, err))
+			case rs == nil:
+				pending = false
+			default:
+				marker, err := rs.LoadResolution(ctx, other)
+				if err != nil {
+					return refuse(fmt.Sprintf("transaction %s, prepared after this one, could not be read: %v", other, err))
+				}
+				pending = ResumableRestoration(record, marker)
+			}
+		}
+		if pending {
+			return refuse(fmt.Sprintf("transaction %s on this host was prepared after this one and its restoration is pending: recover it first, then this one", other))
+		}
+	}
+	return nil
 }
 
 // restorationRefusal is retainedDeadmanRefusal for a recovery about to

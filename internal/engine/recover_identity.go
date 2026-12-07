@@ -37,6 +37,10 @@ const (
 	// FindingCapturabilityDisagreement: the pre-state's Capturable flag
 	// differs from what the registered handler reports.
 	FindingCapturabilityDisagreement RecoveryFindingCode = "capturability_disagreement"
+	// FindingNewerRestorationPending: an entry on the same host that was
+	// prepared after this one still has a restoration pending, and entries
+	// on one host restore newest first.
+	FindingNewerRestorationPending RecoveryFindingCode = "newer_restoration_pending"
 )
 
 // RecoveryFinding is one reason an entry was refused. StepIndex is -1 for a

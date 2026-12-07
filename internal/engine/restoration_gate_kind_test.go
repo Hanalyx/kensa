@@ -45,7 +45,8 @@ func entryOn(t *testing.T, f *cancellationFixture, file int, content string, leg
 		}
 	}
 	if unknown {
-		if err := f.store.MarkQuiescenceUnknown(ctx, id, store.Resolution{DeadmanLegs: legs, WorkQuiescenceUnknown: true}); err != nil {
+		// What the engine records once step 0 was dispatched: it is pending.
+		if err := f.store.MarkQuiescenceUnknown(ctx, id, store.Resolution{Pending: []int{0}, DeadmanLegs: legs, WorkQuiescenceUnknown: true}); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -189,31 +189,31 @@ func (s *SQLite) MarkQuiescenceUnknown(ctx context.Context, id uuid.UUID, r Reso
 // AcknowledgeQuiescence records one explicit UUID-bound operator act. It
 // does not mark resolution or waive the engine's identity validation.
 func (s *SQLite) AcknowledgeQuiescence(ctx context.Context, id uuid.UUID, host string) error {
-	return s.acknowledge(ctx, id, host, nil, false)
+	return s.acknowledge(ctx, id, host, nil)
 }
 
 // AcknowledgeQuiescenceForRestoration is AcknowledgeQuiescence for an
-// acknowledgment that a restoration follows. In the same write it replaces
-// the entry's legs with the restoration gate and marks the restoration's
-// completion unknown, as BeginRestoration does: the host stays gated from
-// the acknowledgment until a write records the restoration's outcome with
-// nothing pending.
+// entry that recovery restores. In the same write it replaces the entry's
+// legs, which the caller has confirmed gone, with its restoration gate,
+// idle as ParkRestoration leaves it: the host stays gated against new work,
+// and the restoration waits its turn. BeginRestoration marks it running
+// before the first restoring command.
 func (s *SQLite) AcknowledgeQuiescenceForRestoration(ctx context.Context, id uuid.UUID, host string) error {
 	gate, err := deadmanJSON([]DeadmanLeg{RestorationGate(id)})
 	if err != nil {
 		return err
 	}
-	return s.acknowledge(ctx, id, host, gate, true)
+	return s.acknowledge(ctx, id, host, gate)
 }
 
-func (s *SQLite) acknowledge(ctx context.Context, id uuid.UUID, host string, legs any, restoring bool) error {
+func (s *SQLite) acknowledge(ctx context.Context, id uuid.UUID, host string, legs any) error {
 	result, err := s.db.ExecContext(ctx, `UPDATE transaction_resolution
-	        SET quiescence_unknown=?,work_quiescence_unknown=?,clearance_at=?,deadman_fires_at=NULL,deadman_legs_json=?
+	        SET quiescence_unknown=0,work_quiescence_unknown=0,clearance_at=?,deadman_fires_at=NULL,deadman_legs_json=?
 		WHERE txn_id=? AND resolved=0 AND (quiescence_unknown=1 OR deadman_legs_json IS NOT NULL)
         AND (EXISTS (SELECT 1 FROM recover_journal WHERE txn_id=?) OR EXISTS (SELECT 1 FROM transactions WHERE id=?))
         AND (?='' OR (NOT EXISTS(SELECT 1 FROM recover_journal WHERE txn_id=? AND host_id!='' AND host_id!=?)
           AND NOT EXISTS(SELECT 1 FROM transactions WHERE id=? AND host_id!='' AND host_id!=?)))`,
-		boolToInt(restoring), boolToInt(restoring), time.Now().UTC().Format(time.RFC3339Nano), legs, id.String(), id.String(), id.String(), host, id.String(), host, id.String(), host)
+		time.Now().UTC().Format(time.RFC3339Nano), legs, id.String(), id.String(), id.String(), host, id.String(), host, id.String(), host)
 	if err != nil {
 		return fmt.Errorf("store: acknowledge quiescence: %w", err)
 	}

@@ -85,11 +85,12 @@ func TestRecoveryUnknownClearanceSelectsOneIdentity(t *testing.T) {
 	if err != nil || len(report.Refusals) != 2 || len(rig.log.snapshot()) != 0 {
 		t.Fatalf("unknown open row dispatched=%+v %v", report, err)
 	}
-	report, err = rig.engine().RecoverAcknowledged(ctx, engine.NewFakeTransport(), "h", q1)
-	if err != nil || len(report.Results) != 1 || report.Results[0].TransactionID != q1 {
+	// Entries on one host restore newest first, so the newer q2 is cleared.
+	report, err = rig.engine().RecoverAcknowledged(ctx, engine.NewFakeTransport(), "h", q2)
+	if err != nil || len(report.Results) != 1 || report.Results[0].TransactionID != q2 {
 		t.Fatalf("selected clearance=%+v %v", report, err)
 	}
-	marker, err := rig.st.LoadResolution(ctx, q2)
+	marker, err := rig.st.LoadResolution(ctx, q1)
 	if err != nil || marker == nil || !marker.QuiescenceUnknown || marker.Resolved {
 		t.Fatalf("other transaction cleared=%+v %v", marker, err)
 	}

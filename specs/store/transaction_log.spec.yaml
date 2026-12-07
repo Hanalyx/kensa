@@ -403,6 +403,24 @@ spec:
           references_constraints: [C-06]
           priority: critical
 
+        - id: AC-21
+          description: |
+              Journal entries keep the order in which they were prepared.
+          inputs:
+              fixture: |
+                  A schema-3 store with two journal entries whose wall-clock times run against
+                  their insertion order, migrated; then entries prepared on two hosts, the
+                  newest cleared, and one more prepared.
+          expected_output:
+              assertions: |
+                  The migrated entries are numbered in insertion order, and every new entry
+                  after every entry present, including after a clear. Recovery loads them
+                  newest first. The entries prepared after one are those on its hosts with a
+                  later number that recovery may still restore; a resolved one is not
+                  among them, and an entry with no journal row has no order.
+          references_constraints: [C-06]
+          priority: high
+
     depends_on:
         - spec_id: evidence-envelope
           relationship: requires
