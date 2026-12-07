@@ -483,11 +483,22 @@ func TestSystemdRunTransportErrorLeavesNoTimer(t *testing.T) {
 	tp := bothSchedulersTP()
 	tp.SystemdRunTransportErr = "ssh: connection reset by peer"
 
-	// at still arms, so the transaction proceeds — which is exactly why the
-	// orphaned systemd-run unit would go unnoticed.
-	if _, _, err := deadman.New(120*time.Second, handler.Default()).
-		Arm(context.Background(), tp, uuid.New(), realPreStates()); err != nil {
-		t.Fatalf("Arm should have fallen through to at: %v", err)
+	// The unit is stopped, and the arm is refused rather than going on with
+	// at alone: a timer lost to a transport error is not a scheduler's
+	// refusal.
+	_, _, err := deadman.New(120*time.Second, handler.Default()).
+		Arm(context.Background(), tp, uuid.New(), realPreStates())
+	if err == nil {
+		t.Fatal("Arm went on without the systemd-run timer its transport error lost")
+	}
+	var unsafe interface{ UnconfirmedDeadman() bool }
+	if errors.As(err, &unsafe) && unsafe.UnconfirmedDeadman() {
+		t.Fatalf("a confirmed stop is classified unconfirmed: %v", err)
+	}
+	for _, ran := range tp.Runs {
+		if strings.Contains(ran, "| at now +") {
+			t.Errorf("at was armed after the systemd-run timer was lost: %s", ran)
+		}
 	}
 	var stopped bool
 	for _, ran := range tp.Runs {

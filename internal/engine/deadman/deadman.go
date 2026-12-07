@@ -332,7 +332,10 @@ func (a *Armer) armViaAgent(ctx context.Context, agentClient engine.DeadmanAgent
 func (a *Armer) armViaShell(ctx context.Context, transport api.Transport, txnID uuid.UUID, preStates []api.PreState) (string, int64, error) {
 	// @spec deadman-timer
 	// @ac AC-01 — detect scheduler availability.
-	scheds := availableSchedulers(ctx, transport)
+	scheds, err := availableSchedulers(ctx, transport)
+	if err != nil {
+		return "", 0, err
+	}
 	if len(scheds) == 0 {
 		return "", 0, api.ErrSchedulerUnavailable
 	}
@@ -405,6 +408,26 @@ func (a *Armer) armViaShell(ctx context.Context, transport api.Transport, txnID 
 				a.mu.Unlock()
 				return "", 0, unconfirmedArmError{errors.Join(serr, cleanupErr)}
 			}
+			var lost legLostError
+			if errors.As(serr, &lost) {
+				// The timer was stopped, or never set; the arm is refused
+				// rather than going on without it. The timers already set
+				// are removed too.
+				var cleanupErr error
+				for _, job := range scheduled {
+					cleanupErr = errors.Join(cleanupErr, cleanupScheduledArm(ctx, transport, txnID, job))
+				}
+				if cleanupErr == nil {
+					cleanupErr = removeArmScript(ctx, transport, scriptPath)
+				}
+				if cleanupErr != nil {
+					a.mu.Lock()
+					a.jobs[txnID] = &armedJob{scheduled: scheduled, scriptPath: scriptPath}
+					a.mu.Unlock()
+					return "", 0, unconfirmedArmError{errors.Join(serr, cleanupErr)}
+				}
+				return "", 0, fmt.Errorf("deadman: arm refused, because the %s timer got no answer from the host and arming without it would leave that timer out: %w", candidate, serr)
+			}
 			attempts = append(attempts, fmt.Sprintf("%s: %v", candidate, serr))
 			continue
 		}
@@ -415,11 +438,8 @@ func (a *Armer) armViaShell(ctx context.Context, transport api.Transport, txnID 
 	}
 	if len(scheduled) == 0 {
 		// Clean up the orphaned script file before returning.
-		owned, done := armCleanupContext(ctx)
-		removed, cleanupErr := transport.Run(owned, "rm -f "+shellQuote(scriptPath))
-		done()
-		if cleanupErr != nil || removed == nil || !removed.OK() {
-			return "", 0, unconfirmedArmError{fmt.Errorf("deadman orphan script cleanup unconfirmed: %v", cleanupErr)}
+		if err := removeArmScript(ctx, transport, scriptPath); err != nil {
+			return "", 0, err
 		}
 		// Wrap the sentinel: "installed but every one refused" is the same
 		// outcome for a caller as "none installed", and
@@ -439,6 +459,17 @@ func (a *Armer) armViaShell(ctx context.Context, transport api.Transport, txnID 
 	a.mu.Unlock()
 
 	return scriptPath, firesAt, nil
+}
+
+// removeArmScript removes the uploaded script of an arm that set no timer.
+func removeArmScript(ctx context.Context, transport api.Transport, scriptPath string) error {
+	owned, done := armCleanupContext(ctx)
+	removed, cleanupErr := transport.Run(owned, "rm -f "+shellQuote(scriptPath))
+	done()
+	if cleanupErr != nil || removed == nil || !removed.OK() {
+		return unconfirmedArmError{fmt.Errorf("deadman orphan script cleanup unconfirmed: %v", cleanupErr)}
+	}
+	return nil
 }
 
 // recordInert registers an arm that scheduled nothing, so Cancel resolves
@@ -596,18 +627,55 @@ func cancelAgentDeadmanState(ctx context.Context, agentClient engine.DeadmanAgen
 // is not usability: systemd-run refuses without privilege where at(1) on the
 // same host schedules fine, and at(1) refuses when its daemon is dead where
 // systemd-run works. The caller arms every one that accepts.
-func availableSchedulers(ctx context.Context, transport api.Transport) []schedulerKind {
+//
+// A probe that gets no answer is not an absent scheduler: the arm would go
+// on without that timer, and without saying so. It is an error, and the arm
+// is refused before anything is written to the host.
+func availableSchedulers(ctx context.Context, transport api.Transport) ([]schedulerKind, error) {
 	var out []schedulerKind
-	probe := func(cmd, marker string, kind schedulerKind) {
+	probe := func(cmd, marker string, kind schedulerKind) error {
 		res, err := transport.Run(ctx, cmd)
-		if err == nil && strings.Contains(res.Stdout, marker) {
+		if noAnswer(res, err) {
+			return fmt.Errorf("deadman: the %s probe got no answer, so the arm cannot tell which timers it can set: %v", kind, answerError(res, err))
+		}
+		if strings.Contains(res.Stdout, marker) {
 			out = append(out, kind)
 		}
+		return nil
 	}
-	probe("command -v systemd-run 2>/dev/null && echo __SDR_FOUND__ || true", "__SDR_FOUND__", schedulerSystemdRun)
-	probe("command -v at 2>/dev/null && echo __AT_FOUND__ || true", "__AT_FOUND__", schedulerAt)
-	return out
+	if err := probe("command -v systemd-run 2>/dev/null && echo __SDR_FOUND__ || true", "__SDR_FOUND__", schedulerSystemdRun); err != nil {
+		return nil, err
+	}
+	if err := probe("command -v at 2>/dev/null && echo __AT_FOUND__ || true", "__AT_FOUND__", schedulerAt); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
+
+// noAnswer reports whether a command got no answer from the host: a
+// transport error, no result, or the exit status ssh uses for a lost
+// connection (255) or a negative one.
+func noAnswer(res *api.CommandResult, err error) bool {
+	return err != nil || res == nil || res.ExitCode < 0 || res.ExitCode == 255
+}
+
+// answerError describes a command that got no answer.
+func answerError(res *api.CommandResult, err error) error {
+	switch {
+	case err != nil:
+		return err
+	case res == nil:
+		return errors.New("no result")
+	}
+	return fmt.Errorf("exit %d", res.ExitCode)
+}
+
+// legLostError is a timer the arm could not confirm or rule out because
+// the host gave no answer. Unlike a scheduler's refusal, it refuses the arm:
+// arming without that timer would drop it silently.
+type legLostError struct{ error }
+
+func (e legLostError) Unwrap() error { return e.error }
 
 // checkRollbackCommands reports whether there is anything for a timer to run.
 //
@@ -890,6 +958,13 @@ func scheduleAt(ctx context.Context, transport api.Transport, txnID uuid.UUID, s
 	combined := res.Stdout + "\n" + res.Stderr
 	jobID := extractAtJobID(combined)
 	if jobID == "" {
+		// at(1) refusing outright (exit 1 to 254 with no job ID, such as
+		// "You do not have permission to use at.") queued nothing, so the
+		// other scheduler may still arm. An exit 0 with no job ID, 255 or a
+		// negative exit leaves a job possible.
+		if res.ExitCode >= 1 && res.ExitCode <= 254 {
+			return "", fmt.Errorf("deadman: at(1) refused the job (exit %d): %s", res.ExitCode, strings.TrimSpace(combined))
+		}
 		return "", unconfirmedArmError{fmt.Errorf("deadman: could not parse at job ID from output: %q", combined)}
 	}
 
@@ -1005,11 +1080,8 @@ func scheduleSystemdRun(ctx context.Context, transport api.Transport, txnID uuid
 		cleanupErr := cleanupScheduledArm(ctx, transport, txnID, scheduledJob{scheduler: schedulerSystemdRun, jobID: unitName})
 		return unitName, errors.Join(problem, cleanupErr)
 	}
-	if err != nil {
-		return stopOrphan(err)
-	}
-	if res == nil {
-		return stopOrphan(fmt.Errorf("deadman: empty systemd-run response"))
+	if noAnswer(res, err) {
+		return stopOrphan(legLostError{fmt.Errorf("deadman: systemd-run got no answer: %w", answerError(res, err))})
 	}
 	if !res.OK() {
 		return stopOrphan(fmt.Errorf("deadman: systemd-run failed (exit %d): %s", res.ExitCode, res.Stderr))
@@ -1119,10 +1191,10 @@ func atqListsJob(stdout, jobID string) bool {
 // verifyAtJobPresent confirms jobID appears in atq output.
 func verifyAtJobPresent(ctx context.Context, transport api.Transport, jobID string) error {
 	res, err := transport.Run(ctx, "atq 2>/dev/null")
-	if err != nil {
-		return fmt.Errorf("deadman: atq check: %w", err)
+	if noAnswer(res, err) {
+		return legLostError{fmt.Errorf("deadman: atq check got no answer: %w", answerError(res, err))}
 	}
-	if res == nil || !res.OK() {
+	if !res.OK() {
 		return fmt.Errorf("deadman: atq check failed for job %s", jobID)
 	}
 	if !atqListsJob(res.Stdout, jobID) {
@@ -1152,8 +1224,8 @@ func verifySystemdUnitPresent(ctx context.Context, transport api.Transport, unit
 		"systemctl show -p LoadState --value %s.timer 2>/dev/null || true",
 		shellQuote(unitName),
 	))
-	if err != nil {
-		return fmt.Errorf("deadman: systemctl show after schedule: %w", err)
+	if noAnswer(res, err) {
+		return legLostError{fmt.Errorf("deadman: systemctl show after schedule got no answer: %w", answerError(res, err))}
 	}
 	state := strings.TrimSpace(res.Stdout)
 	if state == "not-found" || state == "" {
