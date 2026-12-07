@@ -123,8 +123,7 @@ func runRecover(ctx context.Context, dbPath string, args []string) error {
 			if clearErr != nil {
 				return clearErr
 			}
-			printQuiescenceReceipt(os.Stderr, report, selected, entry.HostID)
-			return renderRecoverReport(bodyOut(quiet), os.Stderr, report, entry.HostID)
+			return renderAcknowledgedReport(bodyOut(quiet), os.Stderr, report, selected, entry.HostID)
 		case readErr == nil:
 			// Its recorded legs are canceled, and an unfinished recovery
 			// resumes, over a connection to the host.
@@ -192,7 +191,7 @@ func runRecover(ctx context.Context, dbPath string, args []string) error {
 		return err
 	}
 	if acknowledge {
-		printQuiescenceReceipt(os.Stderr, report, selected, host)
+		return renderAcknowledgedReport(bodyOut(quiet), os.Stderr, report, selected, host)
 	}
 	return renderRecoverReport(bodyOut(quiet), os.Stderr, report, host)
 }
@@ -227,6 +226,22 @@ const unreachableRecovery = "the host could not be reached, so nothing was recov
 // go to out (suppressed by --quiet); refusals always go to errOut, because
 // an operator has to act on them.
 func renderRecoverReport(out, errOut io.Writer, report *engine.RecoveryReport, host string) error {
+	printLegLines(errOut, report)
+	return renderRecoverBody(out, errOut, report, host)
+}
+
+// renderAcknowledgedReport prints an acknowledgment run in the order it
+// happened: what was found of the recorded legs, then the receipt, then
+// the outcome.
+func renderAcknowledgedReport(out, errOut io.Writer, report *engine.RecoveryReport, selected uuid.UUID, host string) error {
+	printLegLines(errOut, report)
+	printQuiescenceReceipt(errOut, report, selected, host)
+	return renderRecoverBody(out, errOut, report, host)
+}
+
+// printLegLines says what recovery found of each transaction's recorded
+// deadman legs.
+func printLegLines(errOut io.Writer, report *engine.RecoveryReport) {
 	for _, id := range report.Fired {
 		fmt.Fprintf(errOut, "kensa recover: the deadman rollback of %s ran on the host (its fired marker is present), so the host may already be restored; its legs are not reported as canceled, and any pending step recovery restores is written back from the state captured before the change\n", id)
 	}
@@ -238,6 +253,11 @@ func renderRecoverReport(out, errOut io.Writer, report *engine.RecoveryReport, h
 	for _, id := range report.LegsCanceled {
 		fmt.Fprintf(errOut, "kensa recover: the recorded deadman legs of %s were confirmed gone on the host this connection reached; recovery does not check that it is the machine that armed them\n", id)
 	}
+}
+
+// renderRecoverBody prints the outcomes and refusals and turns any refusal
+// into a non-nil error.
+func renderRecoverBody(out, errOut io.Writer, report *engine.RecoveryReport, host string) error {
 	if len(report.Results) == 0 && len(report.Refusals) == 0 {
 		if len(report.Acknowledged) > 0 {
 			for _, id := range report.Acknowledged {
