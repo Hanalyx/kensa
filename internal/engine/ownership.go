@@ -359,11 +359,15 @@ func (kind budgetKind) String() string {
 		return "unknown"
 	}
 }
+// retainTimer keeps a timer that could not be confirmed gone. The steps it
+// marks pending are the captured ones whose Apply was dispatched, including
+// any whose completion is unknown: a step never dispatched was not changed
+// by this run.
 func (x *execution) retainTimer(pre []api.PreState, reason error) {
 	x.mu.Lock()
 	x.timerUnsafe = true
 	for _, ps := range pre {
-		if ps.Capturable {
+		if ps.Capturable && x.steps[ps.StepIndex] != nil {
 			x.timerPending = append(x.timerPending, ps.StepIndex)
 		}
 	}
