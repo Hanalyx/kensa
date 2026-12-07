@@ -416,7 +416,7 @@ spec:
                   The migrated entries are numbered in insertion order, and every new entry
                   after every entry present, including after a clear. Recovery loads them
                   newest first. The entries prepared after one are those on its hosts with a
-                  later number that recovery may still restore; a resolved one is not
+                  later number that still have steps to restore; a resolved one is not
                   among them, and an entry with no journal row has no order.
           references_constraints: [C-06]
           priority: high

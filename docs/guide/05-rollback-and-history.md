@@ -147,10 +147,13 @@ no command that clears the gate without restoring the step.
 Interrupted transactions on one host are restored newest first, by the
 order in which they were prepared, so a file two of them changed ends at
 its bytes from before both. A transaction is refused while one prepared
-after it on the same host may still be restored, and the refusal
-(`newer_restoration_pending`) names that transaction: recover it first,
-then this one. A run's own failed outcome, which `kensa rollback --txn`
-restores, does not hold an older transaction back.
+after it on the same host still has steps to restore, and the refusal
+(`newer_restoration_pending`) names that transaction and how to restore
+it first: recover it, or, when it is a run whose own rollback failed,
+`kensa rollback --txn` it. Then recover this one. `kensa rollback --txn`
+does not check this order itself: when a newer transaction on the host
+holds steps a run could not restore, roll it back before you recover or
+roll back an older one.
 
 ### Retained deadman work
 

@@ -126,11 +126,10 @@ func (s *SQLite) LoadRecoverableJournalEntries(ctx context.Context) ([]api.Journ
 }
 
 // NewerJournalEntries returns, newest first, the entries recorded under any
-// of hosts that were prepared after id and that recovery may still restore:
-// an entry with no terminal record, or a rollback_failed or errored one
-// whose safety record is unresolved with steps pending. The caller decides
-// which of the latter are restorations that did not finish. An id with no
-// journal entry is an error.
+// of hosts that were prepared after id and that still have steps to
+// restore: an entry with no terminal record, or a rollback_failed or errored
+// one whose safety record is unresolved with steps pending, whoever wrote
+// it. An id with no journal entry is an error.
 func (s *SQLite) NewerJournalEntries(ctx context.Context, id uuid.UUID, hosts []string) ([]uuid.UUID, error) {
 	var seq sql.NullInt64
 	if err := s.db.QueryRowContext(ctx, `SELECT start_seq FROM recover_journal WHERE txn_id=?`, id.String()).Scan(&seq); err != nil {

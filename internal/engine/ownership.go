@@ -262,11 +262,16 @@ func (e *Engine) retainedDeadmanRefusal(ctx context.Context, keys []string, excl
 }
 
 // newerRestorationRefusal refuses the restoration of id while an entry
-// recorded under one of the host keys, prepared after id, may still be
-// restored: entries on one host restore newest first, so two entries that
-// changed one file leave it at its bytes from before both. A newer entry
-// with no terminal record is pending, and so is a recovery outcome that did
-// not finish. A store that cannot tell refuses.
+// recorded under one of the host keys, prepared after id, still has steps
+// to restore: entries on one host restore newest first, so two entries
+// that changed one file leave it at its bytes from before both. The store
+// returns a newer entry with no terminal record, and a newer rollback_failed
+// or errored outcome with pending steps, whoever wrote it. The refusal names
+// the newer entry and how it is restored: by recovery when it has no
+// terminal record or a recovery wrote its outcome, otherwise by kensa
+// rollback --txn. An error reading the newer entries refuses, and so does an
+// entry with no journal row; a store without NewerJournalEntries does not
+// order entries.
 func (e *Engine) newerRestorationRefusal(ctx context.Context, keys []string, id uuid.UUID) error {
 	ns, ok := e.store.(interface {
 		NewerJournalEntries(context.Context, uuid.UUID, []string) ([]uuid.UUID, error)
@@ -281,33 +286,32 @@ func (e *Engine) newerRestorationRefusal(ctx context.Context, keys []string, id 
 	if err != nil {
 		return refuse("the entries prepared after this one could not be read, so nothing was restored: " + err.Error())
 	}
+	if len(newer) == 0 {
+		return nil
+	}
+	other := newer[0]
+	first := "recover it first, then this one"
 	reader, _ := e.store.(interface {
 		Get(context.Context, uuid.UUID, ...api.GetOption) (*api.TransactionRecord, error)
 	})
 	rs, _ := e.store.(resolutionStore)
-	for _, other := range newer {
-		pending := true
-		if reader != nil {
-			record, err := reader.Get(ctx, other)
-			switch {
-			case errors.Is(err, sql.ErrNoRows):
-			case err != nil:
+	if reader != nil {
+		record, err := reader.Get(ctx, other)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+		case err != nil:
+			return refuse(fmt.Sprintf("transaction %s, prepared after this one, could not be read: %v", other, err))
+		case rs != nil:
+			marker, err := rs.LoadResolution(ctx, other)
+			if err != nil {
 				return refuse(fmt.Sprintf("transaction %s, prepared after this one, could not be read: %v", other, err))
-			case rs == nil:
-				pending = false
-			default:
-				marker, err := rs.LoadResolution(ctx, other)
-				if err != nil {
-					return refuse(fmt.Sprintf("transaction %s, prepared after this one, could not be read: %v", other, err))
-				}
-				pending = ResumableRestoration(record, marker)
+			}
+			if !ResumableRestoration(record, marker) {
+				first = fmt.Sprintf("restore it first with kensa rollback --txn %s, then recover this one", other)
 			}
 		}
-		if pending {
-			return refuse(fmt.Sprintf("transaction %s on this host was prepared after this one and its restoration is pending: recover it first, then this one", other))
-		}
 	}
-	return nil
+	return refuse(fmt.Sprintf("transaction %s on this host was prepared after this one and has steps still to restore: %s", other, first))
 }
 
 // restorationRefusal is retainedDeadmanRefusal for a recovery about to

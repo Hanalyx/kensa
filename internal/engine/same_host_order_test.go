@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -128,17 +129,19 @@ func TestAnOlderEntryWaitsForTheNewerOne(t *testing.T) {
 	fileIs(t, f, 0, f.before[0])
 }
 
-// Only a newer entry that recovery may still restore holds an older one
-// back. A newer entry whose outcome a run wrote is restored by kensa
-// rollback --txn, not by recovery, and a newer entry on another host has
-// no bearing; neither keeps the older entry from restoring.
+// Any newer entry on the host with steps still to restore holds an older
+// one back, whoever wrote its outcome: a newer pending recovery, and a
+// newer run's own rollback_failed outcome, which the refusal says to
+// restore with kensa rollback --txn. A newer entry on another host, and a
+// newer one with nothing left to restore, have no bearing.
 //
 // @spec recovery-replay
 // @ac AC-27
-func TestOnlyANewerPendingRestorationHoldsAnOlderEntry(t *testing.T) {
+func TestOnlyANewerEntryWithStepsLeftHoldsAnOlderEntry(t *testing.T) {
 	t.Log("// @spec recovery-replay\n// @ac AC-27")
 	ctx := context.Background()
-	for _, arm := range []string{"a run's own failed outcome", "another host", "a pending recovery"} {
+	held := map[string]string{"a run's own failed outcome": "kensa rollback --txn", "a pending recovery": "recover it first"}
+	for _, arm := range []string{"a run's own failed outcome", "another host", "a pending recovery", "a run that restored everything"} {
 		t.Run(arm, func(t *testing.T) {
 			rig := newIdentityRig(t)
 			older := rig.crash("h", []api.Step{step(0, "cap_a")}, []api.PreState{pre(0, "cap_a", true)})
@@ -150,6 +153,8 @@ func TestOnlyANewerPendingRestorationHoldsAnOlderEntry(t *testing.T) {
 			switch arm {
 			case "a run's own failed outcome":
 				replayTerminal(t, rig, newer, api.StatusRollbackFailed, store.Resolution{Pending: []int{0}})
+			case "a run that restored everything":
+				replayTerminal(t, rig, newer, api.StatusRollbackFailed, store.Resolution{Resolved: true})
 			case "a pending recovery":
 				// The newer entry waits for an acknowledgment, so it stays pending.
 				if err := rig.st.MarkQuiescenceUnknown(ctx, newer, store.Resolution{Pending: []int{0}}); err != nil {
@@ -160,14 +165,14 @@ func TestOnlyANewerPendingRestorationHoldsAnOlderEntry(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if arm == "a pending recovery" {
-				held := false
+			if advice, ok := held[arm]; ok {
+				found := false
 				for _, r := range report.Refusals {
-					held = held || (r.TransactionID == older && r.Findings[0].Code == engine.FindingNewerRestorationPending &&
-						strings.Contains(r.Findings[0].Detail, newer.String()))
+					found = found || (r.TransactionID == older && r.Findings[0].Code == engine.FindingNewerRestorationPending &&
+						strings.Contains(r.Findings[0].Detail, newer.String()) && strings.Contains(r.Findings[0].Detail, advice))
 				}
-				if !held || len(rig.log.snapshot()) != 0 {
-					t.Fatalf("the older entry restored past a newer pending one: %+v %v", report, rig.log.snapshot())
+				if !found || len(rig.log.snapshot()) != 0 {
+					t.Fatalf("the older entry restored past a newer one with steps left: %+v %v", report, rig.log.snapshot())
 				}
 				return
 			}
@@ -175,5 +180,67 @@ func TestOnlyANewerPendingRestorationHoldsAnOlderEntry(t *testing.T) {
 				t.Fatalf("the older entry was held back by %s: %v %+v", arm, got, report)
 			}
 		})
+	}
+}
+
+// A newer run whose own rollback failed with a step pending holds the older
+// interrupted entry on the same file back. Restoring the newer one with
+// kensa rollback --txn, then recovering the older one, leaves the file at
+// its bytes from before both.
+//
+// @spec recovery-replay
+// @ac AC-27
+func TestANewerRunOutcomeRestoresBeforeAnOlderEntry(t *testing.T) {
+	t.Log("// @spec recovery-replay\n// @ac AC-27")
+	ctx := context.Background()
+	f := newCancellationFixture(t, engine.WithDeadman(&legsGone{}))
+	older := entryOn(t, f, 0, "by older\n", nil, false)
+	newer := entryOn(t, f, 0, "by newer\n", nil, false)
+	runRollbackFailed(t, f, newer)
+
+	report, err := f.engine.RecoverReport(ctx, f.transport, f.txn.HostID)
+	if err != nil || len(report.Results) != 0 || len(report.Refusals) != 1 || report.Refusals[0].TransactionID != older {
+		t.Fatalf("the older entry was not held back: %+v %v", report, err)
+	}
+	if d := report.Refusals[0].Findings[0].Detail; !strings.Contains(d, "kensa rollback --txn "+newer.String()) {
+		t.Fatalf("the refusal does not name the newer run's rollback: %s", d)
+	}
+	fileIs(t, f, 0, "by newer\n")
+
+	record, err := f.store.Get(ctx, newer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rb, err := f.engine.RollbackTransaction(ctx, f.transport, record); err != nil || !rb.Success {
+		t.Fatalf("the newer run was not rolled back: %+v %v", rb, err)
+	}
+	fileIs(t, f, 0, "by older\n")
+
+	report, err = f.engine.RecoverReport(ctx, f.transport, f.txn.HostID)
+	if err != nil || len(report.Results) != 1 || report.Results[0].TransactionID != older || len(report.Refusals) != 0 {
+		t.Fatalf("the older entry did not recover after the newer was rolled back: %+v %v", report, err)
+	}
+	fileIs(t, f, 0, f.before[0])
+}
+
+// runRollbackFailed records what a run whose own rollback failed writes for
+// a one-step entry: a rollback_failed outcome with the applied step in its
+// envelope and the step pending.
+func runRollbackFailed(t *testing.T, f *cancellationFixture, id uuid.UUID) {
+	t.Helper()
+	ctx := context.Background()
+	pres, err := f.store.LoadPreStates(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	applied := []api.StepResult{{StepIndex: 0, Mechanism: "file_content", Capturable: true, Success: true}}
+	result := &api.TransactionResult{TransactionID: id, Status: api.StatusRollbackFailed, StartedAt: now, FinishedAt: now,
+		Steps: applied, PreStates: pres,
+		RollbackResults: []api.RollbackResult{{StepIndex: 0, Mechanism: "file_content", Detail: "restore failed", Source: "auto", ExecutedAt: now}},
+		Envelope: &api.EvidenceEnvelope{SchemaVersion: "v2", TransactionID: id, RuleID: "run", HostID: f.txn.HostID,
+			Decision: api.StatusRollbackFailed, ApplySteps: applied, StartedAt: now, FinishedAt: now, Signature: []byte{}}}
+	if err := f.store.PersistOutcome(ctx, result, store.Resolution{Pending: []int{0}}); err != nil {
+		t.Fatal(err)
 	}
 }

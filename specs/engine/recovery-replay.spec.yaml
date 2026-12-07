@@ -590,16 +590,18 @@ spec:
 
         - id: AC-27
           description: |
-              An entry is refused while a newer entry on its host may still be restored, and
-              the refusal names that entry as the one to recover first. Its acknowledgment
-              still lands.
+              An entry is refused while a newer entry on its host has steps still to restore,
+              whoever wrote its outcome, and the refusal names that entry and how to restore
+              it first. Its acknowledgment still lands.
           inputs:
               fixture: |
                   An older entry with an at leg and its completion unknown, and a newer entry
                   on the same host with no legs. Separately, an older open entry beside a
                   newer one that waits for an acknowledgment, a newer one whose outcome a run
-                  wrote as rollback_failed with a step pending, and a newer one on another
-                  host.
+                  wrote as rollback_failed with a step pending, a newer one whose run outcome
+                  has nothing pending, and a newer one on another host. Separately, on one
+                  file, an older open entry and a newer run whose own rollback failed with
+                  its step pending.
           expected_output:
               assertions: |
                   The older entry's acknowledgment is refused with the newer transaction named
@@ -608,8 +610,13 @@ spec:
                   refused. A plain recovery then restores the newer entry first and the file
                   ends at its bytes from before both. Beside a newer entry that waits for an
                   acknowledgment, the older one is refused with newer_restoration_pending and
-                  nothing is restored. A run's own failed outcome, which kensa rollback --txn
-                  restores, and an entry on another host do not hold the older one back.
+                  nothing is restored. Beside a newer run's own failed outcome the older one is
+                  refused the same way, and the refusal names kensa rollback --txn for the
+                  newer one. A newer outcome with nothing pending, and an entry on another
+                  host, do not hold the older one back. On one file, the older entry is
+                  refused with the file at the newer run's change; kensa rollback --txn of the
+                  newer run puts it at the older entry's change, and a plain recovery then
+                  restores the older one, leaving the file at its bytes from before both.
           references_constraints: [C-01, C-06, C-07]
           priority: critical
 
