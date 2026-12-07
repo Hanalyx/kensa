@@ -12,6 +12,11 @@ tags: [service, usb, security]
 
 depends_on: [pkg-usbguard-present]
 
+# usbguard-block-unauthorized ran this same service_state check; it was
+# retired into this rule once its STIG items moved to the rules that check
+# the policy and the package.
+supersedes: [usbguard-block-unauthorized]
+
 references:
   stig:
     rhel10: { vuln_id: "V-280963", stig_id: "RHEL-10-200561", severity: "CAT II" }
