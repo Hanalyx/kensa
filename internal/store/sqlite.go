@@ -461,6 +461,10 @@ func (s *SQLite) persistResult(ctx context.Context, result *api.TransactionResul
 		// Preserve the old terminal convention only for a fresh PREPARE.
 		// A plain writer cannot clear detected uncertainty or an explicitly
 		// unresolved terminal outcome. Do not backfill historical markers.
+		// This branch does not check recorded deadman legs. The engine never
+		// reaches it for a transaction that can hold legs: SQLite is a
+		// resolution store, so every such outcome is written through
+		// PersistOutcome or MarkQuiescenceUnknown instead.
 		if _, err := tx.ExecContext(ctx, `UPDATE transaction_resolution
 		    SET resolved=1, quiescence_unknown=0, work_quiescence_unknown=0,
 		        pending_json='[]', unrestorable=0, residual_status=''
