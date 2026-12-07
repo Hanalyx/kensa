@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/Hanalyx/kensa/api"
@@ -251,6 +252,7 @@ func TestApplyNetlink_UnverifiedUndoNamesLinesLeftLoaded(t *testing.T) {
 		t.Fatalf("Capture: %v", err)
 	}
 	f.AddFailAt = f.AddCalls + 3
+	f.AddFailErr = auditnl.ErrFakeRuleExists
 	f.DeleteNoop = true
 	res, err := h.Apply(ctx, f, xattrParams(), pre)
 	if err != nil {
@@ -669,7 +671,7 @@ func TestApplyNetlink_KernelRefusalIsNotUndoneOrCounted(t *testing.T) {
 	t.Run("auditnl-rule-set/AC-23", func(t *testing.T) {})
 	f, pre, before, _ := v013Capture(t)
 	f.AddFailAt = f.AddCalls + 3
-	f.AddFailErr = errors.New("error adding audit rule: invalid argument")
+	f.AddFailErr = fmt.Errorf("error adding audit rule: %w", syscall.EINVAL)
 	res, err := auditruleset.New().Apply(context.Background(), f, xattrParams(), pre)
 	if err != nil || res.Success {
 		t.Fatalf("Apply: err=%v res=%+v", err, res)
@@ -683,4 +685,76 @@ func TestApplyNetlink_KernelRefusalIsNotUndoneOrCounted(t *testing.T) {
 	if after := loadedKeys(f); !sameKeys(before, after) {
 		t.Errorf("kernel changed")
 	}
+}
+
+// The restore's own outcome is reported truthfully in its edge branches: an
+// unmarked write error with the file unchanged leaves it alone, a removal
+// that lands but errors says both, a removal that fails says the drop-in
+// holds this apply's lines, and a read-back that fails after a clean restore
+// does not print a nil error.
+//
+// @spec auditnl-rule-set
+// @ac AC-21
+func TestRestoreDropinReportsEachOutcome(t *testing.T) {
+	t.Run("auditnl-rule-set/AC-21", func(t *testing.T) {})
+	unmarked := auditnl.WriteFault{Err: errors.New("fsatomic: target does not exist: " + xattrDropin)}
+	t.Run("unmarked error, file unchanged", func(t *testing.T) {
+		f, pre, _, prior := v013Capture(t)
+		f.WriteFaults = []auditnl.WriteFault{unmarked}
+		calls := f.WriteCalls
+		_, err := auditruleset.New().Apply(context.Background(), f, xattrParams(), pre)
+		if err == nil || !strings.Contains(err.Error(), "still holds its prior state (verified), so it was not rewritten") {
+			t.Errorf("error = %v", err)
+		}
+		if f.WriteCalls-calls != 1 || f.Files[xattrDropin] != prior {
+			t.Errorf("drop-in rewritten: %d write(s)", f.WriteCalls-calls)
+		}
+	})
+	noPrior := func(t *testing.T) (*auditnl.FakeAuditTransport, *api.PreState) {
+		f := auditnl.NewFakeAudit()
+		f.Enabled = 1
+		pre, err := auditruleset.New().Capture(context.Background(), f, xattrParams())
+		if err != nil {
+			t.Fatalf("Capture: %v", err)
+		}
+		f.WriteFaults = []auditnl.WriteFault{published}
+		return f, pre
+	}
+	t.Run("removal lands but errors", func(t *testing.T) {
+		f, pre := noPrior(t)
+		f.RemoveFaults = []auditnl.WriteFault{{Published: true,
+			Err: errors.New("fsatomic: fsync parent dir post-unlink: input/output error (file removed but not durable until next sync)")}}
+		_, err := auditruleset.New().Apply(context.Background(), f, xattrParams(), pre)
+		want := "removed " + xattrDropin + ", which did not exist before (verified), but the removal reported an error (fsatomic: fsync parent dir post-unlink"
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("error = %v, want %q", err, want)
+		}
+		if _, ok := f.Files[xattrDropin]; ok {
+			t.Errorf("drop-in still present")
+		}
+	})
+	t.Run("removal fails", func(t *testing.T) {
+		f, pre := noPrior(t)
+		f.RemoveFaults = []auditnl.WriteFault{{Err: errors.New("fsatomic: unlinkat: permission denied (file intact)")}}
+		_, err := auditruleset.New().Apply(context.Background(), f, xattrParams(), pre)
+		if err == nil || !strings.Contains(err.Error(), "could not restore "+xattrDropin) {
+			t.Errorf("error = %v", err)
+		}
+		if _, ok := f.Files[xattrDropin]; !ok {
+			t.Errorf("drop-in gone, but the removal was made to fail")
+		}
+	})
+	t.Run("read-back fails after a clean restore", func(t *testing.T) {
+		f, pre, _, _ := v013Capture(t)
+		f.WriteFaults = []auditnl.WriteFault{published}
+		// Apply's merge read, restoreDropin's pre-check, then its read-back.
+		f.ReadFileErrAt = f.ReadCalls + 3
+		_, err := auditruleset.New().Apply(context.Background(), f, xattrParams(), pre)
+		if err == nil || !strings.Contains(err.Error(), "restored "+xattrDropin+" but could not read it back") {
+			t.Errorf("error = %v", err)
+		}
+		if strings.Contains(err.Error(), "<nil>") {
+			t.Errorf("detail prints a nil error: %v", err)
+		}
+	})
 }

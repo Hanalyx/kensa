@@ -46,10 +46,19 @@ func errnoAck(errno syscall.Errno) func(uint32) []syscall.NetlinkMessage {
 	}
 }
 
+// shortAck is an NLMSG_ERROR too short to hold an errno.
+func shortAck(seq uint32) []syscall.NetlinkMessage {
+	return []syscall.NetlinkMessage{{
+		Header: syscall.NlMsghdr{Type: syscall.NLMSG_ERROR, Seq: seq},
+		Data:   []byte{0, 0},
+	}}
+}
+
 // go-libaudit v2.6.2's real AddRule, fed the kernel's answers: EEXIST comes
 // back as a plain "rule exists", and another errno as "error adding audit
-// rule: <errno>". Both are refusals, so the rule was not loaded. No reply is
-// not a refusal: the kernel may have loaded the rule.
+// rule: <errno>". Both are refusals, so the rule was not loaded. No reply,
+// and an NLMSG_ERROR too short to hold an errno, are not refusals: the
+// kernel may have loaded the rule.
 //
 // @spec auditnl-rule-set
 // @ac AC-23
@@ -69,6 +78,7 @@ func TestAddRuleRefusedOnTheRealClient(t *testing.T) {
 		{"EEXIST", errnoAck(syscall.EEXIST), true, true, "rule exists"},
 		{"EINVAL", errnoAck(syscall.EINVAL), false, true, "error adding audit rule: invalid argument"},
 		{"no reply", nil, false, false, "no reply received"},
+		{"truncated NLMSG_ERROR", shortAck, false, false, "data too short to read errno"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

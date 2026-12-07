@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io/fs"
 	"path/filepath"
+	"syscall"
 
 	"github.com/Hanalyx/kensa/internal/agent/kernelio"
 )
@@ -57,12 +59,20 @@ type FakeAuditTransport struct {
 	DeleteCalls int
 	// ReadFileErr, when set, is returned by ReadFileIfExists.
 	ReadFileErr error
+	// ReadFileErrAt, when positive, makes the ReadFileErrAt-th
+	// ReadFileIfExists call (counted in ReadCalls from 1) return an error.
+	ReadFileErrAt int
+	ReadCalls     int
 	// WriteFaults fail the next file writes in order, one per
 	// kernelio.WriteFile call. A fault fires in the call where fsatomic
 	// publishes: AtomicWrite for a new file, AtomicReplace for an existing
 	// one. WriteCalls counts those publishing calls, failed ones included.
 	WriteFaults []WriteFault
 	WriteCalls  int
+	// RemoveFaults fail the next AtomicRemove calls in order. With Published,
+	// the file is removed before Err is returned, as fsatomic returns "file
+	// removed but not durable" when the sync after its unlink fails.
+	RemoveFaults []WriteFault
 	// GetRulesErr, when set, is returned by GetRules, modeling a rule
 	// listing that cannot be read.
 	GetRulesErr error
@@ -122,7 +132,8 @@ func (c *fakeAuditClient) AddRule(wire []byte) error {
 		if c.t.AddFailErr != nil {
 			return c.t.AddFailErr
 		}
-		return errors.New("error adding audit rule: fake refusal")
+		// go-libaudit wraps the kernel's errno for a refused load.
+		return fmt.Errorf("error adding audit rule: %w", syscall.EINVAL)
 	}
 	if _, ok := c.t.Loaded[key(wire)]; ok {
 		return ErrFakeRuleExists
@@ -171,6 +182,10 @@ var (
 
 // ReadFileIfExists serves the in-memory files, or ReadFileErr when set.
 func (f *FakeAuditTransport) ReadFileIfExists(path string) (string, bool, error) {
+	f.ReadCalls++
+	if f.ReadFileErrAt > 0 && f.ReadCalls == f.ReadFileErrAt {
+		return "", false, errors.New("fake read failure")
+	}
 	if f.ReadFileErr != nil {
 		return "", false, f.ReadFileErr
 	}
@@ -218,4 +233,20 @@ func (f *FakeAuditTransport) AtomicReplace(ctx context.Context, fullPath string,
 		return err
 	}
 	return f.FakeSysctlTransport.AtomicReplace(ctx, fullPath, mode, content)
+}
+
+// AtomicRemove removes an in-memory file, or fails as RemoveFaults says.
+func (f *FakeAuditTransport) AtomicRemove(ctx context.Context, fullPath string) error {
+	if len(f.RemoveFaults) > 0 {
+		r := f.RemoveFaults[0]
+		f.RemoveFaults = f.RemoveFaults[1:]
+		if r.Published {
+			delete(f.Files, fullPath)
+		}
+		if r.Err != nil {
+			return r.Err
+		}
+		return errors.New("fake drop-in remove failure")
+	}
+	return f.FakeSysctlTransport.AtomicRemove(ctx, fullPath)
 }

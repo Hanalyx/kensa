@@ -53,15 +53,20 @@ func IsRuleExists(err error) bool {
 }
 
 // AddRuleRefused reports whether an AddRule error is the kernel's own answer
-// to the load, a parsed NLMSG_ERROR, which means the rule was not loaded:
-// "rule exists", or "error adding audit rule: <errno>". Every other AddRule
-// error (a failed send, a receive error, no reply, an unexpected ACK type or
-// sequence number) leaves unknown whether the kernel loaded the rule.
+// to the load, a parsed NLMSG_ERROR carrying an errno, which means the rule
+// was not loaded: "rule exists", or "error adding audit rule: <errno>" that
+// wraps a syscall.Errno. Every other AddRule error leaves unknown whether the
+// kernel loaded the rule: a failed send or receive, no reply, an unexpected
+// ACK type or sequence number, and an NLMSG_ERROR too short to hold an errno.
 func AddRuleRefused(err error) bool {
 	if err == nil {
 		return false
 	}
-	return IsRuleExists(err) || strings.HasPrefix(err.Error(), "error adding audit rule: ")
+	if IsRuleExists(err) {
+		return true
+	}
+	var errno syscall.Errno
+	return strings.HasPrefix(err.Error(), "error adding audit rule: ") && errors.As(err, &errno)
 }
 
 // realClient adapts *libaudit.AuditClient to AuditClient. AddRule/DeleteRule/

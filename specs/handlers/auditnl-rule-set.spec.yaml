@@ -1,6 +1,6 @@
 spec:
     id: auditnl-rule-set
-    version: 0.7.0
+    version: 0.7.1
     status: draft
     tier: 1
 
@@ -248,10 +248,13 @@ spec:
               rule list back, and says either that this apply's loads are no
               longer listed (verified) or which lines are still listed or
               may be. The read-back compares wires, so it relies on the
-              kernel listing a rule with BuildRule's wire, measured for the
-              shipped lines on Rocky 9.8 (audit 3.1.5, 132 of 132) and RHEL
-              10.2 (audit 4.0.3, 133 of 134 with ssh-keysign not measured, on
-              an older corpus).
+              kernel listing a rule with BuildRule's wire. That was measured
+              only on Rocky 9.8 (audit 3.1.5), for 132 of the 134 rule lines
+              of the corpus at 64acb9d: the xattr b64 auid>=1000 line was
+              already loaded there (its boot-loaded copy listed with
+              BuildRule's wire), and the ssh-keysign path rule does not load
+              on Rocky. And on RHEL 10.2 (audit 4.0.3), for 133 of the 134
+              lines of the corpus of 2026-11-13, ssh-keysign not measured.
           type: security
           enforcement: error
         - id: C-16
@@ -263,7 +266,9 @@ spec:
               back as it read it, the prior bytes or no file, because an
               atomic write can fail after the new bytes are in place. A write
               whose error says the old bytes are intact, or a file a read
-              shows still in its prior state, is left alone and not
+              shows still in its prior state (fsatomic marks most errors
+              before publishing that way; any other error is checked by that
+              read), is left alone and not
               rewritten. A restore writes with the handler's drop-in mode, so
               it verifies the bytes only, and it reports the outcome from a
               read-back that runs even when the restore errors.
@@ -479,6 +484,8 @@ spec:
               apply: {success: false}
               kernel_list: [equal to capture, equal to capture, equal to capture, capture plus the 2 loaded lines]
               detail: ["this apply's 1 load(s) are no longer listed (verified)", "this apply's 2 load(s) are no longer listed (verified)", "nothing to unload", names both lines still listed]
+          references_constraints: [C-15]
+          priority: critical
         - id: AC-20
           description: |
               An AddRule that loads the rule and then returns an ACK error,
@@ -502,14 +509,20 @@ spec:
               publishing leaves the drop-in unrewritten. A restore that also
               fails is reported, with the drop-in still changed. A drop-in
               that cannot be read for the merge leaves the kernel and the
-              file as they were.
+              file as they were. An unmarked write error with the file
+              unchanged leaves it unrewritten; a removal that lands but
+              errors reports both; a removal that fails says the drop-in
+              holds this apply's lines; a read-back that fails after a clean
+              restore says so without printing a nil error.
           inputs:
+              edge_cases: [unmarked error and file unchanged, removal lands then errors, removal fails, read-back fails after a clean restore]
               cases: [published over an existing drop-in, published with no prior drop-in, failed before publishing, published then the restore fails before publishing, drop-in read fails]
           expected_output:
               apply: returns an error
               drop_in: [prior bytes, absent, prior bytes with one write call, holds this apply's lines, untouched]
               detail: ["restored the prior bytes (bytes verified)", "removed, which did not exist before (verified)", "left as it was", "could not restore", none]
               kernel_list: equal to capture
+              edge_details: ["still holds its prior state (verified), so it was not rewritten", "removed, which did not exist before (verified), but the removal reported an error", "could not restore", "restored but could not read it back, with no nil error"]
           references_constraints: [C-16]
           priority: critical
         - id: AC-22
@@ -531,14 +544,15 @@ spec:
           description: |
               go-libaudit's real AddRule, answered with an EEXIST or EINVAL
               NLMSG_ERROR, returns an error the handler classes as a kernel
-              refusal; with no reply it does not. Apply neither unloads nor
+              refusal; with no reply, or an NLMSG_ERROR too short to hold an
+              errno, it does not. Apply neither unloads nor
               counts a refused line.
           inputs:
-              real_client_replies: [EEXIST, EINVAL, none]
+              real_client_replies: [EEXIST, EINVAL, none, NLMSG_ERROR too short for an errno]
               apply: "kernel refusal 'error adding audit rule: invalid argument' on the 3rd load"
           expected_output:
-              refused: [true, true, false]
-              rule_exists: [true, false, false]
+              refused: [true, true, false, false]
+              rule_exists: [true, false, false, false]
               apply_delete_calls: 2
               detail: "this apply's 2 load(s) are no longer listed (verified)"
           references_constraints: [C-15]

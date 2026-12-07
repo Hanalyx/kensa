@@ -487,9 +487,12 @@ func unloadedLines(lines []string, loaded [][]byte) ([]pendingLine, error) {
 // v2.6.2's DeleteRule reads the kernel's reply but never parses its error
 // code, so it returns nil even when the kernel refuses the unload. The
 // read-back compares wires, so it relies on the kernel listing a rule with
-// the wire BuildRule made of it. That was measured for the shipped rule lines
-// on Rocky 9.8 (audit 3.1.5, 132 of 132) and RHEL 10.2 (audit 4.0.3, 133 of
-// 134, ssh-keysign not measured, on an older corpus) only.
+// the wire BuildRule made of it. That was measured only on Rocky 9.8 (audit
+// 3.1.5), for 132 of the 134 rule lines of the corpus this change is based
+// on, and on RHEL 10.2 (audit 4.0.3), for 133 of the 134 lines of the corpus
+// of 2026-11-13. On Rocky the xattr b64 auid>=1000 line was already loaded
+// (its boot-loaded copy listed with BuildRule's wire), and the ssh-keysign
+// path rule does not load there; ssh-keysign was not measured on RHEL 10.2.
 func undoLoads(c auditnl.AuditClient, done []pendingLine, unconfirmed bool) string {
 	if len(done) == 0 {
 		return "this apply loaded no rule, so there is nothing to unload"
@@ -520,9 +523,9 @@ func undoLoads(c auditnl.AuditClient, done []pendingLine, unconfirmed bool) stri
 }
 
 // writeIntact reports whether a file write error says the file was not
-// changed: fsatomic marks every error it returns before publishing with
-// "(old bytes intact)", and an unlink that did not happen with "(file
-// intact)".
+// changed. fsatomic marks most errors it returns before publishing with "(old
+// bytes intact)", and an unlink that did not happen with "(file intact)". Any
+// other error is checked by reading the file before any rewrite.
 func writeIntact(err error) bool {
 	s := err.Error()
 	return strings.Contains(s, "old bytes intact") || strings.Contains(s, "(file intact)")
@@ -531,8 +534,8 @@ func writeIntact(err error) bool {
 // restoreDropin puts the drop-in back as Apply read it after a failed write,
 // the prior bytes or no file, unless the write did not change it. A write
 // whose error says the old bytes are intact is left alone, and so is a file a
-// read shows still in its prior state, so a failure before publishing never
-// rewrites the file. A restore writes with auditFileMode, as Apply's own
+// read shows still in its prior state, so a failure before publishing does
+// not rewrite the file unless that read fails too. A restore writes with auditFileMode, as Apply's own
 // write and Rollback do, so it verifies the bytes only: a prior mode, owner
 // or SELinux label other than what the agent writes is not kept. The outcome
 // comes from a read-back, which runs even when the restore itself errors.
@@ -558,13 +561,18 @@ func restoreDropin(ctx context.Context, at auditnl.AuditTransport, path, prior s
 	}
 	same, rerr := inPrior()
 	switch {
-	case rerr != nil:
+	case rerr != nil && err != nil:
 		return fmt.Sprintf("tried to restore %s (%v) but could not read it back (%v), so it may hold this apply's lines",
 			path, err, rerr)
+	case rerr != nil:
+		return fmt.Sprintf("restored %s but could not read it back (%v), so it may hold this apply's lines", path, rerr)
 	case !same && err != nil:
 		return fmt.Sprintf("could not restore %s (%v), so it holds this apply's lines", path, err)
 	case !same:
 		return fmt.Sprintf("%s does not match its prior state after the restore", path)
+	case !existed && err != nil:
+		return fmt.Sprintf("removed %s, which did not exist before (verified), but the removal reported an error (%v)",
+			path, err)
 	case !existed:
 		return fmt.Sprintf("removed %s, which did not exist before (verified)", path)
 	case err != nil:
