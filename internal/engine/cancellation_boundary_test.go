@@ -43,6 +43,9 @@ type cancellationTransport struct {
 	cancel   context.CancelFunc
 	caller   context.Context
 	consumed bool
+	// onTarget, when set, runs once just before the targeted command, as
+	// the moment a test stops the process to read the durable state.
+	onTarget func()
 }
 
 func (tr *cancellationTransport) BeginTransactionCall(ctx context.Context) (context.Context, func() (bool, error)) {
@@ -62,7 +65,11 @@ func (tr *cancellationTransport) Run(ctx context.Context, command string) (*api.
 	if inject {
 		tr.consumed = true
 	}
+	onTarget := tr.onTarget
 	tr.mu.Unlock()
+	if inject && onTarget != nil {
+		onTarget()
+	}
 
 	process := exec.CommandContext(ctx, "/bin/sh", "-c", command)
 	var out, stderr bytes.Buffer

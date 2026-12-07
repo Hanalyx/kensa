@@ -60,12 +60,12 @@ func (x *execution) resolution() store.Resolution {
 	}
 	r.Pending = unique
 	r.Unrestorable = r.Residual != ""
-	if x.gateOnCut && r.WorkQuiescenceUnknown && len(r.DeadmanLegs) == 0 {
-		// The restoration this recovery cut may still be running on the
-		// host, and the legs that gated the host are gone. One opaque leg
-		// keyed by the transaction keeps new work out until the
-		// acknowledgment.
-		r.DeadmanLegs = []store.DeadmanLeg{{Scheduler: "opaque", JobID: x.txn.ID.String()}}
+	if x.restoring && (len(r.Pending) > 0 || r.QuiescenceUnknown) && len(r.DeadmanLegs) == 0 {
+		// A recovery gated the host before its first restoring command.
+		// While a step is pending or its completion is unknown, the
+		// outcome keeps that gate; only an outcome with nothing pending
+		// removes it.
+		r.DeadmanLegs = []store.DeadmanLeg{store.RestorationGate(x.txn.ID)}
 	}
 	return r
 }

@@ -19,7 +19,8 @@ import (
 // refused until the acknowledgment: the cut restoration may still be
 // running there. The record keeps one opaque leg keyed by the transaction,
 // named the way every refusal names an opaque leg. A clean failure after
-// the same cancel leaves no gate.
+// the same cancel keeps the gate while its step is pending, and an entry
+// with no recorded legs is gated the same way.
 //
 // @spec recovery-replay
 // @ac AC-24
@@ -91,7 +92,7 @@ func TestACutRecoveryKeepsNewWorkOutUntilTheAcknowledgment(t *testing.T) {
 		refused(t, f, newWork(t, f))
 	})
 
-	t.Run("a clean failure after the cancel leaves no gate", func(t *testing.T) {
+	t.Run("a clean failure after the cancel keeps the gate", func(t *testing.T) {
 		cut, _ := cutRecoveryAfter(t, recordLegs, engine.WithDeadman(&legsGone{}))
 		cut.rearm("partial")
 		report, err := cut.engine.RecoverAcknowledged(ctx, cut.transport, cut.txn.HostID, cut.txn.ID)
@@ -99,15 +100,18 @@ func TestACutRecoveryKeepsNewWorkOutUntilTheAcknowledgment(t *testing.T) {
 			t.Fatalf("fixture: a clean failure: %+v %v", report, err)
 		}
 		marker, _ := cut.store.LoadResolution(ctx, cut.txn.ID)
-		if marker == nil || marker.QuiescenceUnknown || len(marker.DeadmanLegs) != 0 {
-			t.Fatalf("a clean failure kept a gate: %+v", marker)
+		if marker == nil || marker.QuiescenceUnknown || len(marker.Pending) == 0 ||
+			len(marker.DeadmanLegs) != 1 || marker.DeadmanLegs[0] != store.RestorationGate(cut.txn.ID) {
+			t.Fatalf("a clean failure with a pending step dropped the gate, or left completion unknown: %+v", marker)
 		}
 	})
 
-	t.Run("a cut recovery of an entry with no recorded legs is not gated here", func(t *testing.T) {
+	t.Run("a cut recovery of an entry with no recorded legs is gated too", func(t *testing.T) {
 		f, _ := cutRecovery(t, engine.WithDeadman(&legsGone{}))
-		if retained, err := f.store.RetainedDeadmen(ctx, f.txn.HostID, uuid.Nil); err != nil || len(retained) != 0 {
-			t.Fatalf("an entry with no legs gained one: %+v %v", retained, err)
+		retained, err := f.store.RetainedDeadmen(ctx, f.txn.HostID, uuid.Nil)
+		if err != nil || len(retained) != 1 || len(retained[0].Legs) != 1 || retained[0].Legs[0] != store.RestorationGate(f.txn.ID) {
+			t.Fatalf("an entry with no legs was not gated: %+v %v", retained, err)
 		}
+		refused(t, f, newWork(t, f))
 	})
 }

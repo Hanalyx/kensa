@@ -479,6 +479,21 @@ func (s *SQLite) persistResult(ctx context.Context, result *api.TransactionResul
 // write path that closes the gap where a rollback reverted the host but the
 // transaction log kept reporting the transaction committed.
 func (s *SQLite) PersistRollback(ctx context.Context, txnID uuid.UUID, results []api.RollbackResult, rolledBackAt time.Time) error {
+	return s.persistRollback(ctx, txnID, results, rolledBackAt, false)
+}
+
+// PersistResumedRestoration is PersistRollback for a recovery that resumed
+// its own restoration and knows its outcome: every result is definite. The
+// write clears the completion-unknown mark the recovery set before
+// restoring. When nothing is left pending it also removes the restoration
+// gate; while a step is pending, the gate stays. Any other leg stays either
+// way. Results may be empty: a resume that restored nothing still records
+// that its outcome is known.
+func (s *SQLite) PersistResumedRestoration(ctx context.Context, txnID uuid.UUID, results []api.RollbackResult, rolledBackAt time.Time) error {
+	return s.persistRollback(ctx, txnID, results, rolledBackAt, true)
+}
+
+func (s *SQLite) persistRollback(ctx context.Context, txnID uuid.UUID, results []api.RollbackResult, rolledBackAt time.Time, resumed bool) error {
 	if txnID == uuid.Nil {
 		return errors.New("store: PersistRollback requires a non-nil transaction id")
 	}
@@ -494,6 +509,9 @@ func (s *SQLite) PersistRollback(ctx context.Context, txnID uuid.UUID, results [
 	markerErr := tx.QueryRowContext(ctx, `SELECT resolved,quiescence_unknown,work_quiescence_unknown,pending_json,unrestorable,residual_status,deadman_legs_json FROM transaction_resolution WHERE txn_id=?`, txnID.String()).Scan(&marker.Resolved, &marker.QuiescenceUnknown, &marker.WorkQuiescenceUnknown, &pending, &marker.Unrestorable, &marker.Residual, &deadman)
 	if markerErr != nil && markerErr != sql.ErrNoRows {
 		return markerErr
+	}
+	if resumed {
+		marker.QuiescenceUnknown, marker.WorkQuiescenceUnknown = false, false
 	}
 	if marker.QuiescenceUnknown {
 		return fmt.Errorf("manual rollback refused: quiescence unknown for %s; %s, then use kensa recover with --txn and --acknowledge-quiescence", txnID, QuiescenceAcknowledgmentPrecondition)
@@ -526,6 +544,15 @@ func (s *SQLite) PersistRollback(ctx context.Context, txnID uuid.UUID, results [
 			}
 		}
 		marker.Pending = remaining
+		if resumed && len(remaining) == 0 {
+			kept := marker.DeadmanLegs[:0:0]
+			for _, leg := range marker.DeadmanLegs {
+				if leg != RestorationGate(txnID) {
+					kept = append(kept, leg)
+				}
+			}
+			marker.DeadmanLegs = kept
+		}
 		// Recorded deadman legs keep the row and its journal entry: only a
 		// confirmed cancel or an acknowledgment removes them, and the host
 		// stays gated until then.

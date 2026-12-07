@@ -185,13 +185,31 @@ func (s *SQLite) MarkQuiescenceUnknown(ctx context.Context, id uuid.UUID, r Reso
 // AcknowledgeQuiescence records one explicit UUID-bound operator act. It
 // does not mark resolution or waive the engine's identity validation.
 func (s *SQLite) AcknowledgeQuiescence(ctx context.Context, id uuid.UUID, host string) error {
+	return s.acknowledge(ctx, id, host, nil, false)
+}
+
+// AcknowledgeQuiescenceForRestoration is AcknowledgeQuiescence for an
+// acknowledgment that a restoration follows. In the same write it replaces
+// the entry's legs with the restoration gate and marks the restoration's
+// completion unknown, as BeginRestoration does: the host stays gated from
+// the acknowledgment until a write records the restoration's outcome with
+// nothing pending.
+func (s *SQLite) AcknowledgeQuiescenceForRestoration(ctx context.Context, id uuid.UUID, host string) error {
+	gate, err := deadmanJSON([]DeadmanLeg{RestorationGate(id)})
+	if err != nil {
+		return err
+	}
+	return s.acknowledge(ctx, id, host, gate, true)
+}
+
+func (s *SQLite) acknowledge(ctx context.Context, id uuid.UUID, host string, legs any, restoring bool) error {
 	result, err := s.db.ExecContext(ctx, `UPDATE transaction_resolution
-	        SET quiescence_unknown=0,work_quiescence_unknown=0,clearance_at=?,deadman_fires_at=NULL,deadman_legs_json=NULL
+	        SET quiescence_unknown=?,work_quiescence_unknown=?,clearance_at=?,deadman_fires_at=NULL,deadman_legs_json=?
 		WHERE txn_id=? AND resolved=0 AND (quiescence_unknown=1 OR deadman_legs_json IS NOT NULL)
         AND (EXISTS (SELECT 1 FROM recover_journal WHERE txn_id=?) OR EXISTS (SELECT 1 FROM transactions WHERE id=?))
         AND (?='' OR (NOT EXISTS(SELECT 1 FROM recover_journal WHERE txn_id=? AND host_id!='' AND host_id!=?)
           AND NOT EXISTS(SELECT 1 FROM transactions WHERE id=? AND host_id!='' AND host_id!=?)))`,
-		time.Now().UTC().Format(time.RFC3339Nano), id.String(), id.String(), id.String(), host, id.String(), host, id.String(), host)
+		boolToInt(restoring), boolToInt(restoring), time.Now().UTC().Format(time.RFC3339Nano), legs, id.String(), id.String(), id.String(), host, id.String(), host, id.String(), host)
 	if err != nil {
 		return fmt.Errorf("store: acknowledge quiescence: %w", err)
 	}
@@ -249,6 +267,44 @@ func (s *SQLite) ClearDeadman(ctx context.Context, id uuid.UUID) error {
 	return nil
 }
 
+// RestorationGate is the leg that keeps a host gated while a recovery's
+// restoration of transaction id is pending: an opaque leg keyed by the
+// transaction, named the way every refusal names an opaque leg.
+func RestorationGate(id uuid.UUID) DeadmanLeg {
+	return DeadmanLeg{Scheduler: "opaque", JobID: id.String()}
+}
+
+// BeginRestoration gates the host before a recovery sends its first
+// restoring command. In one write it replaces the entry's recorded legs,
+// which the caller has confirmed gone, with the restoration gate, and marks
+// the restoration's completion unknown. The outcome write replaces both:
+// the gate stays until an outcome with nothing pending, and the completion
+// stays unknown unless the outcome is known. A recovery that dies while
+// restoring leaves the host gated, and only an acknowledgment resumes it.
+func (s *SQLite) BeginRestoration(ctx context.Context, id uuid.UUID) error {
+	gate, err := deadmanJSON([]DeadmanLeg{RestorationGate(id)})
+	if err != nil {
+		return err
+	}
+	result, err := s.db.ExecContext(ctx, `INSERT INTO transaction_resolution
+	        (txn_id,resolved,quiescence_unknown,work_quiescence_unknown,unrestorable,residual_status,deadman_legs_json)
+	        VALUES (?,0,1,1,0,'',?)
+	        ON CONFLICT(txn_id) DO UPDATE SET deadman_legs_json=excluded.deadman_legs_json,deadman_fires_at=NULL,
+	            quiescence_unknown=1,work_quiescence_unknown=1
+	        WHERE transaction_resolution.resolved=0`, id.String(), gate)
+	if err != nil {
+		return fmt.Errorf("store: gate the restoration: %w", err)
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return fmt.Errorf("store: no unresolved marker to gate the restoration of %s", id)
+	}
+	return nil
+}
+
 // RetainedDeadmen returns every durable restorer record for host except the
 // caller's own transaction. Fire time is never used as an admission decision.
 func (s *SQLite) RetainedDeadmen(ctx context.Context, host string, exclude uuid.UUID) ([]RetainedDeadman, error) {
@@ -289,8 +345,10 @@ func (s *SQLite) RetainedDeadmen(ctx context.Context, host string, exclude uuid.
 
 // clearTerminalJournal removes known terminal intent. Unknown terminal data
 // remains available for explicit UUID clearance, never automatic restoration.
+// An entry with a pending step keeps its journal, which resuming the
+// restoration and prune retention both read.
 func clearTerminalJournal(ctx context.Context, tx *sql.Tx, id uuid.UUID, r Resolution) error {
-	if !r.Resolved && !r.QuiescenceUnknown && len(r.DeadmanLegs) == 0 {
+	if !r.Resolved && !r.QuiescenceUnknown && len(r.DeadmanLegs) == 0 && len(r.Pending) == 0 {
 		_, err := tx.ExecContext(ctx, `DELETE FROM recover_journal WHERE txn_id=?`, id.String())
 		return err
 	}

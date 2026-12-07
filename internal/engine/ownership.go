@@ -52,6 +52,16 @@ type retainedDeadmanStore interface {
 	RetainedDeadmen(context.Context, string, uuid.UUID) ([]store.RetainedDeadman, error)
 }
 
+// restorationGateStore keeps a host gated while a recovery's restoration is
+// pending: written before the first restoring command, in the same write
+// that clears confirmed legs or records the acknowledgment, and removed
+// only by the write that records the outcome with nothing pending.
+type restorationGateStore interface {
+	BeginRestoration(context.Context, uuid.UUID) error
+	AcknowledgeQuiescenceForRestoration(context.Context, uuid.UUID, string) error
+	PersistResumedRestoration(context.Context, uuid.UUID, []api.RollbackResult, time.Time) error
+}
+
 // deadmanScriptDir is where the shell deadman writes its script and fired
 // marker on the host.
 const deadmanScriptDir = "/var/lib/kensa/deadman"
@@ -364,11 +374,10 @@ type execution struct {
 	// resolved, with no legs.
 	noTimer  bool
 	recovery bool
-	// gateOnCut: this recovery canceled the entry's recorded legs and
-	// cleared their record before restoring. If its restoration's
-	// completion is lost, the record keeps an opaque leg so new work on the
-	// host stays refused until the acknowledgment.
-	gateOnCut bool
+	// restoring: this recovery wrote the restoration gate before its first
+	// restoring command. Its outcome keeps the gate while any step is
+	// pending or unknown.
+	restoring bool
 	residual  api.TransactionStatus
 }
 

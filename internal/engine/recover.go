@@ -200,8 +200,25 @@ func (e *Engine) recoverReport(ctx context.Context, transport api.Transport, hos
 		if (!terminal || resumable) && transport == nil {
 			return nil, fmt.Errorf("interrupted transaction needs a transport before restoration")
 		}
-		clearedLegs := false
-		if marker != nil && !marker.QuiescenceUnknown && len(marker.DeadmanLegs) > 0 && selected == uuid.Nil && (!terminal || resumable) {
+		// restoring: this entry is restored now (an interrupted entry, or a
+		// recovery that did not finish), not only acknowledged.
+		restoring := !terminal || resumable
+		if restoring {
+			// Another transaction's retained work on the host refuses the
+			// restoration before anything here changes.
+			if gateErr := e.retainedDeadmanRefusal(ctx, hostKeys(transport, entry.HostID), entry.TxnID); gateErr != nil {
+				refuse([]RecoveryFinding{{Code: FindingQuiescenceUnknown, StepIndex: -1, Detail: gateErr.Error()}})
+				continue
+			}
+		}
+		// The host stays gated from the first restoring command until a
+		// write records the restoration's outcome with nothing pending: the
+		// gate replaces confirmed legs in the write that clears them, or
+		// comes with the acknowledgment, or is written on its own before
+		// restoring.
+		gs, gating := e.store.(restorationGateStore)
+		gated := false
+		if marker != nil && !marker.QuiescenceUnknown && len(marker.DeadmanLegs) > 0 && selected == uuid.Nil && restoring {
 			// The entry's own recorded legs are its only obstacle. Cancel
 			// them over this connection; restoration goes on only when every
 			// one is confirmed gone.
@@ -209,17 +226,20 @@ func (e *Engine) recoverReport(ctx context.Context, transport api.Transport, hos
 				refuse([]RecoveryFinding{{Code: FindingQuiescenceUnknown, StepIndex: -1, Detail: detail}})
 				continue
 			}
-			if rs, ok := e.store.(retainedDeadmanStore); ok {
-				pc, done := safetyContext(ctx)
-				clearErr := rs.ClearDeadman(pc, entry.TxnID)
-				done()
-				if clearErr != nil {
-					refuse([]RecoveryFinding{{Code: FindingQuiescenceUnknown, StepIndex: -1, Detail: "the retained deadman legs were confirmed gone but their record could not be cleared; the gate stays: " + clearErr.Error()}})
-					continue
-				}
+			var clearErr error
+			pc, done := safetyContext(ctx)
+			if gating {
+				clearErr = gs.BeginRestoration(pc, entry.TxnID)
+			} else if rs, ok := e.store.(retainedDeadmanStore); ok {
+				clearErr = rs.ClearDeadman(pc, entry.TxnID)
+			}
+			done()
+			if clearErr != nil {
+				refuse([]RecoveryFinding{{Code: FindingQuiescenceUnknown, StepIndex: -1, Detail: "the retained deadman legs were confirmed gone but their record could not be cleared; the gate stays: " + clearErr.Error()}})
+				continue
 			}
 			marker.DeadmanLegs = nil
-			clearedLegs = true
+			gated = gating
 		}
 		if marker != nil && (marker.QuiescenceUnknown || len(marker.DeadmanLegs) > 0) {
 			if selected == uuid.Nil {
@@ -239,32 +259,42 @@ func (e *Engine) recoverReport(ctx context.Context, transport api.Transport, hos
 					refuse([]RecoveryFinding{{Code: FindingQuiescenceUnknown, StepIndex: -1, Detail: detail}})
 					continue
 				}
-				clearedLegs = true
 			}
 			pc, done := ownedPhase(ctx, persistBudget)
-			err = e.store.(resolutionStore).AcknowledgeQuiescence(pc, entry.TxnID, hostID)
+			if restoring && gating {
+				err = gs.AcknowledgeQuiescenceForRestoration(pc, entry.TxnID, hostID)
+				gated = err == nil
+			} else {
+				err = e.store.(resolutionStore).AcknowledgeQuiescence(pc, entry.TxnID, hostID)
+			}
 			done()
 			if err != nil {
 				return nil, err
 			}
 			marker.QuiescenceUnknown = false
+			marker.DeadmanLegs = nil
 			report.Acknowledged = append(report.Acknowledged, entry.TxnID)
 		} else if selected != uuid.Nil {
 			return nil, fmt.Errorf("%s is not marked quiescence unknown", selected)
 		}
-		if terminal && !resumable {
+		if !restoring {
 			continue
 		}
-		if gateErr := e.retainedDeadmanRefusal(ctx, hostKeys(transport, entry.HostID), uuid.Nil); gateErr != nil {
-			refuse([]RecoveryFinding{{Code: FindingQuiescenceUnknown, StepIndex: -1, Detail: gateErr.Error()}})
-			continue
+		if gating && !gated {
+			pc, done := safetyContext(ctx)
+			gateErr := gs.BeginRestoration(pc, entry.TxnID)
+			done()
+			if gateErr != nil {
+				refuse([]RecoveryFinding{{Code: FindingResolutionInvalid, StepIndex: -1, Detail: "the host could not be gated for the restoration, so nothing was restored: " + gateErr.Error()}})
+				continue
+			}
 		}
 		sort.SliceStable(preStates, func(i, j int) bool { return preStates[i].StepIndex < preStates[j].StepIndex })
 		txn := &api.Transaction{ID: entry.TxnID, RuleID: entry.RuleID, HostID: entry.HostID, Transactional: entry.Transactional, Steps: entry.Intent, StartedAt: entry.CreatedAt}
 		rc := e.withExecution(ctx, txn)
 		x := executionOf(rc)
 		x.recovery = true
-		x.gateOnCut = clearedLegs
+		x.restoring = gating
 		if marker != nil {
 			x.residual = marker.Residual
 		}
@@ -350,19 +380,20 @@ func (e *Engine) resumeOutcome(ctx context.Context, entry api.JournalEntry, reco
 			restored = append(restored, r)
 		}
 	}
-	rs, ok := e.store.(RollbackStore)
+	rs, ok := e.store.(restorationGateStore)
 	if !ok {
 		result.Error = errors.Join(result.Error, errors.New("the store cannot record a resumed restoration"))
 		return result
 	}
-	if len(restored) > 0 {
-		pc, done := ownedPhase(ctx, persistBudget)
-		err := rs.PersistRollback(pc, entry.TxnID, restored, now)
-		done()
-		if err != nil {
-			result.Error = errors.Join(result.Error, fmt.Errorf("record the resumed restoration: %w", err))
-			return result
-		}
+	// The outcome is known, so it is written even when nothing was
+	// restored: the write clears the completion-unknown mark set before
+	// restoring, and keeps the gate while a step is pending.
+	pc, done := ownedPhase(ctx, persistBudget)
+	err := rs.PersistResumedRestoration(pc, entry.TxnID, restored, now)
+	done()
+	if err != nil {
+		result.Error = errors.Join(result.Error, fmt.Errorf("record the resumed restoration: %w", err))
+		return result
 	}
 	marker, err := e.store.(resolutionStore).LoadResolution(ctx, entry.TxnID)
 	switch {

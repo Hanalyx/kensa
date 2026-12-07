@@ -95,7 +95,7 @@ func TestACutRecoveryResumesItsPendingSteps(t *testing.T) {
 	}
 
 	t.Run("a rerun names the cut entry", func(t *testing.T) {
-		f, first := cutRecovery(t)
+		f, first := cutRecovery(t, engine.WithDeadman(&legsGone{}))
 		cutSays(t, first)
 		report, err := f.engine.RecoverReport(ctx, f.transport, f.txn.HostID)
 		if err != nil || len(report.Refusals) != 1 || report.Refusals[0].TransactionID != f.txn.ID ||
@@ -105,7 +105,7 @@ func TestACutRecoveryResumesItsPendingSteps(t *testing.T) {
 	})
 
 	t.Run("an acknowledgment resumes and completes the entry", func(t *testing.T) {
-		f, _ := cutRecovery(t)
+		f, _ := cutRecovery(t, engine.WithDeadman(&legsGone{}))
 		// The host changes again before the resume; only the pending step
 		// is written back, so step 1's change stays.
 		for i := range f.files[:2] {
@@ -137,7 +137,7 @@ func TestACutRecoveryResumesItsPendingSteps(t *testing.T) {
 	})
 
 	t.Run("a cut during the resume keeps the step pending", func(t *testing.T) {
-		f, _ := cutRecovery(t)
+		f, _ := cutRecovery(t, engine.WithDeadman(&legsGone{}))
 		f.rearm("disconnect")
 		report, err := f.engine.RecoverAcknowledged(ctx, f.transport, f.txn.HostID, f.txn.ID)
 		if err != nil || len(report.Results) != 1 {
@@ -162,7 +162,7 @@ func TestACutRecoveryResumesItsPendingSteps(t *testing.T) {
 	})
 
 	t.Run("a clean failure resumes on a plain rerun", func(t *testing.T) {
-		f, _ := cutRecovery(t)
+		f, _ := cutRecovery(t, engine.WithDeadman(&legsGone{}))
 		f.rearm("partial")
 		report, err := f.engine.RecoverAcknowledged(ctx, f.transport, f.txn.HostID, f.txn.ID)
 		if err != nil || len(report.Results) != 1 || report.Results[0].Status != api.StatusRollbackFailed {
@@ -207,7 +207,7 @@ func TestACutRecoveryResumesItsPendingSteps(t *testing.T) {
 		}
 	})
 	t.Run("an errored outcome after a cut still says what may have run", func(t *testing.T) {
-		f, first := cutRecovery(t, engine.WithSigner(signFailSigner{}))
+		f, first := cutRecovery(t, engine.WithSigner(signFailSigner{}), engine.WithDeadman(&legsGone{}))
 		if first.Status != api.StatusErrored {
 			t.Fatalf("the signer failure did not demote the outcome: %s", first.Status)
 		}
@@ -229,12 +229,14 @@ func TestACutRecoveryResumesItsPendingSteps(t *testing.T) {
 func TestPruneKeepsAnUnfinishedRestoration(t *testing.T) {
 	t.Log("// @spec cli-history-prune\n// @ac AC-11")
 	ctx := context.Background()
-	f, _ := cutRecovery(t)
+	f, _ := cutRecovery(t, engine.WithDeadman(&legsGone{}))
 	report, err := f.store.PruneSessions(ctx, time.Now().Add(time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if report.TransactionsDeleted != 0 || report.UnfinishedRestorationsRetained != 1 {
+	// The cut restoration keeps its gate leg, so prune counts it with the
+	// retained deadman work.
+	if report.TransactionsDeleted != 0 || report.DeadmanTransactionsRetained != 1 {
 		t.Fatalf("prune: %+v", report)
 	}
 	resumed, err := f.engine.RecoverAcknowledged(ctx, f.transport, f.txn.HostID, f.txn.ID)
@@ -244,7 +246,7 @@ func TestPruneKeepsAnUnfinishedRestoration(t *testing.T) {
 	f.expectFile(t, 0, true)
 	// Once complete, it is ordinary history again.
 	report, err = f.store.PruneSessions(ctx, time.Now().Add(time.Hour))
-	if err != nil || report.TransactionsDeleted != 1 || report.UnfinishedRestorationsRetained != 0 {
+	if err != nil || report.TransactionsDeleted != 1 || report.UnfinishedRestorationsRetained != 0 || report.DeadmanTransactionsRetained != 0 {
 		t.Fatalf("a completed restoration is still kept: %+v %v", report, err)
 	}
 }

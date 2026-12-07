@@ -266,6 +266,22 @@ spec:
 
           references_constraints: [C-01, C-04, C-05]
           priority: critical
+        - id: AC-12
+          description: |
+              A recovery whose restoration fails with a definite error keeps its journal
+              entry while a step is pending.
+
+          inputs:
+              fixture: |
+                  An interrupted entry whose recovery fails cleanly on one step, then a rerun.
+
+          expected_output:
+              assertions: |
+                  The outcome names the pending step and the journal entry stays; the rerun
+                  resumes it, restores the host, and only then is the entry removed.
+
+          references_constraints: [C-01, C-05]
+          priority: critical
 
     depends_on:
         - spec_id: engine-transaction

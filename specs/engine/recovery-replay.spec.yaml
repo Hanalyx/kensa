@@ -540,8 +540,28 @@ spec:
                   The record keeps one opaque leg keyed by the transaction, and new work is
                   refused naming it, with the host unchanged. The acknowledgment cancels it
                   and resumes, after which new work is admitted. A cut during the resume keeps
-                  the gate. A clean failure leaves no leg. An entry with no recorded legs gains
-                  none.
+                  the gate. A clean failure keeps the leg while its step is pending, with
+                  completion known. An entry with no recorded legs is gated the same way.
+          references_constraints: [C-01, C-06, C-07]
+          priority: critical
+
+        - id: AC-25
+          description: |
+              A pending restoration keeps the host gated from the recovery's first restoring
+              command to the write that records its outcome with nothing pending.
+          inputs:
+              fixture: |
+                  The store as a recovery process killed at its first restoring command
+                  leaves it: a plain recovery that canceled recorded legs, a plain recovery of
+                  an entry with no legs, and an acknowledged resume. Also a resume that fails
+                  cleanly, followed by a plain recovery.
+          expected_output:
+              assertions: |
+                  After the kill, new work is refused naming the transaction, with the host
+                  unchanged, and the restoration's completion is unknown: a plain recovery
+                  refuses and changes nothing. The acknowledgment resumes it, after which new
+                  work is admitted. After a clean failure, new work is refused; a plain
+                  recovery resumes it, after which new work is admitted.
           references_constraints: [C-01, C-06, C-07]
           priority: critical
 
