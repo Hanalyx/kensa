@@ -85,9 +85,51 @@ func sameOnMeasuredTargets(a, b string) bool {
 	return true
 }
 
+// ruleBodyLines returns the non-empty lines of a rule's "rule" parameter.
+func ruleBodyLines(params api.Params) []string {
+	body, _ := params["rule"].(string)
+	var lines []string
+	for _, l := range strings.Split(body, "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			lines = append(lines, l)
+		}
+	}
+	return lines
+}
+
+// remediationAuditLines returns the lines an implementation's audit_rule_set
+// remediation writes, from a single remediation or its steps, and whether it
+// has one.
+func remediationAuditLines(rem api.Remediation) ([]string, bool) {
+	if rem.Mechanism == "audit_rule_set" {
+		return ruleBodyLines(rem.Params), true
+	}
+	var lines []string
+	found := false
+	for _, st := range rem.Steps {
+		if st.Mechanism == "audit_rule_set" {
+			lines = append(lines, ruleBodyLines(st.Params)...)
+			found = true
+		}
+	}
+	return lines, found
+}
+
+// matchesALine reports whether w builds the same kernel rule as one of have.
+func matchesALine(w string, have []string) bool {
+	for _, h := range have {
+		if sameOnMeasuredTargets(w, h) {
+			return true
+		}
+	}
+	return false
+}
+
 // TestSTIGAuditFixLinesAreChecked binds each STIG item above to the rule that
 // cites it: every audit line the item's fix text lists must match, as the
-// same kernel rule, a line of that rule's audit_rule_exists check.
+// same kernel rule, a line of that rule's audit_rule_exists check and a line
+// its audit_rule_set remediation writes, so the remediation converges under
+// the check.
 func TestSTIGAuditFixLinesAreChecked(t *testing.T) {
 	var corpus []*api.Rule
 	err := fs.WalkDir(FS(), ".", func(p string, d fs.DirEntry, err error) error {
@@ -129,23 +171,17 @@ func TestSTIGAuditFixLinesAreChecked(t *testing.T) {
 						t.Errorf("%s implementation %d checks with %q, not audit_rule_exists", r.ID, i, impl.Check.Method)
 						continue
 					}
-					body, _ := impl.Check.Params["rule"].(string)
-					var have []string
-					for _, l := range strings.Split(body, "\n") {
-						if l = strings.TrimSpace(l); l != "" {
-							have = append(have, l)
-						}
+					have := ruleBodyLines(impl.Check.Params)
+					writes, ok := remediationAuditLines(impl.Remediation)
+					if !ok {
+						t.Errorf("%s implementation %d has no audit_rule_set remediation", r.ID, i)
 					}
 					for _, w := range want {
-						found := false
-						for _, h := range have {
-							if sameOnMeasuredTargets(w, h) {
-								found = true
-								break
-							}
-						}
-						if !found {
+						if !matchesALine(w, have) {
 							t.Errorf("%s implementation %d does not check %s's line %q", r.ID, i, item.vulnID, w)
+						}
+						if ok && !matchesALine(w, writes) {
+							t.Errorf("%s implementation %d does not write %s's line %q", r.ID, i, item.vulnID, w)
 						}
 					}
 				}
