@@ -71,9 +71,11 @@ func HasObjectiveCatalog(framework string) bool {
 var nist800171Catalog = objectiveCatalogs[NIST800171Framework]
 
 // Architecture is the identity architecture a denominator is computed for.
-// It exists because eight objectives are answerable on a host whose accounts
-// are local and not on one whose authority lives in a directory, which is why
-// DEC-1 refused a single published percentage.
+// It exists because eight identity-conditional objectives are answerable on a
+// host whose accounts are local and not on one whose authority lives in a
+// directory, which is why DEC-1 refused a single published percentage. On a
+// joined fleet all eleven T3 objectives leave the denominator, the three
+// hardware-conditional ones included; see assessable.
 type Architecture string
 
 const (

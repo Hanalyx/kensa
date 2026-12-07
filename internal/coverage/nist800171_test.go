@@ -108,7 +108,7 @@ func TestNIST800171_UnclassifiedIsItsOwnBucket(t *testing.T) {
 		r := ComputeNIST800171(arch, 1)
 		if r.Buckets.Unclassified != 0 || len(r.UnclassifiedIDs) != 0 {
 			t.Errorf("%s: the shipped catalog has %d unclassified objectives %v; "+
-				"every objective must carry a reviewed tier",
+				"no objective may be unclassified",
 				arch, r.Buckets.Unclassified, r.UnclassifiedIDs)
 		}
 		if r.Buckets.Assessable+r.Buckets.Boundary+r.Buckets.Unclassified != r.Buckets.Total {
@@ -120,9 +120,10 @@ func TestNIST800171_UnclassifiedIsItsOwnBucket(t *testing.T) {
 // @spec cli-nist-800-171-denominator
 // @ac AC-04
 //
-// DEC-1: the denominator is per fleet. Eight objectives are answerable when the
-// host owns its accounts and not when a directory does, so the architecture
-// changes both the denominator and the numerator.
+// DEC-1: the denominator is per fleet. On a joined fleet all eleven T3
+// objectives leave the denominator: eight identity-conditional ones that a
+// directory takes over, and three hardware-conditional ones the report drops
+// with them. So the architecture changes both the denominator and the numerator.
 func TestNIST800171_ArchitectureMovesTheDenominator(t *testing.T) {
 	t.Run("cli-nist-800-171-denominator/AC-04", func(t *testing.T) {})
 

@@ -1,6 +1,6 @@
 {
  "_generated_by": "scripts/gen_800171_catalog.py",
- "_source_digest": "131f5c90bbcb2ee13081e6ccb92a40a7ec994334f9f4be318922613b585b18a8",
+ "_source_digest": "4b7d83ed8bc0dd299fdc32eaad0cc72241e8d7a3aa3316c161e97a8998bcfdbb",
  "revision": "r2",
  "total": 320,
  "boundary_families": [
@@ -1514,7 +1514,7 @@
   "3.7.5[a]": {
    "family": "MA",
    "tier": "T3",
-   "verdict": "partial"
+   "verdict": "no-rule"
   },
   "3.7.5[b]": {
    "family": "MA",

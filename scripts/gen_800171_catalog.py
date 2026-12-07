@@ -56,7 +56,9 @@ BOUNDARY_FAMILIES = {"AT", "IR", "PS", "PE", "RA"}
 
 # The eight objectives whose feasibility depends on where identity lives
 # (DEC-2). Assessable on a local-accounts fleet; a partial handoff on a
-# directory-joined one.
+# directory-joined one. The coverage report drops every T3 objective on a
+# joined fleet, so eleven leave that denominator: these eight plus the three
+# hardware-conditional wireless objectives.
 IDENTITY_CONDITIONAL = {
     "3.1.1[d]", "3.5.3[c]", "3.5.3[d]", "3.5.6[b]",
     "3.5.7[c]", "3.5.7[d]", "3.5.8[b]", "3.7.5[a]",
