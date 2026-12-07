@@ -567,6 +567,27 @@ spec:
           references_constraints: [C-01, C-06, C-07]
           priority: critical
 
+        - id: AC-28
+          description: |
+              The restoration gate has its own kind: an unconfirmed arm's opaque leg is
+              never read as an idle gate, and the gate is released without asking the host.
+          inputs:
+              fixture: |
+                  An older entry whose record holds an arm's opaque leg with completion known
+                  and a deadman that never confirms it gone, beside a newer entry with no
+                  legs. Then, with the real deadman on a root session of a machine without
+                  /var/lib/kensa: a clean failure followed by a plain recovery; a restoration
+                  killed at its first restoring command followed by the acknowledgment; and
+                  an entry with a recorded at leg.
+          expected_output:
+              assertions: |
+                  The gate's kind is not "opaque". The newer entry is not restored while the
+                  opaque leg is recorded. With the real deadman, the plain recovery resumes
+                  the clean failure and new work is then admitted, the acknowledgment resumes
+                  the killed restoration, and the entry with an at leg is recovered.
+          references_constraints: [C-01, C-06, C-07]
+          priority: critical
+
     depends_on:
         - spec_id: recovery-journal
           relationship: requires

@@ -573,6 +573,19 @@ spec:
           references_constraints: [C-11, C-13]
           priority: critical
 
+        - id: AC-27
+          description: |
+              A restoration gate is no timer: canceling it alone sends nothing to the host.
+          inputs:
+              fixture: |
+                  The AC-23 stand-in as a non-root session, and a cancel of one restoration
+                  gate.
+          expected_output:
+              assertions: |
+                  The gate is gone and not fired, and id -u was never asked.
+          references_constraints: [C-11, C-13]
+          priority: high
+
     # Deferred ACs — moved out of strict-coverage scope; track in
     # backlog for future deliverables. The spec keeps the AC IDs
     # reserved so re-introduction (when implemented) preserves the

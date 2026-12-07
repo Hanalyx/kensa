@@ -17,8 +17,9 @@ import (
 // A recovery that cancels the entry's recorded legs, confirms them gone,
 // and then loses its connection while restoring keeps new work on the host
 // refused until the acknowledgment: the cut restoration may still be
-// running there. The record keeps one opaque leg keyed by the transaction,
-// named the way every refusal names an opaque leg. A clean failure after
+// running there. The record keeps the transaction's restoration gate, a
+// leg of its own kind that refusals name as such and that is released
+// without asking the host. A clean failure after
 // the same cancel keeps the gate while its step is pending, and an entry
 // with no recorded legs is gated the same way.
 //
@@ -48,8 +49,8 @@ func TestACutRecoveryKeepsNewWorkOutUntilTheAcknowledgment(t *testing.T) {
 		t.Helper()
 		if r.Status != api.StatusErrored || !r.HostUnchanged || r.Error == nil ||
 			!strings.Contains(r.Error.Error(), "retained deadman work: transaction "+f.txn.ID.String()) ||
-			!strings.Contains(r.Error.Error(), `a leg recorded as "opaque", whose kind cannot be known from the record: inspect the host by transaction `+f.txn.ID.String()) {
-			t.Fatalf("new work after a cut recovery was not refused by an opaque leg: %+v %v", r, r.Error)
+			!strings.Contains(r.Error.Error(), "the restoration gate of transaction "+f.txn.ID.String()) {
+			t.Fatalf("new work after a cut recovery was not refused by the restoration gate: %+v %v", r, r.Error)
 		}
 		if got, _ := os.ReadFile(f.files[2]); string(got) != f.before[2] {
 			t.Fatalf("refused new work changed the host: %q", got)
@@ -64,15 +65,15 @@ func TestACutRecoveryKeepsNewWorkOutUntilTheAcknowledgment(t *testing.T) {
 		}
 		retained, err := f.store.RetainedDeadmen(ctx, f.txn.HostID, uuid.Nil)
 		if err != nil || len(retained) != 1 || len(retained[0].Legs) != 1 ||
-			retained[0].Legs[0] != (store.DeadmanLeg{Scheduler: "opaque", JobID: f.txn.ID.String()}) {
+			retained[0].Legs[0] != store.RestorationGate(f.txn.ID) {
 			t.Fatalf("the cut recovery left no gate: %+v %v", retained, err)
 		}
 		refused(t, f, newWork(t, f))
 
 		f.rearm("")
 		report, err := f.engine.RecoverAcknowledged(ctx, f.transport, f.txn.HostID, f.txn.ID)
-		if err != nil || len(report.Results) != 1 || report.Results[0].Status != api.StatusRolledBack || timer.calls != 2 {
-			t.Fatalf("the acknowledgment did not cancel the opaque leg and resume: calls=%d %+v %v", timer.calls, report, err)
+		if err != nil || len(report.Results) != 1 || report.Results[0].Status != api.StatusRolledBack || timer.calls != 1 {
+			t.Fatalf("the acknowledgment did not release the gate without the deadman and resume: calls=%d %+v %v", timer.calls, report, err)
 		}
 		if retained, err := f.store.RetainedDeadmen(ctx, f.txn.HostID, uuid.Nil); err != nil || len(retained) != 0 {
 			t.Fatalf("the gate stayed after the acknowledgment: %+v %v", retained, err)

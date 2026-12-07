@@ -271,12 +271,20 @@ func (s *SQLite) ClearDeadman(ctx context.Context, id uuid.UUID) error {
 	return nil
 }
 
+// RestorationGateScheduler is the kind of the restoration gate. It is
+// Kensa's own record, not a timer on the host, so no arm records it.
+const RestorationGateScheduler = "restoration-gate"
+
 // RestorationGate is the leg that keeps a host gated while a recovery's
-// restoration of transaction id is pending: an opaque leg keyed by the
-// transaction, named the way every refusal names an opaque leg.
+// restoration of transaction id is pending, keyed by the transaction. Its
+// kind is its own, so it is never mistaken for an unconfirmed arm's
+// opaque leg, and it is released without asking the host.
 func RestorationGate(id uuid.UUID) DeadmanLeg {
-	return DeadmanLeg{Scheduler: "opaque", JobID: id.String()}
+	return DeadmanLeg{Scheduler: RestorationGateScheduler, JobID: id.String()}
 }
+
+// IsRestorationGate reports whether leg is a restoration gate.
+func IsRestorationGate(leg DeadmanLeg) bool { return leg.Scheduler == RestorationGateScheduler }
 
 // BeginRestoration gates the host before a recovery sends its first
 // restoring command. In one write it replaces the entry's recorded legs,
@@ -366,7 +374,7 @@ func (s *SQLite) RetainedDeadmen(ctx context.Context, host string, exclude uuid.
 			return nil, err
 		}
 		r := RetainedDeadman{TransactionID: id, HostID: hostID, Legs: legs,
-			RestorationIdle: !unknown && len(legs) == 1 && legs[0] == RestorationGate(id)}
+			RestorationIdle: !unknown && len(legs) == 1 && IsRestorationGate(legs[0])}
 		if firesAt.Valid {
 			r.FiresAt = time.Unix(0, firesAt.Int64).UTC()
 		}

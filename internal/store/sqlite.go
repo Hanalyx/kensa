@@ -551,7 +551,7 @@ func (s *SQLite) persistRollback(ctx context.Context, txnID uuid.UUID, results [
 		if resumed && len(remaining) == 0 {
 			kept := marker.DeadmanLegs[:0:0]
 			for _, leg := range marker.DeadmanLegs {
-				if leg != RestorationGate(txnID) {
+				if !IsRestorationGate(leg) {
 					kept = append(kept, leg)
 				}
 			}

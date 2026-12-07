@@ -49,6 +49,17 @@ func (a *Armer) CancelRecorded(ctx context.Context, transport api.Transport, txn
 		out.Remaining = append(out.Remaining, leg)
 		out.Problems = append(out.Problems, problem)
 	}
+	// The restoration gate is no timer: it is gone without asking the host.
+	timers := legs[:0:0]
+	for _, leg := range legs {
+		if !store.IsRestorationGate(leg) {
+			timers = append(timers, leg)
+		}
+	}
+	legs = timers
+	if len(legs) == 0 {
+		return out, nil
+	}
 	hostLegs := false
 	for _, leg := range legs {
 		hostLegs = hostLegs || leg.Scheduler != "agent"

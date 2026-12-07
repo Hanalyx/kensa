@@ -77,6 +77,8 @@ func describeLeg(txn uuid.UUID, leg store.DeadmanLeg) string {
 		marker = fmt.Sprintf("%s/kensa-rollback-%s.fired", deadmanScriptDir, txn)
 	}
 	switch leg.Scheduler {
+	case store.RestorationGateScheduler:
+		return fmt.Sprintf("the restoration gate of transaction %s: a restoration of it is pending (no timer on the host)", txn)
 	case "systemd-run":
 		return fmt.Sprintf("systemd units %s.timer and %s.service", leg.JobID, leg.JobID)
 	case "at":
@@ -170,23 +172,24 @@ func (e *Engine) cancelRecordedLegs(ctx context.Context, transport api.Transport
 	record := func(legs []store.DeadmanLeg) store.RetainedDeadman {
 		return store.RetainedDeadman{TransactionID: entry.TxnID, HostID: entry.HostID, FiresAt: marker.DeadmanFiresAt, Legs: legs}
 	}
-	legs := marker.DeadmanLegs
-	if acknowledged {
-		legs = nil
-		agent := false
-		for _, leg := range marker.DeadmanLegs {
-			if leg.Scheduler != "agent" {
-				legs = append(legs, leg)
-			} else {
-				agent = true
-			}
+	// The restoration gate is Kensa's own record, not a timer: it is
+	// released without asking the host. Only the timers are canceled.
+	var legs []store.DeadmanLeg
+	agent := false
+	for _, leg := range marker.DeadmanLegs {
+		switch {
+		case store.IsRestorationGate(leg):
+		case acknowledged && leg.Scheduler == "agent":
+			agent = true
+		default:
+			legs = append(legs, leg)
 		}
-		if agent {
-			report.AgentLegsUnchecked = append(report.AgentLegsUnchecked, entry.TxnID)
-		}
-		if len(legs) == 0 {
-			return ""
-		}
+	}
+	if agent {
+		report.AgentLegsUnchecked = append(report.AgentLegsUnchecked, entry.TxnID)
+	}
+	if len(legs) == 0 {
+		return ""
 	}
 	canceller, ok := e.deadman.(RecordedDeadmanCanceller)
 	if !ok || transport == nil {
@@ -209,12 +212,11 @@ func (e *Engine) cancelRecordedLegs(ctx context.Context, transport api.Transport
 	if len(remaining) == 0 {
 		remaining = legs
 	}
-	if acknowledged {
-		// Nothing is acknowledged, so the agent legs stay recorded too.
-		for _, leg := range marker.DeadmanLegs {
-			if leg.Scheduler == "agent" {
-				remaining = append(remaining, leg)
-			}
+	// Nothing is acknowledged, so the agent legs stay recorded too, and a
+	// restoration gate stays with them.
+	for _, leg := range marker.DeadmanLegs {
+		if (acknowledged && leg.Scheduler == "agent") || store.IsRestorationGate(leg) {
+			remaining = append(remaining, leg)
 		}
 	}
 	if len(remaining) < len(marker.DeadmanLegs) {

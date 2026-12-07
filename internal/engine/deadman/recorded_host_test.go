@@ -469,3 +469,18 @@ func TestAMissingMarkerDirectoryIsNotFiredUnderASearchableAncestor(t *testing.T)
 		kept(t, h)
 	})
 }
+
+// The restoration gate is Kensa's own record, not a timer: a cancel of a
+// gate alone sends no command to the host, and needs no root session.
+//
+// @spec deadman-timer
+// @ac AC-27
+func TestARestorationGateIsGoneWithoutAskingTheHost(t *testing.T) {
+	t.Log("// @spec deadman-timer\n// @ac AC-27")
+	h := newShellHost(t)
+	txn := uuid.New()
+	got, err := deadman.New(0, nil).CancelRecorded(context.Background(), h, txn, []store.DeadmanLeg{store.RestorationGate(txn)})
+	if err != nil || len(got.Remaining) != 0 || got.Fired || h.idAsked {
+		t.Fatalf("a gate alone was not gone without asking the host: idAsked=%v %+v %v", h.idAsked, got, err)
+	}
+}
