@@ -45,6 +45,10 @@ type RetainedDeadman struct {
 	HostID        string
 	FiresAt       time.Time
 	Legs          []DeadmanLeg
+	// RestorationIdle: the only leg is the transaction's restoration gate
+	// and its completion is known, so no restoration of it is running. New
+	// work is still refused by it; another entry's restoration is not.
+	RestorationIdle bool
 }
 
 // QuiescenceAcknowledgmentPrecondition is the one operator-facing statement
@@ -305,10 +309,36 @@ func (s *SQLite) BeginRestoration(ctx context.Context, id uuid.UUID) error {
 	return nil
 }
 
+// ParkRestoration keeps the host gated by a restoration that did not start:
+// the entry's recorded legs, which the caller has confirmed gone, are
+// replaced by its restoration gate, as ClearDeadman clears them. No
+// restoring command was sent, so the gate is idle: it refuses new work but
+// not another entry's restoration.
+func (s *SQLite) ParkRestoration(ctx context.Context, id uuid.UUID) error {
+	gate, err := deadmanJSON([]DeadmanLeg{RestorationGate(id)})
+	if err != nil {
+		return err
+	}
+	result, err := s.db.ExecContext(ctx, `UPDATE transaction_resolution
+	        SET deadman_legs_json=?,deadman_fires_at=NULL,quiescence_unknown=work_quiescence_unknown
+	        WHERE txn_id=? AND resolved=0`, gate, id.String())
+	if err != nil {
+		return fmt.Errorf("store: keep the restoration gate: %w", err)
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return fmt.Errorf("store: no unresolved marker to keep the restoration gate of %s", id)
+	}
+	return nil
+}
+
 // RetainedDeadmen returns every durable restorer record for host except the
 // caller's own transaction. Fire time is never used as an admission decision.
 func (s *SQLite) RetainedDeadmen(ctx context.Context, host string, exclude uuid.UUID) ([]RetainedDeadman, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT m.txn_id,j.host_id,m.deadman_fires_at,m.deadman_legs_json
+	rows, err := s.db.QueryContext(ctx, `SELECT m.txn_id,j.host_id,m.deadman_fires_at,m.deadman_legs_json,m.quiescence_unknown
 	        FROM transaction_resolution m
 	        JOIN recover_journal j ON j.txn_id=m.txn_id
 	        WHERE m.resolved=0 AND m.deadman_legs_json IS NOT NULL
@@ -323,7 +353,8 @@ func (s *SQLite) RetainedDeadmen(ctx context.Context, host string, exclude uuid.
 		var idText, hostID string
 		var firesAt sql.NullInt64
 		var raw sql.NullString
-		if err := rows.Scan(&idText, &hostID, &firesAt, &raw); err != nil {
+		var unknown bool
+		if err := rows.Scan(&idText, &hostID, &firesAt, &raw, &unknown); err != nil {
 			return nil, err
 		}
 		id, err := uuid.Parse(idText)
@@ -334,7 +365,8 @@ func (s *SQLite) RetainedDeadmen(ctx context.Context, host string, exclude uuid.
 		if err != nil {
 			return nil, err
 		}
-		r := RetainedDeadman{TransactionID: id, HostID: hostID, Legs: legs}
+		r := RetainedDeadman{TransactionID: id, HostID: hostID, Legs: legs,
+			RestorationIdle: !unknown && len(legs) == 1 && legs[0] == RestorationGate(id)}
 		if firesAt.Valid {
 			r.FiresAt = time.Unix(0, firesAt.Int64).UTC()
 		}

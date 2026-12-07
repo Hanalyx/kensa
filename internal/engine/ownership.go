@@ -58,6 +58,7 @@ type retainedDeadmanStore interface {
 // only by the write that records the outcome with nothing pending.
 type restorationGateStore interface {
 	BeginRestoration(context.Context, uuid.UUID) error
+	ParkRestoration(context.Context, uuid.UUID) error
 	AcknowledgeQuiescenceForRestoration(context.Context, uuid.UUID, string) error
 	PersistResumedRestoration(context.Context, uuid.UUID, []api.RollbackResult, time.Time) error
 }
@@ -252,6 +253,17 @@ func (e *RetainedDeadmanError) Unwrap() error { return e.cause }
 // retainedDeadmanRefusal refuses new work while any transaction other than
 // exclude has retained deadman work recorded under any of the host keys.
 func (e *Engine) retainedDeadmanRefusal(ctx context.Context, keys []string, exclude uuid.UUID) error {
+	return e.retainedWorkRefusal(ctx, keys, exclude, false)
+}
+
+// restorationRefusal is retainedDeadmanRefusal for a recovery about to
+// restore exclude. Another entry's idle restoration gate does not refuse
+// it: no restoration of that entry is running.
+func (e *Engine) restorationRefusal(ctx context.Context, keys []string, exclude uuid.UUID) error {
+	return e.retainedWorkRefusal(ctx, keys, exclude, true)
+}
+
+func (e *Engine) retainedWorkRefusal(ctx context.Context, keys []string, exclude uuid.UUID, restoring bool) error {
 	rs, ok := e.store.(retainedDeadmanStore)
 	if !ok {
 		return nil
@@ -269,6 +281,9 @@ func (e *Engine) retainedDeadmanRefusal(ctx context.Context, keys []string, excl
 			return &RetainedDeadmanError{msg: fmt.Sprintf("could not check host %q for retained deadman work, so no new work starts on it: %v", host, err), cause: err}
 		}
 		for _, record := range found {
+			if restoring && record.RestorationIdle {
+				continue
+			}
 			if !seen[record.TransactionID] {
 				seen[record.TransactionID] = true
 				retained = append(retained, record)

@@ -554,14 +554,16 @@ spec:
                   The store as a recovery process killed at its first restoring command
                   leaves it: a plain recovery that canceled recorded legs, a plain recovery of
                   an entry with no legs, and an acknowledged resume. Also a resume that fails
-                  cleanly, followed by a plain recovery.
+                  cleanly, followed by a plain recovery; and two interrupted entries on one
+                  host, each with recorded legs.
           expected_output:
               assertions: |
                   After the kill, new work is refused naming the transaction, with the host
                   unchanged, and the restoration's completion is unknown: a plain recovery
                   refuses and changes nothing. The acknowledgment resumes it, after which new
                   work is admitted. After a clean failure, new work is refused; a plain
-                  recovery resumes it, after which new work is admitted.
+                  recovery resumes it, after which new work is admitted. The two entries both
+                  restore within three plain runs, and the host stays gated until they have.
           references_constraints: [C-01, C-06, C-07]
           priority: critical
 

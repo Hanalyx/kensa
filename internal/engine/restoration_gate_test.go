@@ -258,3 +258,63 @@ func TestADefiniteRestorationFailureKeepsItsJournal(t *testing.T) {
 		t.Fatal("the journal entry stayed after nothing was left pending")
 	}
 }
+
+// Two interrupted entries on one host, each with recorded legs, do not
+// refuse each other forever: a recovery cancels its own legs before it
+// checks the other's, keeps its own gate when it is refused, and a gate
+// whose restoration is not running does not stop another entry's
+// restoration. New work stays refused until both are restored.
+//
+// @spec recovery-replay
+// @ac AC-25
+func TestTwoGatedEntriesOnOneHostBothRestore(t *testing.T) {
+	t.Log("// @spec recovery-replay\n// @ac AC-25")
+	ctx := context.Background()
+	f := preparedEntry(t, true, engine.WithDeadman(&legsGone{}))
+	second := uuid.New()
+	step := f.txn.Steps[0]
+	step.Params = api.Params{"path": f.files[2], "content": "second\n", "mode": "0600"}
+	pre, err := filecontent.New().Capture(ctx, f.transport, step.Params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pre.StepIndex = 0
+	if err := f.store.PrepareTransaction(ctx, api.JournalEntry{TxnID: second, HostID: f.txn.HostID, RuleID: "second", Transactional: true, Phase: "applying", Cursor: 1, Intent: []api.Step{step}, CreatedAt: time.Now().UTC()}, []api.PreState{*pre}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f.files[2], []byte("second\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.RecordDeadman(ctx, second, []store.DeadmanLeg{{Scheduler: "at", JobID: "9"}}, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	restored := map[uuid.UUID]bool{}
+	for run := 1; run <= 3 && len(restored) < 2; run++ {
+		report, err := f.engine.RecoverReport(ctx, f.transport, f.txn.HostID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range report.Results {
+			if r.Status == api.StatusRecovered {
+				restored[r.TransactionID] = true
+			}
+		}
+		if len(restored) < 2 {
+			retained, err := f.store.RetainedDeadmen(ctx, f.txn.HostID, uuid.Nil)
+			if err != nil || len(retained) == 0 {
+				t.Fatalf("run %d: an entry is still unrestored but the host is not gated: %+v %v", run, retained, err)
+			}
+		}
+	}
+	if !restored[f.txn.ID] || !restored[second] {
+		t.Fatalf("the two entries did not both restore within three runs: %v", restored)
+	}
+	f.expectFile(t, 0, true)
+	f.expectFile(t, 1, true)
+	if got, _ := os.ReadFile(f.files[2]); string(got) != f.before[2] {
+		t.Fatalf("the second entry's file was not restored: %q", got)
+	}
+	if retained, err := f.store.RetainedDeadmen(ctx, f.txn.HostID, uuid.Nil); err != nil || len(retained) != 0 {
+		t.Fatalf("a gate stayed after both restored: %+v %v", retained, err)
+	}
+}

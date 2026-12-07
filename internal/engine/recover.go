@@ -203,27 +203,45 @@ func (e *Engine) recoverReport(ctx context.Context, transport api.Transport, hos
 		// restoring: this entry is restored now (an interrupted entry, or a
 		// recovery that did not finish), not only acknowledged.
 		restoring := !terminal || resumable
-		if restoring {
-			// Another transaction's retained work on the host refuses the
-			// restoration before anything here changes.
-			if gateErr := e.retainedDeadmanRefusal(ctx, hostKeys(transport, entry.HostID), entry.TxnID); gateErr != nil {
-				refuse([]RecoveryFinding{{Code: FindingQuiescenceUnknown, StepIndex: -1, Detail: gateErr.Error()}})
-				continue
-			}
-		}
 		// The host stays gated from the first restoring command until a
 		// write records the restoration's outcome with nothing pending: the
 		// gate replaces confirmed legs in the write that clears them, or
 		// comes with the acknowledgment, or is written on its own before
 		// restoring.
 		gs, gating := e.store.(restorationGateStore)
-		gated := false
+		gated, checked := false, false
+		// otherWork reports, and refuses, another transaction's retained
+		// work on the host. It runs once, before any restoring command, and
+		// after this entry's own legs are confirmed gone, so two entries on
+		// one host do not refuse each other forever. parked: this entry's
+		// legs are confirmed gone and its record is not yet gated, so its
+		// own gate replaces them and keeps new work out.
+		otherWork := func(parked bool) bool {
+			checked = true
+			refusal := e.restorationRefusal(ctx, hostKeys(transport, entry.HostID), entry.TxnID)
+			if refusal == nil {
+				return false
+			}
+			detail := refusal.Error()
+			if parked && gating {
+				pc, done := safetyContext(ctx)
+				if parkErr := gs.ParkRestoration(pc, entry.TxnID); parkErr != nil {
+					detail += "; this transaction's legs were confirmed gone but their record could not be replaced by its gate, so they stay recorded: " + parkErr.Error()
+				}
+				done()
+			}
+			refuse([]RecoveryFinding{{Code: FindingQuiescenceUnknown, StepIndex: -1, Detail: detail}})
+			return true
+		}
 		if marker != nil && !marker.QuiescenceUnknown && len(marker.DeadmanLegs) > 0 && selected == uuid.Nil && restoring {
 			// The entry's own recorded legs are its only obstacle. Cancel
 			// them over this connection; restoration goes on only when every
 			// one is confirmed gone.
 			if detail := e.cancelRecordedLegs(ctx, transport, entry, marker, report, false); detail != "" {
 				refuse([]RecoveryFinding{{Code: FindingQuiescenceUnknown, StepIndex: -1, Detail: detail}})
+				continue
+			}
+			if otherWork(true) {
 				continue
 			}
 			var clearErr error
@@ -260,6 +278,11 @@ func (e *Engine) recoverReport(ctx context.Context, transport api.Transport, hos
 					continue
 				}
 			}
+			// A refused acknowledgment records nothing: its legs, agent
+			// legs included, stay recorded and keep the host gated.
+			if restoring && otherWork(false) {
+				continue
+			}
 			pc, done := ownedPhase(ctx, persistBudget)
 			if restoring && gating {
 				err = gs.AcknowledgeQuiescenceForRestoration(pc, entry.TxnID, hostID)
@@ -278,6 +301,9 @@ func (e *Engine) recoverReport(ctx context.Context, transport api.Transport, hos
 			return nil, fmt.Errorf("%s is not marked quiescence unknown", selected)
 		}
 		if !restoring {
+			continue
+		}
+		if !checked && otherWork(false) {
 			continue
 		}
 		if gating && !gated {
