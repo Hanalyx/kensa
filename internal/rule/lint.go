@@ -54,9 +54,12 @@ func (w LintWarning) String() string {
 //     mount_option check method instead — it reads effective mount state
 //     via the kernel rather than the configuration file.
 //
-//   - (W005) config_value on /etc/selinux/config. Use selinux_state or
-//     selinux_boolean check methods — they read runtime enforcement state,
-//     which may differ from the config file value.
+//   - (W005) config_value on /etc/selinux/config that reads the mode key
+//     SELINUX, or names no key. Use the selinux_state check method instead;
+//     it reads the runtime mode, which may differ from the file (for
+//     example after setenforce). Other keys, such as SELINUXTYPE, do not
+//     warn: no check method reads them at runtime, and SELINUXTYPE takes
+//     effect only at boot.
 func Lint(rule *api.Rule) []LintWarning {
 	hasSshdDropinImpl := hasSshdDropinGatedImpl(rule)
 
@@ -98,10 +101,11 @@ func lintCheck(ruleID string, implIdx int, impl api.Implementation, check api.Ch
 	}
 
 	path, _ := check.Params["path"].(string)
+	key, _ := check.Params["key"].(string)
 
 	switch check.Method {
 	case "config_value":
-		warns = append(warns, lintConfigValue(ruleID, implIdx, path, impl.When, hasSshdDropin)...)
+		warns = append(warns, lintConfigValue(ruleID, implIdx, path, key, impl.When, hasSshdDropin)...)
 
 	case "file_content_match", "file_content_no_match":
 		warns = append(warns, lintFileContentMatch(ruleID, implIdx, path, impl.When)...)
@@ -110,7 +114,7 @@ func lintCheck(ruleID string, implIdx int, impl api.Implementation, check api.Ch
 	return warns
 }
 
-func lintConfigValue(ruleID string, implIdx int, path string, when interface{}, hasSshdDropin bool) []LintWarning {
+func lintConfigValue(ruleID string, implIdx int, path, key string, when interface{}, hasSshdDropin bool) []LintWarning {
 	var warns []LintWarning
 
 	// W001: /etc/ssh/sshd_config without drop-in sibling.
@@ -140,16 +144,19 @@ func lintConfigValue(ruleID string, implIdx int, path string, when interface{}, 
 		})
 	}
 
-	// W005: /etc/selinux/config.
-	if path == "/etc/selinux/config" {
+	// W005: /etc/selinux/config read for the mode. The advice holds only for
+	// the mode key SELINUX, and for a check that names no key, because then
+	// the lint cannot tell what is read. config_value matches keys exactly
+	// and case-sensitively, so this comparison does too.
+	if path == "/etc/selinux/config" && (key == "SELINUX" || key == "") {
 		warns = append(warns, LintWarning{
 			RuleID:    ruleID,
 			ImplIndex: implIdx,
 			Path:      path,
 			Code:      "W005",
-			Msg: "config_value check on /etc/selinux/config reads the static config file; " +
-				"use selinux_state or selinux_boolean check method to read the runtime enforcement " +
-				"state, which may differ from the file value (e.g., when setenforce has been called).",
+			Msg: "config_value check on /etc/selinux/config reads the SELinux mode (key SELINUX, " +
+				"or no key) from the static config file; use the selinux_state check method to read " +
+				"the runtime mode, which may differ from the file (for example after setenforce).",
 		})
 	}
 
