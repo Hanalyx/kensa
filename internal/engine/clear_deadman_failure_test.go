@@ -150,3 +150,65 @@ func TestAFailedClearWithNoTimerResolvesTheRow(t *testing.T) {
 		})
 	}
 }
+
+// unconfirmedNoLegsTimer reports an unconfirmed arm and a known state with
+// no legs: the state cannot rule out a timer the arm may have set.
+type unconfirmedNoLegsTimer struct{}
+
+func (unconfirmedNoLegsTimer) Arm(context.Context, api.Transport, uuid.UUID, []api.PreState) (string, int64, error) {
+	return "", 0, unsafeArmFailure{}
+}
+func (unconfirmedNoLegsTimer) Cancel(context.Context, api.Transport, uuid.UUID) error { return nil }
+func (unconfirmedNoLegsTimer) DeadmanState(id uuid.UUID) (store.RetainedDeadman, bool) {
+	return store.RetainedDeadman{TransactionID: id}, true
+}
+
+// An unconfirmed arm may have set a timer, so its row is never resolved
+// as having none, even when the record cannot be cleared or the arm's
+// state names no leg: the row stays unresolved with a leg, and the host
+// stays gated.
+//
+// @spec engine-transaction
+// @ac AC-47
+func TestAnUnconfirmedArmKeepsItsRowWithALeg(t *testing.T) {
+	t.Log("// @spec engine-transaction\n// @ac AC-47")
+	ctx := context.Background()
+	for _, c := range []struct {
+		name      string
+		timer     DeadmanArmer
+		clearFail bool
+	}{
+		{"an unconfirmed arm with no state and a failed clear", failedArmTimer{nearExpiryTimer: &nearExpiryTimer{}, unsafe: true}, true},
+		{"an unconfirmed arm whose state names no leg and a failed clear", unconfirmedNoLegsTimer{}, true},
+		{"an unconfirmed arm whose state names no leg", unconfirmedNoLegsTimer{}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s, err := store.OpenSQLite(ctx, filepath.Join(t.TempDir(), "s.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			h := &FakeHandler{HandlerName: "owned", IsCapturable: true}
+			reg := handler.NewRegistry()
+			reg.Register(h)
+			var st Store = s
+			if c.clearFail {
+				st = clearFailingStore{s}
+			}
+			txn, result := runOwned(t, New(WithStore(st), WithRegistry(reg), WithDeadman(c.timer)), h, "h")
+			if result.Status != api.StatusErrored || h.ApplyCalls != 0 {
+				t.Fatalf("not an error before Apply: %+v applies=%d", result, h.ApplyCalls)
+			}
+			m, err := s.LoadResolution(ctx, txn.ID)
+			if err != nil || m == nil {
+				t.Fatalf("resolution: %+v, %v", m, err)
+			}
+			if m.Resolved || len(m.DeadmanLegs) == 0 {
+				t.Fatalf("an unconfirmed arm's row is resolved or has no leg: %+v", m)
+			}
+			if got, err := s.RetainedDeadmen(ctx, "h", uuid.New()); err != nil || len(got) == 0 {
+				t.Fatalf("the host is not gated after an unconfirmed arm: %+v, %v", got, err)
+			}
+		})
+	}
+}

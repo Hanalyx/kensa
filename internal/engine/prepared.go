@@ -89,6 +89,12 @@ func (e *Engine) executePrepared(ctx context.Context, tr api.Transport, txn *api
 		var unsafeArm interface{ UnconfirmedDeadman() bool }
 		unsafe = unsafe || (errors.As(err, &unsafeArm) && unsafeArm.UnconfirmedDeadman())
 		state, known := e.armState(txn.ID, fire, unsafe || err == nil)
+		if unsafe && known && len(state.Legs) == 0 {
+			// An unconfirmed arm may have set a timer its state does not
+			// name. It is recorded by transaction, and never cleared as an
+			// arm that set none.
+			state.Legs = []store.DeadmanLeg{{Scheduler: "opaque", JobID: txn.ID.String()}}
+		}
 		if err != nil && !unsafe {
 			clearErr := clearNoTimer()
 			return e.errored(ctx, txn, start, api.PhaseCapture, errors.Join(err, clearErr))
