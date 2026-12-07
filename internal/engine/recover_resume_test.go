@@ -210,3 +210,31 @@ func TestACutRecoveryResumesItsPendingSteps(t *testing.T) {
 		f.expectFile(t, 0, true)
 	})
 }
+
+// Pruning keeps a recovery that did not finish, and the pre-states its
+// resume restores from, however old it is.
+//
+// @spec engine-transaction
+// @ac AC-47
+func TestPruneKeepsAnUnfinishedRestoration(t *testing.T) {
+	t.Log("// @spec engine-transaction\n// @ac AC-47")
+	ctx := context.Background()
+	f, _ := cutRecovery(t)
+	report, err := f.store.PruneSessions(ctx, time.Now().Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.TransactionsDeleted != 0 || report.UnfinishedRestorationsRetained != 1 {
+		t.Fatalf("prune: %+v", report)
+	}
+	resumed, err := f.engine.RecoverAcknowledged(ctx, f.transport, f.txn.HostID, f.txn.ID)
+	if err != nil || len(resumed.Results) != 1 || resumed.Results[0].Status != api.StatusRolledBack {
+		t.Fatalf("the pruned store cannot resume the restoration: %+v %v", resumed, err)
+	}
+	f.expectFile(t, 0, true)
+	// Once complete, it is ordinary history again.
+	report, err = f.store.PruneSessions(ctx, time.Now().Add(time.Hour))
+	if err != nil || report.TransactionsDeleted != 1 || report.UnfinishedRestorationsRetained != 0 {
+		t.Fatalf("a completed restoration is still kept: %+v %v", report, err)
+	}
+}

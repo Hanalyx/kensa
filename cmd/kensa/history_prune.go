@@ -135,6 +135,7 @@ func writePruneReport(w io.Writer, r store.PruneReport, days int) {
 	}
 	fmt.Fprintf(w, "  open PREPARE retained: %d\n", r.UnresolvedTransactionsRetained)
 	fmt.Fprintf(w, "  active deadman retained: %d\n", r.DeadmanTransactionsRetained)
+	fmt.Fprintf(w, "  unfinished restoration retained: %d\n", r.UnfinishedRestorationsRetained)
 	fmt.Fprintf(w, "  steps:          %d\n", r.StepsDeleted)
 	fmt.Fprintf(w, "  pre_states:     %d\n", r.PreStatesDeleted)
 	fmt.Fprintf(w, "  framework_refs: %d\n", r.FrameworkRefsDeleted)

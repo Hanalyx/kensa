@@ -156,3 +156,62 @@ func TestPruneRetainsTerminalDeadmanAndSession(t *testing.T) {
 		}
 	}
 }
+
+// Prune keeps a terminal outcome whose restoration did not finish, with
+// its session, and deletes the near misses as ordinary history.
+//
+// @spec cli-history-prune
+// @ac AC-11
+func TestPruneRetainsUnfinishedRestorationAndSession(t *testing.T) {
+	t.Log("// @spec cli-history-prune\n// @ac AC-11")
+	now := time.Now().UTC()
+	old := now.Add(-30 * 24 * time.Hour)
+	for _, c := range []struct {
+		name    string
+		status  string
+		pending string
+		journal bool
+		kept    bool
+	}{
+		{"rollback_failed with pending steps", "rollback_failed", "[0]", true, true},
+		{"errored with pending steps", "errored", "[1,2]", true, true},
+		{"nothing pending", "rollback_failed", "[]", true, false},
+		{"no journal entry", "rollback_failed", "[0]", false, false},
+		{"a committed outcome", "committed", "[0]", true, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := openTestStore(t)
+			sess := uuid.New()
+			id := insertPruneFixture(t, s, sess, "fixture", old)
+			if _, err := s.db.Exec(`UPDATE transactions SET status=? WHERE id=?`, c.status, id.String()); err != nil {
+				t.Fatal(err)
+			}
+			if c.journal {
+				// The journal names no session, so only the transaction's own
+				// link can keep the session header.
+				seedPruneJournal(t, s, id, uuid.New(), old)
+			}
+			if _, err := s.db.Exec(`INSERT INTO transaction_resolution (txn_id,resolved,quiescence_unknown,pending_json) VALUES (?,0,1,?)`, id.String(), c.pending); err != nil {
+				t.Fatal(err)
+			}
+			report, err := s.PruneSessions(context.Background(), now.Add(-7*24*time.Hour))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !c.kept {
+				if report.TransactionsDeleted != 1 || report.UnfinishedRestorationsRetained != 0 {
+					t.Fatalf("a near miss was retained: %+v", report)
+				}
+				return
+			}
+			if report.UnfinishedRestorationsRetained != 1 || report.TransactionsDeleted != 0 || report.SessionsDeleted != 0 {
+				t.Fatalf("an unfinished restoration was not retained as one unit: %+v", report)
+			}
+			for _, table := range []string{"sessions", "transactions", "pre_states", "recover_journal", "transaction_resolution"} {
+				if n := countTable(t, s, table); n != 1 {
+					t.Errorf("an unfinished restoration lost %s: rows=%d", table, n)
+				}
+			}
+		})
+	}
+}
