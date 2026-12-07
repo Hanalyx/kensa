@@ -345,6 +345,12 @@ func (s *SQLite) ParkRestoration(ctx context.Context, id uuid.UUID) error {
 
 // RetainedDeadmen returns every durable restorer record for host except the
 // caller's own transaction. Fire time is never used as an admission decision.
+//
+// A record is found through its journal row, so a leg, the restoration gate
+// included, refuses new work only while that row exists. Every leg therefore
+// keeps its journal row: no path deletes the journal of an entry with legs
+// or pending steps, and recovery refuses to restore an entry that has no
+// journal row, since it has no recorded start order.
 func (s *SQLite) RetainedDeadmen(ctx context.Context, host string, exclude uuid.UUID) ([]RetainedDeadman, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT m.txn_id,j.host_id,m.deadman_fires_at,m.deadman_legs_json,m.quiescence_unknown
 	        FROM transaction_resolution m
