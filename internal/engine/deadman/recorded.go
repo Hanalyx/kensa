@@ -169,14 +169,18 @@ func requireRoot(ctx context.Context, transport api.Transport) error {
 }
 
 // atJobsCarrying lists the at jobs whose body contains token. A host
-// without atq has none. An atq that fails, or a job whose body cannot be
-// read, is no answer.
+// without atq has none. An atq that fails, a job whose body cannot be read,
+// a cut that fails or lists no job from a queue that has one, and a grep
+// that neither matches nor fails to match, are each no answer.
 func atJobsCarrying(ctx context.Context, transport api.Transport, token string) ([]string, error) {
 	cmd := fmt.Sprintf("if command -v atq >/dev/null 2>&1; then "+
 		"Q=$(atq) || { echo __ATQ_FAILED__; exit 0; }; "+
-		"for j in $(printf '%%s\\n' \"$Q\" | cut -f1); do "+
+		"J=$(printf '%%s\\n' \"$Q\" | cut -f1) || { echo __CUT_FAILED__; exit 0; }; "+
+		"if [ -n \"$Q\" ] && [ -z \"$J\" ]; then echo __CUT_FAILED__; exit 0; fi; "+
+		"for j in $J; do "+
 		"B=$(at -c \"$j\" 2>/dev/null) || { echo \"__AT_C_FAILED__:$j\"; continue; }; "+
-		"printf '%%s\\n' \"$B\" | grep -qF -- %s && echo \"job:$j\"; done; "+
+		"printf '%%s\\n' \"$B\" | grep -qF -- %s; r=$?; "+
+		"if [ \"$r\" = 0 ]; then echo \"job:$j\"; elif [ \"$r\" != 1 ]; then echo \"__GREP_FAILED__:$j\"; fi; done; "+
 		"echo __ATQ_DONE__; else echo __NO_AT__; fi",
 		shellQuote(token))
 	res, err := transport.Run(ctx, cmd)
@@ -192,12 +196,17 @@ func atJobsCarrying(ctx context.Context, transport api.Transport, token string) 
 		if id, ok := strings.CutPrefix(line, "__AT_C_FAILED__:"); ok {
 			unread = append(unread, id)
 		}
+		if id, ok := strings.CutPrefix(line, "__GREP_FAILED__:"); ok {
+			unread = append(unread, id)
+		}
 	}
 	switch {
 	case strings.Contains(res.Stdout, "__ATQ_FAILED__"):
 		return nil, fmt.Errorf("atq failed, so the at queue is unknown")
+	case strings.Contains(res.Stdout, "__CUT_FAILED__"):
+		return nil, fmt.Errorf("the at queue's job numbers could not be read, so the at queue is unknown")
 	case len(unread) > 0:
-		return nil, fmt.Errorf("at -c could not read at jobs %s, so whether they run this transaction's rollback is unknown", strings.Join(unread, ", "))
+		return nil, fmt.Errorf("at -c could not read, or grep could not search, the bodies of at jobs %s, so whether they run this transaction's rollback is unknown", strings.Join(unread, ", "))
 	case !strings.Contains(res.Stdout, "__ATQ_DONE__") && !strings.Contains(res.Stdout, "__NO_AT__"):
 		return nil, fmt.Errorf("at job search gave no usable answer")
 	}
@@ -229,17 +238,29 @@ func cancelAtJobsCarrying(ctx context.Context, transport api.Transport, token st
 // rollbackNotRunning confirms no copy of the transaction's rollback script
 // holds its lock: the lock is absent, or its holder is no longer alive.
 // A lock without a readable, non-empty pid may be one that is starting, and
-// counts as running.
+// counts as running. Absence counts only from a lock directory the session
+// can search, or, when that directory does not exist, under a nearest
+// existing ancestor that is a real directory it can search, as for the
+// fired marker.
 func rollbackNotRunning(ctx context.Context, transport api.Transport, txnID uuid.UUID) error {
 	lock := fmt.Sprintf("%s/kensa-rollback-%s.lock", lockDir, txnID)
 	// kill -0 fails for a live process the session may not signal (EPERM)
 	// as well as for a dead one. Only root's failure means the holder is
-	// gone. An empty pid file is one caught mid-write, and counts as running.
-	cmd := fmt.Sprintf("L=%s; if [ ! -d \"$L\" ]; then echo __IDLE__; elif [ -r \"$L/pid\" ] && [ -s \"$L/pid\" ]; then "+
-		"if kill -0 \"$(cat \"$L/pid\")\" 2>/dev/null; then echo __RUNNING__; "+
+	// gone. An empty pid file is one caught mid-write, and a pid that cat
+	// cannot print is unknown: both count as running.
+	cmd := fmt.Sprintf("L=%s; D=%s; "+
+		"if [ -d \"$L\" ]; then "+
+		"if [ -r \"$L/pid\" ] && [ -s \"$L/pid\" ]; then P=$(cat \"$L/pid\") || P=; "+
+		"if [ -z \"$P\" ]; then echo __RUNNING__; "+
+		"elif kill -0 \"$P\" 2>/dev/null; then echo __RUNNING__; "+
 		"elif [ \"$(id -u)\" = 0 ]; then echo __IDLE__; else echo __KILL_REFUSED__; fi; "+
-		"else echo __RUNNING__; fi",
-		shellQuote(lock))
+		"else echo __RUNNING__; fi; "+
+		"elif [ -e \"$L\" ] || [ -L \"$L\" ]; then echo __RUNNING__; "+
+		"elif [ -d \"$D\" ] && [ -x \"$D\" ]; then echo __IDLE__; "+
+		"elif [ -e \"$D\" ] || [ -L \"$D\" ]; then echo __LOCK_UNREADABLE__; "+
+		"else A=$D; while [ ! -e \"$A\" ] && [ ! -L \"$A\" ] && [ \"$A\" != / ]; do A=${A%%/*}; [ -z \"$A\" ] && A=/; done; "+
+		"if [ ! -L \"$A\" ] && [ -d \"$A\" ] && [ -x \"$A\" ]; then echo __IDLE__; else echo __LOCK_UNREADABLE__; fi; fi",
+		shellQuote(lock), shellQuote(lockDir))
 	res, err := transport.Run(ctx, cmd)
 	if err != nil {
 		return fmt.Errorf("deadman: whether the fired rollback of %s still runs is unknown: %w", txnID, err)
@@ -249,6 +270,9 @@ func rollbackNotRunning(ctx context.Context, transport api.Transport, txnID uuid
 	}
 	if strings.Contains(res.Stdout, "__RUNNING__") {
 		return fmt.Errorf("deadman: the fired rollback of %s may still be running", txnID)
+	}
+	if strings.Contains(res.Stdout, "__LOCK_UNREADABLE__") {
+		return fmt.Errorf("deadman: the rollback lock directory %s cannot be searched, so whether the fired rollback of %s still runs is unknown", lockDir, txnID)
 	}
 	if strings.Contains(res.Stdout, "__KILL_REFUSED__") {
 		return fmt.Errorf("deadman: kill -0 was refused for the lock holder of %s, so the fired rollback may still be running", txnID)

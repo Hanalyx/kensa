@@ -164,6 +164,15 @@ func (*shellHost) Get(context.Context, string, string) error              { retu
 func (*shellHost) Close() error                                           { return nil }
 func (*shellHost) ControlChannelSensitive() bool                          { return false }
 
+// failingTool puts a tool first on the host's PATH that fails as a missing
+// one does, printing nothing and exiting 127.
+func failingTool(t *testing.T, h *shellHost, name string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(h.bin, name), []byte("#!/bin/sh\nexit 127\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // queueAt puts an at job with body into the fake queue.
 func (h *shellHost) queueAt(id, body string) {
 	h.t.Helper()
@@ -246,6 +255,21 @@ func TestCancelRecordedNeedsAPositiveAnswerAsRoot(t *testing.T) {
 		t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 		got, err := deadman.New(0, nil).CancelRecorded(ctx, h, txn, legs)
 		keptAll(t, got, err, legs, "fired marker")
+	})
+
+	t.Run("an unsearchable rollback lock directory keeps the legs of a fired rollback", func(t *testing.T) {
+		h := newShellHost(t).rootShell()
+		marker := h.path(fmt.Sprintf("/var/lib/kensa/deadman/kensa-rollback-%s.fired", txn))
+		if err := os.WriteFile(marker, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		dir := h.path("/run/kensa/deadman")
+		if err := os.Chmod(dir, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+		got, err := deadman.New(0, nil).CancelRecorded(ctx, h, txn, legs[:1])
+		keptAll(t, got, err, legs[:1], "lock directory")
 	})
 
 	t.Run("an atq that fails keeps the leg", func(t *testing.T) {
@@ -454,14 +478,58 @@ func TestAMissingMarkerDirectoryIsNotFiredUnderASearchableAncestor(t *testing.T)
 		h := newShellHost(t)
 		h.rootID = true
 		removeAll(t, h.path("/var/lib/kensa"))
-		if err := os.WriteFile(filepath.Join(h.bin, "dirname"), []byte("#!/bin/sh\nexit 127\n"), 0o755); err != nil {
-			t.Fatal(err)
-		}
+		failingTool(t, h, "dirname")
 		bounded, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 		got, err := deadman.New(0, nil).CancelRecorded(bounded, h, txn, legs)
 		if err != nil || len(got.Remaining) != 0 || got.Fired {
 			t.Fatalf("the walk-up depends on dirname: %+v %v", got, err)
+		}
+	})
+	// The other host tools the recorded cancel calls fail closed: a grep or
+	// cut that fails while this transaction's at job is still queued, and a
+	// cat that cannot print a live lock holder's pid, keep the leg.
+	for _, tool := range []string{"grep", "cut"} {
+		t.Run("a host whose "+tool+" fails, with the job still queued", func(t *testing.T) {
+			h := newShellHost(t).rootShell()
+			h.queueAt("7", h.atBody(txn))
+			failingTool(t, h, tool)
+			got, err := deadman.New(0, nil).CancelRecorded(ctx, h, txn, legs)
+			keptAll(t, got, err, legs, "at")
+			if !h.queued("7") || h.removed() != "" {
+				t.Fatalf("the queued job was touched: removed %q", h.removed())
+			}
+		})
+	}
+	t.Run("a host whose cat fails, with a fired rollback still running", func(t *testing.T) {
+		h := newShellHost(t).rootShell()
+		marker := h.path(fmt.Sprintf("/var/lib/kensa/deadman/kensa-rollback-%s.fired", txn))
+		lock := h.path(fmt.Sprintf("/run/kensa/deadman/kensa-rollback-%s.lock", txn))
+		if err := os.WriteFile(marker, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(lock, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		// The holder is this test's own process, alive throughout.
+		if err := os.WriteFile(filepath.Join(lock, "pid"), []byte(fmt.Sprintf("%d\n", os.Getpid())), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		failingTool(t, h, "cat")
+		systemd := []store.DeadmanLeg{{Scheduler: "systemd-run", JobID: "kensa-rollback-" + txn.String()}}
+		got, err := deadman.New(0, nil).CancelRecorded(ctx, h, txn, systemd)
+		keptAll(t, got, err, systemd, "may still be running")
+	})
+	t.Run("a rollback that fired before a reboot: no /run/kensa", func(t *testing.T) {
+		h := newShellHost(t).rootShell()
+		marker := h.path(fmt.Sprintf("/var/lib/kensa/deadman/kensa-rollback-%s.fired", txn))
+		if err := os.WriteFile(marker, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		removeAll(t, h.path("/run/kensa"))
+		got, err := deadman.New(0, nil).CancelRecorded(ctx, h, txn, legs)
+		if err != nil || len(got.Remaining) != 0 || !got.Fired {
+			t.Fatalf("a fired rollback with no lock directory under a searchable ancestor was not confirmed finished: %+v %v", got, err)
 		}
 	})
 	t.Run("the nearest existing ancestor is a symlink", func(t *testing.T) {
