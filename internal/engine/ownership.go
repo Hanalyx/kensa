@@ -164,8 +164,14 @@ type execution struct {
 	timerUnsafe  bool
 	timerPending []int
 	deadmanLegs  []store.DeadmanLeg
-	recovery     bool
-	residual     api.TransactionStatus
+	// uncleared: a confirmed cancel's record could not be cleared. The
+	// record is kept, unresolved, for acknowledgment.
+	uncleared bool
+	// noTimer: a clear failed where no timer can fire. The row is written
+	// resolved, with no legs.
+	noTimer  bool
+	recovery bool
+	residual api.TransactionStatus
 }
 
 func (e *Engine) withExecution(ctx context.Context, txn *api.Transaction) context.Context {
@@ -359,6 +365,7 @@ func (kind budgetKind) String() string {
 		return "unknown"
 	}
 }
+
 // retainTimer keeps a timer that could not be confirmed gone. The steps it
 // marks pending are the captured ones whose Apply was dispatched, including
 // any whose completion is unknown: a step never dispatched was not changed

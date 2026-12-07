@@ -38,6 +38,32 @@ func (e *Engine) executePrepared(ctx context.Context, tr api.Transport, txn *api
 		}
 		return err
 	}
+	// clearConfirmed clears the record of a cancel that was confirmed. When
+	// the clear fails, the record is kept unresolved for acknowledgment, and
+	// the change is not reverted for it: no timer remains to do that.
+	clearConfirmed := func() error {
+		err := clearRecordedDeadman()
+		if err != nil {
+			x.mu.Lock()
+			x.uncleared = true
+			x.mu.Unlock()
+		}
+		return err
+	}
+	// clearNoTimer clears the record where no timer can fire: before any
+	// arm, after a scheduler refused before scheduling, or after an arm that
+	// set no timer. When the clear fails, the row is still written resolved
+	// with no legs, since no leg could revert anything.
+	clearNoTimer := func() error {
+		err := clearRecordedDeadman()
+		if err != nil {
+			x.clearDeadman()
+			x.mu.Lock()
+			x.noTimer = true
+			x.mu.Unlock()
+		}
+		return err
+	}
 	armed := false
 	if arm {
 		// The controller can die after the remote scheduler accepts a timer but
@@ -52,7 +78,7 @@ func (e *Engine) executePrepared(ctx context.Context, tr api.Transport, txn *api
 		preArmErr := x.persistDeadman(pc)
 		done()
 		if preArmErr != nil {
-			clearErr := clearRecordedDeadman()
+			clearErr := clearNoTimer()
 			return e.errored(ctx, txn, start, api.PhaseCapture, errors.Join(preArmErr, clearErr))
 		}
 		armCtx, finishArm := ownedPhase(ctx, cancelBudget)
@@ -64,11 +90,11 @@ func (e *Engine) executePrepared(ctx context.Context, tr api.Transport, txn *api
 		unsafe = unsafe || (errors.As(err, &unsafeArm) && unsafeArm.UnconfirmedDeadman())
 		state, known := e.armState(txn.ID, fire, unsafe || err == nil)
 		if err != nil && !unsafe {
-			clearErr := clearRecordedDeadman()
+			clearErr := clearNoTimer()
 			return e.errored(ctx, txn, start, api.PhaseCapture, errors.Join(err, clearErr))
 		}
 		if known && len(state.Legs) == 0 {
-			if clearErr := clearRecordedDeadman(); clearErr != nil {
+			if clearErr := clearNoTimer(); clearErr != nil {
 				return e.errored(ctx, txn, start, api.PhaseCapture, clearErr)
 			}
 		} else if known {
@@ -84,7 +110,7 @@ func (e *Engine) executePrepared(ctx context.Context, tr api.Transport, txn *api
 				cancelErr := e.deadman.Cancel(owned, tr, txn.ID)
 				finish()
 				if cancelErr == nil {
-					cancelErr = clearRecordedDeadman()
+					cancelErr = clearConfirmed()
 				} else {
 					x.retainTimer(pre, cancelErr)
 				}
@@ -100,25 +126,28 @@ func (e *Engine) executePrepared(ctx context.Context, tr api.Transport, txn *api
 		// needs the normal confirmed-cancel cleanup on the commit path.
 		armed = true
 	}
-	cancelDeadman := func() error {
+	// cancelDeadman reports whether the host-side cancel was confirmed, and
+	// any error, including a failed clear of the record after a confirmed
+	// cancel.
+	cancelDeadman := func() (bool, error) {
 		if !armed {
-			return nil
+			return true, nil
 		}
 		owned, done := ownedPhase(ctx, cancelBudget)
 		defer done()
 		err := e.deadman.Cancel(owned, tr, txn.ID)
 		x.issue(err)
-		if err == nil {
-			// The host-side cancel is confirmed even if clearing the local durable
-			// record fails. Do not issue a second cancel against a finished leg;
-			// keep the record fail-closed for explicit acknowledgment instead.
-			armed = false
-			err = clearRecordedDeadman()
-			x.issue(err)
-		} else {
+		if err != nil {
 			x.retainTimer(pre, err)
+			return false, err
 		}
-		return err
+		// The host-side cancel is confirmed even if clearing the local durable
+		// record fails. Do not issue a second cancel against a finished leg;
+		// keep the record fail-closed for explicit acknowledgment instead.
+		armed = false
+		err = clearConfirmed()
+		x.issue(err)
+		return true, err
 	}
 	if armed {
 		// Between contenders that both arm, close the cross-process
@@ -128,7 +157,7 @@ func (e *Engine) executePrepared(ctx context.Context, tr api.Transport, txn *api
 		// is in-process only; this check makes no claim about that mixed race.
 		// Two armed contenders may both refuse rather than electing one winner.
 		if err := e.retainedDeadmanRefusal(ctx, txn.HostID, txn.ID); err != nil {
-			cancelErr := cancelDeadman()
+			_, cancelErr := cancelDeadman()
 			return e.errored(ctx, txn, start, api.PhaseCapture, errors.Join(err, cancelErr))
 		}
 	}
@@ -147,7 +176,9 @@ func (e *Engine) executePrepared(ctx context.Context, tr api.Transport, txn *api
 	// completed or become unknown. Do not return ctx.Err on the runner lane.
 	ok = ok && ctx.Err() == nil && !x.unknown()
 	if ok {
-		if err := cancelDeadman(); err == nil {
+		// A confirmed cancel keeps the change even when its record cannot be
+		// cleared: the error is reported and the record stays unresolved.
+		if confirmed, _ := cancelDeadman(); confirmed {
 			status := api.StatusCommitted
 			if staged {
 				status = api.StatusStaged
@@ -162,7 +193,7 @@ func (e *Engine) executePrepared(ctx context.Context, tr api.Transport, txn *api
 	if armed && len(remaining.DeadmanLegs) > 0 && (remaining.QuiescenceUnknown || remaining.Unrestorable || len(remaining.Pending) > 0) {
 		x.retainTimer(pre, fmt.Errorf("deadman remains armed: admitted work is unrestored or uncertain"))
 	} else {
-		_ = cancelDeadman()
+		_, _ = cancelDeadman()
 	}
 	status := rollbackStatus(rb, txn, steps)
 	if len(steps) == 0 {

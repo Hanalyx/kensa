@@ -165,14 +165,23 @@ func (e *Engine) finalize(
 	// caller never observes an unrecorded success. "Evidence written to the
 	// transaction log" must be a fact, not a claim.
 	resolution := store.Resolution{Resolved: physicalStatus == api.StatusCommitted || physicalStatus == api.StatusStaged || physicalStatus == api.StatusRolledBack || physicalStatus == api.StatusRecovered || (physicalStatus == api.StatusErrored && len(steps) == 0), Pending: []int{}}
+	uncleared := false
 	if x := executionOf(ctx); x != nil {
 		x.mu.Lock()
 		if x.timerUnsafe {
 			resolution.Resolved = false
+		} else if resolution.Resolved && x.uncleared {
+			// The timer is confirmed gone but its record could not be
+			// cleared. The outcome stands, with nothing pending, and the
+			// record stays unresolved for acknowledgment.
+			resolution.Resolved = false
+			resolution.DeadmanLegs = append([]store.DeadmanLeg(nil), x.deadmanLegs...)
+			resolution.DeadmanFiresAt = x.firesAt
+			uncleared = true
 		}
 		x.mu.Unlock()
 	}
-	if x := executionOf(ctx); x != nil && !resolution.Resolved {
+	if x := executionOf(ctx); x != nil && !resolution.Resolved && !uncleared {
 		resolution = x.resolution()
 	}
 	pc, persistDone := ownedPhase(ctx, persistBudget)
@@ -288,12 +297,19 @@ func (e *Engine) errored(ctx context.Context, txn *api.Transaction, startedAt ti
 	// it rather than treating it as a valid signed record.
 	result.Envelope = erroredEnvelope(txn, startedAt, now)
 	var unsafe *execution
+	var noTimer bool
 	if x := executionOf(ctx); x != nil {
 		x.mu.Lock()
 		if x.timerUnsafe {
 			unsafe = x
 			result.HostUnchanged = false
 			result.Error = errors.Join(result.Error, x.issues)
+		} else if x.uncleared {
+			// A confirmed cancel whose record could not be cleared: the
+			// host is unchanged, and the record stays unresolved.
+			unsafe = x
+		} else if x.noTimer {
+			noTimer = true
 		}
 		x.mu.Unlock()
 	}
@@ -302,6 +318,8 @@ func (e *Engine) errored(ctx context.Context, txn *api.Transaction, startedAt ti
 	var perr error
 	if rs, ok := e.store.(resolutionStore); ok && unsafe != nil {
 		perr = rs.PersistOutcome(pc, result, unsafe.resolution())
+	} else if ok && noTimer {
+		perr = rs.PersistOutcome(pc, result, store.Resolution{Resolved: true, Pending: []int{}})
 	} else {
 		perr = e.store.PersistResult(pc, result)
 	}
