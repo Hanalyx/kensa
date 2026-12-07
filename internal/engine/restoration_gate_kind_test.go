@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
-	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -95,6 +95,39 @@ func (r rootSession) Run(ctx context.Context, cmd string) (*api.CommandResult, e
 	return r.cancellationTransport.Run(ctx, cmd)
 }
 
+// bareHost is a root session on a host where no deadman ever ran, whatever
+// the machine running the test has: the deadman's directories are under an
+// empty temporary root, systemd is not PID 1, and at(1) has an empty queue.
+type bareHost struct {
+	rootSession
+	root, bin string
+}
+
+func newBareHost(t *testing.T, tr *cancellationTransport) bareHost {
+	t.Helper()
+	h := bareHost{rootSession: rootSession{tr}, root: t.TempDir(), bin: t.TempDir()}
+	for name, body := range map[string]string{"atq": "#!/bin/sh\nexit 0\n", "atrm": "#!/bin/sh\nexit 1\n"} {
+		if err := os.WriteFile(filepath.Join(h.bin, name), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return h
+}
+
+func (h bareHost) Run(ctx context.Context, cmd string) (*api.CommandResult, error) {
+	host := false
+	for _, p := range []string{"/var/lib/kensa", "/run/kensa", "/run/systemd/system", "atq", "atrm"} {
+		host = host || strings.Contains(cmd, p)
+	}
+	if !host {
+		return h.rootSession.Run(ctx, cmd)
+	}
+	for _, p := range []string{"/var/lib/kensa", "/run/kensa", "/run/systemd/system"} {
+		cmd = strings.ReplaceAll(cmd, p, h.root+p)
+	}
+	return h.rootSession.Run(ctx, "PATH="+h.bin+":$PATH; export PATH; "+cmd)
+}
+
 // The restoration gate has its own kind. An unconfirmed arm's opaque leg,
 // recorded with its completion known, is a possibly live timer and never an
 // idle gate: another entry's restoration stays refused. The gate itself is
@@ -172,17 +205,11 @@ func TestTheRestorationGateHasItsOwnKind(t *testing.T) {
 		f.expectFile(t, 0, true)
 	})
 	t.Run("an at leg on a host without /var/lib/kensa, with the real deadman", func(t *testing.T) {
-		if _, err := os.Stat("/var/lib/kensa"); err == nil {
-			t.Skip("this machine has /var/lib/kensa")
-		}
-		if _, err := exec.LookPath("atq"); err == nil {
-			t.Skip("this machine has at(1); its queue is not the test's")
-		}
 		f := withRealDeadman(t)
 		if err := f.store.RecordDeadman(ctx, f.txn.ID, atLeg("7"), time.Time{}); err != nil {
 			t.Fatal(err)
 		}
-		report, err := f.engine.RecoverReport(ctx, rootSession{f.transport}, f.txn.HostID)
+		report, err := f.engine.RecoverReport(ctx, newBareHost(t, f.transport), f.txn.HostID)
 		if err != nil || len(report.Results) != 1 || report.Results[0].Status != api.StatusRecovered {
 			t.Fatalf("a host that never had a deadman directory could not confirm the at leg gone: %+v %v", report, err)
 		}
