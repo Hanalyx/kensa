@@ -91,6 +91,19 @@ func (s *SQLite) LoadOpenJournalEntries(ctx context.Context) ([]api.JournalEntry
  WHERE t.id IS NULL AND COALESCE(m.resolved,0)=0 ORDER BY rj.created_at`)
 }
 
+// LoadResumableJournalEntries selects the entries that may be restorations
+// that did not finish: a rollback_failed or errored terminal whose safety
+// record is unresolved and still names pending steps. Recovery decides from
+// the record which of them it wrote and resumes only those.
+func (s *SQLite) LoadResumableJournalEntries(ctx context.Context) ([]api.JournalEntry, error) {
+	return s.loadJournalEntries(ctx, `SELECT rj.txn_id,rj.host_id,rj.rule_id,rj.transactional,rj.session_id,rj.phase,rj.cursor,rj.intent_json,rj.created_at
+ FROM recover_journal rj
+ JOIN transactions t ON t.id=rj.txn_id
+ JOIN transaction_resolution m ON m.txn_id=rj.txn_id
+ WHERE t.status IN ('rollback_failed','errored') AND m.resolved=0 AND m.pending_json IS NOT NULL AND m.pending_json<>'[]'
+ ORDER BY rj.created_at`)
+}
+
 // LoadJournalEntry resolves an explicit UUID independently of host wiring.
 // It does not make a terminal entry eligible for restoration.
 func (s *SQLite) LoadJournalEntry(ctx context.Context, id uuid.UUID) (api.JournalEntry, error) {

@@ -118,3 +118,27 @@ func verifyFailedRestoration(ctx context.Context, status api.TransactionStatus, 
 	}
 	return api.StatusRolledBack
 }
+
+// cutText says what a recovery whose connection was lost may have done to
+// the host, and what restores it.
+func (x *execution) cutText(entry api.JournalEntry) string {
+	x.mu.Lock()
+	var restored, unknown []int
+	for index, step := range x.steps {
+		switch {
+		case step.unknown:
+			unknown = append(unknown, index)
+		case step.restored:
+			restored = append(restored, index)
+		}
+	}
+	x.mu.Unlock()
+	sort.Ints(restored)
+	sort.Ints(unknown)
+	host := ""
+	if entry.HostID != "" {
+		host = " --host " + entry.HostID
+	}
+	return fmt.Sprintf("the connection to the host was lost during recovery: steps %v were restored; the restoration of steps %v may or may not have run, so the host may be partly restored. Steps not restored stay pending. To restore them, confirm on the host that no kensa work is still running, then run kensa recover%s --txn %s --acknowledge-quiescence, which resumes the pending steps",
+		restored, unknown, host, entry.TxnID)
+}

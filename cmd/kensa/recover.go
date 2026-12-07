@@ -101,7 +101,7 @@ func runRecover(ctx context.Context, dbPath string, args []string) error {
 		if host != "" && entry.HostID != "" && entry.HostID != host {
 			return errors.New("selected transaction belongs to another host")
 		}
-		_, readErr = s.Get(ctx, selected)
+		record, readErr := s.Get(ctx, selected)
 		if readErr != nil && !errors.Is(readErr, sql.ErrNoRows) {
 			return fmt.Errorf("read selected transaction: %w", readErr)
 		}
@@ -109,11 +109,16 @@ func runRecover(ctx context.Context, dbPath string, args []string) error {
 		if markerErr != nil {
 			return fmt.Errorf("read selected transaction's safety record: %w", markerErr)
 		}
-		legs := marker != nil && len(marker.DeadmanLegs) > 0
+		// Recorded legs are canceled on the host, and an unfinished
+		// recovery resumes there: both need a connection.
+		needsHost := marker != nil && len(marker.DeadmanLegs) > 0
+		if readErr == nil && engine.ResumableRestoration(record, marker) {
+			needsHost = true
+		}
 		switch {
-		case readErr == nil && !legs:
-			// A finished transaction with no recorded legs needs no
-			// connection: only its flag is acknowledged.
+		case readErr == nil && !needsHost:
+			// A finished transaction with nothing to cancel or resume needs
+			// no connection: only its flag is acknowledged.
 			report, clearErr := engine.New(engine.WithStore(s)).RecoverAcknowledged(ctx, nil, host, selected)
 			if clearErr != nil {
 				return clearErr
@@ -121,13 +126,13 @@ func runRecover(ctx context.Context, dbPath string, args []string) error {
 			printQuiescenceReceipt(os.Stderr, report, selected, entry.HostID)
 			return renderRecoverReport(bodyOut(quiet), os.Stderr, report, entry.HostID)
 		case readErr == nil:
-			// Its recorded legs are canceled over a connection to the host
-			// before anything is acknowledged.
+			// Its recorded legs are canceled, and an unfinished recovery
+			// resumes, over a connection to the host.
 			if host == "" {
 				host = entry.HostID
 			}
 			if host == "" {
-				return NewUsageError("the transaction has retained deadman legs and no stored host; pass --host so recovery can cancel them there")
+				return NewUsageError("the transaction has retained deadman legs or pending restoration and no stored host; pass --host so recovery can act there")
 			}
 		default:
 			if entry.HostID == "" {
@@ -205,6 +210,15 @@ func printQuiescenceReceipt(w io.Writer, report *engine.RecoveryReport, selected
 	}
 }
 
+func acknowledgedIn(report *engine.RecoveryReport, id uuid.UUID) bool {
+	for _, a := range report.Acknowledged {
+		if a == id {
+			return true
+		}
+	}
+	return false
+}
+
 // unreachableRecovery is what a recovery that cannot reach its host did.
 const unreachableRecovery = "the host could not be reached, so nothing was recovered or acknowledged, no retained deadman leg was canceled, and any retained-deadman gate on the host stays"
 
@@ -214,7 +228,12 @@ const unreachableRecovery = "the host could not be reached, so nothing was recov
 // an operator has to act on them.
 func renderRecoverReport(out, errOut io.Writer, report *engine.RecoveryReport, host string) error {
 	for _, id := range report.Fired {
-		fmt.Fprintf(errOut, "kensa recover: the deadman rollback of %s ran on the host (its fired marker is present), so the host may already be restored; its legs are not reported as canceled\n", id)
+		fmt.Fprintf(errOut, "kensa recover: the deadman rollback of %s ran on the host (its fired marker is present), so the host may already be restored; its legs are not reported as canceled, and any pending step recovery restores is written back from the state captured before the change\n", id)
+	}
+	for _, id := range report.AgentLegsUnchecked {
+		if acknowledgedIn(report, id) {
+			fmt.Fprintf(errOut, "kensa recover: the deadman legs of %s held by the kensa agent process were not checked; the acknowledgment rests on your confirmation, which is safe only once the host has rebooted since the connection was lost, and the agent may run the inverses during that reboot's shutdown\n", id)
+		}
 	}
 	for _, id := range report.LegsCanceled {
 		fmt.Fprintf(errOut, "kensa recover: the recorded deadman legs of %s were confirmed gone on the host this connection reached; recovery does not check that it is the machine that armed them\n", id)
@@ -236,7 +255,9 @@ func renderRecoverReport(out, errOut io.Writer, report *engine.RecoveryReport, h
 			ruleID = r.Envelope.RuleID
 		}
 		label := "recovery-result"
-		if r.Status == api.StatusRecovered && r.HostUnchanged && r.Error == nil {
+		// A resumed recovery completes the way a manual rollback does, and
+		// its record reads rolled_back.
+		if (r.Status == api.StatusRecovered || r.Status == api.StatusRolledBack) && r.HostUnchanged && r.Error == nil {
 			label = "recovered"
 		} else {
 			failed++
@@ -264,7 +285,8 @@ func renderRecoverReport(out, errOut io.Writer, report *engine.RecoveryReport, h
 	}
 	fmt.Fprintln(errOut, "  Before running recovery again for a refused transaction, check whether the host")
 	fmt.Fprintln(errOut, "  changed since the interruption: recovery restores the state captured before it,")
-	fmt.Fprintln(errOut, "  and crash-open replay retains that inherited risk. Terminal entries are never replayed.")
+	fmt.Fprintln(errOut, "  and crash-open replay retains that inherited risk. Terminal entries are never replayed;")
+	fmt.Fprintln(errOut, "  a recovery that did not finish resumes only its pending steps.")
 	return fmt.Errorf("refused %d interrupted transaction(s) on %s; inspect the identity or quiescence findings",
 		len(report.Refusals), host)
 }
@@ -273,14 +295,22 @@ func printRecoverUsage(w io.Writer) {
 	fmt.Fprintln(w, `Usage: kensa recover [flags]
 
 Compensate only interrupted transactions without a terminal record, using the
-durable recovery journal. Terminal outcomes are never automatically restored.
+durable recovery journal. Terminal outcomes are never automatically restored,
+with one exception: a recovery that did not finish, such as one whose
+connection was lost, resumes its pending steps, and only those.
 Default recovery refuses detected unknown quiescence. After confirming on the
 host that remote work stopped and every listed timer either completed its
 rollback or is gone without running, use --txn UUID with
 --acknowledge-quiescence to clear one flag and its host-admission gate.
-For a terminal transaction this only records an unsigned clearance timestamp:
-no inverse runs. Then use kensa rollback --txn UUID as a separate operator action;
-it returns non-success and retains the original status while pending indices remain.
+Retained deadman legs are canceled on the host first, and the clearance is
+refused unless each one is confirmed gone; this needs the host reachable.
+Legs held by the kensa agent process are not checked: they rest on your
+confirmation that the agent process has ended, for example after a reboot.
+For a recovery that did not finish, the acknowledgment then resumes its
+pending steps. For any other terminal transaction it only records an unsigned
+clearance timestamp: no inverse runs. Then use kensa rollback --txn UUID as a
+separate operator action; it returns non-success and retains the original
+status while pending indices remain.
 The paired acknowledgment resolves by UUID even when the stored host is empty.
 A conflicting known host is refused; this does not repair missing host wiring.
 

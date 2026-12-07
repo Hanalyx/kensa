@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -95,6 +96,13 @@ func (e *Engine) recoverReport(ctx context.Context, transport api.Transport, hos
 		return report, nil
 	}
 	entries, err := js.LoadOpenJournalEntries(ctx)
+	if rs, ok := e.store.(interface {
+		LoadResumableJournalEntries(context.Context) ([]api.JournalEntry, error)
+	}); ok && err == nil && selected == uuid.Nil {
+		var resumable []api.JournalEntry
+		resumable, err = rs.LoadResumableJournalEntries(ctx)
+		entries = append(entries, resumable...)
+	}
 	if selected != uuid.Nil {
 		lookup, ok := e.store.(interface {
 			LoadJournalEntry(context.Context, uuid.UUID) (api.JournalEntry, error)
@@ -148,10 +156,12 @@ func (e *Engine) recoverReport(ctx context.Context, transport api.Transport, hos
 			}
 		}
 		terminal := false
+		var record *api.TransactionRecord
 		if reader, ok := e.store.(interface {
 			Get(context.Context, uuid.UUID, ...api.GetOption) (*api.TransactionRecord, error)
 		}); ok {
-			_, readErr := reader.Get(ctx, entry.TxnID)
+			var readErr error
+			record, readErr = reader.Get(ctx, entry.TxnID)
 			if readErr == nil {
 				terminal = true
 			} else if !errors.Is(readErr, sql.ErrNoRows) {
@@ -159,7 +169,11 @@ func (e *Engine) recoverReport(ctx context.Context, transport api.Transport, hos
 				continue
 			}
 		}
-		if terminal && selected == uuid.Nil {
+		// A terminal entry is never replayed, with one exception: a
+		// restoration that did not finish. Its pending steps resume, and
+		// only those.
+		resumable := terminal && ResumableRestoration(record, marker)
+		if terminal && selected == uuid.Nil && !resumable {
 			continue
 		}
 		// Validate private pending indices before an explicit clearance, too.
@@ -179,14 +193,14 @@ func (e *Engine) recoverReport(ctx context.Context, transport api.Transport, hos
 				continue
 			}
 		}
-		if !terminal && entry.HostID == "" {
+		if (!terminal || resumable) && entry.HostID == "" {
 			refuse([]RecoveryFinding{{Code: FindingResolutionInvalid, StepIndex: -1, Detail: "interrupted transaction has no stored host identity; an operator-supplied target cannot establish it"}})
 			continue
 		}
-		if !terminal && transport == nil {
+		if (!terminal || resumable) && transport == nil {
 			return nil, fmt.Errorf("interrupted transaction needs a transport before restoration")
 		}
-		if marker != nil && !marker.QuiescenceUnknown && len(marker.DeadmanLegs) > 0 && selected == uuid.Nil && !terminal {
+		if marker != nil && !marker.QuiescenceUnknown && len(marker.DeadmanLegs) > 0 && selected == uuid.Nil && (!terminal || resumable) {
 			// The entry's own recorded legs are its only obstacle. Cancel
 			// them over this connection; restoration goes on only when every
 			// one is confirmed gone.
@@ -235,7 +249,7 @@ func (e *Engine) recoverReport(ctx context.Context, transport api.Transport, hos
 		} else if selected != uuid.Nil {
 			return nil, fmt.Errorf("%s is not marked quiescence unknown", selected)
 		}
-		if terminal {
+		if terminal && !resumable {
 			continue
 		}
 		if gateErr := e.retainedDeadmanRefusal(ctx, hostKeys(transport, entry.HostID), uuid.Nil); gateErr != nil {
@@ -263,15 +277,100 @@ func (e *Engine) recoverReport(ctx context.Context, transport api.Transport, hos
 			x.steps[ps.StepIndex] = &attemptedStep{result: s, classified: e.completionSource(transport) != nil, ack: true}
 		}
 		rb := e.rollback(rc, transport, attempted, preStates, "recovery")
+		if terminal {
+			report.Results = append(report.Results, e.resumeOutcome(rc, entry, record, rb))
+			continue
+		}
 		status := api.StatusRecovered
 		if !rollbackClean(rb) {
 			status = api.StatusRollbackFailed
 		}
 		result := e.finalize(rc, transport, txn, entry.CreatedAt, status, nil, preStates, nil, rb)
+		if x.unknown() {
+			result.Error = errors.Join(result.Error, errors.New(x.cutText(entry)))
+		}
 		report.Results = append(report.Results, result)
 	}
 	if selected != uuid.Nil && !found {
 		return nil, fmt.Errorf("no unknown unresolved transaction %s for host %q", selected, hostID)
 	}
 	return report, nil
+}
+
+// ResumableRestoration reports whether a terminal record is a recovery
+// that did not finish: an outcome recovery wrote, rollback_failed or
+// demoted to errored, whose safety record is unresolved and still names
+// pending steps. An outcome from a run is not resumed here; kensa rollback
+// --txn restores it from its recorded steps.
+func ResumableRestoration(record *api.TransactionRecord, marker *store.Resolution) bool {
+	if record == nil || (record.Status != api.StatusRollbackFailed && record.Status != api.StatusErrored) ||
+		marker == nil || marker.Resolved || len(marker.Pending) == 0 || record.Envelope == nil {
+		return false
+	}
+	for _, r := range record.Envelope.RollbackResults {
+		if r.Source == "recovery" {
+			return true
+		}
+	}
+	return false
+}
+
+// resumeOutcome records a resumed restoration. The transaction already has
+// its terminal record, so the outcome is written the way a manual rollback
+// writes one: restored steps leave the pending list, and the record becomes
+// rolled_back only when nothing is left. A step whose completion is unknown
+// stays pending and the record is marked unknown again.
+func (e *Engine) resumeOutcome(ctx context.Context, entry api.JournalEntry, record *api.TransactionRecord, rb []api.RollbackResult) *api.TransactionResult {
+	x := executionOf(ctx)
+	now := time.Now().UTC()
+	result := &api.TransactionResult{
+		TransactionID: entry.TxnID, Status: api.StatusRollbackFailed, RollbackResults: rb,
+		StartedAt: entry.CreatedAt, FinishedAt: now,
+		Envelope: &api.EvidenceEnvelope{TransactionID: entry.TxnID, HostID: entry.HostID, RuleID: entry.RuleID, Decision: api.StatusRollbackFailed},
+	}
+	x.mu.Lock()
+	result.Error = x.issues
+	x.mu.Unlock()
+	if x.unknown() {
+		if rs, ok := e.store.(resolutionStore); ok {
+			pc, done := safetyContext(ctx)
+			result.Error = errors.Join(result.Error, rs.MarkQuiescenceUnknown(pc, entry.TxnID, x.resolution()))
+			done()
+		}
+		result.Error = errors.Join(result.Error, errors.New(x.cutText(entry)))
+		return result
+	}
+	var restored []api.RollbackResult
+	for _, r := range rb {
+		if r.Success && !r.PartialRestore {
+			restored = append(restored, r)
+		}
+	}
+	rs, ok := e.store.(RollbackStore)
+	if !ok {
+		result.Error = errors.Join(result.Error, errors.New("the store cannot record a resumed restoration"))
+		return result
+	}
+	if len(restored) > 0 {
+		pc, done := ownedPhase(ctx, persistBudget)
+		err := rs.PersistRollback(pc, entry.TxnID, restored, now)
+		done()
+		if err != nil {
+			result.Error = errors.Join(result.Error, fmt.Errorf("record the resumed restoration: %w", err))
+			return result
+		}
+	}
+	marker, err := e.store.(resolutionStore).LoadResolution(ctx, entry.TxnID)
+	switch {
+	case err != nil:
+		result.Error = errors.Join(result.Error, fmt.Errorf("reload the resumed restoration: %w", err))
+	case marker == nil || marker.Resolved:
+		result.Status = api.StatusRolledBack
+		result.HostUnchanged = true
+		result.RolledBackAt = &now
+		result.Envelope.Decision = api.StatusRolledBack
+	default:
+		result.Error = errors.Join(result.Error, fmt.Errorf("restoration resumed but steps %v remain pending", marker.Pending))
+	}
+	return result
 }

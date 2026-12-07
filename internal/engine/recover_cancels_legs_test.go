@@ -160,8 +160,8 @@ func TestRecoveryCancelsRecordedLegsBeforeItClearsThem(t *testing.T) {
 			t.Fatal(err)
 		}
 		report, err := e.RecoverAcknowledged(ctx, NewFakeTransport(), "h", id)
-		if err != nil || len(report.Acknowledged) != 1 || timer.calls != 0 {
-			t.Fatalf("an agent-only record cannot be acknowledged: %+v, %v, calls=%d", report, err, timer.calls)
+		if err != nil || len(report.Acknowledged) != 1 || timer.calls != 0 || len(report.AgentLegsUnchecked) != 1 {
+			t.Fatalf("an agent-only record cannot be acknowledged, or its unchecked legs are not reported: %+v, %v, calls=%d", report, err, timer.calls)
 		}
 	})
 	t.Run("recover without acknowledgment keeps an agent leg", func(t *testing.T) {

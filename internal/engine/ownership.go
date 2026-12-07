@@ -153,10 +153,16 @@ func (e *Engine) cancelRecordedLegs(ctx context.Context, transport api.Transport
 	legs := marker.DeadmanLegs
 	if acknowledged {
 		legs = nil
+		agent := false
 		for _, leg := range marker.DeadmanLegs {
 			if leg.Scheduler != "agent" {
 				legs = append(legs, leg)
+			} else {
+				agent = true
 			}
+		}
+		if agent {
+			report.AgentLegsUnchecked = append(report.AgentLegsUnchecked, entry.TxnID)
 		}
 		if len(legs) == 0 {
 			return ""

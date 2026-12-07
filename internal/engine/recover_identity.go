@@ -70,6 +70,10 @@ type RecoveryReport struct {
 	// Fired are transactions whose deadman rollback ran on the host: the
 	// fired marker is present, so the host may already be restored.
 	Fired []uuid.UUID
+	// AgentLegsUnchecked are acknowledged transactions with legs held by
+	// the kensa agent process, which recovery cannot check: they rest on
+	// the operator's confirmation.
+	AgentLegsUnchecked []uuid.UUID
 }
 
 // validateRecoveryIdentity decides whether recovery can establish, one to
