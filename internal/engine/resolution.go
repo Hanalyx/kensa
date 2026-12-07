@@ -139,6 +139,19 @@ func (x *execution) cutText(entry api.JournalEntry) string {
 	if entry.HostID != "" {
 		host = " --host " + entry.HostID
 	}
-	return fmt.Sprintf("the connection to the host was lost during recovery: steps %v were restored; the restoration of steps %v may or may not have run, so the host may be partly restored. Steps not restored stay pending. To restore them, confirm on the host that no kensa work is still running, then run kensa recover%s --txn %s --acknowledge-quiescence, which resumes the pending steps",
-		restored, unknown, host, entry.TxnID)
+	text := "the connection to the host was lost during recovery"
+	if len(restored) > 0 {
+		text += fmt.Sprintf(": steps %v were restored", restored)
+	}
+	if len(unknown) > 0 {
+		sep := ": "
+		if len(restored) > 0 {
+			sep = "; "
+		}
+		// The completion of these restorations was lost: the record cannot
+		// tell whether they ran.
+		text += fmt.Sprintf("%sthe restoration of steps %v may or may not have run, so the host may be partly restored", sep, unknown)
+	}
+	return text + fmt.Sprintf(". Steps not restored stay pending. To restore them, confirm on the host that no kensa work is still running, then run kensa recover%s --txn %s --acknowledge-quiescence, which resumes the pending steps",
+		host, entry.TxnID)
 }
