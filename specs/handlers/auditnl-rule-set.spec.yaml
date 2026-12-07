@@ -1,6 +1,6 @@
 spec:
     id: auditnl-rule-set
-    version: 0.7.1
+    version: 0.7.2
     status: draft
     tier: 1
 
@@ -250,12 +250,17 @@ spec:
               longer listed (verified) or which lines are still listed or
               may be. The read-back compares wires, so it relies on the
               kernel listing a rule with BuildRule's wire. That was measured
-              only on Rocky 9.8 (audit 3.1.5), for 132 of the 134 rule lines
-              of the corpus at 64acb9d: the xattr b64 auid>=1000 line was
-              already loaded there (its boot-loaded copy listed with
-              BuildRule's wire), and the ssh-keysign path rule does not load
-              on Rocky. And on RHEL 10.2 (audit 4.0.3), for 133 of the 134
-              lines of the corpus of 2026-11-13, ssh-keysign not measured.
+              on two hosts only. On Rocky 9.8 (audit 3.1.5), 132 of the 134
+              rule lines of the corpus at 64acb9d were each loaded over
+              netlink and with auditctl and listed with BuildRule's wire; the
+              xattr b64 auid>=1000 line was already loaded there (its
+              boot-loaded copy listed with BuildRule's wire), and the Ubuntu
+              ssh-keysign path rule (/usr/lib/openssh/ssh-keysign) does not
+              load on Rocky. On RHEL 10.2 (audit 4.0.3), only an auditctl load
+              was compared with BuildRule's wire: 134 of the 135 lines of the
+              corpus of 2026-11-13 were measured, covering 133 of the 134
+              lines at 64acb9d; auditctl refused the Ubuntu ssh-keysign path
+              rule, so that line was not measured.
           type: security
           enforcement: error
         - id: C-16

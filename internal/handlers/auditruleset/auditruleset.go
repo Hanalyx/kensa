@@ -487,12 +487,16 @@ func unloadedLines(lines []string, loaded [][]byte) ([]pendingLine, error) {
 // v2.6.2's DeleteRule reads the kernel's reply but never parses its error
 // code, so it returns nil even when the kernel refuses the unload. The
 // read-back compares wires, so it relies on the kernel listing a rule with
-// the wire BuildRule made of it. That was measured only on Rocky 9.8 (audit
-// 3.1.5), for 132 of the 134 rule lines of the corpus this change is based
-// on, and on RHEL 10.2 (audit 4.0.3), for 133 of the 134 lines of the corpus
-// of 2026-11-13. On Rocky the xattr b64 auid>=1000 line was already loaded
-// (its boot-loaded copy listed with BuildRule's wire), and the ssh-keysign
-// path rule does not load there; ssh-keysign was not measured on RHEL 10.2.
+// the wire BuildRule made of it. That was measured only on two hosts. On
+// Rocky 9.8 (audit 3.1.5), each of 132 of the 134 rule lines of the corpus
+// this change is based on was loaded both over netlink and with auditctl and
+// listed with BuildRule's wire; the xattr b64 auid>=1000 line was already
+// loaded (its boot-loaded copy listed with BuildRule's wire), and the Ubuntu
+// ssh-keysign path rule (/usr/lib/openssh/ssh-keysign) does not load there.
+// On RHEL 10.2 (audit 4.0.3), only an auditctl load was compared with
+// BuildRule's wire: 134 of the 135 lines of the corpus of 2026-11-13 were
+// measured, covering 133 of the 134 lines of this corpus; auditctl refused
+// the Ubuntu ssh-keysign path rule, so that line was not measured.
 func undoLoads(c auditnl.AuditClient, done []pendingLine, unconfirmed bool) string {
 	if len(done) == 0 {
 		return "this apply loaded no rule, so there is nothing to unload"
