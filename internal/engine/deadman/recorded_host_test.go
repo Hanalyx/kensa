@@ -450,6 +450,20 @@ func TestAMissingMarkerDirectoryIsNotFiredUnderASearchableAncestor(t *testing.T)
 		removeAll(t, h.path("/var"))
 		gone(t, h)
 	})
+	t.Run("a host with no dirname", func(t *testing.T) {
+		h := newShellHost(t)
+		h.rootID = true
+		removeAll(t, h.path("/var/lib/kensa"))
+		if err := os.WriteFile(filepath.Join(h.bin, "dirname"), []byte("#!/bin/sh\nexit 127\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		bounded, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		got, err := deadman.New(0, nil).CancelRecorded(bounded, h, txn, legs)
+		if err != nil || len(got.Remaining) != 0 || got.Fired {
+			t.Fatalf("the walk-up depends on dirname: %+v %v", got, err)
+		}
+	})
 	t.Run("the nearest existing ancestor is a symlink", func(t *testing.T) {
 		h := newShellHost(t)
 		h.rootID = true

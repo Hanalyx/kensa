@@ -263,13 +263,16 @@ func rollbackNotRunning(ctx context.Context, transport api.Transport, txnID uuid
 // so absence counts only from a directory it can search. A host where no
 // deadman ever ran has no marker directory, and often no /var/lib/kensa:
 // there the marker cannot exist when the nearest existing ancestor is a
-// real directory, not a symlink, that the session can search.
+// real directory, not a symlink, that the session can search. The walk-up
+// uses only the shell: it strips one path component at a time and stops at
+// /, which reads as no answer unless it is a directory the session can
+// search.
 func firedMarkerAnswered(ctx context.Context, transport api.Transport, txnID uuid.UUID) (bool, error) {
 	res, err := transport.Run(ctx, fmt.Sprintf("M=%s; D=%s; "+
 		"if [ -e \"$M\" ]; then echo __FIRED__; "+
 		"elif [ -d \"$D\" ] && [ -x \"$D\" ]; then echo __NOT_FIRED__; "+
 		"elif [ -e \"$D\" ] || [ -L \"$D\" ]; then echo __MARKER_UNREADABLE__; "+
-		"else A=$D; while [ ! -e \"$A\" ] && [ ! -L \"$A\" ]; do A=$(dirname \"$A\"); done; "+
+		"else A=$D; while [ ! -e \"$A\" ] && [ ! -L \"$A\" ] && [ \"$A\" != / ]; do A=${A%%/*}; [ -z \"$A\" ] && A=/; done; "+
 		"if [ ! -L \"$A\" ] && [ -d \"$A\" ] && [ -x \"$A\" ]; then echo __NOT_FIRED__; "+
 		"else echo \"__ANCESTOR_UNREADABLE__:$A\"; fi; fi",
 		shellQuote(firedMarkerPath(txnID)), shellQuote(scriptDir)))
