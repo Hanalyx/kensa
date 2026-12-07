@@ -412,6 +412,14 @@ func scanWithOptionalOverrides(ctx context.Context, scanner ScannerBackend, tran
 // may be retried after recovery finishes. The partial result itself grants
 // no permission.
 //
+// A host with retained deadman work from an earlier transaction refuses
+// new work before any host change: each refused transaction has Status
+// errored, HostUnchanged true, and an Error naming the retained timers. The
+// check covers the host named here and the host the connection reports.
+// There is no library call that acknowledges retained work; run
+// kensa --db STORE recover --host H --txn UUID --acknowledge-quiescence
+// against the same store.
+//
 // Returns [ErrNotYetImplemented] when [Config.Scanner] is nil.
 func (k *Kensa) Remediate(ctx context.Context, host HostConfig, rules []*Rule, opts ...RunOption) (*RemediationResult, error) {
 	if k.config.Scanner == nil || k.config.TransportFactory == nil {
@@ -483,7 +491,9 @@ func remediateWithOptionalOverrides(ctx context.Context, scanner ScannerBackend,
 // lists each retained scheduler identity; the operator confirms on that host
 // that remote work stopped and every listed timer completed its rollback or is
 // gone without running, then uses
-// kensa recover --host H --txn UUID --acknowledge-quiescence.
+// kensa recover --host H --txn UUID --acknowledge-quiescence,
+// which cancels the recorded timers on the host first and is refused unless
+// the host confirms each one gone. There is no library call for it.
 // This refusal can return an error even when no inverse ran.
 //
 // Returns [ErrNotYetImplemented] when [Config.Log] is nil or
@@ -546,6 +556,14 @@ func (k *Kensa) Plan(ctx context.Context, host HostConfig, rule *Rule) (*Plan, e
 // the caller set is kept, even when it differs from host, so a plan with a
 // caller-set HostID and no FleetID is recorded with the caller's host and
 // host.FleetID.
+//
+// A host with retained deadman work from an earlier transaction refuses
+// new work before any host change: each refused transaction has Status
+// errored, HostUnchanged true, and an Error naming the retained timers. The
+// check covers the host named here and the host the connection reports.
+// There is no library call that acknowledges retained work; run
+// kensa --db STORE recover --host H --txn UUID --acknowledge-quiescence
+// against the same store.
 //
 // Returns [ErrNotYetImplemented] when [Config.Engine] or
 // [Config.TransportFactory] is nil.

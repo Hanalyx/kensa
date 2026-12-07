@@ -89,33 +89,64 @@ any pair).
   explicit transaction error and HostUnchanged=false. Default crash-open
   recovery and manual rollback refuse that unknown state. After checking remote
   work has stopped, an operator uses paired --txn UUID and
-  --acknowledge-quiescence flags. A terminal transaction can be identified by
-  UUID without --host. Current shipped Remediate and Execute paths store the
-  connected host; older or custom records can still have an empty host.
-  This clears only its flag and records an unsigned timestamp; no restoration
-  runs. It also clears the admission gate only after the operator confirms on
-  the host that remote work stopped and every listed timer either completed
-  its rollback or is gone without running. Then use
-  kensa rollback --txn as a separate operator action. That rollback restores
-  eligible successful steps but returns non-success, preserves the original
-  terminal status and names any pending failed-step indices it cannot restore.
-  A conflicting nonempty stored host is refused. Existing empty-host records
-  are not repaired, and a timestamp is neither an audit event nor machine proof.
-  An interrupted entry without a terminal row and without a stored host
-  remains unreachable through CLI recovery. Supplying a host cannot establish
-  that identity; this change does not repair that existing library-path limit.
+  --acknowledge-quiescence flags with the host's connection flags. When the
+  transaction has recorded deadman timers, the acknowledgment first cancels
+  them on the host and is refused unless the host confirms each one gone, so
+  the host must be reachable; when it is not, nothing is acknowledged and the
+  gate stays. Timers held by the kensa agent process are not checked: the
+  acknowledgment rests on the operator's confirmation, which is safe only once
+  the host has rebooted since the connection was lost. A timer whose rollback
+  already ran is reported as fired, not canceled. A timer reads as gone on any
+  machine without it; recovery does not check that the connection reached the
+  machine that armed it. There is no way to clear the record of a host that
+  can no longer be reached; the gate refuses only new work under that host's
+  name.
 
-  Recover selects only unfinished transactions with no terminal record.
-  Newly unresolved terminal recovery does not ship. Terminal outcomes remain
-  honestly recorded, and manual rollback retains its existing failed-step
-  skip. Pruning keeps open PREPARE data and a session explicitly linked from
-  that journal. Legacy open entries without such a link do not protect a
-  session header. Terminal outcomes remain prunable unless they still carry a
-  durable timer identity. Prune retains that transaction, recovery data and
-  linked session, and reports it separately, until its owning transaction
-  confirms cancellation or the operator acknowledges it. Other terminal
-  journal and marker data are deleted atomically. A fully successful manual
-  restore resolves its marker atomically, preventing later automatic replay.
+  After any cancel, the acknowledgment restores an unfinished transaction
+  from captured pre-state, which can overwrite changes made on the host since,
+  and resumes a recovery that did not finish (see below). The refusal's
+  acknowledgment hint always names a host and the connection flags. For any other terminal transaction it clears the flag and the
+  admission gate, records an unsigned timestamp and runs no inverse; one with
+  no recorded timers is cleared by UUID without --host or a connection. Then
+  use kensa rollback --txn as a separate operator action. That rollback
+  restores eligible successful steps but returns non-success, preserves the
+  original terminal status and names any pending failed-step indices it
+  cannot restore. A conflicting nonempty stored host is refused. Current
+  shipped Remediate and Execute paths store the connected host; older or
+  custom records can still have an empty host, and they are not repaired. A
+  timestamp is neither an audit event nor machine proof.
+
+  **Behavior change:** recovery now refuses an interrupted entry with no
+  terminal row and no stored host, through both the CLI and the library.
+  Before this change, library recovery called with no host filter restored
+  such an entry over the caller's connection. Supplying a host cannot establish which machine the
+  entry changed.
+
+  Recover selects unfinished transactions with no terminal record, with one
+  exception: a recovery that did not finish. When the connection is lost
+  while recovery restores a transaction, the outcome it records
+  (rollback_failed, or errored when its evidence could not be signed) keeps
+  the unrestored steps pending and says which steps were restored, which
+  restorations may or may not have run, and which command resumes. A later
+  recover resumes it: while its completion is unknown, a plain rerun refuses
+  and names the acknowledgment; otherwise it resumes. The resume restores only
+  the pending steps and records the outcome as manual rollback does, so the
+  transaction becomes rolled_back only when nothing is left; a cut during the
+  resume keeps the step pending and marks it unknown again. Recover never
+  resumes a run's own outcome. Other terminal outcomes remain honestly
+  recorded, and manual rollback retains its existing failed-step skip.
+
+  Pruning keeps open PREPARE data and a session explicitly linked from that
+  journal. Legacy open entries without such a link do not protect a session
+  header. Terminal outcomes remain prunable, with two exceptions kept with
+  their sessions and reported separately: a transaction that still carries a
+  durable timer identity ("active deadman retained"), until its timers are
+  confirmed canceled or the operator acknowledges it; and a rollback_failed or
+  errored transaction with pending steps and an open journal entry
+  ("unfinished restoration retained"), whose pre-states are what restore it.
+  Other terminal journal and marker data are deleted atomically. A fully
+  successful manual restore resolves its marker atomically, preventing later
+  automatic replay.
 
   On a failure path, an unrestored or uncertain admitted effect keeps its
   direct-SSH deadman armed as the restorer of last resort. Kensa writes an
@@ -123,15 +154,35 @@ any pair).
   unit and each at(1) job number plus its transaction marker before the first
   Apply. A successful inert Arm clears its sentinel and records no gate; a
   crash between the sentinel write and that reply leaves a conservative gate
-  that needs acknowledgment. Run, ExecutePlan, manual rollback and
-  recovery restoration refuse later mutation on the same recorded host while
-  any recorded leg may remain. Fire time is informational only and never clears
-  the gate. It clears only after the owning commit path confirms cancellation,
-  or an operator explicitly acknowledges after making the stated host checks.
-  Admission never queries or clears another process's record. Commit-path
-  systemd cancellation verifies both the timer and service and rejects empty or
-  partial state. The at(1) path rereads the fired marker after each cancellation
-  stage and rejects a job that atrm says is already running. Agent cancellation
+  that needs acknowledgment. A lost answer while arming refuses the arm
+  rather than continuing with one scheduler; an at(1) that refuses outright
+  leaves the systemd timer as the only leg. Run, ExecutePlan, Remediate,
+  Execute, manual rollback and recovery restoration refuse later mutation on
+  the same host while any recorded leg may remain. The gate is checked under
+  every host name in play: the host the caller named or the record stores, and
+  the host name the connection reports. A name for the same machine that
+  neither the caller nor the connection reports is not matched. When the
+  gate cannot read its records, it refuses the same way. Fire time is
+  informational only and never clears the gate. It clears only after the
+  owning commit path confirms cancellation, recovery confirms on the host that
+  every recorded timer is gone, or an operator explicitly acknowledges after
+  making the stated host checks. Admission never queries or clears another
+  process's record.
+
+  `kensa remediate` now exits 1 when any rule is refused by this gate. Each
+  refused rule is printed to stderr with its retained timers and the
+  acknowledgment command; the result document on stdout is unchanged and
+  complete. Other failing or errored rules still exit 0.
+
+  The deadman script writes its fired marker as its first effect, before it
+  takes its lock, and a cancel that finds the marker keeps it. Commit-path
+  systemd cancellation verifies both the timer and service, rejects empty or
+  partial state, and treats a start job still queued for either unit as not
+  canceled. The at(1) path rereads the fired marker after each cancellation
+  stage and rejects a job that atrm says is already running. An at(1) that
+  queues a job without warning while atd is not running is not detected: the
+  job is listed and never runs, and on a host with at(1) alone that arm
+  protects nothing. Agent cancellation
   reports whether rollback execution began; an already-started, already-fired,
   disappeared or older state-less response is not accepted as a clean cancel.
   Safety-marker writes and failed arm cleanup own independent budgets outside
@@ -173,8 +224,11 @@ any pair).
   changing only the library pin fails at store open. OpenWatch's own transport
   keeps earlier-step compensation and the failed-step skip. Manual Rollback
   can return a new unknown-quiescence refusal, with usable UUID clearance
-  guidance even if host identity is empty. The source-reviewed adapter calls
-  Remediate and Rollback; other paths and consumers are unassessed. OpenWatch
+  guidance even if host identity is empty. Remediate and Execute can be
+  refused per host by a retained deadman. There is no library acknowledgment
+  call; clearance means running kensa --db STORE recover against the same
+  store. The source-reviewed adapter calls Remediate, Rollback and Plan; other
+  paths and consumers are unassessed. OpenWatch
   itself has not been built or run against this change. Written consumer
   clearance and the independent review/release gates remain required.
 
@@ -188,8 +242,11 @@ any pair).
   **Migration:** stop all Kensa processes and close old database handles,
   take a consistent backup including outstanding WAL data, then upgrade.
   Internal migration 4 adds private resolution metadata and an old-reader
-  guard without rewriting signed history. Migration 5 appends durable timer-leg
-  identity while preserving that guard. Do not mix old open handles, remove the
+  guard without rewriting signed history. Migration 4 was edited after review
+  candidates had applied it; opening a store migrated by the earliest
+  candidate adds the column it lacks before migration 5 runs. Migration 5
+  appends durable timer-leg identity and a separate work-uncertainty flag
+  while preserving that guard. Do not mix old open handles, remove the
   guard, or lower the version to force a downgrade. Older default
   remediation binaries may first bootstrap the agent cache and handshake
   before store open, as in their ordinary run; the guard prevents database

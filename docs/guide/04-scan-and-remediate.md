@@ -377,6 +377,14 @@ A scan that completes but finds failing rules still exits `0`; the
 failures are in the result, not the exit status. Read the result
 document (or the rows) for the compliance verdict.
 
+`remediate` is the same, with one exception. When a rule is refused
+because the host still has deadman work retained from an earlier
+transaction, `remediate` prints each refused rule to stderr, with the
+retained timers and the command that acknowledges them, and exits `1`
+("could not proceed"). The result document on stdout is still complete
+and valid in every output format. See
+[05 · Rollback and history](05-rollback-and-history.md#retained-deadman-work).
+
 ## Next
 
 [05 · Rollback and history](05-rollback-and-history.md) covers undoing a

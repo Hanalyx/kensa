@@ -59,6 +59,11 @@ Run `kensa <command> --help` for a subcommand's own flags.
 | `1` | Runtime error |
 | `2` | Usage error (bad flag, unknown subcommand, missing required arg) |
 
+`remediate` uses exit `1` when any rule is refused because the host has
+retained deadman work from an earlier transaction; each refused rule is
+printed to stderr, and the result on stdout is still complete. Other
+failing or errored rules still exit `0`.
+
 `verify` uses exit `1` for an invalid or unverified signature, or rejection
 by CLI policy. See [verify](#verify) for the full table and planned v0.13.0
 breaking change.
@@ -292,24 +297,36 @@ kensa rollback --txn 9d4b... -H rhel9-host.example.com -u admin --sudo   # legac
 
 Compensate only transactions interrupted before they reached a terminal
 status, using the durable crash-recovery journal. Terminal outcomes are never
-selected automatically. Each eligible open transaction is rolled back from
-captured pre-state and recorded with its actual recovery result. Identity
-mismatch, unknown quiescence, missing state, an unregistered mechanism, or a
-failed inverse is refused or reported as failed; nothing is called recovered
-unless restoration succeeded.
+replayed, with one exception: a recovery that lost its connection partway
+resumes, restoring only its pending steps. Each eligible open transaction is
+rolled back from captured pre-state and recorded with its actual recovery
+result. Identity mismatch, unknown quiescence, missing state, an unregistered
+mechanism, or a failed inverse is refused or reported as failed; nothing is
+called recovered unless restoration succeeded.
 Holds an exclusive recover lock, so it never races a live kensa on the
 same store. Run it after a crash, when no live kensa is operating the
 host. See [05-rollback-and-history](05-rollback-and-history.md) and the
 crash-recovery note in [10-mechanisms](10-mechanisms.md).
 
-`--host` is required for actual open-entry restoration. For one terminal
-transaction with detected unknown quiescence, `--txn UUID` and
-`--acknowledge-quiescence` must be supplied together. After the operator confirms
-that remote work stopped and every listed timer completed its rollback or is
-gone without running, that form
-records metadata only and can omit `--host`; it makes no host connection and
-runs no inverse. Manual rollback is a separate command and reports any pending
-indices it cannot restore.
+A transaction whose deadman timers are still recorded gates new work on the
+host. The gate is checked under the host the caller names or the record
+stores and under the host identity the connection reports; a name for the
+same machine that neither reports is not matched. When a transaction's own
+recorded timers are all that keeps it from recovery, recovery cancels them on
+the host and restores only when the host confirms every one gone.
+
+`--host` is required for restoration. For one transaction with detected
+unknown quiescence, `--txn UUID` and `--acknowledge-quiescence` must be
+supplied together, after the operator confirms that remote work stopped and
+every listed timer completed its rollback or is gone without running. That
+form cancels recorded timers on the host first and is refused unless the host
+confirms each one gone, so it needs the host reachable; timers held by the
+kensa agent process are not checked. It then resumes a recovery that did not
+finish. For any other terminal transaction it records metadata only and runs
+no inverse; with no recorded timers it can omit `--host` and makes no host
+connection. Manual rollback is a separate command and reports any pending
+indices it cannot restore. See
+[05-rollback-and-history](05-rollback-and-history.md#acknowledging-a-transaction).
 
 ```
 kensa recover [flags]
@@ -317,7 +334,7 @@ kensa recover [flags]
 
 | Short | Long | Argument | Default | Meaning |
 |---|---|---|---|---|
-| `-H` | `--host` | `string` | | Scope recovery to this host; required for restoration, optional for terminal UUID acknowledgment |
+| `-H` | `--host` | `string` | | Scope recovery to this host; required for restoration and for canceling recorded timers, optional for acknowledging a terminal transaction with neither |
 | `-u` | `--user` | `string` | current user | SSH user |
 | `-P` | `--port` | `int` | `22` | SSH port |
 | | `--key` | `string` | | SSH private key path |
@@ -325,7 +342,7 @@ kensa recover [flags]
 | | `--sudo-password` | `string` | | Sudo password for non-NOPASSWD hosts |
 | | `--strict-host-keys` | | | Verify SSH host keys; reject unknown |
 | | `--txn` | `UUID` | | Select one unknown transaction; requires `--acknowledge-quiescence` |
-| | `--acknowledge-quiescence` | | | Assert remote work stopped and every listed timer completed its rollback or is gone without running; requires `--txn` |
+| | `--acknowledge-quiescence` | | | Assert remote work stopped and every listed timer completed its rollback or is gone without running; recorded timers are canceled on the host first; requires `--txn` |
 | `-q` | `--quiet` | | | Suppress default output |
 | `-D` | `--db` | `string` | `.kensa/results.db` | SQLite transaction-log path |
 
