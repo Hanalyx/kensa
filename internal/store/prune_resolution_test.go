@@ -157,6 +157,46 @@ func TestPruneRetainsTerminalDeadmanAndSession(t *testing.T) {
 	}
 }
 
+// Prune keeps the session of a transaction with recorded deadman legs
+// when only the transaction links it: the journal entry is gone, or does
+// not name the session.
+//
+// @spec cli-history-prune
+// @ac AC-11
+func TestPruneKeepsTheSessionOfADeadmanLinkedOnlyByItsTransaction(t *testing.T) {
+	t.Log("// @spec cli-history-prune\n// @ac AC-11")
+	for _, c := range []struct {
+		name    string
+		journal bool
+	}{{"no journal entry", false}, {"a journal entry without a session", true}} {
+		t.Run(c.name, func(t *testing.T) {
+			s := openTestStore(t)
+			now := time.Now().UTC()
+			old := now.Add(-30 * 24 * time.Hour)
+			sess := uuid.New()
+			id := insertPruneFixture(t, s, sess, "fixture", old)
+			if c.journal {
+				seedPruneJournal(t, s, id, sess, old)
+				if _, err := s.db.Exec(`UPDATE recover_journal SET session_id=NULL WHERE txn_id=?`, id.String()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := s.db.Exec(`INSERT INTO transaction_resolution
+				(txn_id,resolved,quiescence_unknown,deadman_legs_json)
+				VALUES (?,0,1,'[{"scheduler":"at","job_id":"42","marker":"txn.fired"}]')`, id.String()); err != nil {
+				t.Fatal(err)
+			}
+			report, err := s.PruneSessions(context.Background(), now.Add(-7*24*time.Hour))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if report.DeadmanTransactionsRetained != 1 || report.TransactionsDeleted != 0 || report.SessionsDeleted != 0 || countTable(t, s, "sessions") != 1 {
+				t.Fatalf("the deadman transaction was kept without its session: %+v sessions=%d", report, countTable(t, s, "sessions"))
+			}
+		})
+	}
+}
+
 // Prune keeps a terminal outcome whose restoration did not finish, with
 // its session, and deletes the near misses as ordinary history.
 //

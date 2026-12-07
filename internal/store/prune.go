@@ -190,7 +190,7 @@ func (s *SQLite) PruneSessions(ctx context.Context, cutoff time.Time) (PruneRepo
     OR (`+unfinishedRestoration+`)))
  AND NOT EXISTS (SELECT 1 FROM transactions t
  LEFT JOIN transaction_resolution m ON m.txn_id=t.id
- WHERE t.session_id=sessions.id AND (`+unfinishedRestoration+`))`, cutoffStr)
+ WHERE t.session_id=sessions.id AND (m.deadman_legs_json IS NOT NULL OR (`+unfinishedRestoration+`)))`, cutoffStr)
 	if err != nil {
 		return report, fmt.Errorf("delete sessions: %w", err)
 	}
