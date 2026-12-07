@@ -208,9 +208,13 @@ func keptAll(t *testing.T, got deadman.RecordedCancel, err error, legs []store.D
 
 // Without root on the host, no recorded leg is confirmed gone: other
 // users' at jobs, the fired marker and the rollback's lock are not all
-// readable, and each reads as absent. Inside a session that passes the
-// root check, an unreadable marker, an atq or at -c that fails, and a
-// kill -0 refused with EPERM each count as unknown and keep the legs.
+// readable, and each reads as absent. In a root session (every id -u
+// answers 0), an unreadable marker directory, as a confined root meets
+// it, an atq or at -c that fails, and an empty pid file each count as
+// unknown and keep the legs. A kill -0 refused with EPERM is met only by a
+// script that is not root, since root's kill -0 is not refused: that
+// subtest passes the session's root check alone, and its script runs as
+// this non-root user.
 //
 // @spec deadman-timer
 // @ac AC-23
@@ -234,8 +238,7 @@ func TestCancelRecordedNeedsAPositiveAnswerAsRoot(t *testing.T) {
 	})
 
 	t.Run("an unreadable fired marker keeps every leg", func(t *testing.T) {
-		h := newShellHost(t)
-		h.rootID = true
+		h := newShellHost(t).rootShell()
 		dir := h.path("/var/lib/kensa/deadman")
 		if err := os.Chmod(dir, 0); err != nil {
 			t.Fatal(err)
@@ -246,8 +249,7 @@ func TestCancelRecordedNeedsAPositiveAnswerAsRoot(t *testing.T) {
 	})
 
 	t.Run("an atq that fails keeps the leg", func(t *testing.T) {
-		h := newShellHost(t)
-		h.rootID = true
+		h := newShellHost(t).rootShell()
 		h.flag(".atq-fails")
 		opaque := legs[2:]
 		got, err := deadman.New(0, nil).CancelRecorded(ctx, h, txn, opaque)
@@ -255,8 +257,7 @@ func TestCancelRecordedNeedsAPositiveAnswerAsRoot(t *testing.T) {
 	})
 
 	t.Run("an at -c that fails keeps the leg", func(t *testing.T) {
-		h := newShellHost(t)
-		h.rootID = true
+		h := newShellHost(t).rootShell()
 		h.queueAt("5", h.atBody(uuid.New()))
 		h.flag(".at-c-fails")
 		opaque := legs[2:]
@@ -267,7 +268,9 @@ func TestCancelRecordedNeedsAPositiveAnswerAsRoot(t *testing.T) {
 		}
 	})
 
-	t.Run("a kill -0 refused with EPERM keeps the legs of a fired rollback", func(t *testing.T) {
+	t.Run("a script that is not root, refused kill -0 with EPERM, keeps the legs of a fired rollback", func(t *testing.T) {
+		// Only the session's root check answers 0; the script runs as this
+		// non-root user, the one case in which kill -0 is refused.
 		h := newShellHost(t)
 		h.rootID = true
 		marker := h.path(fmt.Sprintf("/var/lib/kensa/deadman/kensa-rollback-%s.fired", txn))
@@ -305,8 +308,7 @@ func TestCancelRecordedNeedsAPositiveAnswerAsRoot(t *testing.T) {
 	})
 
 	t.Run("a root session with nothing queued confirms the legs gone", func(t *testing.T) {
-		h := newShellHost(t)
-		h.rootID = true
+		h := newShellHost(t).rootShell()
 		got, err := deadman.New(0, nil).CancelRecorded(ctx, h, txn, legs)
 		if err != nil || len(got.Remaining) != 0 || got.Fired || !h.idAsked {
 			t.Fatalf("a root session with nothing queued: idAsked=%v %+v %v", h.idAsked, got, err)

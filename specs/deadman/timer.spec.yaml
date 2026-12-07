@@ -511,14 +511,20 @@ spec:
               fixture: |
                   CancelRecorded run through /bin/sh as a non-root user, with the deadman's
                   host paths in a temporary tree and fake atq, at, atrm and systemctl: a
-                  session whose id -u is not 0; then, with id -u answered as 0, a marker
-                  directory it cannot search, an atq that fails, an at -c that fails, and a
-                  fired rollback whose lock holder is PID 1 (kill -0 refused with EPERM).
+                  session whose id -u is not 0. Then a root session, in which every id -u,
+                  inside scripts too, answers 0: a marker directory it cannot search, as a
+                  confined root meets it; an atq that fails; an at -c that fails; a fired
+                  rollback whose lock holds an empty pid file; and nothing queued. Last, a
+                  script that is not root behind a session whose root check alone answers 0,
+                  with a fired rollback whose lock holder is PID 1: kill -0 is refused with
+                  EPERM, which only a process that is not root meets.
           expected_output:
               assertions: |
                   The non-root session keeps every leg, removes nothing, and says to rerun
-                  with --sudo. Each unreadable answer keeps the legs with its reason. A root
-                  session with nothing queued confirms the legs gone.
+                  with --sudo. Each unreadable answer in the root session keeps the legs with
+                  its reason, and with nothing queued the legs are confirmed gone. The script
+                  that is not root keeps the legs when kill -0 is refused. As root a refused
+                  kill -0 reads as the holder gone.
           references_constraints: [C-11, C-13]
           priority: critical
 
