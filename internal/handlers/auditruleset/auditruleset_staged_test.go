@@ -72,9 +72,11 @@ func TestRoundTrip_Netlink_StagedRollback(t *testing.T) {
 	}
 }
 
-// Regression (adversarial-panel BLOCKER): a REALISTIC immutable kernel rejects
-// the unload of a never-loaded rule with EPERM. A staged rollback must NOT
-// attempt that unload — Capture records no unload set on immutable, so Rollback
+// Regression (adversarial-panel BLOCKER): an immutable kernel refuses the
+// unload of a never-loaded rule, and Rollback reports any DeleteRule error as
+// a partial restore (with go-libaudit v2.6.2 the refusal itself comes back as
+// nil, so the fake's DeleteErr stands in for any unload failure). A staged
+// rollback must NOT attempt that unload — Capture records no unload set on immutable, so Rollback
 // removes the drop-in only and reports success. Pre-fix, Capture recorded
 // added_rules (rules "not currently loaded") and Rollback called DeleteRule →
 // EPERM → false Success=false/PartialRestore=true on a byte-perfect host. The
@@ -86,7 +88,7 @@ func TestRollback_Netlink_StagedNoFalseUnloadFailure(t *testing.T) {
 	t.Run("auditnl-rule-set/AC-07", func(t *testing.T) {})
 	f := auditnl.NewFakeAudit()
 	f.Enabled = 2                                       // immutable
-	f.DeleteErr = errors.New("operation not permitted") // immutable kernel rejects unload
+	f.DeleteErr = errors.New("operation not permitted") // any unload failure
 	h := auditruleset.New()
 	params := api.Params{"rule": ruleLine}
 
