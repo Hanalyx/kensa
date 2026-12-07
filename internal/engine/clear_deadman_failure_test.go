@@ -72,7 +72,7 @@ func TestAConfirmedCancelWhoseRecordCannotBeClearedKeepsTheChange(t *testing.T) 
 		if m.Resolved || len(m.DeadmanLegs) == 0 || len(m.Pending) != 0 || m.QuiescenceUnknown {
 			t.Fatalf("the record is not kept fail-closed with nothing pending: %+v", m)
 		}
-		if refusal := e.retainedDeadmanRefusal(ctx, "h", uuid.New()); refusal == nil {
+		if refusal := e.retainedDeadmanRefusal(ctx, []string{"h"}, uuid.New()); refusal == nil {
 			t.Fatal("later work on the host is admitted past the uncleared record")
 		}
 		if err := s.AcknowledgeQuiescence(ctx, txn.ID, "h"); err != nil {

@@ -205,7 +205,7 @@ func (e *Engine) recoverReport(ctx context.Context, transport api.Transport, hos
 		if terminal {
 			continue
 		}
-		if gateErr := e.retainedDeadmanRefusal(ctx, entry.HostID, uuid.Nil); gateErr != nil {
+		if gateErr := e.retainedDeadmanRefusal(ctx, hostKeys(transport, entry.HostID), uuid.Nil); gateErr != nil {
 			refuse([]RecoveryFinding{{Code: FindingQuiescenceUnknown, StepIndex: -1, Detail: gateErr.Error()}})
 			continue
 		}

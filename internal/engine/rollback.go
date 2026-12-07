@@ -114,7 +114,7 @@ func (e *Engine) RollbackTransaction(ctx context.Context, transport api.Transpor
 		return nil, rerr
 	}
 	defer recRelease()
-	if err := e.retainedDeadmanRefusal(ctx, record.HostID, uuid.Nil); err != nil {
+	if err := e.retainedDeadmanRefusal(ctx, hostKeys(transport, record.HostID), uuid.Nil); err != nil {
 		return nil, fmt.Errorf("manual rollback refused by retained deadman: %w", err)
 	}
 

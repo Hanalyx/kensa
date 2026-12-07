@@ -339,7 +339,7 @@ func (e *Engine) Run(ctx context.Context, transport api.Transport, txn *api.Tran
 	if e.refusesEmptyHost(txn, arm) && txn.HostID == "" {
 		return e.errored(ctx, txn, startedAt, api.PhaseCapture, errMissingArmHost), nil
 	}
-	if err := e.retainedDeadmanRefusal(ctx, txn.HostID, txn.ID); err != nil {
+	if err := e.retainedDeadmanRefusal(ctx, hostKeys(transport, txn.HostID), txn.ID); err != nil {
 		return e.errored(ctx, txn, startedAt, api.PhaseCapture, err), nil
 	}
 

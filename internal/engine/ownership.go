@@ -52,14 +52,45 @@ type retainedDeadmanStore interface {
 	RetainedDeadmen(context.Context, string, uuid.UUID) ([]store.RetainedDeadman, error)
 }
 
-func (e *Engine) retainedDeadmanRefusal(ctx context.Context, host string, exclude uuid.UUID) error {
+// hostKeys returns every host key a gate check uses: the caller's label or
+// the record's host, kept even when empty (an empty key matches every
+// record), and the identity the transport reports, when it reports one.
+// A name that neither reports, such as another alias or an address, is not
+// matched.
+func hostKeys(tr api.Transport, primary string) []string {
+	keys := []string{primary}
+	if identified, ok := tr.(interface{ HostID() string }); ok {
+		if id := identified.HostID(); id != "" && id != primary {
+			keys = append(keys, id)
+		}
+	}
+	return keys
+}
+
+// retainedDeadmanRefusal refuses new work while any transaction other than
+// exclude has retained deadman work recorded under any of the host keys.
+func (e *Engine) retainedDeadmanRefusal(ctx context.Context, keys []string, exclude uuid.UUID) error {
 	rs, ok := e.store.(retainedDeadmanStore)
 	if !ok {
 		return nil
 	}
-	retained, err := rs.RetainedDeadmen(ctx, host, exclude)
-	if err != nil {
-		return fmt.Errorf("check retained deadman for host %q: %w", host, err)
+	var retained []store.RetainedDeadman
+	seen := map[uuid.UUID]bool{}
+	for _, host := range keys {
+		found, err := rs.RetainedDeadmen(ctx, host, exclude)
+		if err != nil {
+			return fmt.Errorf("check retained deadman for host %q: %w", host, err)
+		}
+		for _, record := range found {
+			if !seen[record.TransactionID] {
+				seen[record.TransactionID] = true
+				retained = append(retained, record)
+			}
+		}
+	}
+	host := ""
+	if len(keys) > 0 {
+		host = keys[0]
 	}
 	var records []string
 	for _, record := range retained {
@@ -87,8 +118,16 @@ func (e *Engine) retainedDeadmanRefusal(ctx context.Context, host string, exclud
 			record.TransactionID, record.HostID, fire, strings.Join(legs, ", "), command))
 	}
 	if len(records) > 0 {
-		return fmt.Errorf("host %q has retained deadman work: %s; %s before starting new work",
-			host, strings.Join(records, "; "), store.QuiescenceAcknowledgmentPrecondition)
+		label := fmt.Sprintf("host %q", host)
+		if len(keys) > 1 {
+			quoted := make([]string, 0, len(keys)-1)
+			for _, k := range keys[1:] {
+				quoted = append(quoted, fmt.Sprintf("%q", k))
+			}
+			label += " (also reached as " + strings.Join(quoted, ", ") + ")"
+		}
+		return fmt.Errorf("%s has retained deadman work: %s; %s before starting new work",
+			label, strings.Join(records, "; "), store.QuiescenceAcknowledgmentPrecondition)
 	}
 	return nil
 }

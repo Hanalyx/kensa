@@ -524,11 +524,15 @@ func (s *SQLite) PersistRollback(ctx context.Context, txnID uuid.UUID, results [
 			}
 		}
 		marker.Pending = remaining
-		marker.Resolved = len(remaining) == 0 && !marker.Unrestorable
+		// Recorded deadman legs keep the row and its journal entry: only a
+		// confirmed cancel or an acknowledgment removes them, and the host
+		// stays gated until then.
+		legs := len(marker.DeadmanLegs) > 0
+		marker.Resolved = len(remaining) == 0 && !marker.Unrestorable && !legs
 		if err := writeResolution(ctx, tx, txnID, marker); err != nil {
 			return err
 		}
-		if marker.Resolved || (len(remaining) == 0 && !marker.QuiescenceUnknown) {
+		if !legs && (marker.Resolved || (len(remaining) == 0 && !marker.QuiescenceUnknown)) {
 			if _, err := tx.ExecContext(ctx, `DELETE FROM recover_journal WHERE txn_id=?`, txnID.String()); err != nil {
 				return err
 			}

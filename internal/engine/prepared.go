@@ -179,7 +179,7 @@ func (e *Engine) executePrepared(ctx context.Context, tr api.Transport, txn *api
 		// unarmed mutation has no durable admission record, and the per-host lock
 		// is in-process only; this check makes no claim about that mixed race.
 		// Two armed contenders may both refuse rather than electing one winner.
-		if err := e.retainedDeadmanRefusal(ctx, txn.HostID, txn.ID); err != nil {
+		if err := e.retainedDeadmanRefusal(ctx, hostKeys(tr, txn.HostID), txn.ID); err != nil {
 			_, cancelErr := cancelDeadman()
 			return e.errored(ctx, txn, start, api.PhaseCapture, errors.Join(err, cancelErr))
 		}
