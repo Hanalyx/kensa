@@ -242,7 +242,8 @@ spec:
               adding audit rule: <errno>", or go-libaudit's "rule exists"),
               was not loaded, so it is neither unloaded nor counted. Any other
               AddRule error (a failed send or receive, no reply, an
-              unexpected ACK type or sequence) may follow a load the kernel
+              unexpected ACK type or sequence, an NLMSG_ERROR too short to
+              hold an errno) may follow a load the kernel
               accepted, so that line is unloaded too and counted as a load
               whose result is unknown. Apply unloads newest first, reads the
               rule list back, and says either that this apply's loads are no

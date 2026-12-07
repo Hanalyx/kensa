@@ -413,14 +413,14 @@ func (h *Handler) applyNetlink(ctx context.Context, at auditnl.AuditTransport, p
 	// A line already loaded with the same wire is skipped above, so any
 	// AddRule error fails the step. A parsed kernel refusal means the rule
 	// was not loaded (auditnl.AddRuleRefused): "error adding audit rule:
-	// <errno>", or go-libaudit's "rule exists", a plain error that does not
+	// <errno>" wrapping the errno, or go-libaudit's "rule exists", a plain error that does not
 	// wrap EEXIST. After the wire check above, "rule exists" can be a rule
 	// loaded since GetRules, a rule that repeats one of its own lines, or a
 	// BuildRule wire the kernel rewrites on load, so the listing never shows
 	// it. Tolerating it would leave the line in added_rules, and Rollback
 	// would unload a copy this apply did not load. Every other AddRule error
 	// (a failed send or receive, no reply, an unexpected ACK type or
-	// sequence) can follow a load the kernel accepted, so that line is
+	// sequence, an NLMSG_ERROR too short to hold an errno) can follow a load the kernel accepted, so that line is
 	// unloaded and read back with the loads that succeeded.
 	var done []pendingLine
 	for _, pl := range toLoad {
