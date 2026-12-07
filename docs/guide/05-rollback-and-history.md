@@ -120,19 +120,37 @@ may not have run. A later `recover` resumes that transaction and restores
 only its pending steps.
 
 While recovery restores a transaction, new work on the host is refused.
-Before its first restoring command, recovery records a gate leg recorded
-as "opaque" for that transaction and marks the restoration's completion
-unknown. Only the outcome with nothing left pending removes the leg:
+Before its first restoring command, recovery records that transaction's
+restoration gate and marks the restoration's completion unknown. The gate
+is a record of its own kind with no timer behind it: recovery releases it
+without any command to the host, and refusals name it as "the restoration
+gate". Only the outcome with nothing left pending removes the gate:
 
-- A recovery killed while restoring leaves the leg and the unknown mark.
+- A recovery killed while restoring leaves the gate and the unknown mark.
   Only the acknowledgment resumes it.
-- A restoration that fails cleanly keeps the leg with its outcome known.
+- A restoration that fails cleanly keeps the gate with its outcome known.
   A plain `recover` resumes it.
 - A restoration that fails with a definite error keeps its journal entry
   while a step is pending. Any other terminal outcome, including a
 rollback_failed or partially_applied run, stays an operator decision
 through `kensa rollback --txn`; manual rollback keeps the existing
-failed-step skip.
+failed-step skip, and it records no restoration gate of its own.
+
+A step whose restoration fails every time keeps the host gated, and each
+plain `recover` tries it again and fails the same way. Find the cause in
+the failure `recover` prints, fix it on the host (for example a full disk,
+a read-only mount or a changed permission), then run a plain `recover`:
+it resumes the pending step, and the gate is removed once nothing is left
+pending. A step that can never be restored keeps the host gated; there is
+no command that clears the gate without restoring the step.
+
+Interrupted transactions on one host are restored newest first, by the
+order in which they were prepared, so a file two of them changed ends at
+its bytes from before both. A transaction is refused while one prepared
+after it on the same host may still be restored, and the refusal
+(`newer_restoration_pending`) names that transaction: recover it first,
+then this one. A run's own failed outcome, which `kensa rollback --txn`
+restores, does not hold an older transaction back.
 
 ### Retained deadman work
 
@@ -154,7 +172,12 @@ computed fire time passed.
 When a transaction's own recorded timers are the only thing keeping it
 from recovery, `kensa recover --host HOST` cancels them on the host first
 and restores the transaction only when the host confirms that every one is
-gone. A timer the host does not confirm gone stays recorded, the
+gone. On a host where the deadman never ran, with no
+`/var/lib/kensa/deadman`, no rollback has fired when the nearest directory
+that exists above it is a real directory the session can search; a symlink
+or a directory it cannot search keeps the timers. When another
+transaction comes first, the transaction's gate replaces the timers it
+confirmed canceled and keeps new work refused while it waits its turn. A timer the host does not confirm gone stays recorded, the
 transaction is refused, and the gate stays. A timer held by the kensa agent
 process cannot be canceled this way and always keeps the transaction
 refused.
@@ -202,6 +225,13 @@ What happens next depends on the transaction:
 - **An unfinished transaction:** recovery restores it from captured
   pre-state, which can overwrite changes made on the host since.
 - **A recovery that did not finish:** recovery restores its pending steps.
+
+  For either of these, the acknowledgment is recorded even when the
+  restoration cannot run yet, because a newer transaction on the host comes
+  first or another transaction's retained work refuses it. The
+  transaction's gate replaces its canceled timers and keeps new work
+  refused, and the refusal names what comes first. Once that is resolved, a
+  plain `recover` restores it; no second acknowledgment is needed.
 - **Any other terminal transaction:** the acknowledgment records an
   unsigned clearance timestamp, not an audit event or machine proof, and
   no inverse runs. A transaction with no recorded timers is cleared

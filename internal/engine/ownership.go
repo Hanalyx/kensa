@@ -54,9 +54,11 @@ type retainedDeadmanStore interface {
 }
 
 // restorationGateStore keeps a host gated while a recovery's restoration is
-// pending: written before the first restoring command, in the same write
-// that clears confirmed legs or records the acknowledgment, and removed
-// only by the write that records the outcome with nothing pending.
+// pending. The gate replaces confirmed legs in the write that clears them,
+// whether it records an acknowledgment or parks a restoration that waits
+// its turn, and then it is idle; it is marked running before the first
+// restoring command, and removed only by the write that records the
+// outcome with nothing pending.
 type restorationGateStore interface {
 	BeginRestoration(context.Context, uuid.UUID) error
 	ParkRestoration(context.Context, uuid.UUID) error

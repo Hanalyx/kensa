@@ -215,9 +215,10 @@ func (e *Engine) recoverReport(ctx context.Context, transport api.Transport, hos
 		restoring := !terminal || resumable
 		// The host stays gated from the first restoring command until a
 		// write records the restoration's outcome with nothing pending: the
-		// gate replaces confirmed legs in the write that clears them, or
-		// comes with the acknowledgment, or is written on its own before
-		// restoring.
+		// gate is marked running before that command, in the write that
+		// clears confirmed legs or on its own. An acknowledgment, and a
+		// restoration that waits its turn, leave it idle in place of the
+		// legs they confirmed gone.
 		gs, gating := e.store.(restorationGateStore)
 		gated, checked := false, false
 		// otherWork reports, and refuses, a newer entry on the host whose

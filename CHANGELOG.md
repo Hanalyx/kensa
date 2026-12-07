@@ -95,7 +95,10 @@ any pair).
   the host must be reachable; when it is not, nothing is acknowledged and the
   gate stays. Only a root session's answers count: over a connection whose
   id -u is not 0, nothing is confirmed gone and the refusal says to rerun
-  with --sudo. An at(1) timer is found by the marker its queued job carries,
+  with --sudo. On a host where the deadman never ran, with no
+  /var/lib/kensa/deadman, no rollback has fired when the nearest directory
+  that exists above it is a real directory the session can search; a symlink
+  or a directory it cannot search keeps the timers. An at(1) timer is found by the marker its queued job carries,
   never by its job number alone, since at(1) reuses numbers; a job without the
   marker is never removed. Timers held by the kensa agent process are not checked: the
   acknowledgment rests on the operator's confirmation, which is safe only once
@@ -140,21 +143,36 @@ any pair).
   the pending steps and records the outcome as manual rollback does, so the
   transaction becomes rolled_back only when nothing is left; a cut during the
   resume keeps the step pending and marks it unknown again. While recovery
-  restores a transaction, the host is gated. Before its first restoring
-  command, recovery records a gate leg recorded as "opaque" for that
-  transaction and marks the restoration's completion unknown, in the same
-  write that drops the timers it confirmed canceled or records the
-  acknowledgment. Only the write that records an outcome with nothing pending
-  removes the leg, so new work on the host is refused until then. A recovery
-  killed while restoring leaves the leg and the unknown mark, and only the
-  acknowledgment resumes it. A restoration that fails cleanly keeps the leg
-  with its outcome known, and a plain recover resumes it. A restoration that
-  fails with a definite error keeps its journal entry while a step is
-  pending. Two interrupted transactions on one host that each record timers do not
-  refuse each other forever: recovery cancels a transaction's own timers
-  first, and when another transaction's retained work then refuses it, its own
-  gate leg replaces the timers it confirmed canceled, so new work stays
-  refused while each is restored in turn. Recover never resumes a run's own outcome. Other terminal outcomes remain honestly
+  restores a transaction, the host is gated by that transaction's
+  restoration gate: a record of its own kind, with no timer behind it, so
+  it is released without any command to the host, and refusals name it as
+  the restoration gate. Before its first restoring command, recovery
+  records the gate and marks the restoration's completion unknown, in the
+  same write that drops the timers it confirmed canceled, or on its own, for
+  an entry with no recorded timers. Only the write that records an outcome
+  with nothing pending removes the gate, so new work on the host is refused
+  until then. A recovery killed while restoring leaves the gate and the
+  unknown mark, and only the acknowledgment resumes it. A restoration that
+  fails cleanly keeps the gate with its outcome known, and a plain recover
+  resumes it. A step that fails every time keeps the host gated until its
+  cause is fixed and a plain recover restores it; a step that can never be
+  restored keeps the host gated. A restoration that fails with a definite
+  error keeps its journal entry while a step is pending.
+
+  Interrupted transactions on one host are restored newest first, by the
+  order in which they were prepared, so a file two of them changed ends at
+  its bytes from before both. A transaction is refused while one prepared
+  after it on the same host may still be restored, and the refusal names
+  that one to recover first; a run's own failed outcome, which kensa
+  rollback --txn restores, does not hold it back. An acknowledgment always
+  lands once the transaction's own timers are confirmed canceled: its gate
+  replaces them, idle, and keeps new work refused while the restoration
+  waits its turn. Recovery cancels a transaction's own timers first, and a
+  transaction that another one's retained work refuses keeps its gate in
+  place of the timers it confirmed canceled, so two transactions on one host
+  never refuse each other forever. An idle gate, of a restoration not yet
+  started, never refuses another transaction's restoration; the leg of an
+  arm that was not confirmed always does. Recover never resumes a run's own outcome. Other terminal outcomes remain honestly
   recorded, and manual rollback retains its existing failed-step skip.
 
   Pruning keeps open PREPARE data and a session explicitly linked from that
@@ -270,8 +288,9 @@ any pair).
   **Migration:** stop all Kensa processes and close old database handles,
   take a consistent backup including outstanding WAL data, then upgrade.
   Internal migration 4 adds private resolution metadata, durable timer-leg
-  identity and a separate work-uncertainty flag, and an old-reader guard,
-  without rewriting signed history. Do not mix old open handles, remove the
+  identity, a separate work-uncertainty flag, the order in which journal
+  entries were prepared (existing entries take their insertion order), and
+  an old-reader guard, without rewriting signed history. Do not mix old open handles, remove the
   guard, or lower the version to force a downgrade. Older default
   remediation binaries may first bootstrap the agent cache and handshake
   before store open, as in their ordinary run; the guard prevents database
