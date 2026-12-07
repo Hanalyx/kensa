@@ -52,6 +52,57 @@ type retainedDeadmanStore interface {
 	RetainedDeadmen(context.Context, string, uuid.UUID) ([]store.RetainedDeadman, error)
 }
 
+// deadmanScriptDir is where the shell deadman writes its script and fired
+// marker on the host.
+const deadmanScriptDir = "/var/lib/kensa/deadman"
+
+// describeLeg names a retained deadman leg as the host knows it, so an
+// operator can find it there. Every refusal that names legs uses it.
+func describeLeg(txn uuid.UUID, leg store.DeadmanLeg) string {
+	unit := fmt.Sprintf("kensa-rollback-%s", txn)
+	script := fmt.Sprintf("%s/kensa-rollback-%s.sh", deadmanScriptDir, txn)
+	marker := leg.Marker
+	if marker == "" {
+		marker = fmt.Sprintf("%s/kensa-rollback-%s.fired", deadmanScriptDir, txn)
+	}
+	switch leg.Scheduler {
+	case "systemd-run":
+		return fmt.Sprintf("systemd units %s.timer and %s.service", leg.JobID, leg.JobID)
+	case "at":
+		if leg.JobID == "" {
+			return fmt.Sprintf("an at job whose number is not known: find it in atq by its script %s (marker %s)", script, marker)
+		}
+		return fmt.Sprintf("at job %s (marker %s; script %s)", leg.JobID, marker, script)
+	case "arming":
+		return fmt.Sprintf("an arm that was in progress, which may have set systemd units %s.timer and %s.service or an at job running %s (marker %s)",
+			unit, unit, script, marker)
+	case "agent":
+		return fmt.Sprintf("a timer held in memory by the kensa agent process on the host for transaction %s; that process runs the rollback when the timer ends, when its parent process exits, or on SIGTERM", txn)
+	default:
+		return fmt.Sprintf("a %s leg whose kind cannot be known from the record: inspect the host by transaction %s (systemd units %s.timer and %s.service, an at job running %s, marker %s, and any kensa agent process)",
+			leg.Scheduler, txn, unit, unit, script, marker)
+	}
+}
+
+// describeRetained names a transaction's retained deadman work, its legs,
+// and the acknowledgment that releases it.
+func describeRetained(record store.RetainedDeadman) string {
+	legs := make([]string, 0, len(record.Legs))
+	for _, leg := range record.Legs {
+		legs = append(legs, describeLeg(record.TransactionID, leg))
+	}
+	fire := ""
+	if !record.FiresAt.IsZero() {
+		fire = fmt.Sprintf("; informational fire time %s", record.FiresAt.Format(time.RFC3339Nano))
+	}
+	command := fmt.Sprintf("kensa recover --txn %s --acknowledge-quiescence", record.TransactionID)
+	if record.HostID != "" {
+		command = fmt.Sprintf("kensa recover --host %s --txn %s --acknowledge-quiescence", record.HostID, record.TransactionID)
+	}
+	return fmt.Sprintf("transaction %s (recorded host %q%s): %s; acknowledge with %s",
+		record.TransactionID, record.HostID, fire, strings.Join(legs, ", "), command)
+}
+
 // hostKeys returns every host key a gate check uses: the caller's label or
 // the record's host, kept even when empty (an empty key matches every
 // record), and the identity the transport reports, when it reports one.
@@ -94,28 +145,7 @@ func (e *Engine) retainedDeadmanRefusal(ctx context.Context, keys []string, excl
 	}
 	var records []string
 	for _, record := range retained {
-		var legs []string
-		for _, leg := range record.Legs {
-			switch leg.Scheduler {
-			case "systemd-run":
-				legs = append(legs, fmt.Sprintf("systemd units %s.timer and %s.service", leg.JobID, leg.JobID))
-			case "at":
-				legs = append(legs, fmt.Sprintf("at job %s (marker %s; script /var/lib/kensa/deadman/kensa-rollback-%s.sh)",
-					leg.JobID, leg.Marker, record.TransactionID))
-			default:
-				legs = append(legs, fmt.Sprintf("%s leg %s", leg.Scheduler, leg.JobID))
-			}
-		}
-		fire := ""
-		if !record.FiresAt.IsZero() {
-			fire = fmt.Sprintf("; informational fire time %s", record.FiresAt.Format(time.RFC3339Nano))
-		}
-		command := fmt.Sprintf("kensa recover --txn %s --acknowledge-quiescence", record.TransactionID)
-		if record.HostID != "" {
-			command = fmt.Sprintf("kensa recover --host %s --txn %s --acknowledge-quiescence", record.HostID, record.TransactionID)
-		}
-		records = append(records, fmt.Sprintf("transaction %s (recorded host %q%s): %s; acknowledge with %s",
-			record.TransactionID, record.HostID, fire, strings.Join(legs, ", "), command))
+		records = append(records, describeRetained(record))
 	}
 	if len(records) > 0 {
 		label := fmt.Sprintf("host %q", host)

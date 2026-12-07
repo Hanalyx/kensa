@@ -188,7 +188,13 @@ func (e *Engine) recoverReport(ctx context.Context, transport api.Transport, hos
 		}
 		if marker != nil && (marker.QuiescenceUnknown || len(marker.DeadmanLegs) > 0) {
 			if selected == uuid.Nil {
-				refuse([]RecoveryFinding{{Code: FindingQuiescenceUnknown, StepIndex: -1, Detail: "remote completion is unknown; " + store.QuiescenceAcknowledgmentPrecondition + ", then use --txn with --acknowledge-quiescence for this transaction only"}})
+				detail := "remote completion is unknown; " + store.QuiescenceAcknowledgmentPrecondition + ", then use --txn with --acknowledge-quiescence for this transaction only"
+				if len(marker.DeadmanLegs) > 0 {
+					detail += "; retained deadman work: " + describeRetained(store.RetainedDeadman{
+						TransactionID: entry.TxnID, HostID: entry.HostID, FiresAt: marker.DeadmanFiresAt, Legs: marker.DeadmanLegs,
+					})
+				}
+				refuse([]RecoveryFinding{{Code: FindingQuiescenceUnknown, StepIndex: -1, Detail: detail}})
 				continue
 			}
 			pc, done := ownedPhase(ctx, persistBudget)

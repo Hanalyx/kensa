@@ -17,9 +17,6 @@ func (e *Engine) prepare(ctx context.Context, txn *api.Transaction, pre []api.Pr
 	return e.store.PersistPreStates(ctx, txn.ID, pre)
 }
 
-// executePrepared is shared by Run and ExecutePlan after their admission and
-// freshness checks and durable PREPARE. The final decision precedes recording;
-// cancellation while recording cannot turn a committed host into a rollback.
 // errMissingArmHost refuses an arm with no host identity: its record could
 // not be matched to the host it guards.
 var errMissingArmHost = errors.New("control-channel transaction requires a non-empty host identity before deadman arm")
@@ -32,6 +29,9 @@ func (e *Engine) refusesEmptyHost(txn *api.Transaction, arm bool) bool {
 	return arm || shouldArmDeadman(txn, e.registry)
 }
 
+// executePrepared is shared by Run and ExecutePlan after their admission and
+// freshness checks and durable PREPARE. The final decision precedes recording;
+// cancellation while recording cannot turn a committed host into a rollback.
 func (e *Engine) executePrepared(ctx context.Context, tr api.Transport, txn *api.Transaction, start time.Time, pre []api.PreState, arm bool) *api.TransactionResult {
 	x := executionOf(ctx)
 	if err := ctx.Err(); err != nil {
