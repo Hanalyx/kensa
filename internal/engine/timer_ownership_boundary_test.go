@@ -34,6 +34,7 @@ type retainedFailureTimer struct {
 type concurrentArmTimer struct {
 	mu      sync.Mutex
 	arrived int
+	callers map[uuid.UUID]bool
 	release chan struct{}
 }
 
@@ -63,17 +64,33 @@ func (d *inspectArmTimer) Arm(ctx context.Context, _ api.Transport, _ uuid.UUID,
 
 func (*inspectArmTimer) Cancel(context.Context, api.Transport, uuid.UUID) error { return nil }
 
-func newConcurrentArmTimer() *concurrentArmTimer {
-	return &concurrentArmTimer{release: make(chan struct{})}
-}
-
-func (d *concurrentArmTimer) Arm(context.Context, api.Transport, uuid.UUID, []api.PreState) (string, int64, error) {
+// arrive counts one run at the barrier, or one run that ended without
+// arming. A run can see the other's durable arming record and be refused
+// before it reaches Arm; it must still release the run waiting there.
+func (d *concurrentArmTimer) arrive() {
 	d.mu.Lock()
+	defer d.mu.Unlock()
 	d.arrived++
 	if d.arrived == 2 {
 		close(d.release)
 	}
+}
+
+func (d *concurrentArmTimer) armed(id uuid.UUID) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.callers[id]
+}
+
+func newConcurrentArmTimer() *concurrentArmTimer {
+	return &concurrentArmTimer{callers: map[uuid.UUID]bool{}, release: make(chan struct{})}
+}
+
+func (d *concurrentArmTimer) Arm(_ context.Context, _ api.Transport, id uuid.UUID, _ []api.PreState) (string, int64, error) {
+	d.mu.Lock()
+	d.callers[id] = true
 	d.mu.Unlock()
+	d.arrive()
 	<-d.release
 	return "cross-process", time.Now().Add(time.Hour).Unix(), nil
 }
@@ -467,6 +484,9 @@ func TestConcurrentArmsCannotBothReachApply(t *testing.T) {
 			defer wg.Done()
 			txn := &api.Transaction{ID: uuid.New(), HostID: "shared-process-host", RuleID: "concurrent", Transactional: true, Steps: []api.Step{{Index: 0, Mechanism: h.Name()}}}
 			r, runErr := engines[i].Run(ctx, NewFakeTransport(), txn, false)
+			if !timer.armed(txn.ID) {
+				timer.arrive()
+			}
 			if runErr != nil {
 				t.Errorf("run %d: %v", i, runErr)
 				return
