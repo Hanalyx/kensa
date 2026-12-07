@@ -50,7 +50,7 @@ func (f *cancelAfterSchedule) Run(ctx context.Context, cmd string) (*api.Command
 		if f.live {
 			state = "active"
 		}
-		return &api.CommandResult{Stdout: "ActiveState=" + state + "\nLastTriggerUSecMonotonic=0\n"}, nil
+		return &api.CommandResult{Stdout: "LoadState=loaded\nActiveState=" + state + "\nLastTriggerUSecMonotonic=0\n"}, nil
 	}
 	return f.substringFakeTransport.Run(ctx, cmd)
 }
@@ -77,11 +77,13 @@ func TestCanceledArmCleanupRetainsOwnership(t *testing.T) {
 			if !fail && tr.live {
 				t.Fatal("canceled arm left live orphan")
 			}
-			if fail {
-				var unsafe interface{ UnconfirmedDeadman() bool }
-				if !errors.As(err, &unsafe) || !unsafe.UnconfirmedDeadman() {
-					t.Fatalf("unconfirmed cleanup lost classification: %v", err)
-				}
+			var unsafe interface{ UnconfirmedDeadman() bool }
+			unconfirmed := errors.As(err, &unsafe) && unsafe.UnconfirmedDeadman()
+			if fail && !unconfirmed {
+				t.Fatalf("unconfirmed cleanup lost classification: %v", err)
+			}
+			if !fail && unconfirmed {
+				t.Fatalf("a confirmed cleanup is classified unconfirmed: %v", err)
 			}
 		})
 	}
