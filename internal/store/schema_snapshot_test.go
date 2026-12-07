@@ -35,9 +35,9 @@ func TestSchemaVersionReadIsOneSnapshot(t *testing.T) {
 		ran = true
 		for _, stmt := range []string{
 			"CREATE TABLE schema_migration_history (version INTEGER PRIMARY KEY)",
-			"INSERT INTO schema_migration_history(version) VALUES (5)",
+			"INSERT INTO schema_migration_history(version) VALUES (4)",
 			"DROP TABLE schema_version",
-			"CREATE VIEW schema_version AS SELECT 'kensa-store:5' AS version",
+			"CREATE VIEW schema_version AS SELECT 'kensa-store:4' AS version",
 		} {
 			if _, err := writer.ExecContext(ctx, stmt); err != nil {
 				t.Errorf("concurrent migration %q: %v", stmt, err)

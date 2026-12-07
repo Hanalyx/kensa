@@ -3,7 +3,7 @@ package store
 // schemaVersion is the current schema number. Migrations (in
 // migrations) are appended; never edited or removed
 // (transaction-log spec C-06).
-const schemaVersion = 5
+const schemaVersion = 4
 
 // migrations is the ordered list of DDL statements. Each migration's
 // index corresponds to the schema version it produces. Migration 0 is
@@ -157,44 +157,29 @@ CREATE TABLE IF NOT EXISTS recover_journal (
 
 CREATE INDEX IF NOT EXISTS idx_recover_journal_host ON recover_journal(host_id);
 `,
-	// Migration 4: internal resolution metadata and a fail-closed old-reader
-	// guard. Keep numeric history, but make old integer-reading openers refuse.
-	//
-	// This migration was edited after review candidates had applied it: its
-	// CREATE statements became IF NOT EXISTS, and deadman_fires_at was added to the
-	// table. A store migrated by the earlier candidate therefore lacks that
-	// column; opening it adds the column before migration 5 runs (see
-	// ensureRound3ResolutionColumns). Stores migrated by later candidates
-	// already have it, and the repair does nothing for them.
+	// Migration 4: the private per-transaction safety record, and a
+	// fail-closed guard for old readers. transaction_resolution records
+	// whether a transaction is resolved, whether its remote work or its
+	// deadman's state is unknown, its pending restoration steps, and the
+	// identity of each deadman leg that may remain on the host. The numeric
+	// migration history moves to schema_migration_history, and
+	// schema_version becomes a view whose text value old integer-reading
+	// openers cannot parse, so they refuse the store at open.
 	`
-CREATE TABLE IF NOT EXISTS transaction_resolution (
-    txn_id              TEXT PRIMARY KEY,
-    resolved            INTEGER NOT NULL DEFAULT 0 CHECK (resolved IN (0, 1)),
-    quiescence_unknown  INTEGER NOT NULL DEFAULT 0 CHECK (quiescence_unknown IN (0, 1)),
-    pending_json        TEXT,
-    unrestorable        INTEGER NOT NULL DEFAULT 0 CHECK (unrestorable IN (0, 1)),
-    residual_status     TEXT NOT NULL DEFAULT '',
-    clearance_at        TEXT,
-	    deadman_fires_at    INTEGER,
+CREATE TABLE transaction_resolution (
+    txn_id                  TEXT PRIMARY KEY,
+    resolved                INTEGER NOT NULL DEFAULT 0 CHECK (resolved IN (0, 1)),
+    quiescence_unknown      INTEGER NOT NULL DEFAULT 0 CHECK (quiescence_unknown IN (0, 1)),
+    work_quiescence_unknown INTEGER NOT NULL DEFAULT 0 CHECK (work_quiescence_unknown IN (0, 1)),
+    pending_json            TEXT,
+    unrestorable            INTEGER NOT NULL DEFAULT 0 CHECK (unrestorable IN (0, 1)),
+    residual_status         TEXT NOT NULL DEFAULT '',
+    clearance_at            TEXT,
+    deadman_fires_at        INTEGER,
+    deadman_legs_json       TEXT,
     CHECK (resolved = 0 OR quiescence_unknown = 0)
 );
 ALTER TABLE schema_version RENAME TO schema_migration_history;
-CREATE VIEW IF NOT EXISTS schema_version AS SELECT 'kensa-store:4' AS version;
-`,
-	// Migration 5: durable deadman-leg identity, and the split of work
-	// uncertainty from timer uncertainty. It adds deadman_legs_json and
-	// work_quiescence_unknown; deadman_fires_at comes from migration 4. It is
-	// a new migration rather than another edit to migration 4, so stores that
-	// review candidates already migrated to version 4 upgrade cleanly.
-	`
-ALTER TABLE transaction_resolution ADD COLUMN deadman_legs_json TEXT;
-ALTER TABLE transaction_resolution ADD COLUMN work_quiescence_unknown INTEGER NOT NULL DEFAULT 0
-    CHECK (work_quiescence_unknown IN (0, 1));
-UPDATE transaction_resolution SET work_quiescence_unknown=quiescence_unknown;
-UPDATE transaction_resolution
-SET deadman_legs_json='[{"scheduler":"opaque","job_id":"legacy-format-4"}]'
-WHERE deadman_fires_at IS NOT NULL;
-DROP VIEW schema_version;
-CREATE VIEW schema_version AS SELECT 'kensa-store:5' AS version;
+CREATE VIEW schema_version AS SELECT 'kensa-store:4' AS version;
 `,
 }

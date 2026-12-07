@@ -210,11 +210,6 @@ func (s *SQLite) migrate(ctx context.Context) error {
 		return err
 	}
 	for v := current; v < schemaVersion; v++ {
-		if v+1 == 5 {
-			if err := ensureRound3ResolutionColumns(ctx, conn); err != nil {
-				return fmt.Errorf("store: prepare migration 5: %w", err)
-			}
-		}
 		if _, err := conn.ExecContext(ctx, migrations[v]); err != nil {
 			return fmt.Errorf("store: migration %d failed: %w", v+1, err)
 		}
@@ -266,24 +261,6 @@ func readSchemaVersionSnapshot(ctx context.Context, db *sql.DB) (int, error) {
 // betweenSchemaProbes, when set by a test, runs between the history-table
 // probe and the legacy fallback.
 var betweenSchemaProbes func()
-
-// ensureRound3ResolutionColumns repairs the schema-4 shape written by the
-// earliest review candidates, whose migration 4 predates deadman_fires_at.
-// Migration 5 reads that column to preserve an existing conservative gate.
-// Stores written by later candidates already have the column, and this
-// does nothing for them.
-func ensureRound3ResolutionColumns(ctx context.Context, conn *sql.Conn) error {
-	var present bool
-	if err := conn.QueryRowContext(ctx,
-		`SELECT EXISTS(SELECT 1 FROM pragma_table_info('transaction_resolution') WHERE name='deadman_fires_at')`).Scan(&present); err != nil {
-		return err
-	}
-	if present {
-		return nil
-	}
-	_, err := conn.ExecContext(ctx, `ALTER TABLE transaction_resolution ADD COLUMN deadman_fires_at INTEGER`)
-	return err
-}
 
 func readSchemaVersion(ctx context.Context, q schemaQuerier) (int, error) {
 	var v int

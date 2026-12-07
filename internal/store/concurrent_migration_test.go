@@ -38,7 +38,7 @@ func TestConcurrentInitialMigration(t *testing.T) {
 						if err == nil {
 							var version int
 							version, err = s.currentSchemaVersion(context.Background())
-							if err == nil && version != 5 {
+							if err == nil && version != schemaVersion {
 								t.Errorf("version=%d", version)
 							}
 							s.Close()

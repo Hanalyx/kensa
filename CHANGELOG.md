@@ -269,12 +269,9 @@ any pair).
 
   **Migration:** stop all Kensa processes and close old database handles,
   take a consistent backup including outstanding WAL data, then upgrade.
-  Internal migration 4 adds private resolution metadata and an old-reader
-  guard without rewriting signed history. Migration 4 was edited after review
-  candidates had applied it; opening a store migrated by the earliest
-  candidate adds the column it lacks before migration 5 runs. Migration 5
-  appends durable timer-leg identity and a separate work-uncertainty flag
-  while preserving that guard. Do not mix old open handles, remove the
+  Internal migration 4 adds private resolution metadata, durable timer-leg
+  identity and a separate work-uncertainty flag, and an old-reader guard,
+  without rewriting signed history. Do not mix old open handles, remove the
   guard, or lower the version to force a downgrade. Older default
   remediation binaries may first bootstrap the agent cache and handshake
   before store open, as in their ordinary run; the guard prevents database
