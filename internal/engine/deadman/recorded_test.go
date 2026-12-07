@@ -66,9 +66,9 @@ var (
 // cannot confirm.
 //
 // @spec deadman-timer
-// @ac AC-15
+// @ac AC-22
 func TestCancelRecordedCountsOnlyPositiveAnswers(t *testing.T) {
-	t.Log("// @spec deadman-timer\n// @ac AC-15")
+	t.Log("// @spec deadman-timer\n// @ac AC-22")
 	txn := uuid.New()
 	unit := "kensa-rollback-" + txn.String()
 	sd := store.DeadmanLeg{Scheduler: "systemd-run", JobID: unit}

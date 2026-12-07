@@ -19,9 +19,9 @@ import (
 // the recover refusal alike.
 //
 // @spec engine-transaction
-// @ac AC-47
+// @ac AC-49
 func TestEveryRefusalNamesEveryLegKind(t *testing.T) {
-	t.Log("// @spec engine-transaction\n// @ac AC-47")
+	t.Log("// @spec engine-transaction\n// @ac AC-49")
 	ctx := context.Background()
 	for _, c := range []struct {
 		leg  store.DeadmanLeg

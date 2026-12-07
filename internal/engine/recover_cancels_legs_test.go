@@ -44,10 +44,10 @@ func (d *recordedTimer) CancelRecorded(_ context.Context, _ api.Transport, _ uui
 // and keeps every leg it cannot confirm gone: the gate stays, and new work
 // on the host is refused.
 //
-// @spec engine-transaction
-// @ac AC-47
+// @spec recovery-replay
+// @ac AC-23
 func TestRecoveryCancelsRecordedLegsBeforeItClearsThem(t *testing.T) {
-	t.Log("// @spec engine-transaction\n// @ac AC-47")
+	t.Log("// @spec recovery-replay\n// @ac AC-23")
 	ctx := context.Background()
 	legs := []store.DeadmanLeg{{Scheduler: "at", JobID: "42", Marker: "/m"}}
 	setup := func(t *testing.T, timer *recordedTimer, unknown bool) (*store.SQLite, *Engine, *FakeHandler, uuid.UUID) {

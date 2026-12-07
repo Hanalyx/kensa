@@ -41,9 +41,9 @@ func runOwned(t *testing.T, e *Engine, h *FakeHandler, host string) (*api.Transa
 // run reports the error.
 //
 // @spec engine-transaction
-// @ac AC-47
+// @ac AC-51
 func TestAConfirmedCancelWhoseRecordCannotBeClearedKeepsTheChange(t *testing.T) {
-	t.Log("// @spec engine-transaction\n// @ac AC-47")
+	t.Log("// @spec engine-transaction\n// @ac AC-51")
 	ctx := context.Background()
 	setup := func(t *testing.T) (*store.SQLite, *FakeHandler, *handler.Registry, *Engine) {
 		s, err := store.OpenSQLite(ctx, filepath.Join(t.TempDir(), "s.db"))
@@ -111,9 +111,9 @@ func (recordFailingStore) RecordDeadman(context.Context, uuid.UUID, []store.Dead
 // row resolves.
 //
 // @spec engine-transaction
-// @ac AC-47
+// @ac AC-51
 func TestAFailedClearWithNoTimerResolvesTheRow(t *testing.T) {
-	t.Log("// @spec engine-transaction\n// @ac AC-47")
+	t.Log("// @spec engine-transaction\n// @ac AC-51")
 	ctx := context.Background()
 	for _, c := range []struct {
 		name  string
@@ -169,9 +169,9 @@ func (unconfirmedNoLegsTimer) DeadmanState(id uuid.UUID) (store.RetainedDeadman,
 // stays gated.
 //
 // @spec engine-transaction
-// @ac AC-47
+// @ac AC-51
 func TestAnUnconfirmedArmKeepsItsRowWithALeg(t *testing.T) {
-	t.Log("// @spec engine-transaction\n// @ac AC-47")
+	t.Log("// @spec engine-transaction\n// @ac AC-51")
 	ctx := context.Background()
 	for _, c := range []struct {
 		name      string

@@ -1,6 +1,6 @@
 spec:
     id: engine-transaction
-    version: 0.10.1
+    version: 0.11.0
     status: draft
     tier: 1
 
@@ -957,7 +957,7 @@ spec:
 
           expected_output:
               assertions: |
-                  No inverse runs; error names --txn UUID --acknowledge-quiescence and never an empty --host. Terminal acknowledgment only clears; manual rollback is a separate operator action.
+                  No inverse runs; error names --txn UUID --acknowledge-quiescence and never an empty --host. A run's terminal acknowledgment with no recorded timers only clears; manual rollback is a separate operator action.
 
           references_constraints: [C-22]
           priority: critical
@@ -1052,10 +1052,19 @@ spec:
                   before the first Apply. Armed contenders cannot both reach Apply; both may
                   refuse. No claim is made for mixed armed/unarmed cross-process work.
                   An active or unknown leg refuses before mutation even after its fire time.
-                  Only owning-path confirmed cancellation or explicit acknowledgment clears
-                  the gate; acknowledgment lists every leg and names the host-check
-                  precondition. A successful inert arm leaves no gate, while its crash window
-                  remains conservative. Empty host refuses before arm or host work.
+                  Only owning-path confirmed cancellation, recovery's confirmed cancellation
+                  of the recorded legs, or explicit acknowledgment clears the gate; every
+                  refusal, at admission and in recovery, names every leg by kind and the
+                  host-check precondition, and offers an acknowledgment that names a host and
+                  the connection flags. The gate is checked under every host key in play: the
+                  caller's or record's host and the host the transport reports; a record from
+                  host A rolled back over a transport for host B is refused, and so is an
+                  alias the transport reports. An alias neither reports is not matched. A
+                  gate that cannot read its records refuses the same way, except when the
+                  caller was canceled. A successful inert arm leaves no gate, while its crash
+                  window remains conservative. Empty host refuses before arm or host work,
+                  whichever of the arm flags says arm. Manual rollback that restores every
+                  pending step keeps a row that still records legs.
           references_constraints: [C-23]
           priority: critical
 
@@ -1071,6 +1080,39 @@ spec:
                   quiescence-unknown with the pending step; the result does not claim
                   HostUnchanged and the retained timer remains a host admission gate.
           references_constraints: [C-22, C-23]
+          priority: critical
+
+        - id: AC-51
+          description: |
+              A failed clear of the retained-timer record keeps the gate only where a timer
+              may remain.
+          inputs:
+              fixture: |
+                  The store cannot clear the record after a confirmed cancel, on commit and on
+                  an error path; after no arm, an inert arm and a pre-arm failure; and an
+                  unconfirmed arm whose state names no leg.
+          expected_output:
+              assertions: |
+                  After a confirmed cancel the change is kept and the row stays unresolved with
+                  its legs. With no timer the row resolves with no legs. An unconfirmed arm keeps
+                  its row with a leg, opaque when the state names none. The record is never
+                  cleared on an unconfirmed arm.
+          references_constraints: [C-22, C-23]
+          priority: critical
+
+        - id: AC-52
+          description: |
+              kensa remediate reports each rule the retained-timer gate refused and exits 1.
+          inputs:
+              fixture: |
+                  A real engine gate refusal during kensa remediate, with each output format.
+          expected_output:
+              assertions: |
+                  The result document on stdout is unchanged and valid. Each refused rule is
+                  printed to stderr with its retained timers and the acknowledgment, and the
+                  command returns a runtime error (exit 1). Other errored or failing rules keep
+                  exit 0.
+          references_constraints: [C-23]
           priority: critical
 
     depends_on:

@@ -71,10 +71,10 @@ func journalOpen(t *testing.T, f *cancellationFixture) bool {
 // steps and completes the entry. A cut during the resume keeps the step
 // pending and marks the record unknown again.
 //
-// @spec engine-transaction
-// @ac AC-47
+// @spec recovery-replay
+// @ac AC-21
 func TestACutRecoveryResumesItsPendingSteps(t *testing.T) {
-	t.Log("// @spec engine-transaction\n// @ac AC-47")
+	t.Log("// @spec recovery-replay\n// @ac AC-21")
 	ctx := context.Background()
 	cutSays := func(t *testing.T, r *api.TransactionResult) {
 		t.Helper()
@@ -214,10 +214,10 @@ func TestACutRecoveryResumesItsPendingSteps(t *testing.T) {
 // Pruning keeps a recovery that did not finish, and the pre-states its
 // resume restores from, however old it is.
 //
-// @spec engine-transaction
-// @ac AC-47
+// @spec cli-history-prune
+// @ac AC-11
 func TestPruneKeepsAnUnfinishedRestoration(t *testing.T) {
-	t.Log("// @spec engine-transaction\n// @ac AC-47")
+	t.Log("// @spec cli-history-prune\n// @ac AC-11")
 	ctx := context.Background()
 	f, _ := cutRecovery(t)
 	report, err := f.store.PruneSessions(ctx, time.Now().Add(time.Hour))

@@ -1,6 +1,6 @@
 spec:
     id: cli-history-prune
-    version: 0.4.1
+    version: 0.5.0
     status: draft
     tier: 3
 
@@ -300,18 +300,24 @@ spec:
 
         - id: AC-11
           description: |
-              Prune retains open intent and atomically removes terminal recovery metadata.
+              Prune retains open intent and unfinished restorations and atomically removes
+              other terminal recovery metadata.
 
           inputs:
               fixture: |
                   Aged session-linked open PREPARE; terminal outcomes with unknown/pending
-                  markers; and a terminal outcome with a durable deadman leg.
+                  markers; a terminal outcome with a durable deadman leg; and rollback_failed and
+                  errored outcomes with pending steps and an open journal entry, beside near
+                  misses (nothing pending, no journal entry, a committed status).
 
           expected_output:
               assertions: |
                   Open journal, captured state and linked session survive. The active-deadman
-                  terminal, recovery data and session survive and are counted. Other terminal
-                  rows and their journal/marker are deleted atomically.
+                  terminal, recovery data and session survive and are counted. Each unfinished
+                  restoration, its pre-states, journal, marker and session survive and are
+                  counted as unfinished restoration retained, and recovery can still resume it.
+                  Other terminal rows, the near misses included, and their journal/marker are
+                  deleted atomically.
 
           references_constraints: [C-02, C-07]
           priority: critical

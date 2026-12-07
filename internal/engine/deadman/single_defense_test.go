@@ -31,9 +31,9 @@ func armFor(t *testing.T, tp *substringFakeTransport) (*deadman.Armer, uuid.UUID
 // read as clean.
 //
 // @spec deadman-timer
-// @ac AC-15
+// @ac AC-19
 func TestEachCancelDefenseCatchesItsCaseAlone(t *testing.T) {
-	t.Log("// @spec deadman-timer\n// @ac AC-15")
+	t.Log("// @spec deadman-timer\n// @ac AC-19")
 	t.Run("the fired marker appears after the timer is stopped", func(t *testing.T) {
 		tp := sdrHostTP()
 		a, txn := armFor(t, tp)

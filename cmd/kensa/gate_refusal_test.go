@@ -25,9 +25,9 @@ import (
 // other reason keeps the existing exit status.
 //
 // @spec engine-transaction
-// @ac AC-47
+// @ac AC-52
 func TestRemediateReportsAGateRefusalAndCannotProceed(t *testing.T) {
-	t.Log("// @spec engine-transaction\n// @ac AC-47")
+	t.Log("// @spec engine-transaction\n// @ac AC-52")
 	ctx := context.Background()
 	s, err := store.OpenSQLite(ctx, filepath.Join(t.TempDir(), "s.db"))
 	if err != nil {

@@ -16,9 +16,9 @@ import (
 // are refused before any arm or Apply.
 //
 // @spec engine-transaction
-// @ac AC-47
+// @ac AC-49
 func TestExecutePlanRefusesAMissingHostWhenEitherFlagSaysArm(t *testing.T) {
-	t.Log("// @spec engine-transaction\n// @ac AC-47")
+	t.Log("// @spec engine-transaction\n// @ac AC-49")
 	for _, c := range []struct {
 		name      string
 		mechanism string

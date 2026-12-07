@@ -1,6 +1,6 @@
 spec:
     id: recovery-replay
-    version: 0.4.2
+    version: 0.5.0
     status: draft
     tier: 1
 
@@ -8,11 +8,15 @@ spec:
         system: kensa
         feature: crash-recovery-replay
         description: |
-            Recovery selects only interrupted entries with no terminal row, as at base.
-            A detected quiescence-unknown marker refuses default replay. Explicit paired
-            transaction-ID acknowledgment clears that flag; on a terminal entry it performs
-            no restoration and the operator must use manual rollback. Terminal history is
-            never replayed, with or without pending work, after prune or a later crash.
+            Recovery selects interrupted entries with no terminal row, as at base, and one
+            kind of terminal entry: a recovery that did not finish, whose own outcome keeps
+            pending steps. It resumes only those steps. A detected quiescence-unknown marker
+            refuses default replay. Explicit paired transaction-ID acknowledgment first
+            cancels the entry's recorded deadman timers on the host and refuses unless each
+            is confirmed gone; it then clears the flag. On a run's terminal entry it performs
+            no restoration and the operator must use manual rollback. A run's terminal
+            history is never replayed, with or without pending work, after prune or a later
+            crash.
             A stored nonempty host remains an identity constraint; empty host wiring is not
             repaired here. The acknowledgment stores an unsigned clearance timestamp, not an
             append-only audit event or machine proof that remote work stopped.
@@ -23,9 +27,11 @@ spec:
 
     objective:
         summary: |
-            Compensate identity-valid interrupted open transactions, excluding all terminal
-            history. Refuse detected uncertainty by default. Allow explicit one-transaction
-            clearance, preserve terminal rows and direct their restoration to manual rollback.
+            Compensate identity-valid interrupted open transactions and finish recoveries that
+            did not finish, excluding every run's terminal history. Refuse detected uncertainty
+            by default. Allow explicit one-transaction clearance after the recorded timers are
+            confirmed gone, preserve terminal rows and direct a run's restoration to manual
+            rollback.
 
         scope:
             includes:
@@ -42,11 +48,14 @@ spec:
     constraints:
         - id: C-01
           description: |
-              Recovery selects only journal entries without a terminal transaction row and
-              without a resolved marker. A terminal outcome is never replayed, regardless of
-              pending metadata, later history, pruning or crash-open siblings. Detected unknown
-              quiescence on open work is refused. Terminal uncertainty may be cleared explicitly
-              without invoking any inverse; manual rollback remains the terminal restoration path.
+              Recovery selects journal entries without a terminal transaction row and without a
+              resolved marker, and one kind of terminal entry: an outcome recovery itself
+              recorded (rollback_failed, or errored), still unresolved, that names pending
+              steps. It restores only those pending steps. A run's terminal outcome is never
+              replayed, regardless of pending metadata, later history, pruning or crash-open
+              siblings. Detected unknown quiescence is refused. A run's terminal uncertainty may
+              be cleared explicitly without invoking any inverse; manual rollback remains a run's
+              terminal restoration path.
 
           type: security
           enforcement: error
@@ -292,7 +301,7 @@ spec:
 
         - id: AC-10
           description: |
-              Every terminal outcome is excluded from automatic recovery.
+              Every terminal outcome a run recorded is excluded from automatic recovery.
 
           inputs:
               fixture: |
@@ -328,7 +337,7 @@ spec:
 
           expected_output:
               assertions: |
-                  Only Q1 flag and unsigned clearance timestamp change. If Q1 is terminal no inverse runs; Q2 remains unknown. No append-only audit or machine proof is claimed.
+                  Only Q1 flag and unsigned clearance timestamp change. If Q1 is a run's terminal outcome no inverse runs; Q2 remains unknown. No append-only audit or machine proof is claimed.
 
           references_constraints: [C-05, C-06, C-07]
           priority: critical
@@ -395,7 +404,7 @@ spec:
 
         - id: AC-17
           description: |
-              Terminal entry acknowledgment clears the flag without restoring.
+              A run's terminal entry acknowledgment clears the flag without restoring.
 
           inputs:
               fixture: |
@@ -448,6 +457,71 @@ spec:
               assertions: |
                   No failed outcome is labeled recovered; command exits nonzero; errors carry one recover prefix.
           references_constraints: [C-01, C-07]
+          priority: critical
+
+        - id: AC-21
+          description: |
+              A recovery that lost its connection partway resumes its pending steps only.
+          inputs:
+              fixture: |
+                  Two-step interrupted transaction; recovery's connection is lost on step 0's
+                  restoration, leaving a rollback_failed or errored outcome recovery recorded,
+                  with step 0 pending and quiescence unknown. Arms: plain rerun; acknowledgment;
+                  a second cut during the resume; a clean failure then a plain rerun; prune
+                  before the resume; a run's own cut outcome; the CLI acknowledgment.
+          expected_output:
+              assertions: |
+                  A plain rerun refuses the unknown entry and names its acknowledgment rather
+                  than reporting nothing. The acknowledgment restores only step 0, never step 1,
+                  and records the outcome as manual rollback does: rolled_back, resolved, journal
+                  closed, and not selected again. A cut during the resume keeps step 0 pending
+                  and quiescence unknown. A clean failure keeps it pending with quiescence known,
+                  and a plain rerun resumes it. Prune keeps the entry and its pre-states. A run's
+                  own cut outcome is acknowledged only; no file changes.
+          references_constraints: [C-01, C-02]
+          priority: critical
+
+        - id: AC-22
+          description: |
+              An outcome whose recovery lost its connection says what may have run and what
+              restores the host, whatever its final status.
+          inputs:
+              fixture: |
+                  A cut recovery whose final status is rollback_failed, and one demoted to errored
+                  by a signing failure; their reports rendered by the CLI.
+          expected_output:
+              assertions: |
+                  The outcome's Error names the steps restored, the steps whose restoration may
+                  or may not have run, and the acknowledgment command that resumes; a clause
+                  with no steps is omitted. The printed command resumes the entry. The CLI prints
+                  the text for both statuses and exits nonzero, and labels a completed resume
+                  recovered.
+          references_constraints: [C-01, C-07]
+          priority: critical
+
+        - id: AC-23
+          description: |
+              Recovery cancels an entry's recorded deadman timers on the host before it
+              restores or acknowledges the entry, and keeps every timer it cannot confirm gone.
+          inputs:
+              fixture: |
+                  Interrupted and terminal entries with recorded at, systemd and agent timers.
+                  Arms: the host confirms every timer gone; the host gives no usable answer; no
+                  connection; an unreachable host through the CLI; agent timers alone and mixed
+                  with others under acknowledgment; a timer whose rollback already fired.
+          expected_output:
+              assertions: |
+                  Restoration or acknowledgment happens only after every recorded timer, other
+                  than an acknowledged agent timer, is confirmed gone; their record is then
+                  cleared and new work on the host is admitted. Otherwise the entry is refused,
+                  its record and unknown flag are unchanged, new work stays refused, and the
+                  refusal says the host was not reached or did not confirm and the gate stays.
+                  Without acknowledgment an agent timer keeps the entry refused; under
+                  acknowledgment it is reported as not checked, with the reboot safe point, and a
+                  failed mixed acknowledgment keeps every timer. A fired timer is reported as
+                  fired, never as canceled. A terminal entry with recorded timers is not cleared
+                  from the store alone.
+          references_constraints: [C-01, C-06, C-07]
           priority: critical
 
     depends_on:

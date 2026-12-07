@@ -16,10 +16,10 @@ import (
 // removed them, so the row and its journal entry stay and the host stays
 // gated.
 //
-// @spec recovery-journal
-// @ac AC-08
+// @spec engine-transaction
+// @ac AC-49
 func TestAManualRollbackKeepsATransactionWithRecordedLegs(t *testing.T) {
-	t.Log("// @spec recovery-journal\n// @ac AC-08")
+	t.Log("// @spec engine-transaction\n// @ac AC-49")
 	for _, pending := range [][]int{{0}, {}} {
 		s, _, result := resolutionFixture(t)
 		ctx := context.Background()

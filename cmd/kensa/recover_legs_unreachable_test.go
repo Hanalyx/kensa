@@ -17,9 +17,9 @@ import (
 // acknowledged and that the gate stays, and leaves the record as it was.
 //
 // @spec recovery-replay
-// @ac AC-18
+// @ac AC-23
 func TestAcknowledgingRetainedLegsNeedsTheHost(t *testing.T) {
-	t.Log("// @spec recovery-replay\n// @ac AC-18")
+	t.Log("// @spec recovery-replay\n// @ac AC-23")
 	dbPath, _, id := panelUnknownCLIFixture(t)
 	ctx := context.Background()
 	st, err := store.OpenSQLite(ctx, dbPath)

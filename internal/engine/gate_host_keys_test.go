@@ -20,9 +20,9 @@ import (
 // transport's name is refused before it arms or applies anything.
 //
 // @spec engine-transaction
-// @ac AC-47
+// @ac AC-49
 func TestTheGateChecksEveryHostKeyInPlay(t *testing.T) {
-	t.Log("// @spec engine-transaction\n// @ac AC-47")
+	t.Log("// @spec engine-transaction\n// @ac AC-49")
 	ctx := context.Background()
 	setup := func(t *testing.T, recordedHost string) (*store.SQLite, *FakeHandler, *handler.Registry) {
 		s, err := store.OpenSQLite(ctx, filepath.Join(t.TempDir(), "s.db"))

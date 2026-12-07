@@ -73,9 +73,9 @@ func cutRecoveryCLIFixture(t *testing.T) (dbPath, path string, id uuid.UUID) {
 // pending step, and completes the entry.
 //
 // @spec recovery-replay
-// @ac AC-18
+// @ac AC-21
 func TestRecoverResumesACutRecovery(t *testing.T) {
-	t.Log("// @spec recovery-replay\n// @ac AC-18")
+	t.Log("// @spec recovery-replay\n// @ac AC-21")
 	dbPath, path, id := cutRecoveryCLIFixture(t)
 	ctx := context.Background()
 	if err := runRecover(ctx, dbPath, []string{"--txn", id.String(), "--acknowledge-quiescence"}); err != nil {
@@ -101,9 +101,9 @@ func TestRecoverResumesACutRecovery(t *testing.T) {
 // name the reboot safe point.
 //
 // @spec recovery-replay
-// @ac AC-09
+// @ac AC-22
 func TestRenderRecoverReportAfterACut(t *testing.T) {
-	t.Log("// @spec recovery-replay\n// @ac AC-09")
+	t.Log("// @spec recovery-replay\n// @ac AC-22")
 	cut := "the connection to the host was lost during recovery: steps [] were restored; the restoration of steps [0] may or may not have run"
 	for _, status := range []api.TransactionStatus{api.StatusErrored, api.StatusRollbackFailed} {
 		t.Run(string(status), func(t *testing.T) {

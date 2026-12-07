@@ -1,6 +1,6 @@
 spec:
     id: recovery-journal
-    version: 0.4.0
+    version: 0.5.0
     status: draft
     tier: 1
 
@@ -9,10 +9,13 @@ spec:
         feature: crash-recovery-intent-journal
         description: |
             The PREPARE journal and capture commit before mutation. Only detected uncertainty
-            sets the unknown marker; crashes alone retain base replay. Recovery selects only
-            entries with no terminal row. Terminal outcomes are never replayed; an explicit
-            UUID acknowledgment can clear their unknown flag without restoration. Prune may
-            delete terminal history and its marker/journal atomically, but retains open work.
+            sets the unknown marker; crashes alone retain base replay. Open entries are those
+            with no terminal row. A run's terminal outcomes are never replayed; an explicit
+            UUID acknowledgment can clear their unknown flag without restoration. A separate
+            query returns the unfinished restorations recovery may resume: rollback_failed or
+            errored, unresolved, with pending steps and an open journal entry. Prune may delete
+            terminal history and its marker/journal atomically, but retains open work, retained
+            deadman records and unfinished restorations.
 
         related_specs:
             - engine-transaction
@@ -153,7 +156,7 @@ spec:
 
           expected_output:
               assertions: |
-                  Open journal/pre-state remain. Known terminal journals may be cleared; unknown terminal journal remains only for explicit flag clearance and is never replayed.
+                  Open journal/pre-state remain. Known terminal journals may be cleared; a run's unknown terminal journal remains only for explicit flag clearance and is never replayed. A recovery-recorded terminal entry with pending steps stays for its resume (recovery-replay AC-21).
 
           references_constraints: [C-03, C-02]
           priority: high

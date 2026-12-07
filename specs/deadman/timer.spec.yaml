@@ -1,6 +1,6 @@
 spec:
     id: deadman-timer
-    version: 0.3.1
+    version: 0.4.0
     status: draft
     tier: 1
 
@@ -397,9 +397,15 @@ spec:
           description: |
               Both schedulers are armed when both are usable, systemd-run
               against an absolute deadline with AccuracySec pinned. The arm
-              advances when one refuses and fails naming every attempt when all
-              refuse. A systemd-run attempt that fails after the command
-              reached the host stops the unit it may have created.
+              advances when one refuses outright (including at(1) exiting 1 to
+              254 with no job number) and fails naming every attempt when all
+              refuse. A lost answer while probing, scheduling or verifying
+              either scheduler (a transport error, no result, exit 255 or a
+              negative exit) refuses the arm after removing the jobs already
+              scheduled; when that removal cannot be confirmed, the jobs stay
+              recorded and the arm is unconfirmed. A systemd-run attempt that
+              fails after the command reached the host stops the unit it may
+              have created.
 
               Locked by TestBothSchedulersAreArmedWhenBothPresent,
               TestFallsThroughToAtWhenSystemdRunRefuses,
@@ -426,7 +432,12 @@ spec:
               fired rather than cancelled; an unverifiable cancel fails; and no
               cancel command stops a bare unit name. It checks both the timer and service,
               rereads the fired marker after each stage, rejects atrm's running-job success,
+              treats a start job still queued for the timer or service (systemd's Job
+              property) as not canceled and a reply without that property as incomplete,
               and rejects an agent response whose rollback execution began or is unreported.
+              Each of the fired-marker, running-job and queued-job checks catches its case
+              alone. The script writes the fired marker as its first effect, before its lock
+              and pid, and a cancel that finds the marker keeps it.
 
               Locked by TestCancelRemovesEveryArmedTimer,
               TestPartialCancelFailsTheCancel (which fails the FIRST scheduler,
@@ -467,8 +478,29 @@ spec:
                   Admission performs no scheduler query and refuses before mutation. Its message
                   lists the recorded host, timer, service, job number, marker and script and
                   states the acknowledgment precondition. An empty host refuses behind any
-                  retained record. Only owning cancellation or acknowledgment clears the gate.
+                  retained record. Only owning cancellation, recovery's confirmed cancellation
+                  or acknowledgment clears the gate.
           references_constraints: [C-13]
+          priority: critical
+
+        - id: AC-22
+          description: |
+              Recorded legs are canceled from their record alone, counting only a positive
+              answer from the host.
+          inputs:
+              fixture: |
+                  CancelRecorded for systemd, at (by job number and by script search), opaque and
+                  agent legs; a unit reply without Job; a marker probe with exit 255 or an empty
+                  reply; a transport error; a fired rollback that has finished and one whose lock
+                  holder is alive. Repeat the systemd, at, opaque and fired cases on a real
+                  systemd host with atd, including atd stopped.
+          expected_output:
+              assertions: |
+                  A leg is gone only when the host answers that it is; every other answer keeps
+                  it with a reason. Agent legs always remain. A fired rollback is reported as
+                  fired, never canceled, and its legs count as gone only once no live process
+                  holds its lock. On the real host every confirmed leg is absent afterwards.
+          references_constraints: [C-11, C-13]
           priority: critical
 
     # Deferred ACs — moved out of strict-coverage scope; track in
