@@ -114,7 +114,13 @@ func (e *Engine) RollbackTransaction(ctx context.Context, transport api.Transpor
 		return nil, rerr
 	}
 	defer recRelease()
-	if err := e.retainedDeadmanRefusal(ctx, hostKeys(transport, record.HostID), uuid.Nil); err != nil {
+	// A manual rollback is a restoration: another entry's idle restoration
+	// gate does not refuse it, since no restoration of that entry is
+	// running. Recovery's newest-first refusal names kensa rollback --txn
+	// for a newer run's own failed outcome, and an older entry waiting on
+	// it holds exactly such a gate. Running gates and recorded timers still
+	// refuse.
+	if err := e.restorationRefusal(ctx, hostKeys(transport, record.HostID), uuid.Nil); err != nil {
 		return nil, fmt.Errorf("manual rollback refused by retained deadman: %w", err)
 	}
 

@@ -244,3 +244,102 @@ func runRollbackFailed(t *testing.T, f *cancellationFixture, id uuid.UUID) {
 		t.Fatal(err)
 	}
 }
+
+// Following only the advice recovery prints converges when a newer run's
+// own rollback failed beside an older entry that waits on an idle gate:
+// whether the older entry's acknowledgment wrote that gate, or a plain
+// recovery parked it there. The refusal names kensa rollback --txn for the
+// newer run, the manual rollback is not refused by the older entry's idle
+// gate, and the next recovery restores the older one. The file ends at its
+// bytes from before both, and new work is then admitted.
+//
+// @spec recovery-replay
+// @ac AC-27
+func TestThePrintedAdviceConvergesBesideAnIdleGate(t *testing.T) {
+	t.Log("// @spec recovery-replay\n// @ac AC-27")
+	ctx := context.Background()
+	for _, arm := range []string{"the older entry acknowledged with no legs", "the older entry parked by a plain recover"} {
+		t.Run(arm, func(t *testing.T) {
+			f := newCancellationFixture(t, engine.WithDeadman(&legsGone{}))
+			var older uuid.UUID
+			if arm == "the older entry acknowledged with no legs" {
+				older = entryOn(t, f, 0, "by older\n", nil, true)
+			} else {
+				older = entryOn(t, f, 0, "by older\n", atLeg("9"), false)
+			}
+			newer := entryOn(t, f, 0, "by newer\n", nil, false)
+			runRollbackFailed(t, f, newer)
+
+			var report *engine.RecoveryReport
+			var err error
+			if arm == "the older entry acknowledged with no legs" {
+				report, err = f.engine.RecoverAcknowledged(ctx, f.transport, f.txn.HostID, older)
+			} else {
+				report, err = f.engine.RecoverReport(ctx, f.transport, f.txn.HostID)
+			}
+			if err != nil || len(report.Refusals) != 1 || report.Refusals[0].TransactionID != older {
+				t.Fatalf("the older entry was not refused: %+v %v", report, err)
+			}
+			advice := "kensa rollback --txn " + newer.String()
+			if d := report.Refusals[0].Findings[0].Detail; !strings.Contains(d, advice) {
+				t.Fatalf("the refusal does not print %q: %s", advice, d)
+			}
+			m, err := f.store.LoadResolution(ctx, older)
+			if err != nil || m == nil || len(m.DeadmanLegs) != 1 || m.DeadmanLegs[0] != store.RestorationGate(older) || m.QuiescenceUnknown {
+				t.Fatalf("the older entry does not wait on an idle gate: %+v %v", m, err)
+			}
+
+			record, err := f.store.Get(ctx, newer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rb, err := f.engine.RollbackTransaction(ctx, f.transport, record); err != nil || !rb.Success {
+				t.Fatalf("the printed advice, %s, was refused: %+v %v", advice, rb, err)
+			}
+			fileIs(t, f, 0, "by older\n")
+
+			report, err = f.engine.RecoverReport(ctx, f.transport, f.txn.HostID)
+			if err != nil || len(report.Results) != 1 || report.Results[0].TransactionID != older || len(report.Refusals) != 0 {
+				t.Fatalf("the next recovery did not restore the older entry: %+v %v", report, err)
+			}
+			fileIs(t, f, 0, f.before[0])
+			if !settled(t, f, older) {
+				t.Fatal("the older entry is not settled")
+			}
+			if r := workOn(t, f.engine, f); r.Status != api.StatusCommitted {
+				t.Fatalf("new work was not admitted after both restored: %+v %v", r, r.Error)
+			}
+		})
+	}
+}
+
+// A manual rollback still waits for another entry's running restoration
+// gate and for its recorded timers: only an idle gate is skipped.
+//
+// @spec recovery-replay
+// @ac AC-27
+func TestAManualRollbackStillWaitsForRunningGatesAndTimers(t *testing.T) {
+	t.Log("// @spec recovery-replay\n// @ac AC-27")
+	ctx := context.Background()
+	for _, arm := range []string{"a running gate", "recorded timers"} {
+		t.Run(arm, func(t *testing.T) {
+			f := newCancellationFixture(t, engine.WithDeadman(&legsGone{}))
+			older := entryOn(t, f, 0, "by older\n", atLeg("9"), false)
+			if arm == "a running gate" {
+				if err := f.store.BeginRestoration(ctx, older); err != nil {
+					t.Fatal(err)
+				}
+			}
+			newer := entryOn(t, f, 0, "by newer\n", nil, false)
+			runRollbackFailed(t, f, newer)
+			record, err := f.store.Get(ctx, newer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rb, err := f.engine.RollbackTransaction(ctx, f.transport, record); err == nil || (rb != nil && rb.Success) {
+				t.Fatalf("a manual rollback went ahead beside %s: %+v %v", arm, rb, err)
+			}
+			fileIs(t, f, 0, "by newer\n")
+		})
+	}
+}
