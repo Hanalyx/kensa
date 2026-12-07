@@ -1,6 +1,6 @@
 spec:
     id: transaction-log
-    version: 0.5.1
+    version: 0.5.2
     status: draft
     tier: 1
 
@@ -316,30 +316,37 @@ spec:
           priority: critical
         - id: AC-16
           description: |
-              Real old binaries refuse the guarded store before transaction/pre-state payload
-              access, database writes or handler dispatch. Earlier agent bootstrap is an
-              inherited ordering limit, not a bypass of the store guard.
+              Old binaries refuse a format-5 store at store open, before database writes,
+              transaction/pre-state payload access or any host change. Earlier agent bootstrap
+              is an inherited ordering limit, not a bypass of the store guard.
           inputs:
               fixture: |
-                  Cold-upgrade a fixture to format 5. Open it with released v0.13.0, a de5efe8
-                  build, and pinned v0.10.0@06ab35965883a31dbb1c167d3afcdcd7a8100cb5 and
-                  v0.12.0@97fcd7b4eaf9b3b53d4fc2776b19ae6011032f33. Per binary run an existing
-                  read-only store command, remediate and recover, in direct and default agent
-                  modes where applicable. Record DB sha256, WAL/SHM appearances, bootstrap
-                  commands and all Capture/Apply/Rollback dispatch. A program built against
-                  v0.12.0 calls DefaultWithTransportFactory on the guarded store with a
-                  Connect-recording stub factory.
+                  Two format-5 stores: one created by a v0.13.0 build and cold-upgraded by this
+                  version, and one written by this version with transactions, resolution and
+                  journal rows. Builds of v0.13.0 (tag), de5efe8,
+                  v0.10.0@06ab35965883a31dbb1c167d3afcdcd7a8100cb5 and
+                  v0.12.0@97fcd7b4eaf9b3b53d4fc2776b19ae6011032f33 each run history, remediate and
+                  recover on a fresh copy of each store, in direct mode and default agent mode,
+                  against a closed port; default-mode remediate also runs against a reachable
+                  host. A program built against v0.12.0 calls DefaultWithTransportFactory on each
+                  store with a Connect-counting stub factory. Record the main DB sha256 before and
+                  after, files created beside it, exit status and output, and the host's proof
+                  file, kensa processes and kensa directories.
           expected_output:
               assertions: |
-                  Each binary refuses with an operator-actionable error; the main DB sha256 is
-                  unchanged, no transaction/pre-state payload is consumed and Capture, Apply
-                  and Rollback counts are 0. Old recover replays nothing. Direct mode has zero
-                  host commands; default agent mode permits only bootstrap before refusal, with
-                  those commands listed per binary. The v0.12.0 constructor refuses before
-                  Connect (count=0). Cold upgrade requires stopped clients and a backup;
-                  returning to v0.12.0 requires restoring that pre-upgrade backup. The new
-                  reader reports numeric history 5. The
-                  CHANGELOG discloses bootstrap's inherited cache
+                  Every command exits 1; in every run the main DB sha256 is unchanged and no WAL or SHM file
+                  appears. The refusal is the old reader's schema-version scan error naming
+                  kensa-store:5, which names the format but not a remedy. Direct mode refuses at
+                  store open with no connection attempted. Default-mode remediate connects for
+                  agent bootstrap before store open: against a closed port it fails to connect;
+                  against a reachable host it completes bootstrap, spawn and handshake and then
+                  refuses at store open, leaving the proof file unchanged, no kensa process, and
+                  the cached agent binary in /var/cache/kensa as its only host artifact. recover
+                  creates its lock file beside the DB before refusing at store open. The v0.12.0
+                  constructor returns no service and calls Connect 0 times. This version reads
+                  the cold-upgraded store's numeric history as 1 to 5. Cold upgrade requires
+                  stopped clients and a backup; returning to v0.12.0 requires restoring that
+                  pre-upgrade backup. The CHANGELOG discloses bootstrap's inherited cache
                   footprint; already-open old handles are not protected.
           references_constraints: [C-08]
           priority: critical
