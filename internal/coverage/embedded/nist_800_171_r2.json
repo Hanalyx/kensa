@@ -1,6 +1,6 @@
 {
  "_generated_by": "scripts/gen_800171_catalog.py",
- "_source_digest": "0bc9c8cd78d5ed17b90b8c98e6b0ebaf764b3442d88269d5dff7874d3751cf34",
+ "_source_digest": "131f5c90bbcb2ee13081e6ccb92a40a7ec994334f9f4be318922613b585b18a8",
  "revision": "r2",
  "total": 320,
  "boundary_families": [
@@ -17,7 +17,8 @@
   "3.5.6[b]",
   "3.5.7[c]",
   "3.5.7[d]",
-  "3.5.8[b]"
+  "3.5.8[b]",
+  "3.7.5[a]"
  ],
  "objectives": {
   "3.1.10[a]": {
@@ -497,72 +498,72 @@
   },
   "3.12.1[a]": {
    "family": "CA",
-   "tier": "",
+   "tier": "T4",
    "verdict": ""
   },
   "3.12.1[b]": {
    "family": "CA",
-   "tier": "",
+   "tier": "T4",
    "verdict": ""
   },
   "3.12.2[a]": {
    "family": "CA",
-   "tier": "",
+   "tier": "T4",
    "verdict": ""
   },
   "3.12.2[b]": {
    "family": "CA",
-   "tier": "",
+   "tier": "T4",
    "verdict": ""
   },
   "3.12.2[c]": {
    "family": "CA",
-   "tier": "",
+   "tier": "T4",
    "verdict": ""
   },
   "3.12.3": {
    "family": "CA",
-   "tier": "",
+   "tier": "T4",
    "verdict": ""
   },
   "3.12.4[a]": {
    "family": "CA",
-   "tier": "",
+   "tier": "T4",
    "verdict": ""
   },
   "3.12.4[b]": {
    "family": "CA",
-   "tier": "",
+   "tier": "T4",
    "verdict": ""
   },
   "3.12.4[c]": {
    "family": "CA",
-   "tier": "",
+   "tier": "T4",
    "verdict": ""
   },
   "3.12.4[d]": {
    "family": "CA",
-   "tier": "",
+   "tier": "T4",
    "verdict": ""
   },
   "3.12.4[e]": {
    "family": "CA",
-   "tier": "",
+   "tier": "T4",
    "verdict": ""
   },
   "3.12.4[f]": {
    "family": "CA",
-   "tier": "",
+   "tier": "T4",
    "verdict": ""
   },
   "3.12.4[g]": {
    "family": "CA",
-   "tier": "",
+   "tier": "T4",
    "verdict": ""
   },
   "3.12.4[h]": {
    "family": "CA",
-   "tier": "",
+   "tier": "T4",
    "verdict": ""
   },
   "3.13.10[a]": {
@@ -1477,127 +1478,127 @@
   },
   "3.7.1": {
    "family": "MA",
-   "tier": "",
+   "tier": "T4",
    "verdict": ""
   },
   "3.7.2[a]": {
    "family": "MA",
-   "tier": "",
+   "tier": "T4",
    "verdict": ""
   },
   "3.7.2[b]": {
    "family": "MA",
-   "tier": "",
+   "tier": "T4",
    "verdict": ""
   },
   "3.7.2[c]": {
    "family": "MA",
-   "tier": "",
+   "tier": "T4",
    "verdict": ""
   },
   "3.7.2[d]": {
    "family": "MA",
-   "tier": "",
+   "tier": "T4",
    "verdict": ""
   },
   "3.7.3": {
    "family": "MA",
-   "tier": "",
+   "tier": "T4",
    "verdict": ""
   },
   "3.7.4": {
    "family": "MA",
-   "tier": "",
+   "tier": "T4",
    "verdict": ""
   },
   "3.7.5[a]": {
    "family": "MA",
-   "tier": "",
-   "verdict": ""
+   "tier": "T3",
+   "verdict": "partial"
   },
   "3.7.5[b]": {
    "family": "MA",
-   "tier": "",
-   "verdict": ""
+   "tier": "T4",
+   "verdict": "not-evidenceable"
   },
   "3.7.6": {
    "family": "MA",
-   "tier": "",
+   "tier": "T4",
    "verdict": ""
   },
   "3.8.1[a]": {
    "family": "MP",
-   "tier": "",
+   "tier": "T4",
    "verdict": ""
   },
   "3.8.1[b]": {
    "family": "MP",
-   "tier": "",
+   "tier": "T4",
    "verdict": ""
   },
   "3.8.1[c]": {
    "family": "MP",
-   "tier": "",
+   "tier": "T4",
    "verdict": ""
   },
   "3.8.1[d]": {
    "family": "MP",
-   "tier": "",
+   "tier": "T4",
    "verdict": ""
   },
   "3.8.2": {
    "family": "MP",
-   "tier": "",
+   "tier": "T4",
    "verdict": ""
   },
   "3.8.3[a]": {
    "family": "MP",
-   "tier": "",
+   "tier": "T4",
    "verdict": ""
   },
   "3.8.3[b]": {
    "family": "MP",
-   "tier": "",
+   "tier": "T4",
    "verdict": ""
   },
   "3.8.4[a]": {
    "family": "MP",
-   "tier": "",
+   "tier": "T4",
    "verdict": ""
   },
   "3.8.4[b]": {
    "family": "MP",
-   "tier": "",
+   "tier": "T4",
    "verdict": ""
   },
   "3.8.5[a]": {
    "family": "MP",
-   "tier": "",
+   "tier": "T4",
    "verdict": ""
   },
   "3.8.5[b]": {
    "family": "MP",
-   "tier": "",
+   "tier": "T4",
    "verdict": ""
   },
   "3.8.6": {
    "family": "MP",
-   "tier": "",
+   "tier": "T4",
    "verdict": ""
   },
   "3.8.7": {
    "family": "MP",
-   "tier": "",
-   "verdict": ""
+   "tier": "T1",
+   "verdict": "partial"
   },
   "3.8.8": {
    "family": "MP",
-   "tier": "",
-   "verdict": ""
+   "tier": "T2",
+   "verdict": "partial"
   },
   "3.8.9": {
    "family": "MP",
-   "tier": "",
+   "tier": "T4",
    "verdict": ""
   },
   "3.9.1": {

@@ -73,44 +73,54 @@ func TestNIST800171_BucketsTravelWithEveryNumber(t *testing.T) {
 // @spec cli-nist-800-171-denominator
 // @ac AC-03
 //
-// KN-KN-029: 39 objectives (CA, MA, MP) carry no tier and are in neither the
-// assessable set nor the published boundary. At least one, 3.8.7, has a shipped
-// rule that plausibly evidences it. Folding them either way asserts a
-// disposition nobody made.
+// An objective with no tier is in neither the assessable set nor the published
+// boundary. Folding it either way asserts a disposition nobody made. The
+// shipped catalog now classifies all 320, so the bucket is exercised on a
+// synthetic catalog that keeps one objective untiered, and the shipped catalog
+// is held at zero so an untiered objective cannot return unnoticed.
 func TestNIST800171_UnclassifiedIsItsOwnBucket(t *testing.T) {
 	t.Run("cli-nist-800-171-denominator/AC-03", func(t *testing.T) {})
 
-	r := ComputeNIST800171(ArchLocalAccounts, 1)
-	if r.Buckets.Unclassified == 0 {
-		t.Fatal("unclassified is zero; either the corpus was completed (update this test " +
-			"and KN-KN-029) or the bucket has been silently folded away")
+	synthetic := objectiveCatalog{
+		Total:            4,
+		BoundaryFamilies: []string{"PE"},
+		Objectives: map[string]objectiveEntry{
+			"3.8.7":     {Family: "MP", Tier: "T1", Verdict: "partial"},
+			"3.12.3":    {Family: "CA", Tier: "T4"},
+			"3.10.1[a]": {Family: "PE"}, // untiered, but its family is boundary
+			"3.8.8":     {Family: "MP"}, // untiered outside a boundary family
+		},
 	}
-	if len(r.UnclassifiedIDs) != r.Buckets.Unclassified {
-		t.Errorf("unclassified count %d but %d ids listed; the bucket must be auditable",
-			r.Buckets.Unclassified, len(r.UnclassifiedIDs))
-	}
-	// The three families that own the hole. If a classification pass lands,
-	// this test should fail and be updated deliberately.
-	fams := map[string]bool{}
-	for _, id := range r.UnclassifiedIDs {
-		fams[nist800171Catalog.Objectives[id].Family] = true
-	}
-	for _, want := range []string{"CA", "MA", "MP"} {
-		if !fams[want] {
-			t.Errorf("family %s no longer unclassified; if that was intended, "+
-				"update KN-KN-029 and the boundary document too", want)
+	for _, arch := range []Architecture{ArchLocalAccounts, ArchDirectoryJoined} {
+		b, ids := synthetic.bucketize(arch)
+		want := Buckets{Assessable: 1, Boundary: 2, Unclassified: 1, Total: 4}
+		if b != want {
+			t.Errorf("%s: buckets %s, want %s; an untiered objective was folded "+
+				"into another bucket", arch, b, want)
+		}
+		if len(ids) != 1 || ids[0] != "3.8.8" {
+			t.Errorf("%s: unclassified ids %v, want [3.8.8]; the bucket must be auditable",
+				arch, ids)
 		}
 	}
-	// And they are counted nowhere else.
-	if r.Buckets.Assessable+r.Buckets.Boundary+r.Buckets.Unclassified != r.Buckets.Total {
-		t.Error("unclassified objectives are being double counted")
+
+	for _, arch := range []Architecture{ArchLocalAccounts, ArchDirectoryJoined} {
+		r := ComputeNIST800171(arch, 1)
+		if r.Buckets.Unclassified != 0 || len(r.UnclassifiedIDs) != 0 {
+			t.Errorf("%s: the shipped catalog has %d unclassified objectives %v; "+
+				"every objective must carry a reviewed tier",
+				arch, r.Buckets.Unclassified, r.UnclassifiedIDs)
+		}
+		if r.Buckets.Assessable+r.Buckets.Boundary+r.Buckets.Unclassified != r.Buckets.Total {
+			t.Errorf("%s: buckets do not sum to the total", arch)
+		}
 	}
 }
 
 // @spec cli-nist-800-171-denominator
 // @ac AC-04
 //
-// DEC-1: the denominator is per fleet. Seven objectives are answerable when the
+// DEC-1: the denominator is per fleet. Eight objectives are answerable when the
 // host owns its accounts and not when a directory does, so the architecture
 // changes both the denominator and the numerator.
 func TestNIST800171_ArchitectureMovesTheDenominator(t *testing.T) {

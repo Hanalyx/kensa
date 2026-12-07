@@ -24,7 +24,7 @@ type objectiveEntry struct {
 	//	T2  the host observes, the operator declares the expected set
 	//	T3  feasible only on some identity architectures
 	//	T4  policy, procedure, training, interview. Not technically evidenceable
-	//	""  nobody has decided. See the unclassified bucket, and KN-KN-029.
+	//	""  nobody has decided. See the unclassified bucket.
 	Tier string `json:"tier"`
 	// Verdict is the reviewed mapping outcome, and is the numerator. It is
 	// deliberately separate from Tier: a tier says whether an objective CAN be
@@ -71,7 +71,7 @@ func HasObjectiveCatalog(framework string) bool {
 var nist800171Catalog = objectiveCatalogs[NIST800171Framework]
 
 // Architecture is the identity architecture a denominator is computed for.
-// It exists because seven objectives are answerable on a host whose accounts
+// It exists because eight objectives are answerable on a host whose accounts
 // are local and not on one whose authority lives in a directory, which is why
 // DEC-1 refused a single published percentage.
 type Architecture string
@@ -104,7 +104,7 @@ type Buckets struct {
 	// anyone's — interviews, records, buildings, and organizational decisions.
 	Boundary int `json:"boundary"`
 	// Unclassified is objectives nobody has dispositioned. Never folded into
-	// either of the others; see KN-KN-029.
+	// either of the others.
 	Unclassified int `json:"unclassified"`
 	// Total is the whole of the revision, and must equal the sum.
 	Total int `json:"total"`

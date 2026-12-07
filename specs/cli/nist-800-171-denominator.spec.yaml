@@ -42,7 +42,7 @@ spec:
             evidenceable can depend on the fleet. On hosts whose
             accounts are local, an operator declares the authorized set
             and kensa compares it against the host; on hosts joined to a
-            directory the authority is off-box. Seven objectives move
+            directory the authority is off-box. Eight objectives move
             between assessable and handoff on that basis alone. The
             denominator is therefore computed from scan output, which
             already carries the `directory_joined` capability per host,
@@ -103,13 +103,13 @@ spec:
               be reported in a distinct `unclassified` bucket. They MUST
               NOT be folded into assessable or into boundary.
 
-              39 objectives are in this state today (CA 14, MA 10,
-              MP 15; see KN-KN-029), and at least one of them, 3.8.7,
-              has a shipped rule that plausibly evidences it. Absorbing
-              them into boundary would overstate what cannot be done;
-              absorbing them into assessable would overstate the
-              denominator. Either way the report would assert a
-              disposition nobody made.
+              The shipped catalog classifies all 320 objectives, so the
+              bucket is empty today; it stays so that an objective added
+              or reopened without a tier is visible rather than
+              absorbed. Absorbing one into boundary would overstate what
+              cannot be done; absorbing it into assessable would
+              overstate the denominator. Either way the report would
+              assert a disposition nobody made.
           type: security
           enforcement: error
         - id: C-04
@@ -168,7 +168,7 @@ spec:
               Given a scan report whose hosts are all local-accounts,
               the report uses the local-accounts denominator. Given one
               with a directory-joined host, it uses the joined
-              denominator for the seven identity-conditional objectives.
+              denominator for the eight identity-conditional objectives.
           references_constraints: [C-04]
           priority: critical
         - id: AC-05
