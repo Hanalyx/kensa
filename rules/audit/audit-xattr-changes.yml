@@ -70,6 +70,10 @@ implementations:
       method: audit_rule_exists
       rule: "-a always,exit -F arch=b64 -S setxattr,lsetxattr,fsetxattr,removexattr,lremovexattr,fremovexattr -F auid>=1000 -F auid!=unset -k perm_mod"
     remediation:
+      # Same text and drop-in as the b64 auid>=1000 line of the apt
+      # implementation: the handler skips a line the file already holds by
+      # exact text, so a host that switches implementations between runs
+      # never gets this kernel rule written twice.
       mechanism: audit_rule_set
-      rule: "-a always,exit -F arch=b64 -S setxattr,lsetxattr,fsetxattr,removexattr,lremovexattr,fremovexattr -F auid>=1000 -F auid!=unset -k perm_mod"
-      persist_file: "/etc/audit/rules.d/50-xattr.rules"
+      rule: "-a always,exit -F arch=b64 -S setxattr,fsetxattr,lsetxattr,removexattr,fremovexattr,lremovexattr -F auid>=1000 -F auid!=unset -k perm_mod"
+      persist_file: "/etc/audit/rules.d/50-syscall-perm-mod-setxattr.rules"

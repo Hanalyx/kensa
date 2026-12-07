@@ -11,6 +11,7 @@ import (
 
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/agent/auditnl"
+	"github.com/Hanalyx/kensa/internal/check"
 	"github.com/Hanalyx/kensa/internal/rule"
 )
 
@@ -19,18 +20,34 @@ import (
 const auditDefaultPersistFile = "/etc/audit/rules.d/99-kensa.rules"
 
 // auditWrite is one line an audit_rule_set remediation writes, and where.
+// The impl field is the index of the implementation that writes it.
 type auditWrite struct {
 	ruleID string
+	impl   int
+	line   string
 	file   string
 }
 
+// auditIdentityTargets are the hosts the identity pass compares lines on:
+// x86_64 with each audit userspace version whose auditctl behavior was
+// measured. Two lines in different drop-ins must be provably distinct
+// kernel rules on both.
+var auditIdentityTargets = []*check.AuditTarget{
+	{Machine: "x86_64", AuditctlVersion: "4.0.3"},
+	{Machine: "x86_64", AuditctlVersion: "3.1.5"},
+}
+
 // TestAuditRuleLinesHaveOneDropin checks that no two corpus rules that apply
-// to the same OS write the same audit line to different drop-ins. The
-// augenrules loader would read the line twice, the kernel would answer "Rule exists", and the
-// load would abort at boot. The audit_rule_set guard refuses the second rule
-// for that reason, so such a pair can never both remediate. When two rules
-// need one line, they name the same drop-in: the handler adds only lines the
-// file lacks, so the second apply changes nothing.
+// to the same OS, and no two implementations of one rule, write the same
+// kernel audit rule to different drop-ins. The augenrules loader would read
+// it twice, the kernel would answer "Rule exists", and the load would abort
+// at boot. The audit_rule_set guard refuses the second write for that
+// reason, so such a pair can never both remediate. When two rules need one
+// line, they name the same drop-in with the same text: the handler adds only
+// lines the file lacks, by exact text, so the second apply changes nothing.
+//
+// Implementations of one rule count, because the one a host runs is chosen
+// by capability on each run, and that choice can change between runs.
 func TestAuditRuleLinesHaveOneDropin(t *testing.T) {
 	problems, n, err := auditDropinProblems(FS())
 	if err != nil {
@@ -84,6 +101,34 @@ func TestAuditDropinProblems_Fixtures(t *testing.T) {
 				"        - mechanism: audit_rule_set\n          rule: \"" + line + "\"\n" +
 				"          persist_file: /etc/audit/rules.d/50-b.rules\n",
 		}, 1},
+		{"same kernel rule with its syscalls reordered", map[string]string{
+			"a": top("a", rhel8, "-a always,exit -F arch=b64 -S chmod,fchmod -F auid>=1000 -F auid!=unset -k perm", "/etc/audit/rules.d/50-a.rules"),
+			"b": top("b", rhel8, "-a always,exit -F arch=b64 -S fchmod,chmod -F auid>=1000 -F auid!=unset -k perm", "/etc/audit/rules.d/50-b.rules"),
+		}, 1},
+		{"different syscalls are different kernel rules", map[string]string{
+			"a": top("a", rhel8, "-a always,exit -F arch=b64 -S chmod,fchmod -F auid>=1000 -F auid!=unset -k perm", "/etc/audit/rules.d/50-a.rules"),
+			"b": top("b", rhel8, "-a always,exit -F arch=b64 -S chown,fchown -F auid>=1000 -F auid!=unset -k perm", "/etc/audit/rules.d/50-b.rules"),
+		}, 0},
+		{"one rule's implementations write one kernel rule to two drop-ins", map[string]string{
+			"a": "id: a\n" + rhel8 + "implementations:\n  - when: apt\n    remediation:\n" +
+				"      mechanism: audit_rule_set\n" +
+				"      rule: \"-a always,exit -F arch=b64 -S chmod,fchmod -F auid>=1000 -F auid!=unset -k perm\"\n" +
+				"      persist_file: /etc/audit/rules.d/50-a.rules\n" +
+				"  - default: true\n    remediation:\n      mechanism: audit_rule_set\n" +
+				"      rule: \"-a always,exit -F arch=b64 -S fchmod,chmod -F auid>=1000 -F auid!=unset -k perm\"\n" +
+				"      persist_file: /etc/audit/rules.d/50-b.rules\n",
+		}, 1},
+		{"one rule's implementations write the same line to two drop-ins", map[string]string{
+			"a": "id: a\n" + rhel8 + "implementations:\n  - when: apt\n    remediation:\n" +
+				"      mechanism: audit_rule_set\n      rule: \"" + line + "\"\n" +
+				"      persist_file: /etc/audit/rules.d/50-a.rules\n" +
+				"  - default: true\n    remediation:\n      mechanism: audit_rule_set\n" +
+				"      rule: \"" + line + "\"\n      persist_file: /etc/audit/rules.d/50-b.rules\n",
+		}, 1},
+		{"a user name and a uid not shown to be different users", map[string]string{
+			"a": top("a", rhel8, "-a always,exit -F arch=b64 -S open -F uid=kensa-fixture -k fixture", "/etc/audit/rules.d/50-a.rules"),
+			"b": top("b", rhel8, "-a always,exit -F arch=b64 -S open -F uid=1001 -k fixture", "/etc/audit/rules.d/50-b.rules"),
+		}, 1},
 		{"duplicate in a non-default implementation", map[string]string{
 			"a": top("a", rhel8, line, "/etc/audit/rules.d/50-a.rules"),
 			"b": "id: b\n" + rhel8 + "implementations:\n  - when: apt\n    remediation:\n" +
@@ -113,15 +158,16 @@ func TestAuditDropinProblems_Fixtures(t *testing.T) {
 }
 
 // auditDropinProblems reports each audit line that rules applying to the same
-// OS write to more than one drop-in, and how many rules write audit lines.
-// Lines are compared as the handler compares them: trimmed, with blank and
-// comment lines dropped. The guard's kernel-identity check is wider; this
-// catches the exact-text case.
+// OS, or implementations of one rule, write to more than one drop-in, and how
+// many rules write audit lines. It reports two kinds: the same text, compared
+// as the handler compares it (trimmed, blank and comment lines dropped), and
+// different text that builds the same kernel rule, compared with
+// check.AuditRuleIdentity as the audit_rule_set guard compares it.
 func auditDropinProblems(fsys fs.FS) ([]string, int, error) {
 	type ruleInfo struct {
 		id        string
 		platforms []api.Platform
-		writes    map[string]string // line -> drop-in
+		writes    []auditWrite
 	}
 	var all []ruleInfo
 	breakpoints := map[string]map[int]bool{} // family -> versions where applicability can change
@@ -138,8 +184,8 @@ func auditDropinProblems(fsys fs.FS) ([]string, int, error) {
 		if err != nil {
 			return fmt.Errorf("%s: %w", p, err)
 		}
-		info := ruleInfo{id: r.ID, platforms: r.Platforms, writes: map[string]string{}}
-		for _, impl := range r.Implementations {
+		info := ruleInfo{id: r.ID, platforms: r.Platforms}
+		for implIdx, impl := range r.Implementations {
 			for _, rem := range remediationsOf(impl.Remediation) {
 				if rem.mechanism != "audit_rule_set" {
 					continue
@@ -150,7 +196,7 @@ func auditDropinProblems(fsys fs.FS) ([]string, int, error) {
 				}
 				body, _ := rem.params["rule"].(string)
 				for _, line := range auditnl.RuleLines(body) {
-					info.writes[line] = file
+					info.writes = append(info.writes, auditWrite{ruleID: r.ID, impl: implIdx, line: line, file: file})
 				}
 			}
 		}
@@ -189,12 +235,14 @@ func auditDropinProblems(fsys fs.FS) ([]string, int, error) {
 				span = fmt.Sprintf("%s %d to %d", family, version, versions[i+1]-1)
 			}
 			byLine := map[string][]auditWrite{}
+			var writes []auditWrite
 			for _, ri := range all {
 				if !appliesTo(ri.platforms, family, version) {
 					continue
 				}
-				for line, file := range ri.writes {
-					byLine[line] = append(byLine[line], auditWrite{ruleID: ri.id, file: file})
+				for _, wr := range ri.writes {
+					byLine[wr.line] = append(byLine[wr.line], wr)
+					writes = append(writes, wr)
 				}
 			}
 			for line, ws := range byLine {
@@ -205,18 +253,57 @@ func auditDropinProblems(fsys fs.FS) ([]string, int, error) {
 				if len(files) < 2 {
 					continue
 				}
-				sort.Slice(ws, func(i, j int) bool { return ws[i].ruleID < ws[j].ruleID })
+				sort.Slice(ws, func(i, j int) bool {
+					if ws[i].ruleID != ws[j].ruleID {
+						return ws[i].ruleID < ws[j].ruleID
+					}
+					return ws[i].impl < ws[j].impl
+				})
 				var parts []string
 				for _, w := range ws {
-					parts = append(parts, w.ruleID+" -> "+w.file)
+					parts = append(parts, fmt.Sprintf("%s[%d] -> %s", w.ruleID, w.impl, w.file))
 				}
 				problems = append(problems, fmt.Sprintf("%s: %q is written to %d drop-ins: %s",
 					span, line, len(files), strings.Join(parts, ", ")))
+			}
+			// Lines with different text can still build one kernel rule, as
+			// the guard judges it: a reordered -S list, an alias, a field
+			// spelled another way. Exact-text pairs were reported above.
+			for i, a := range writes {
+				for _, b := range writes[i+1:] {
+					if a.file == b.file || a.line == b.line {
+						continue
+					}
+					if verdict := auditIdentityProblem(a.line, b.line); verdict != "" {
+						x, y := a, b
+						if y.ruleID < x.ruleID || (y.ruleID == x.ruleID && y.impl < x.impl) {
+							x, y = y, x
+						}
+						problems = append(problems, fmt.Sprintf("%s: %s[%d] -> %s writes %q and %s[%d] -> %s writes %q: %s",
+							span, x.ruleID, x.impl, x.file, x.line, y.ruleID, y.impl, y.file, y.line, verdict))
+					}
+				}
 			}
 		}
 	}
 	sort.Strings(problems)
 	return problems, len(all), nil
+}
+
+// auditIdentityProblem reports why two lines in different drop-ins could be
+// one kernel rule on a measured target, or "" when they are distinct on all
+// of them. Unresolved counts, as it does for the guard: a pair that cannot be
+// shown distinct is refused there.
+func auditIdentityProblem(a, b string) string {
+	for _, t := range auditIdentityTargets {
+		switch id, why := check.AuditRuleIdentity(a, b, t); id {
+		case check.AuditSame:
+			return fmt.Sprintf("the same kernel rule on %s with auditctl %s (%s)", t.Machine, t.AuditctlVersion, why)
+		case check.AuditUnresolved:
+			return fmt.Sprintf("not shown to be distinct on %s with auditctl %s (%s)", t.Machine, t.AuditctlVersion, why)
+		}
+	}
+	return ""
 }
 
 type auditRemediation struct {
