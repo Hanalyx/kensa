@@ -60,6 +60,13 @@ func (x *execution) resolution() store.Resolution {
 	}
 	r.Pending = unique
 	r.Unrestorable = r.Residual != ""
+	if x.gateOnCut && r.WorkQuiescenceUnknown && len(r.DeadmanLegs) == 0 {
+		// The restoration this recovery cut may still be running on the
+		// host, and the legs that gated the host are gone. One opaque leg
+		// keyed by the transaction keeps new work out until the
+		// acknowledgment.
+		r.DeadmanLegs = []store.DeadmanLeg{{Scheduler: "opaque", JobID: x.txn.ID.String()}}
+	}
 	return r
 }
 

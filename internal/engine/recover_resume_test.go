@@ -18,6 +18,13 @@ import (
 // restoration (the write runs; its completion is lost).
 func cutRecovery(t *testing.T, options ...engine.Option) (*cancellationFixture, *api.TransactionResult) {
 	t.Helper()
+	return cutRecoveryAfter(t, nil, options...)
+}
+
+// cutRecoveryAfter is cutRecovery with a hook that runs once the entry is
+// prepared and before recovery starts.
+func cutRecoveryAfter(t *testing.T, prepared func(*cancellationFixture), options ...engine.Option) (*cancellationFixture, *api.TransactionResult) {
+	t.Helper()
 	f := newCancellationFixture(t, options...)
 	ctx := context.Background()
 	f.txn.Steps = f.txn.Steps[:2]
@@ -37,6 +44,9 @@ func cutRecovery(t *testing.T, options ...engine.Option) (*cancellationFixture, 
 		if err := os.WriteFile(f.files[i], []byte("changed\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if prepared != nil {
+		prepared(f)
 	}
 	f.transport.target, f.transport.mode = f.files[0], "disconnect"
 	report, err := f.engine.RecoverReport(ctx, f.transport, f.txn.HostID)

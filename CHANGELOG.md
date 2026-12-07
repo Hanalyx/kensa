@@ -132,8 +132,11 @@ any pair).
   and names the acknowledgment; otherwise it resumes. The resume restores only
   the pending steps and records the outcome as manual rollback does, so the
   transaction becomes rolled_back only when nothing is left; a cut during the
-  resume keeps the step pending and marks it unknown again. Recover never
-  resumes a run's own outcome. Other terminal outcomes remain honestly
+  resume keeps the step pending and marks it unknown again. When recovery
+  canceled the transaction's recorded timers before a restoration whose
+  completion was lost, the record keeps a gate leg recorded as "opaque" for
+  that transaction, so new work on the host stays refused until the
+  acknowledgment. Recover never resumes a run's own outcome. Other terminal outcomes remain honestly
   recorded, and manual rollback retains its existing failed-step skip.
 
   Pruning keeps open PREPARE data and a session explicitly linked from that

@@ -116,7 +116,10 @@ did not finish. When the connection is lost while recovery is restoring a
 transaction, the outcome recovery records (rollback_failed, or errored if
 its evidence could not be signed) keeps the unrestored steps pending, and
 recovery prints which steps were restored and which restorations may or
-may not have run. A later `recover` resumes that transaction and restores
+may not have run. If recovery canceled the transaction's recorded deadman
+timers before that restoration, the transaction keeps a gate leg recorded
+as "opaque", so new work on the host stays refused until the
+acknowledgment. A later `recover` resumes that transaction and restores
 only its pending steps. Any other terminal outcome, including a
 rollback_failed or partially_applied run, stays an operator decision
 through `kensa rollback --txn`; manual rollback keeps the existing

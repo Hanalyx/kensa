@@ -79,7 +79,7 @@ func describeLeg(txn uuid.UUID, leg store.DeadmanLeg) string {
 	case "agent":
 		return fmt.Sprintf("a timer held in memory by the kensa agent process on the host for transaction %s; that process runs the rollback when the timer ends, when its parent process exits, or on SIGTERM", txn)
 	default:
-		return fmt.Sprintf("a %s leg whose kind cannot be known from the record: inspect the host by transaction %s (systemd units %s.timer and %s.service, an at job running %s, marker %s, and any kensa agent process)",
+		return fmt.Sprintf("a leg recorded as %q, whose kind cannot be known from the record: inspect the host by transaction %s (systemd units %s.timer and %s.service, an at job running %s, marker %s, and any kensa agent process)",
 			leg.Scheduler, txn, unit, unit, script, marker)
 	}
 }
@@ -364,7 +364,12 @@ type execution struct {
 	// resolved, with no legs.
 	noTimer  bool
 	recovery bool
-	residual api.TransactionStatus
+	// gateOnCut: this recovery canceled the entry's recorded legs and
+	// cleared their record before restoring. If its restoration's
+	// completion is lost, the record keeps an opaque leg so new work on the
+	// host stays refused until the acknowledgment.
+	gateOnCut bool
+	residual  api.TransactionStatus
 }
 
 func (e *Engine) withExecution(ctx context.Context, txn *api.Transaction) context.Context {

@@ -200,6 +200,7 @@ func (e *Engine) recoverReport(ctx context.Context, transport api.Transport, hos
 		if (!terminal || resumable) && transport == nil {
 			return nil, fmt.Errorf("interrupted transaction needs a transport before restoration")
 		}
+		clearedLegs := false
 		if marker != nil && !marker.QuiescenceUnknown && len(marker.DeadmanLegs) > 0 && selected == uuid.Nil && (!terminal || resumable) {
 			// The entry's own recorded legs are its only obstacle. Cancel
 			// them over this connection; restoration goes on only when every
@@ -218,6 +219,7 @@ func (e *Engine) recoverReport(ctx context.Context, transport api.Transport, hos
 				}
 			}
 			marker.DeadmanLegs = nil
+			clearedLegs = true
 		}
 		if marker != nil && (marker.QuiescenceUnknown || len(marker.DeadmanLegs) > 0) {
 			if selected == uuid.Nil {
@@ -237,6 +239,7 @@ func (e *Engine) recoverReport(ctx context.Context, transport api.Transport, hos
 					refuse([]RecoveryFinding{{Code: FindingQuiescenceUnknown, StepIndex: -1, Detail: detail}})
 					continue
 				}
+				clearedLegs = true
 			}
 			pc, done := ownedPhase(ctx, persistBudget)
 			err = e.store.(resolutionStore).AcknowledgeQuiescence(pc, entry.TxnID, hostID)
@@ -261,6 +264,7 @@ func (e *Engine) recoverReport(ctx context.Context, transport api.Transport, hos
 		rc := e.withExecution(ctx, txn)
 		x := executionOf(rc)
 		x.recovery = true
+		x.gateOnCut = clearedLegs
 		if marker != nil {
 			x.residual = marker.Residual
 		}
