@@ -131,8 +131,8 @@ type RecordedCancel struct {
 	// Remaining are the legs not confirmed gone. They stay recorded.
 	Remaining []store.DeadmanLeg
 	// Fired reports that the fired marker shows the rollback script ran on
-	// the host, so the host may already be restored. A fired leg is never
-	// reported as canceled.
+	// the host. Whether it restored the host is not recorded. A fired leg is
+	// never reported as canceled.
 	Fired bool
 	// Problems says why each remaining leg was kept.
 	Problems []string

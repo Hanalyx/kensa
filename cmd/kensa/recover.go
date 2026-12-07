@@ -243,7 +243,7 @@ func renderAcknowledgedReport(out, errOut io.Writer, report *engine.RecoveryRepo
 // deadman legs.
 func printLegLines(errOut io.Writer, report *engine.RecoveryReport) {
 	for _, id := range report.Fired {
-		fmt.Fprintf(errOut, "kensa recover: the deadman rollback of %s ran on the host (its fired marker is present), so the host may already be restored; its legs are not reported as canceled, and any pending step recovery restores is written back from the state captured before the change\n", id)
+		fmt.Fprintf(errOut, "kensa recover: the deadman rollback of %s ran on the host (its fired marker is present); its legs are not reported as canceled, and any pending step recovery restores is written back from the state captured before the change\n", id)
 	}
 	for _, id := range report.AgentLegsUnchecked {
 		if acknowledgedIn(report, id) {

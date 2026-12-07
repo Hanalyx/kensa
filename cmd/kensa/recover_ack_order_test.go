@@ -36,3 +36,24 @@ func TestAnAcknowledgmentPrintsItsCancelBeforeItsReceipt(t *testing.T) {
 		})
 	}
 }
+
+// A fired leg's line says what the record shows: the fired marker is
+// present, so the rollback script ran. Whether it restored the host is not
+// recorded, so the line does not say.
+//
+// @spec recovery-replay
+// @ac AC-23
+func TestAFiredLegIsReportedOnlyAsTheMarkerShows(t *testing.T) {
+	t.Log("// @spec recovery-replay\n// @ac AC-23")
+	id := uuid.New()
+	var out, errOut bytes.Buffer
+	_ = renderAcknowledgedReport(&out, &errOut, &engine.RecoveryReport{Acknowledged: []uuid.UUID{id}, Fired: []uuid.UUID{id}}, id, "h")
+	text := errOut.String()
+	want := "kensa recover: the deadman rollback of " + id.String() + " ran on the host (its fired marker is present); its legs are not reported as canceled"
+	if !strings.Contains(text, want) {
+		t.Fatalf("the fired line does not state the marker and the uncanceled legs:\n%s", text)
+	}
+	if strings.Contains(text, "restored;") || strings.Contains(text, "may already") {
+		t.Fatalf("the fired line goes beyond the record:\n%s", text)
+	}
+}
