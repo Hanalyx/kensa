@@ -146,9 +146,11 @@ func lintConfigValue(ruleID string, implIdx int, path, key string, when interfac
 
 	// W005: /etc/selinux/config read for the mode. The advice holds only for
 	// the mode key SELINUX, and for a check that names no key, because then
-	// the lint cannot tell what is read. config_value matches keys exactly
-	// and case-sensitively, so this comparison does too.
-	if path == "/etc/selinux/config" && (key == "SELINUX" || key == "") {
+	// the lint cannot tell what is read. config_value matches keys
+	// case-sensitively, so this comparison does too. Its pattern allows
+	// whitespace around the key, so a key such as "SELINUX " still reads
+	// the mode; trim before comparing.
+	if k := strings.TrimSpace(key); path == "/etc/selinux/config" && (k == "SELINUX" || k == "") {
 		warns = append(warns, LintWarning{
 			RuleID:    ruleID,
 			ImplIndex: implIdx,

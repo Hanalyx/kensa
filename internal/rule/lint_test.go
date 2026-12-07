@@ -170,6 +170,7 @@ func TestLint_W005_KeyScope(t *testing.T) {
 		want   bool
 	}{
 		{"mode key", api.Params{"path": "/etc/selinux/config", "key": "SELINUX"}, true},
+		{"mode key with surrounding space", api.Params{"path": "/etc/selinux/config", "key": "SELINUX "}, true},
 		{"no key", api.Params{"path": "/etc/selinux/config"}, true},
 		{"policy type key", api.Params{"path": "/etc/selinux/config", "key": "SELINUXTYPE"}, false},
 		{"other key", api.Params{"path": "/etc/selinux/config", "key": "SETLOCALDEFS"}, false},
