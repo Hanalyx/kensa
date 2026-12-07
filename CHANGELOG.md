@@ -150,7 +150,11 @@ any pair).
   acknowledgment resumes it. A restoration that fails cleanly keeps the leg
   with its outcome known, and a plain recover resumes it. A restoration that
   fails with a definite error keeps its journal entry while a step is
-  pending. Recover never resumes a run's own outcome. Other terminal outcomes remain honestly
+  pending. Two interrupted transactions on one host that each record timers do not
+  refuse each other forever: recovery cancels a transaction's own timers
+  first, and when another transaction's retained work then refuses it, its own
+  gate leg replaces the timers it confirmed canceled, so new work stays
+  refused while each is restored in turn. Recover never resumes a run's own outcome. Other terminal outcomes remain honestly
   recorded, and manual rollback retains its existing failed-step skip.
 
   Pruning keeps open PREPARE data and a session explicitly linked from that
@@ -176,7 +180,10 @@ any pair).
   line from a session that exits 255 or below zero is such a lost answer: the
   arm is unconfirmed and the at job's leg is kept. Only an at(1) that refuses
   outright, with an exit from 1 to 254 and no job line, leaves the systemd
-  timer as the only leg. Run, ExecutePlan, Remediate,
+  timer as the only leg.
+  A host where systemd is not PID 1 (no /run/systemd/system) arms at(1) alone,
+  and recovery counts a recorded systemd leg there as gone, since no systemd
+  timer can run on it. Run, ExecutePlan, Remediate,
   Execute, manual rollback and recovery restoration refuse later mutation on
   the same host while any recorded leg may remain. The gate is checked under
   the host name the caller gave or the record stores, and, on the bundled SSH
