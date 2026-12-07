@@ -17,7 +17,7 @@ import (
 
 // scriptedHost answers each command from a rule list; a command no rule
 // answers fails the test, so every command the cancel sends is accounted
-// for.
+// for. It answers id -u as root.
 type scriptedHost struct {
 	t     *testing.T
 	rules []func(cmd string) (*api.CommandResult, error, bool)
@@ -26,6 +26,10 @@ type scriptedHost struct {
 
 func (h *scriptedHost) Run(_ context.Context, cmd string) (*api.CommandResult, error) {
 	h.runs = append(h.runs, cmd)
+	if cmd == "id -u" {
+		// A scripted host is a root session.
+		return out("0\n"), nil
+	}
 	for _, r := range h.rules {
 		if res, err, ok := r(cmd); ok {
 			return res, err
@@ -55,8 +59,7 @@ var (
 	hasCtl     = on("command -v systemctl", out("__SYSTEMCTL__"))
 	stopOK     = on("systemctl stop", out(""))
 	unitGone   = on("systemctl show -p LoadState -p ActiveState -p Job", out("LoadState=not-found\nActiveState=inactive\nJob=\n"))
-	noAtJobs   = on("for j in $(atq", out("__ATQ_DONE__\n"))
-	emptyAtq   = on("atq 2>/dev/null", out(""))
+	noAtJobs   = on("Q=$(atq)", out("__ATQ_DONE__\n"))
 	lockIdle   = on("kill -0", out("__IDLE__"))
 	lockActive = on("kill -0", out("__RUNNING__"))
 )
@@ -82,7 +85,7 @@ func TestCancelRecordedCountsOnlyPositiveAnswers(t *testing.T) {
 		wantErr   bool
 	}{
 		{"a systemd leg confirmed gone", []store.DeadmanLeg{sd}, []func(string) (*api.CommandResult, error, bool){notFired, hasCtl, stopOK, unitGone}, 0, false, false},
-		{"an at job atq no longer lists", []store.DeadmanLeg{at}, []func(string) (*api.CommandResult, error, bool){notFired, emptyAtq}, 0, false, false},
+		{"an at leg no queued job carries", []store.DeadmanLeg{at}, []func(string) (*api.CommandResult, error, bool){notFired, noAtJobs}, 0, false, false},
 		{"a unit state without Job", []store.DeadmanLeg{sd}, []func(string) (*api.CommandResult, error, bool){notFired, hasCtl, stopOK,
 			on("systemctl show", out("LoadState=not-found\nActiveState=inactive\n"))}, 1, false, true},
 		{"a marker probe with exit 255", []store.DeadmanLeg{sd, at}, []func(string) (*api.CommandResult, error, bool){
@@ -104,7 +107,7 @@ func TestCancelRecordedCountsOnlyPositiveAnswers(t *testing.T) {
 				searched := 0
 				return func(cmd string) (*api.CommandResult, error, bool) {
 					switch {
-					case strings.Contains(cmd, "for j in $(atq"):
+					case strings.Contains(cmd, "Q=$(atq)"):
 						searched++
 						if searched == 1 {
 							return out("job:7\n__ATQ_DONE__\n"), nil, true

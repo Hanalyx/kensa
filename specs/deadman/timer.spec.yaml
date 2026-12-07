@@ -503,6 +503,42 @@ spec:
           references_constraints: [C-11, C-13]
           priority: critical
 
+        - id: AC-23
+          description: |
+              A recorded leg is confirmed gone only from a root session, and only on answers
+              the session could read.
+          inputs:
+              fixture: |
+                  CancelRecorded run through /bin/sh as a non-root user, with the deadman's
+                  host paths in a temporary tree and fake atq, at, atrm and systemctl: a
+                  session whose id -u is not 0; then, with id -u answered as 0, a marker
+                  directory it cannot search, an atq that fails, an at -c that fails, and a
+                  fired rollback whose lock holder is PID 1 (kill -0 refused with EPERM).
+          expected_output:
+              assertions: |
+                  The non-root session keeps every leg, removes nothing, and says to rerun
+                  with --sudo. Each unreadable answer keeps the legs with its reason. A root
+                  session with nothing queued confirms the legs gone.
+          references_constraints: [C-11, C-13]
+          priority: critical
+
+        - id: AC-24
+          description: |
+              An at leg is canceled by the marker its job body carries, never by its job
+              number alone.
+          inputs:
+              fixture: |
+                  The AC-23 stand-in with an at leg recorded as job 7: job 7 now belongs to
+                  another transaction; the leg's job is queued as 9; the leg's job is 7, beside
+                  another transaction's job 8.
+          expected_output:
+              assertions: |
+                  A job without the leg's marker is never removed, and the leg is gone once no
+                  queued job carries the marker. The job carrying it is removed under whatever
+                  number it has.
+          references_constraints: [C-11, C-13]
+          priority: critical
+
     # Deferred ACs — moved out of strict-coverage scope; track in
     # backlog for future deliverables. The spec keeps the AC IDs
     # reserved so re-introduction (when implemented) preserves the

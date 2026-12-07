@@ -1,0 +1,302 @@
+package deadman_test
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/engine/deadman"
+	"github.com/Hanalyx/kensa/internal/store"
+)
+
+// shellHost runs every command with /bin/sh as the user running the test,
+// which is not root: the non-root stand-in. The deadman's fixed host paths
+// are moved into a temporary tree, and atq, at, atrm and systemctl are
+// fakes backed by a queue directory, so the commands the cancel sends run
+// as written, with real shell semantics, file permissions and kill(2).
+type shellHost struct {
+	t       *testing.T
+	root    string
+	queue   string
+	bin     string
+	idAsked bool
+	// rootID answers a bare "id -u" with 0: a session that passes the root
+	// check but still lacks a permission, as root can under a confined
+	// policy. Commands that ask id -u inside a script still get the real
+	// answer.
+	rootID bool
+}
+
+const fakeAtq = `#!/bin/sh
+[ -e "$KQ/.atq-fails" ] && { echo "atq: cannot open lockfile" >&2; exit 1; }
+for f in "$KQ"/*; do
+  [ -f "$f" ] && printf '%s\tMon Dec  7 10:00:00 2026 a root\n' "${f##*/}"
+done
+exit 0
+`
+
+const fakeAt = `#!/bin/sh
+if [ "$1" = -c ]; then
+  [ -e "$KQ/.at-c-fails" ] && { echo "Cannot find jobid $2" >&2; exit 1; }
+  cat "$KQ/$2" 2>/dev/null || { echo "Cannot find jobid $2" >&2; exit 1; }
+  exit 0
+fi
+exit 1
+`
+
+const fakeAtrm = `#!/bin/sh
+echo "$*" >> "$KQ.atrm"
+rm -f "$KQ/$1"
+`
+
+const fakeSystemctl = `#!/bin/sh
+case "$1" in
+  show) printf 'LoadState=not-found\nActiveState=inactive\nJob=\n' ;;
+esac
+exit 0
+`
+
+func newShellHost(t *testing.T) *shellHost {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("the non-root stand-in needs a non-root test user")
+	}
+	h := &shellHost{t: t, root: t.TempDir()}
+	h.queue = filepath.Join(h.root, "queue")
+	h.bin = filepath.Join(h.root, "bin")
+	for _, d := range []string{h.queue, h.bin, h.path("/var/lib/kensa/deadman"), h.path("/run/kensa/deadman")} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, body := range map[string]string{"atq": fakeAtq, "at": fakeAt, "atrm": fakeAtrm, "systemctl": fakeSystemctl} {
+		if err := os.WriteFile(filepath.Join(h.bin, name), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return h
+}
+
+// path maps a host path to its place in the temporary tree.
+func (h *shellHost) path(p string) string { return filepath.Join(h.root, "host", p) }
+
+func (h *shellHost) Run(ctx context.Context, cmd string) (*api.CommandResult, error) {
+	if strings.TrimSpace(cmd) == "id -u" {
+		h.idAsked = true
+		if h.rootID {
+			return &api.CommandResult{Stdout: "0\n"}, nil
+		}
+	}
+	for _, p := range []string{"/var/lib/kensa/deadman", "/run/kensa/deadman"} {
+		cmd = strings.ReplaceAll(cmd, p, h.path(p))
+	}
+	c := exec.CommandContext(ctx, "/bin/sh", "-c", cmd)
+	c.Env = append(os.Environ(), "PATH="+h.bin+":/usr/bin:/bin", "KQ="+h.queue, "LC_ALL=C")
+	var out, errOut bytes.Buffer
+	c.Stdout, c.Stderr = &out, &errOut
+	err := c.Run()
+	code := 0
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		code = exit.ExitCode()
+	} else if err != nil {
+		return nil, err
+	}
+	return &api.CommandResult{ExitCode: code, Stdout: out.String(), Stderr: errOut.String()}, nil
+}
+func (*shellHost) Put(context.Context, string, string, fs.FileMode) error { return nil }
+func (*shellHost) Get(context.Context, string, string) error              { return nil }
+func (*shellHost) Close() error                                           { return nil }
+func (*shellHost) ControlChannelSensitive() bool                          { return false }
+
+// queueAt puts an at job with body into the fake queue.
+func (h *shellHost) queueAt(id, body string) {
+	h.t.Helper()
+	if err := os.WriteFile(filepath.Join(h.queue, id), []byte(body), 0o600); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func (h *shellHost) flag(name string) {
+	h.t.Helper()
+	if err := os.WriteFile(filepath.Join(h.queue, name), nil, 0o600); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func (h *shellHost) removed() string {
+	b, _ := os.ReadFile(h.queue + ".atrm")
+	return string(b)
+}
+
+func (h *shellHost) queued(id string) bool {
+	_, err := os.Stat(filepath.Join(h.queue, id))
+	return err == nil
+}
+
+// atBody is the body the arm queues for txn: the fired marker as a no-op,
+// then the script, with the host paths as this host maps them.
+func (h *shellHost) atBody(txn uuid.UUID) string {
+	dir := h.path("/var/lib/kensa/deadman")
+	return fmt.Sprintf(": %s/kensa-rollback-%s.fired; sh %s/kensa-rollback-%s.sh\n", dir, txn, dir, txn)
+}
+
+func keptAll(t *testing.T, got deadman.RecordedCancel, err error, legs []store.DeadmanLeg, want string) {
+	t.Helper()
+	if err == nil || len(got.Remaining) != len(legs) {
+		t.Fatalf("a leg was counted gone without a positive answer: remaining=%v err=%v", got.Remaining, err)
+	}
+	if !strings.Contains(err.Error(), want) {
+		t.Fatalf("the refusal does not say %q: %v", want, err)
+	}
+}
+
+// Without root on the host, no recorded leg is confirmed gone: other
+// users' at jobs, the fired marker and the rollback's lock are not all
+// readable, and each reads as absent. Inside a session that passes the
+// root check, an unreadable marker, an atq or at -c that fails, and a
+// kill -0 refused with EPERM each count as unknown and keep the legs.
+//
+// @spec deadman-timer
+// @ac AC-23
+func TestCancelRecordedNeedsAPositiveAnswerAsRoot(t *testing.T) {
+	t.Log("// @spec deadman-timer\n// @ac AC-23")
+	ctx := context.Background()
+	txn := uuid.New()
+	legs := []store.DeadmanLeg{
+		{Scheduler: "systemd-run", JobID: "kensa-rollback-" + txn.String()},
+		{Scheduler: "at", JobID: "7"},
+		{Scheduler: "opaque", JobID: txn.String()},
+	}
+
+	t.Run("a non-root session refuses and keeps every leg", func(t *testing.T) {
+		h := newShellHost(t)
+		got, err := deadman.New(0, nil).CancelRecorded(ctx, h, txn, legs)
+		keptAll(t, got, err, legs, "--sudo")
+		if h.removed() != "" {
+			t.Fatalf("a refused cancel removed at jobs: %q", h.removed())
+		}
+	})
+
+	t.Run("an unreadable fired marker keeps every leg", func(t *testing.T) {
+		h := newShellHost(t)
+		h.rootID = true
+		dir := h.path("/var/lib/kensa/deadman")
+		if err := os.Chmod(dir, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+		got, err := deadman.New(0, nil).CancelRecorded(ctx, h, txn, legs)
+		keptAll(t, got, err, legs, "fired marker")
+	})
+
+	t.Run("an atq that fails keeps the leg", func(t *testing.T) {
+		h := newShellHost(t)
+		h.rootID = true
+		h.flag(".atq-fails")
+		opaque := legs[2:]
+		got, err := deadman.New(0, nil).CancelRecorded(ctx, h, txn, opaque)
+		keptAll(t, got, err, opaque, "atq")
+	})
+
+	t.Run("an at -c that fails keeps the leg", func(t *testing.T) {
+		h := newShellHost(t)
+		h.rootID = true
+		h.queueAt("5", h.atBody(uuid.New()))
+		h.flag(".at-c-fails")
+		opaque := legs[2:]
+		got, err := deadman.New(0, nil).CancelRecorded(ctx, h, txn, opaque)
+		keptAll(t, got, err, opaque, "at -c")
+		if h.removed() != "" {
+			t.Fatalf("an unread job was removed: %q", h.removed())
+		}
+	})
+
+	t.Run("a kill -0 refused with EPERM keeps the legs of a fired rollback", func(t *testing.T) {
+		h := newShellHost(t)
+		h.rootID = true
+		marker := h.path(fmt.Sprintf("/var/lib/kensa/deadman/kensa-rollback-%s.fired", txn))
+		lock := h.path(fmt.Sprintf("/run/kensa/deadman/kensa-rollback-%s.lock", txn))
+		if err := os.WriteFile(marker, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(lock, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		// PID 1 belongs to root: kill -0 from this user fails with EPERM,
+		// which says the process exists.
+		if err := os.WriteFile(filepath.Join(lock, "pid"), []byte("1\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got, err := deadman.New(0, nil).CancelRecorded(ctx, h, txn, legs[:1])
+		keptAll(t, got, err, legs[:1], "may still be running")
+	})
+
+	t.Run("a root session with nothing queued confirms the legs gone", func(t *testing.T) {
+		h := newShellHost(t)
+		h.rootID = true
+		got, err := deadman.New(0, nil).CancelRecorded(ctx, h, txn, legs)
+		if err != nil || len(got.Remaining) != 0 || got.Fired || !h.idAsked {
+			t.Fatalf("a root session with nothing queued: idAsked=%v %+v %v", h.idAsked, got, err)
+		}
+	})
+}
+
+// An at leg is canceled by the marker its job body carries, not by its
+// number alone. at(1) reuses job numbers: a recorded number may now name
+// another job, which is never removed, and the leg's own job may carry
+// another number. The leg is gone only when no queued job carries its
+// marker.
+//
+// @spec deadman-timer
+// @ac AC-24
+func TestCancelRecordedFindsAnAtLegByItsMarker(t *testing.T) {
+	t.Log("// @spec deadman-timer\n// @ac AC-24")
+	ctx := context.Background()
+	txn := uuid.New()
+	leg := []store.DeadmanLeg{{Scheduler: "at", JobID: "7"}}
+
+	t.Run("a reused job number is never removed", func(t *testing.T) {
+		h := newShellHost(t)
+		h.rootID = true
+		h.queueAt("7", h.atBody(uuid.New()))
+		got, err := deadman.New(0, nil).CancelRecorded(ctx, h, txn, leg)
+		if err != nil || len(got.Remaining) != 0 {
+			t.Fatalf("a leg whose job number was reused, with no job carrying its marker, was kept: %+v %v", got, err)
+		}
+		if !h.queued("7") || h.removed() != "" {
+			t.Fatalf("an unrelated job with the recorded number was removed: queued=%v atrm=%q", h.queued("7"), h.removed())
+		}
+	})
+
+	t.Run("the leg's job under another number is removed", func(t *testing.T) {
+		h := newShellHost(t)
+		h.rootID = true
+		h.queueAt("9", h.atBody(txn))
+		got, err := deadman.New(0, nil).CancelRecorded(ctx, h, txn, leg)
+		if err != nil || len(got.Remaining) != 0 || h.queued("9") || strings.TrimSpace(h.removed()) != "9" {
+			t.Fatalf("the job carrying the marker was not removed: queued=%v atrm=%q %+v %v", h.queued("9"), h.removed(), got, err)
+		}
+	})
+
+	t.Run("the leg's own job is removed", func(t *testing.T) {
+		h := newShellHost(t)
+		h.rootID = true
+		h.queueAt("7", h.atBody(txn))
+		h.queueAt("8", h.atBody(uuid.New()))
+		got, err := deadman.New(0, nil).CancelRecorded(ctx, h, txn, leg)
+		if err != nil || len(got.Remaining) != 0 || h.queued("7") || !h.queued("8") || strings.TrimSpace(h.removed()) != "7" {
+			t.Fatalf("queued7=%v queued8=%v atrm=%q %+v %v", h.queued("7"), h.queued("8"), h.removed(), got, err)
+		}
+	})
+}

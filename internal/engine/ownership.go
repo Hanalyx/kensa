@@ -82,7 +82,9 @@ func describeLeg(txn uuid.UUID, leg store.DeadmanLeg) string {
 		if leg.JobID == "" {
 			return fmt.Sprintf("an at job whose number is not known: find it in atq by its script %s (marker %s)", script, marker)
 		}
-		return fmt.Sprintf("at job %s (marker %s; script %s)", leg.JobID, marker, script)
+		// at(1) reuses job numbers, so the job is named by the marker its
+		// body carries.
+		return fmt.Sprintf("at job %s if its body still carries marker %s, or any queued at job that does (at reuses job numbers; script %s)", leg.JobID, marker, script)
 	case "arming":
 		return fmt.Sprintf("an arm that was in progress, which may have set systemd units %s.timer and %s.service or an at job running %s (marker %s)",
 			unit, unit, script, marker)

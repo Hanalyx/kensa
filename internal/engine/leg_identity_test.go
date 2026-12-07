@@ -31,7 +31,7 @@ func TestEveryRefusalNamesEveryLegKind(t *testing.T) {
 			return []string{"systemd units kensa-rollback-U.timer and kensa-rollback-U.service"}
 		}},
 		{store.DeadmanLeg{Scheduler: "at", JobID: "42", Marker: "/m.fired"}, func(txn uuid.UUID) []string {
-			return []string{"at job 42 (marker /m.fired; script /var/lib/kensa/deadman/kensa-rollback-" + txn.String() + ".sh)"}
+			return []string{"at job 42 if its body still carries marker /m.fired, or any queued at job that does (at reuses job numbers; script /var/lib/kensa/deadman/kensa-rollback-" + txn.String() + ".sh)"}
 		}},
 		{store.DeadmanLeg{Scheduler: "at", Marker: "/m.fired"}, func(txn uuid.UUID) []string {
 			return []string{"an at job whose number is not known", "/var/lib/kensa/deadman/kensa-rollback-" + txn.String() + ".sh"}

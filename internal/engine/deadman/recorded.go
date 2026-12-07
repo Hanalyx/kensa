@@ -3,6 +3,7 @@ package deadman
 import (
 	"context"
 	"fmt"
+	"path"
 	"strings"
 
 	"github.com/google/uuid"
@@ -20,8 +21,18 @@ type RecordedCancel = engine.RecordedCancel
 // alone, for a process that did not arm them, such as recovery. Only a
 // positive answer counts: a leg stays in Remaining unless the host answered
 // that it is gone. A command with no answer (a transport error, no result,
-// exit 255 or a negative exit), an unreadable unit state, or an unreadable
-// fired marker keeps it.
+// exit 255 or a negative exit), an unreadable unit state, an unreadable
+// fired marker, a failed atq or at -c, or a kill -0 that is refused keeps
+// it.
+//
+// The answers are positive only from root: another user's at jobs, the
+// fired marker and the rollback's lock all read as absent to a non-root
+// session. Unless the session says it is root (id -u prints 0), every leg
+// is kept and the cancel refuses.
+//
+// An at leg is found by the fired marker its job body carries, never by its
+// job number alone: at(1) reuses numbers. A job without the marker is
+// never removed, and the leg is gone once no queued job carries it.
 //
 // A leg reads as gone on any machine that has no such timer, including a
 // machine other than the one that armed it. This does not establish which
@@ -38,6 +49,18 @@ func (a *Armer) CancelRecorded(ctx context.Context, transport api.Transport, txn
 	keep := func(leg store.DeadmanLeg, problem string) {
 		out.Remaining = append(out.Remaining, leg)
 		out.Problems = append(out.Problems, problem)
+	}
+	hostLegs := false
+	for _, leg := range legs {
+		hostLegs = hostLegs || leg.Scheduler != "agent"
+	}
+	if hostLegs {
+		if err := requireRoot(ctx, transport); err != nil {
+			for _, leg := range legs {
+				keep(leg, err.Error())
+			}
+			return out, fmt.Errorf("deadman: no recorded leg of %s is confirmed gone: %w", txnID, err)
+		}
 	}
 	fired, err := firedMarkerAnswered(ctx, transport, txnID)
 	if err != nil {
@@ -59,17 +82,15 @@ func (a *Armer) CancelRecorded(ctx context.Context, transport api.Transport, txn
 		case string(schedulerSystemdRun):
 			problem = cancelRecordedUnit(ctx, transport, leg.JobID)
 		case string(schedulerAt):
-			if leg.JobID != "" {
-				problem = cancelRecordedAtJob(ctx, transport, leg.JobID)
-			} else {
-				problem = cancelAtJobsByScript(ctx, transport, script)
-			}
+			// By the marker the job body carries: the recorded number
+			// may now name another job.
+			problem = cancelAtJobsCarrying(ctx, transport, firedMarkerPath(txnID))
 		default:
 			// arming, opaque or unknown: every timer the arm could have set
 			// is found by its deterministic name.
 			problem = cancelRecordedUnit(ctx, transport, unit)
 			if problem == nil {
-				problem = cancelAtJobsByScript(ctx, transport, script)
+				problem = cancelAtJobsCarrying(ctx, transport, script)
 			}
 		}
 		if problem != nil {
@@ -121,47 +142,59 @@ func cancelRecordedUnit(ctx context.Context, transport api.Transport, unit strin
 	return cancelOne(ctx, transport, scheduledJob{scheduler: schedulerSystemdRun, jobID: unit}, nil)
 }
 
-// cancelRecordedAtJob removes a recorded at job and confirms it is gone. A
-// job atq no longer lists is gone already.
-func cancelRecordedAtJob(ctx context.Context, transport api.Transport, jobID string) error {
-	res, err := transport.Run(ctx, "atq 2>/dev/null")
+// requireRoot asks the session who it is. Only an explicit uid of 0 lets a
+// cancel count anything gone.
+func requireRoot(ctx context.Context, transport api.Transport) error {
+	res, err := transport.Run(ctx, "id -u")
 	if err != nil {
-		return fmt.Errorf("atq: %w", err)
+		return fmt.Errorf("whether the host session is root is unknown (%v); rerun with --sudo", err)
 	}
-	if !res.OK() {
-		return fmt.Errorf("atq failed (exit %d)", res.ExitCode)
+	if uid := strings.TrimSpace(res.Stdout); !res.OK() || uid != "0" {
+		return fmt.Errorf("the host session is not root (id -u printed %q, exit %d), so other users' at jobs, the fired marker and the rollback's lock cannot all be read; rerun with --sudo", uid, res.ExitCode)
 	}
-	if !atqListsJob(res.Stdout, jobID) {
-		return nil
-	}
-	return cancelOne(ctx, transport, scheduledJob{scheduler: schedulerAt, jobID: jobID}, nil)
+	return nil
 }
 
-// atJobsByScript lists the at jobs whose body runs script. A host without
-// atq has none.
-func atJobsByScript(ctx context.Context, transport api.Transport, script string) ([]string, error) {
-	cmd := fmt.Sprintf("if command -v atq >/dev/null 2>&1; then for j in $(atq | cut -f1); do at -c \"$j\" 2>/dev/null | grep -qF -- %s && echo \"job:$j\"; done; echo __ATQ_DONE__; else echo __NO_AT__; fi",
-		shellQuote(script))
+// atJobsCarrying lists the at jobs whose body contains token. A host
+// without atq has none. An atq that fails, or a job whose body cannot be
+// read, is no answer.
+func atJobsCarrying(ctx context.Context, transport api.Transport, token string) ([]string, error) {
+	cmd := fmt.Sprintf("if command -v atq >/dev/null 2>&1; then "+
+		"Q=$(atq) || { echo __ATQ_FAILED__; exit 0; }; "+
+		"for j in $(printf '%%s\\n' \"$Q\" | cut -f1); do "+
+		"B=$(at -c \"$j\" 2>/dev/null) || { echo \"__AT_C_FAILED__:$j\"; continue; }; "+
+		"printf '%%s\\n' \"$B\" | grep -qF -- %s && echo \"job:$j\"; done; "+
+		"echo __ATQ_DONE__; else echo __NO_AT__; fi",
+		shellQuote(token))
 	res, err := transport.Run(ctx, cmd)
 	if err != nil {
 		return nil, fmt.Errorf("at job search: %w", err)
 	}
-	if !strings.Contains(res.Stdout, "__ATQ_DONE__") && !strings.Contains(res.Stdout, "__NO_AT__") {
-		return nil, fmt.Errorf("at job search gave no usable answer")
-	}
-	var jobs []string
+	var jobs, unread []string
 	for _, line := range strings.Split(res.Stdout, "\n") {
-		if id, ok := strings.CutPrefix(strings.TrimSpace(line), "job:"); ok && id != "" {
+		line = strings.TrimSpace(line)
+		if id, ok := strings.CutPrefix(line, "job:"); ok && id != "" {
 			jobs = append(jobs, id)
 		}
+		if id, ok := strings.CutPrefix(line, "__AT_C_FAILED__:"); ok {
+			unread = append(unread, id)
+		}
+	}
+	switch {
+	case strings.Contains(res.Stdout, "__ATQ_FAILED__"):
+		return nil, fmt.Errorf("atq failed, so the at queue is unknown")
+	case len(unread) > 0:
+		return nil, fmt.Errorf("at -c could not read at jobs %s, so whether they run this transaction's rollback is unknown", strings.Join(unread, ", "))
+	case !strings.Contains(res.Stdout, "__ATQ_DONE__") && !strings.Contains(res.Stdout, "__NO_AT__"):
+		return nil, fmt.Errorf("at job search gave no usable answer")
 	}
 	return jobs, nil
 }
 
-// cancelAtJobsByScript removes every at job that runs script and confirms
-// none is left.
-func cancelAtJobsByScript(ctx context.Context, transport api.Transport, script string) error {
-	jobs, err := atJobsByScript(ctx, transport, script)
+// cancelAtJobsCarrying removes every at job whose body contains token and
+// confirms none is left. A job without the token is never removed.
+func cancelAtJobsCarrying(ctx context.Context, transport api.Transport, token string) error {
+	jobs, err := atJobsCarrying(ctx, transport, token)
 	if err != nil {
 		return err
 	}
@@ -170,12 +203,12 @@ func cancelAtJobsByScript(ctx context.Context, transport api.Transport, script s
 			return err
 		}
 	}
-	left, err := atJobsByScript(ctx, transport, script)
+	left, err := atJobsCarrying(ctx, transport, token)
 	if err != nil {
 		return err
 	}
 	if len(left) > 0 {
-		return fmt.Errorf("at jobs %s still run %s", strings.Join(left, ", "), script)
+		return fmt.Errorf("at jobs %s still carry %s", strings.Join(left, ", "), token)
 	}
 	return nil
 }
@@ -186,7 +219,13 @@ func cancelAtJobsByScript(ctx context.Context, transport api.Transport, script s
 // running.
 func rollbackNotRunning(ctx context.Context, transport api.Transport, txnID uuid.UUID) error {
 	lock := fmt.Sprintf("%s/kensa-rollback-%s.lock", lockDir, txnID)
-	cmd := fmt.Sprintf("L=%s; if [ ! -d \"$L\" ]; then echo __IDLE__; elif [ -r \"$L/pid\" ] && ! kill -0 \"$(cat \"$L/pid\")\" 2>/dev/null; then echo __IDLE__; else echo __RUNNING__; fi",
+	// kill -0 fails for a live process the session may not signal (EPERM)
+	// as well as for a dead one. Only root's failure means the holder is
+	// gone.
+	cmd := fmt.Sprintf("L=%s; if [ ! -d \"$L\" ]; then echo __IDLE__; elif [ -r \"$L/pid\" ]; then "+
+		"if kill -0 \"$(cat \"$L/pid\")\" 2>/dev/null; then echo __RUNNING__; "+
+		"elif [ \"$(id -u)\" = 0 ]; then echo __IDLE__; else echo __KILL_REFUSED__; fi; "+
+		"else echo __RUNNING__; fi",
 		shellQuote(lock))
 	res, err := transport.Run(ctx, cmd)
 	if err != nil {
@@ -198,17 +237,30 @@ func rollbackNotRunning(ctx context.Context, transport api.Transport, txnID uuid
 	if strings.Contains(res.Stdout, "__RUNNING__") {
 		return fmt.Errorf("deadman: the fired rollback of %s may still be running", txnID)
 	}
+	if strings.Contains(res.Stdout, "__KILL_REFUSED__") {
+		return fmt.Errorf("deadman: kill -0 was refused for the lock holder of %s, so the fired rollback may still be running", txnID)
+	}
 	return fmt.Errorf("deadman: whether the fired rollback of %s still runs gave no usable answer", txnID)
 }
 
 // firedMarkerAnswered reads the fired marker and accepts only an explicit
 // answer either way: a reply that says neither is an error.
 func firedMarkerAnswered(ctx context.Context, transport api.Transport, txnID uuid.UUID) (bool, error) {
-	res, err := transport.Run(ctx, fmt.Sprintf("test -e %s && echo __FIRED__ || echo __NOT_FIRED__", shellQuote(firedMarkerPath(txnID))))
+	// test -e is false for a marker in a directory the session cannot
+	// search. Absence counts only when the directory, or for a missing
+	// directory its parent, is searchable.
+	res, err := transport.Run(ctx, fmt.Sprintf("M=%s; D=%s; P=%s; "+
+		"if [ -e \"$M\" ]; then echo __FIRED__; "+
+		"elif [ -d \"$D\" ] && [ -x \"$D\" ]; then echo __NOT_FIRED__; "+
+		"elif [ ! -e \"$D\" ] && [ ! -L \"$D\" ] && [ -d \"$P\" ] && [ -x \"$P\" ]; then echo __NOT_FIRED__; "+
+		"else echo __MARKER_UNREADABLE__; fi",
+		shellQuote(firedMarkerPath(txnID)), shellQuote(scriptDir), shellQuote(path.Dir(scriptDir))))
 	if err != nil {
 		return false, err
 	}
 	switch {
+	case strings.Contains(res.Stdout, "__MARKER_UNREADABLE__"):
+		return false, fmt.Errorf("the fired marker's directory %s cannot be searched", scriptDir)
 	case strings.Contains(res.Stdout, "__NOT_FIRED__"):
 		return false, nil
 	case strings.Contains(res.Stdout, "__FIRED__"):
