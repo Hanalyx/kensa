@@ -158,6 +158,37 @@ func TestLint_W005_SelinuxConfigRead(t *testing.T) {
 	}
 }
 
+// TestLint_W005_KeyScope checks that W005 fires only when the check reads the
+// SELinux mode. Its advice, to use selinux_state, holds for the mode key
+// SELINUX and for a check that names no key. It does not hold for
+// SELINUXTYPE: no check method reads the loaded policy name, and the setting
+// takes effect only at boot.
+func TestLint_W005_KeyScope(t *testing.T) {
+	cases := []struct {
+		name   string
+		params api.Params
+		want   bool
+	}{
+		{"mode key", api.Params{"path": "/etc/selinux/config", "key": "SELINUX"}, true},
+		{"mode key with surrounding space", api.Params{"path": "/etc/selinux/config", "key": "SELINUX "}, true},
+		// config_value matches keys case-sensitively, so "selinux" does not
+		// read the mode and must not warn.
+		{"lowercase mode key", api.Params{"path": "/etc/selinux/config", "key": "selinux"}, false},
+		{"no key", api.Params{"path": "/etc/selinux/config"}, true},
+		{"policy type key", api.Params{"path": "/etc/selinux/config", "key": "SELINUXTYPE"}, false},
+		{"other key", api.Params{"path": "/etc/selinux/config", "key": "SETLOCALDEFS"}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := ruleWithCheck(api.Check{Method: "config_value", Params: tc.params})
+			got := hasWarningCode(rule.Lint(r), "W005")
+			if got != tc.want {
+				t.Errorf("W005 fired = %v, want %v (params %v)", got, tc.want, tc.params)
+			}
+		})
+	}
+}
+
 // TestLint_CleanRule verifies no warnings for the well-formed fixture rules.
 // @spec rule-ordering
 // @ac AC-09

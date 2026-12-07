@@ -344,8 +344,10 @@ whole tree:
 ./bin/kensa-validate --rules-dir rules
 ```
 
-A clean corpus reports `0 error(s)` (the sole expected warning is a stylistic
-W005 on `selinux-policy-targeted.yml`). Any `FAIL` line names the file, the rule
+A clean corpus reports `0 error(s), 0 warning(s)`. Warning W005 fires when a
+`config_value` check reads the SELinux mode (key `SELINUX`, or no key) from
+`/etc/selinux/config`; use `selinux_state` instead. It does not fire for other
+keys such as `SELINUXTYPE`. Any `FAIL` line names the file, the rule
 ID, and the violated constraint, for example `exactly one implementation must
 have default:true` if you forgot the fallback, or a `transactional: true` rule
 that contains a non-capturable mechanism. Fix every error before opening a PR.
