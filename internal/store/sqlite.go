@@ -246,14 +246,26 @@ type schemaQuerier interface {
 // fallback in one SQLite snapshot. Without that boundary, a concurrent first
 // opener can create/rename the two schema objects between SELECTs and make a
 // fresh database appear malformed.
+//
+// A read transaction takes its snapshot at its first successful read, and a
+// probe of a missing table is not one, so the snapshot is pinned first with
+// a read of sqlite_master.
 func readSchemaVersionSnapshot(ctx context.Context, db *sql.DB) (int, error) {
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	var objects int
+	if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_master").Scan(&objects); err != nil {
+		return 0, err
+	}
 	return readSchemaVersion(ctx, tx)
 }
+
+// betweenSchemaProbes, when set by a test, runs between the history-table
+// probe and the legacy fallback.
+var betweenSchemaProbes func()
 
 // ensureRound3ResolutionColumns repairs the exact schema-4 shape written by
 // the round-3 review candidate. That shape predates deadman_fires_at, while
@@ -283,6 +295,9 @@ func readSchemaVersion(ctx context.Context, q schemaQuerier) (int, error) {
 	}
 	if !strings.Contains(err.Error(), "no such table") {
 		return 0, err
+	}
+	if betweenSchemaProbes != nil {
+		betweenSchemaProbes()
 	}
 	err = q.QueryRowContext(ctx,
 		`SELECT COALESCE(MAX(version), 0) FROM schema_version`).Scan(&v)
