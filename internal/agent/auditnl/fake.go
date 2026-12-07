@@ -1,8 +1,11 @@
 package auditnl
 
 import (
+	"context"
 	"encoding/hex"
 	"errors"
+	"io/fs"
+	"path/filepath"
 
 	"github.com/Hanalyx/kensa/internal/agent/kernelio"
 )
@@ -25,8 +28,10 @@ type FakeAuditTransport struct {
 	// the rule — modeling a kernel that accepts the call but leaves the
 	// rule loaded, so the rollback read-back verify can be exercised.
 	DeleteNoop bool
-	// DeleteErr, when set, is returned by DeleteRule — modeling a kernel
-	// that rejects the unload (e.g. EPERM on an immutable config).
+	// DeleteErr, when set, is returned by DeleteRule without removing the
+	// rule. It models a failed send or receive. go-libaudit v2.6.2's
+	// DeleteRule never parses the kernel's reply, so a kernel refusal (EPERM,
+	// ENOENT) reaches the caller as nil, which DeleteNoop models.
 	DeleteErr error
 	// Enabled models `auditctl -s` enabled: 0=disabled, 1=enabled(mutable),
 	// 2=immutable. GetStatus() returns it. Set 2 to exercise the staged
@@ -44,6 +49,19 @@ type FakeAuditTransport struct {
 	AddFailErr error
 	// AddCalls counts AddRule calls, including refused ones.
 	AddCalls int
+	// AddLoadsThenFails, with AddFailAt, makes the failing call load the rule
+	// before it returns its error, modeling an ACK lost or garbled after the
+	// kernel accepted the load.
+	AddLoadsThenFails bool
+	// ReadFileErr, when set, is returned by ReadFileIfExists.
+	ReadFileErr error
+	// WriteFileFail makes the next WriteFileFail drop-in writes (one per
+	// kernelio.WriteFile) fail with WriteFileErr, or a generic error. With
+	// WritePublished the new bytes are in place before the error, as
+	// fsatomic returns an error when a sync after its rename fails.
+	WriteFileFail  int
+	WriteFileErr   error
+	WritePublished bool
 	// GetRulesErr, when set, is returned by GetRules, modeling a rule
 	// listing that cannot be read.
 	GetRulesErr error
@@ -88,6 +106,9 @@ func (c *fakeAuditClient) AddRule(wire []byte) error {
 		return c.t.AddErr // kernel rejected the load (e.g. EPERM on immutable)
 	}
 	if c.t.AddFailAt > 0 && c.t.AddCalls == c.t.AddFailAt {
+		if c.t.AddLoadsThenFails {
+			c.t.Loaded[key(wire)] = append([]byte(nil), wire...)
+		}
 		if c.t.AddFailErr != nil {
 			return c.t.AddFailErr
 		}
@@ -136,3 +157,43 @@ var (
 	_ AuditTransport = (*FakeAuditTransport)(nil)
 	_ AuditClient    = (*fakeAuditClient)(nil)
 )
+
+// ReadFileIfExists serves the in-memory files, or ReadFileErr when set.
+func (f *FakeAuditTransport) ReadFileIfExists(path string) (string, bool, error) {
+	if f.ReadFileErr != nil {
+		return "", false, f.ReadFileErr
+	}
+	return f.FakeSysctlTransport.ReadFileIfExists(path)
+}
+
+// writeFault reports the injected failure for this write, if any, and
+// publishes content first when WritePublished is set.
+func (f *FakeAuditTransport) writeFault(fullPath string, content []byte) error {
+	if f.WriteFileFail <= 0 {
+		return nil
+	}
+	f.WriteFileFail--
+	if f.WritePublished {
+		f.Files[fullPath] = string(content)
+	}
+	if f.WriteFileErr != nil {
+		return f.WriteFileErr
+	}
+	return errors.New("fake drop-in write failure")
+}
+
+// AtomicWrite creates a new in-memory file, or fails as WriteFileFail says.
+func (f *FakeAuditTransport) AtomicWrite(ctx context.Context, dir, name string, mode fs.FileMode, content []byte) error {
+	if err := f.writeFault(filepath.Join(dir, name), content); err != nil {
+		return err
+	}
+	return f.FakeSysctlTransport.AtomicWrite(ctx, dir, name, mode, content)
+}
+
+// AtomicReplace replaces an in-memory file, or fails as WriteFileFail says.
+func (f *FakeAuditTransport) AtomicReplace(ctx context.Context, fullPath string, mode fs.FileMode, content []byte) error {
+	if err := f.writeFault(fullPath, content); err != nil {
+		return err
+	}
+	return f.FakeSysctlTransport.AtomicReplace(ctx, fullPath, mode, content)
+}

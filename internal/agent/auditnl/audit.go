@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"syscall"
 
 	libaudit "github.com/elastic/go-libaudit/v2"
 	"github.com/elastic/go-libaudit/v2/rule"
@@ -41,6 +42,17 @@ type AuditClient interface {
 	GetStatus() (enabled int, err error)
 	// Close releases the netlink socket.
 	Close() error
+}
+
+// IsRuleExists reports whether err is the kernel refusing to load a rule
+// because the same rule is already loaded. go-libaudit v2.6.2's AddRule
+// replaces the kernel's EEXIST with errors.New("rule exists"), which no
+// longer wraps EEXIST, so the text is matched as well as the errno. Only this
+// error and "error adding audit rule: ..." are the kernel's own answer; every
+// other AddRule error (a failed send, a lost, out-of-order or unexpected ACK)
+// can come after the kernel has already loaded the rule.
+func IsRuleExists(err error) bool {
+	return err != nil && (errors.Is(err, syscall.EEXIST) || err.Error() == "rule exists")
 }
 
 // realClient adapts *libaudit.AuditClient to AuditClient. AddRule/DeleteRule/

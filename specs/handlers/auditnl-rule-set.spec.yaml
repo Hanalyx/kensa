@@ -1,6 +1,6 @@
 spec:
     id: auditnl-rule-set
-    version: 0.5.0
+    version: 0.6.0
     status: draft
     tier: 1
 
@@ -80,7 +80,10 @@ spec:
               loaded in the kernel (by wire-format equality). Rollback MUST
               unload ONLY added_rules — a rule that was already loaded at
               capture (owned by another drop-in) MUST survive rollback.
-              AUDIT_DEL_RULE of an already-absent rule (ENOENT) is a no-op.
+              go-libaudit v2.6.2's DeleteRule reads the kernel's reply but
+              never parses its error code, so an unload the kernel refuses,
+              an already-absent rule included, returns no error. The
+              read-back of C-05 decides whether the unload took.
           type: security
           enforcement: error
         - id: C-04
@@ -213,6 +216,48 @@ spec:
               carries a control option (for example -b 8192), which auditctl
               acts on when it loads the line, gives PartialRestore like a
               control line.
+          type: security
+          enforcement: error
+        - id: C-14
+          description: |
+              Netlink Apply MUST decide which lines to load with the same
+              test Capture uses to record added_rules: a line is loaded only
+              when its BuildRule wire is byte-equal to a rule in the kernel's
+              list. It loads only the lines that test finds not loaded. When
+              the rule list cannot be read, it refuses before any load. With
+              a captured pre-state, it refuses before any load when the set
+              of this rule's not-yet-loaded lines differs from added_rules.
+              The refusal covers only this rule's lines, not every change to
+              the kernel's list. A pre-state captured on the shell path
+              records no added_rules, so it is refused whenever a line needs
+              loading, since Rollback with it would unload nothing.
+          type: security
+          enforcement: error
+        - id: C-15
+          description: |
+              A failed netlink Apply MUST leave the kernel's rule list as it
+              was: the engine reverses only steps that succeeded, so the
+              handler undoes its own loads. Every AddRule error fails the
+              step, go-libaudit's "rule exists" included. On a failure after
+              a load, Apply unloads the lines it loaded, newest first. An
+              AddRule error other than "rule exists" may follow a load the
+              kernel accepted (a lost or garbled ACK), so that line is
+              unloaded too. Apply then reads the rule list back and says
+              either that this apply's loads are no longer listed (verified)
+              or which lines are still listed or may be. The read-back
+              compares wires, so it relies on the kernel listing a rule with
+              BuildRule's wire, measured for the shipped lines on RHEL 9 and
+              RHEL 10.
+          type: security
+          enforcement: error
+        - id: C-16
+          description: |
+              When the drop-in cannot be read for the merge, Apply fails with
+              its loads undone (C-15) and the drop-in untouched. When the
+              drop-in write fails, Apply also puts the drop-in back as it read
+              it, the prior bytes or no file, because an atomic write can fail
+              after the new bytes are in place. It reports the restore from a
+              read-back, or that the restore failed.
           type: security
           enforcement: error
         - id: C-12
@@ -376,6 +421,84 @@ spec:
               loaded after a committed netlink rollback. A shell staged rule
               line with -b 8192 after the rule gives PartialRestore naming it.
           references_constraints: [C-13]
+          priority: critical
+
+        - id: AC-17
+          description: |
+              A host holding one of a rule's four lines (as v0.13.0 left the
+              xattr rule) is remediated to all four through netlink without
+              AddRule on the loaded line, and Rollback returns the kernel's
+              list and the drop-in to their pre-state exactly. On kernels
+              seeded with any subset of the lines, the rules Apply loads are
+              exactly added_rules. The same holds when the loaded line has
+              auditctl's syscall order, which builds the same wire.
+          inputs:
+              rule: the four xattr lines (b32/b64, auid>=1000 and auid=0)
+              kernel_loaded_at_capture: [b64 auid>=1000 line]
+              drop_in: holds the b64 auid>=1000 line
+          expected_output:
+              apply: {success: true, add_rule_calls: 3, loaded_lines: 4}
+              rollback: {success: true, kernel_list: equal to capture, drop_in: prior bytes}
+          references_constraints: [C-14]
+          priority: critical
+        - id: AC-18
+          description: |
+              Apply makes no AddRule call when a line was loaded after
+              Capture, when the rule list cannot be read, and when the
+              pre-state has no added_rules but a line needs loading.
+          inputs:
+              cases: [a line loaded after Capture, GetRules fails, pre-state with no added_rules and a line to load]
+          expected_output:
+              apply: {success: false, add_rule_calls: 0}
+              kernel_list: unchanged
+          references_constraints: [C-14]
+          priority: critical
+        - id: AC-19
+          description: |
+              A load refused partway (a kernel refusal or "rule exists")
+              fails the step with the kernel's list as it was and the detail
+              saying the loads are no longer listed (verified). "rule exists"
+              on the first load reports nothing to unload. When the unload
+              does not take, the detail names each line still listed and
+              does not say verified.
+          inputs:
+              kernel_loaded_at_capture: [b64 auid>=1000 line]
+              cases: [refusal on the 2nd load, rule exists on the 3rd load, rule exists on the 1st load, refusal with DeleteRule not removing]
+          expected_output:
+              apply: {success: false}
+              kernel_list: equal to capture, except the DeleteRule case
+              detail: ["this apply's N load(s) are no longer listed (verified)", "nothing to unload", names each line still listed]
+          references_constraints: [C-15]
+          priority: critical
+        - id: AC-20
+          description: |
+              An AddRule that loads the rule and then returns an ACK error,
+              on the first load or a later one, fails the step with that line
+              unloaded too and the kernel's list as it was.
+          inputs:
+              kernel_loaded_at_capture: [b64 auid>=1000 line]
+              add_rule: loads the rule, then returns "failed to get ACK"
+              failing_load: [1, 3]
+          expected_output:
+              apply: {success: false}
+              kernel_list: equal to capture
+              detail: "this apply's N load(s) are no longer listed (verified)"
+          references_constraints: [C-15]
+          priority: critical
+        - id: AC-21
+          description: |
+              A drop-in write that fails after publishing restores the prior
+              bytes, or removes a drop-in that did not exist, with the loads
+              undone; a restore that also fails is reported. A drop-in that
+              cannot be read for the merge leaves the kernel and the file as
+              they were.
+          inputs:
+              cases: [write fails after publishing over an existing drop-in, write fails after publishing with no prior drop-in, restore write fails too, drop-in read fails]
+          expected_output:
+              apply: returns an error
+              drop_in: [prior bytes (verified), absent, could not restore is reported, untouched]
+              kernel_list: equal to capture
+          references_constraints: [C-16]
           priority: critical
 
     tags: [handler, auditnl, audit, netlink, agent, tier-1, phase-5]

@@ -23,8 +23,6 @@ import (
 	"strings"
 	"time"
 
-	"golang.org/x/sys/unix"
-
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/agent/auditnl"
 	"github.com/Hanalyx/kensa/internal/agent/kernelio"
@@ -413,16 +411,24 @@ func (h *Handler) applyNetlink(ctx context.Context, at auditnl.AuditTransport, p
 	}
 
 	// A line already loaded with the same wire is skipped above, so any
-	// AddRule error is a failure. That includes go-libaudit's "rule exists",
-	// which it returns as a plain error that does not wrap EEXIST: here it
-	// means the kernel holds this rule in another form, such as auditctl's
-	// form after a reboot. Tolerating it would leave the line in added_rules,
-	// and Rollback would then unload a rule that predates this change.
+	// AddRule error fails the step. go-libaudit's "rule exists" (a plain
+	// error that does not wrap EEXIST) is the kernel refusing a rule it
+	// already holds. After the wire check above that can be a rule loaded
+	// since GetRules, a rule that repeats one of its own lines, or a
+	// BuildRule wire the kernel rewrites on load, so the listing never shows
+	// it. Tolerating it would leave the line in added_rules, and Rollback
+	// would unload a copy this apply did not load. Any other AddRule error can
+	// come after the kernel loaded the rule (a lost or garbled ACK), so that
+	// line is unloaded and read back with the loads that succeeded.
 	var done []pendingLine
 	for _, pl := range toLoad {
 		if aerr := c.AddRule(pl.wire); aerr != nil {
+			undo := done
+			if !auditnl.IsRuleExists(aerr) {
+				undo = append(append([]pendingLine{}, done...), pl)
+			}
 			return &api.StepResult{Success: false, Detail: fmt.Sprintf(
-				"audit_rule_set: load rule %q: %v; %s", pl.line, aerr, undoLoads(c, done))}, nil
+				"audit_rule_set: load rule %q: %v; %s", pl.line, aerr, undoLoads(c, undo))}, nil
 		}
 		done = append(done, pl)
 	}
@@ -430,13 +436,16 @@ func (h *Handler) applyNetlink(ctx context.Context, at auditnl.AuditTransport, p
 	// Merge this rule's lines into the (possibly shared) drop-in rather than
 	// overwriting it — the shared-file clobber fix. Preserves sibling rules
 	// grouped into the same file by CIS convention.
-	existing, _, rerr := at.ReadFileIfExists(p.RuleFile)
+	existing, existed, rerr := at.ReadFileIfExists(p.RuleFile)
 	if rerr != nil {
 		return nil, fmt.Errorf("audit_rule_set: read %s for merge: %w; %s", p.RuleFile, rerr, undoLoads(c, done))
 	}
 	merged, _ := mergeRuleLines(existing, auditnl.RuleLines(p.Rule))
 	if werr := kernelio.WriteFile(ctx, at, p.RuleFile, auditFileMode, []byte(merged)); werr != nil {
-		return nil, fmt.Errorf("audit_rule_set: persist write: %w; %s", werr, undoLoads(c, done))
+		// fsatomic can return an error after the new bytes are in place (a
+		// sync after the rename fails), so put the drop-in back as well.
+		return nil, fmt.Errorf("audit_rule_set: persist write: %w; %s; %s", werr,
+			restoreDropin(ctx, at, p.RuleFile, existing, existed), undoLoads(c, done))
 	}
 	return &api.StepResult{
 		Success: true,
@@ -469,14 +478,16 @@ func unloadedLines(lines []string, loaded [][]byte) ([]pendingLine, error) {
 	return out, nil
 }
 
-// undoLoads unloads the lines this Apply loaded, newest first, and reports
-// whether a read-back of the kernel's list shows them gone. The read-back is
-// what decides: go-libaudit v2.6.2's DeleteRule does not read the kernel's
-// reply, so it returns nil even when the kernel refuses the unload. The
-// lines were loaded with exactly these wires, so a wire compare is exact.
+// undoLoads unloads the lines this Apply loaded or may have loaded, newest
+// first, and reports whether a read-back of the kernel's list shows them
+// gone. The read-back decides: go-libaudit v2.6.2's DeleteRule reads the
+// kernel's reply but never parses its error code, so it returns nil even
+// when the kernel refuses the unload. The read-back compares wires, so it
+// relies on the kernel listing a rule with the wire BuildRule made of it.
+// That was measured for the shipped rule lines on RHEL 9 and RHEL 10 only.
 func undoLoads(c auditnl.AuditClient, done []pendingLine) string {
 	if len(done) == 0 {
-		return "nothing was loaded, the kernel's rule list is unchanged"
+		return "this apply loaded no rule, so there is nothing to unload"
 	}
 	for i := len(done) - 1; i >= 0; i-- {
 		_ = c.DeleteRule(done[i].wire)
@@ -493,9 +504,36 @@ func undoLoads(c auditnl.AuditClient, done []pendingLine) string {
 		}
 	}
 	if len(left) > 0 {
-		return fmt.Sprintf("the undo failed, these rule(s) this apply loaded are still loaded: %s", quoteLines(left))
+		return fmt.Sprintf("the undo failed, these rule(s) this apply loaded or may have loaded are still listed: %s",
+			quoteLines(left))
 	}
-	return fmt.Sprintf("unloaded the %d rule(s) this apply loaded, verified; the kernel's rule list is unchanged", len(done))
+	return fmt.Sprintf("this apply's %d load(s) are no longer listed (verified)", len(done))
+}
+
+// restoreDropin puts the drop-in back as Apply read it after a failed write:
+// the prior bytes, or no file when there was none. It reports the outcome
+// from a read-back.
+func restoreDropin(ctx context.Context, at auditnl.AuditTransport, path, prior string, existed bool) string {
+	var err error
+	if existed {
+		err = kernelio.WriteFile(ctx, at, path, auditFileMode, []byte(prior))
+	} else {
+		err = kernelio.RemoveFile(ctx, at, path)
+	}
+	if err != nil {
+		return fmt.Sprintf("could not restore %s (%v), so it may hold this apply's lines", path, err)
+	}
+	got, exists, rerr := at.ReadFileIfExists(path)
+	switch {
+	case rerr != nil:
+		return fmt.Sprintf("restored %s but could not read it back (%v)", path, rerr)
+	case existed && exists && got == prior:
+		return fmt.Sprintf("restored %s to its prior bytes (verified)", path)
+	case !existed && !exists:
+		return fmt.Sprintf("removed %s, which did not exist before (verified)", path)
+	default:
+		return fmt.Sprintf("%s does not match its prior state after the restore", path)
+	}
 }
 
 func lineTexts(pls []pendingLine) []string {
@@ -702,10 +740,10 @@ func (h *Handler) captureNetlink(ctx context.Context, at auditnl.AuditTransport,
 	// When the audit config is immutable (enabled 2), Apply will STAGE the rule
 	// (write the drop-in, load nothing) — so Rollback has nothing to unload.
 	// Recording added_rules from "not currently loaded" here would make Rollback
-	// call DeleteRule on a rule that was never loaded; an immutable kernel
-	// rejects that unload with EPERM (only ENOENT is tolerated), falsely
-	// reporting a partial restore of a host that is byte-perfect. Record an
-	// empty unload set and mark the pre-state staged.
+	// call DeleteRule on a rule that was never loaded, and an immutable kernel
+	// keeps every rule, so the read-back would falsely report a partial
+	// restore of a host that is byte-perfect. Record an empty unload set and
+	// mark the pre-state staged.
 	immutableStaged := false
 	if enabled, serr := c.GetStatus(); serr == nil && enabled == 2 {
 		immutableStaged = true
@@ -996,7 +1034,10 @@ func (h *Handler) rollbackNetlink(ctx context.Context, transport api.Transport, 
 		if berr != nil {
 			continue // unbuildable now but Apply built it; skip defensively
 		}
-		if derr := c.DeleteRule(wire); derr != nil && !errors.Is(derr, unix.ENOENT) {
+		// go-libaudit v2.6.2's DeleteRule never parses the kernel's reply, so
+		// it returns no kernel refusal (EPERM, ENOENT); an error here is a
+		// failed send or receive. The read-back below decides the verdict.
+		if derr := c.DeleteRule(wire); derr != nil {
 			return &api.RollbackResult{
 				Success:        false,
 				PartialRestore: true,
@@ -1011,7 +1052,7 @@ func (h *Handler) rollbackNetlink(ctx context.Context, transport api.Transport, 
 	// read-back rather than trusting the delete return alone. Compare by kernel
 	// identity, not wire bytes: if the host rebooted after Apply, auditctl
 	// loaded the drop-in line at boot in its own form, which DeleteRule of the
-	// BuildRule wire misses with ENOENT and a wire compare would not find.
+	// BuildRule wire may not match and a wire compare would not find.
 	if len(added) > 0 {
 		partial := func(format string, a ...interface{}) *api.RollbackResult {
 			return &api.RollbackResult{

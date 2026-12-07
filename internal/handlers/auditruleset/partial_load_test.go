@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
 	"testing"
@@ -13,9 +14,10 @@ import (
 	"github.com/Hanalyx/kensa/internal/handlers/auditruleset"
 )
 
-// The four xattr lines the STIG requires, as the corpus writes them. A host
-// remediated by v0.13.0 holds only xattrLines[1], the b64 auid>=1000 line,
-// in exactly this text.
+// The four xattr lines the STIG requires, in the text of the pending change
+// that adds the three missing ones to the xattr rule. A host remediated by
+// v0.13.0 holds only xattrLines[1], the b64 auid>=1000 line. v0.13.0 wrote it
+// with another syscall order, which builds the same wire.
 var xattrLines = []string{
 	"-a always,exit -F arch=b32 -S setxattr,lsetxattr,fsetxattr,removexattr,lremovexattr,fremovexattr -F auid>=1000 -F auid!=unset -k perm_mod",
 	"-a always,exit -F arch=b64 -S setxattr,lsetxattr,fsetxattr,removexattr,lremovexattr,fremovexattr -F auid>=1000 -F auid!=unset -k perm_mod",
@@ -82,7 +84,11 @@ func sameKeys(a, b []string) bool {
 // exactly its one-line pre-state and the drop-in to its prior bytes. Before
 // the fix, Apply sent the loaded line to AddRule again and failed on
 // go-libaudit's "rule exists".
+//
+// @spec auditnl-rule-set
+// @ac AC-17
 func TestApplyNetlink_SkipsLoadedLineAndRollsBackExactly(t *testing.T) {
+	t.Run("auditnl-rule-set/AC-17", func(t *testing.T) {})
 	f := v013Host(t)
 	h := auditruleset.New()
 	ctx := context.Background()
@@ -121,7 +127,11 @@ func TestApplyNetlink_SkipsLoadedLineAndRollsBackExactly(t *testing.T) {
 // T2: when the kernel refuses a load partway through, Apply fails and leaves
 // the kernel's rule list and the drop-in as they were. Before the fix, the
 // lines loaded before the refusal stayed loaded.
+//
+// @spec auditnl-rule-set
+// @ac AC-19
 func TestApplyNetlink_MidApplyFailureUndoesItsLoads(t *testing.T) {
+	t.Run("auditnl-rule-set/AC-19", func(t *testing.T) {})
 	f := v013Host(t)
 	h := auditruleset.New()
 	ctx := context.Background()
@@ -152,11 +162,15 @@ func TestApplyNetlink_MidApplyFailureUndoesItsLoads(t *testing.T) {
 	}
 }
 
-// T3: "rule exists" for a line that is not loaded as the wire Kensa builds
-// means the kernel holds the same rule in another form. Apply must not
-// tolerate it, since Rollback would then unload a rule that predates the
-// change, and it must undo the lines it loaded before the refusal.
+// T3: "rule exists" for a line that is not listed as the wire Kensa builds
+// (a rule loaded since GetRules, or a wire the kernel rewrites on load) must
+// not be tolerated, since Rollback would then unload a copy this apply did
+// not load. Apply fails and undoes the lines it loaded before the refusal.
+//
+// @spec auditnl-rule-set
+// @ac AC-19
 func TestApplyNetlink_RuleExistsInAnotherFormFailsAndUndoes(t *testing.T) {
+	t.Run("auditnl-rule-set/AC-19", func(t *testing.T) {})
 	f := v013Host(t)
 	h := auditruleset.New()
 	ctx := context.Background()
@@ -183,7 +197,11 @@ func TestApplyNetlink_RuleExistsInAnotherFormFailsAndUndoes(t *testing.T) {
 // T4: when the kernel's rules change between Capture and Apply, the set
 // Capture recorded for Rollback to unload no longer matches what Apply would
 // load, so Apply refuses before loading anything.
+//
+// @spec auditnl-rule-set
+// @ac AC-18
 func TestApplyNetlink_RefusesDriftSinceCapture(t *testing.T) {
+	t.Run("auditnl-rule-set/AC-18", func(t *testing.T) {})
 	f := v013Host(t)
 	h := auditruleset.New()
 	ctx := context.Background()
@@ -215,7 +233,11 @@ func TestApplyNetlink_RefusesDriftSinceCapture(t *testing.T) {
 
 // T5: when the undo cannot be shown to hold, the failure names every line
 // this Apply loaded that is still loaded.
+//
+// @spec auditnl-rule-set
+// @ac AC-19
 func TestApplyNetlink_UnverifiedUndoNamesLinesLeftLoaded(t *testing.T) {
+	t.Run("auditnl-rule-set/AC-19", func(t *testing.T) {})
 	f := v013Host(t)
 	h := auditruleset.New()
 	ctx := context.Background()
@@ -247,7 +269,11 @@ func TestApplyNetlink_UnverifiedUndoNamesLinesLeftLoaded(t *testing.T) {
 // Condition 1: Capture's added_rules and the set Apply loads come from one
 // test. On the same kernel, the lines Apply loads are exactly the lines
 // Capture recorded, so Rollback unloads exactly what Apply loaded.
+//
+// @spec auditnl-rule-set
+// @ac AC-17
 func TestCaptureAddedEqualsApplyLoads(t *testing.T) {
+	t.Run("auditnl-rule-set/AC-17", func(t *testing.T) {})
 	for _, seeded := range [][]int{{}, {1}, {0, 3}, {0, 1, 2, 3}} {
 		f := auditnl.NewFakeAudit()
 		f.Enabled = 1
@@ -285,13 +311,18 @@ func TestCaptureAddedEqualsApplyLoads(t *testing.T) {
 	}
 }
 
-// Condition 2: after a reboot, augenrules loads the drop-in with auditctl,
-// not with Kensa's BuildRule. Loaded with auditctl on audit 4.0.3, the corpus
-// xattr lines read back with the same wire BuildRule makes, in the syscall
-// order measured there. The kernel stores the syscalls as a bitmask, so the
-// corpus's order builds the same wire, and a rebooted v0.13.0 host heals like
-// one that never rebooted.
+// Syscall order does not change the wire: the kernel takes the syscalls as a
+// bitmask, so the xattr lines in this file and in the order auditctl was
+// measured with build the same bytes. After a reboot, augenrules loads the
+// drop-in with auditctl, not BuildRule. Measured live, auditctl's load of
+// these lines lists with BuildRule's wire on Rocky 9.8 (audit 3.1.5) and on
+// RHEL 10.2 (audit 4.0.3). Given that, a rebooted v0.13.0 host heals like one
+// that never rebooted, which the second half of this test checks.
+//
+// @spec auditnl-rule-set
+// @ac AC-17
 func TestXattrLinesBuildTheAuditctlWire(t *testing.T) {
+	t.Run("auditnl-rule-set/AC-17", func(t *testing.T) {})
 	measured := map[int]string{
 		0: "-a always,exit -F arch=b32 -S setxattr,fsetxattr,lsetxattr,removexattr,fremovexattr,lremovexattr -F auid>=1000 -F auid!=unset -k perm_mod",
 		1: "-a always,exit -F arch=b64 -S setxattr,fsetxattr,lsetxattr,removexattr,fremovexattr,lremovexattr -F auid>=1000 -F auid!=unset -k perm_mod",
@@ -336,3 +367,182 @@ func addedOf(pre *api.PreState) []string {
 }
 
 func hexOf(wire []byte) string { return hex.EncodeToString(wire) }
+
+// v013Capture is a v0.13.0 host with a captured pre-state for the xattr rule.
+func v013Capture(t *testing.T) (*auditnl.FakeAuditTransport, *api.PreState, []string, string) {
+	t.Helper()
+	f := v013Host(t)
+	pre, err := auditruleset.New().Capture(context.Background(), f, xattrParams())
+	if err != nil {
+		t.Fatalf("Capture: %v", err)
+	}
+	return f, pre, loadedKeys(f), f.Files[xattrDropin]
+}
+
+// An AddRule error other than "rule exists" can come after the kernel loaded
+// the rule (a lost or garbled ACK). Apply unloads that line too and reads it
+// back, on the first load and on a later one.
+//
+// @spec auditnl-rule-set
+// @ac AC-20
+func TestApplyNetlink_AmbiguousAddErrorUnloadsTheFailedLine(t *testing.T) {
+	t.Run("auditnl-rule-set/AC-20", func(t *testing.T) {})
+	for _, nth := range []int{1, 3} {
+		f, pre, before, _ := v013Capture(t)
+		f.AddFailAt = f.AddCalls + nth
+		f.AddLoadsThenFails = true
+		f.AddFailErr = errors.New("failed to get ACK to add rule request: no reply received")
+		res, err := auditruleset.New().Apply(context.Background(), f, xattrParams(), pre)
+		if err != nil {
+			t.Fatalf("load %d: Apply: %v", nth, err)
+		}
+		if res.Success {
+			t.Fatalf("load %d: Apply succeeded: %s", nth, res.Detail)
+		}
+		if after := loadedKeys(f); !sameKeys(before, after) {
+			t.Errorf("load %d: kernel after failed Apply = %d rule(s), want the pre-state's %d",
+				nth, len(after), len(before))
+		}
+		want := fmt.Sprintf("this apply's %d load(s) are no longer listed (verified)", nth)
+		if !strings.Contains(res.Detail, want) {
+			t.Errorf("load %d: detail = %s, want %q", nth, res.Detail, want)
+		}
+	}
+}
+
+// "rule exists" on the first load is the kernel refusing it, so nothing was
+// loaded and the detail claims no unload.
+//
+// @spec auditnl-rule-set
+// @ac AC-19
+func TestApplyNetlink_RuleExistsOnFirstLoadClaimsNoUnload(t *testing.T) {
+	t.Run("auditnl-rule-set/AC-19", func(t *testing.T) {})
+	f, pre, before, _ := v013Capture(t)
+	f.AddFailAt = f.AddCalls + 1
+	f.AddFailErr = auditnl.ErrFakeRuleExists
+	res, err := auditruleset.New().Apply(context.Background(), f, xattrParams(), pre)
+	if err != nil || res.Success {
+		t.Fatalf("Apply: err=%v res=%+v", err, res)
+	}
+	if after := loadedKeys(f); !sameKeys(before, after) {
+		t.Errorf("kernel changed")
+	}
+	if !strings.Contains(res.Detail, "nothing to unload") {
+		t.Errorf("detail = %s", res.Detail)
+	}
+}
+
+// A drop-in write that fails after the new bytes are in place leaves the
+// drop-in as Apply read it, the prior bytes or no file, and the kernel as it
+// was.
+//
+// @spec auditnl-rule-set
+// @ac AC-21
+func TestApplyNetlink_PublishedWriteFailureRestoresDropin(t *testing.T) {
+	t.Run("auditnl-rule-set/AC-21", func(t *testing.T) {})
+	t.Run("drop-in existed", func(t *testing.T) {
+		f, pre, before, prior := v013Capture(t)
+		f.WriteFileFail = 1
+		f.WritePublished = true
+		_, err := auditruleset.New().Apply(context.Background(), f, xattrParams(), pre)
+		if err == nil {
+			t.Fatal("Apply succeeded over a failed drop-in write")
+		}
+		if got, ok := f.Files[xattrDropin]; !ok || got != prior {
+			t.Errorf("drop-in = %q (present %v), want the prior %q", got, ok, prior)
+		}
+		if after := loadedKeys(f); !sameKeys(before, after) {
+			t.Errorf("kernel changed")
+		}
+		if !strings.Contains(err.Error(), "restored "+xattrDropin+" to its prior bytes (verified)") {
+			t.Errorf("error = %v", err)
+		}
+	})
+	t.Run("drop-in absent", func(t *testing.T) {
+		f := auditnl.NewFakeAudit()
+		f.Enabled = 1
+		h := auditruleset.New()
+		pre, err := h.Capture(context.Background(), f, xattrParams())
+		if err != nil {
+			t.Fatalf("Capture: %v", err)
+		}
+		f.WriteFileFail = 1
+		f.WritePublished = true
+		_, err = h.Apply(context.Background(), f, xattrParams(), pre)
+		if err == nil {
+			t.Fatal("Apply succeeded over a failed drop-in write")
+		}
+		if got, ok := f.Files[xattrDropin]; ok {
+			t.Errorf("drop-in left in place: %q", got)
+		}
+		if f.LoadedCount() != 0 {
+			t.Errorf("%d rule(s) left loaded", f.LoadedCount())
+		}
+	})
+	t.Run("restore also fails", func(t *testing.T) {
+		f, pre, _, _ := v013Capture(t)
+		f.WriteFileFail = 2
+		f.WritePublished = true
+		_, err := auditruleset.New().Apply(context.Background(), f, xattrParams(), pre)
+		if err == nil || !strings.Contains(err.Error(), "could not restore") {
+			t.Errorf("error = %v, want it to say the drop-in could not be restored", err)
+		}
+	})
+}
+
+// A drop-in that cannot be read for the merge fails the step with the
+// loads undone and the file untouched.
+//
+// @spec auditnl-rule-set
+// @ac AC-21
+func TestApplyNetlink_DropinReadFailureUndoesLoads(t *testing.T) {
+	t.Run("auditnl-rule-set/AC-21", func(t *testing.T) {})
+	f, pre, before, prior := v013Capture(t)
+	f.ReadFileErr = errors.New("fake read failure")
+	_, err := auditruleset.New().Apply(context.Background(), f, xattrParams(), pre)
+	if err == nil {
+		t.Fatal("Apply succeeded over a failed drop-in read")
+	}
+	f.ReadFileErr = nil
+	if after := loadedKeys(f); !sameKeys(before, after) {
+		t.Errorf("kernel changed")
+	}
+	if f.Files[xattrDropin] != prior {
+		t.Errorf("drop-in changed")
+	}
+}
+
+// Apply refuses, before any load, when it cannot list the loaded rules, and
+// when the pre-state came from the shell path (no added_rules) but a line
+// needs loading: Rollback with that pre-state would unload nothing.
+//
+// @spec auditnl-rule-set
+// @ac AC-18
+func TestApplyNetlink_RefusesUnlistableKernelAndShellPreState(t *testing.T) {
+	t.Run("auditnl-rule-set/AC-18", func(t *testing.T) {})
+	t.Run("GetRules fails", func(t *testing.T) {
+		f, pre, _, _ := v013Capture(t)
+		f.GetRulesErr = errors.New("fake list failure")
+		calls := f.AddCalls
+		res, err := auditruleset.New().Apply(context.Background(), f, xattrParams(), pre)
+		if err != nil || res.Success {
+			t.Fatalf("Apply: err=%v res=%+v", err, res)
+		}
+		if f.AddCalls != calls {
+			t.Errorf("AddRule called after a failed listing")
+		}
+	})
+	t.Run("shell pre-state", func(t *testing.T) {
+		f := v013Host(t)
+		shellPre := &api.PreState{Mechanism: "audit_rule_set", Capturable: true,
+			Data: map[string]interface{}{"path": xattrDropin, "file_existed": true, "prior_content": f.Files[xattrDropin]}}
+		calls := f.AddCalls
+		res, err := auditruleset.New().Apply(context.Background(), f, xattrParams(), shellPre)
+		if err != nil || res.Success {
+			t.Fatalf("Apply: err=%v res=%+v", err, res)
+		}
+		if f.AddCalls != calls {
+			t.Errorf("AddRule called with a pre-state that records no loads")
+		}
+	})
+}
