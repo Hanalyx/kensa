@@ -183,7 +183,9 @@ which is safe only once the host has rebooted since the connection was
 lost, and the agent may run the inverses during that reboot's shutdown.
 If a timer's rollback already ran, recovery reports that it fired, not
 that it was canceled. Whether that rollback restored the host is not
-recorded.
+recorded. After a confirmed cancel, recovery leaves the timer's rollback
+script and any fired marker in `/var/lib/kensa/deadman` on the host; the
+marker is the only record there that a rollback ran.
 
 A timer reads as gone on any machine that has no such timer. Recovery
 does not check that the connection reached the machine that armed it.
