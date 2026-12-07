@@ -11,11 +11,13 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/engine/deadman"
+	"github.com/Hanalyx/kensa/internal/handler"
 	"github.com/Hanalyx/kensa/internal/store"
 )
 
@@ -46,6 +48,13 @@ exit 0
 `
 
 const fakeAt = `#!/bin/sh
+if [ "$1" = now ]; then
+  n=1; while [ -e "$KQ/$n" ]; do n=$((n+1)); done
+  cat > "$KQ/$n"
+  echo "warning: commands will be executed using /bin/sh" >&2
+  echo "job $n at Mon Dec  7 10:02:00 2026" >&2
+  exit 0
+fi
 if [ "$1" = -c ]; then
   [ -e "$KQ/.at-c-fails" ] && { echo "Cannot find jobid $2" >&2; exit 1; }
   cat "$KQ/$2" 2>/dev/null || { echo "Cannot find jobid $2" >&2; exit 1; }
@@ -66,6 +75,15 @@ esac
 exit 0
 `
 
+// notPID1 replays, word for word, what systemd-run and systemctl print in a
+// container whose PID 1 is not systemd (captured from kensa-kn373-sysd run
+// with sleep as PID 1).
+const notPID1 = `#!/bin/sh
+echo "System has not been booted with systemd as init system (PID 1). Can't operate." >&2
+echo "Failed to connect to bus: Host is down" >&2
+exit 1
+`
+
 func newShellHost(t *testing.T) *shellHost {
 	t.Helper()
 	if os.Geteuid() == 0 {
@@ -74,7 +92,7 @@ func newShellHost(t *testing.T) *shellHost {
 	h := &shellHost{t: t, root: t.TempDir()}
 	h.queue = filepath.Join(h.root, "queue")
 	h.bin = filepath.Join(h.root, "bin")
-	for _, d := range []string{h.queue, h.bin, h.path("/var/lib/kensa/deadman"), h.path("/run/kensa/deadman")} {
+	for _, d := range []string{h.queue, h.bin, h.path("/var/lib/kensa/deadman"), h.path("/run/kensa/deadman"), h.path("/run/systemd/system")} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -82,6 +100,22 @@ func newShellHost(t *testing.T) *shellHost {
 	for name, body := range map[string]string{"atq": fakeAtq, "at": fakeAt, "atrm": fakeAtrm, "systemctl": fakeSystemctl} {
 		if err := os.WriteFile(filepath.Join(h.bin, name), []byte(body), 0o755); err != nil {
 			t.Fatal(err)
+		}
+	}
+	return h
+}
+
+// withoutSystemd makes the host one whose PID 1 is not systemd: no
+// /run/systemd/system, and systemd-run and systemctl answer as such a host
+// does.
+func (h *shellHost) withoutSystemd() *shellHost {
+	h.t.Helper()
+	if err := os.Remove(h.path("/run/systemd/system")); err != nil {
+		h.t.Fatal(err)
+	}
+	for _, name := range []string{"systemd-run", "systemctl"} {
+		if err := os.WriteFile(filepath.Join(h.bin, name), []byte(notPID1), 0o755); err != nil {
+			h.t.Fatal(err)
 		}
 	}
 	return h
@@ -97,7 +131,7 @@ func (h *shellHost) Run(ctx context.Context, cmd string) (*api.CommandResult, er
 			return &api.CommandResult{Stdout: "0\n"}, nil
 		}
 	}
-	for _, p := range []string{"/var/lib/kensa/deadman", "/run/kensa/deadman"} {
+	for _, p := range []string{"/var/lib/kensa/deadman", "/run/kensa/deadman", "/run/systemd/system"} {
 		cmd = strings.ReplaceAll(cmd, p, h.path(p))
 	}
 	c := exec.CommandContext(ctx, "/bin/sh", "-c", cmd)
@@ -297,6 +331,48 @@ func TestCancelRecordedFindsAnAtLegByItsMarker(t *testing.T) {
 		got, err := deadman.New(0, nil).CancelRecorded(ctx, h, txn, leg)
 		if err != nil || len(got.Remaining) != 0 || h.queued("7") || !h.queued("8") || strings.TrimSpace(h.removed()) != "7" {
 			t.Fatalf("queued7=%v queued8=%v atrm=%q %+v %v", h.queued("7"), h.queued("8"), h.removed(), got, err)
+		}
+	})
+}
+
+// On a host whose PID 1 is not systemd, systemd-run refuses and no
+// transient unit can exist: the arm falls to at(1) alone, as a refusal
+// does, and a recorded systemd leg there is gone.
+//
+// @spec deadman-timer
+// @ac AC-25
+func TestAHostWithoutSystemdAsPID1ArmsAtAlone(t *testing.T) {
+	t.Log("// @spec deadman-timer\n// @ac AC-25")
+	ctx := context.Background()
+
+	t.Run("the arm falls to at", func(t *testing.T) {
+		h := newShellHost(t).withoutSystemd()
+		h.rootID = true
+		a := deadman.New(120*time.Second, handler.Default())
+		txn := uuid.New()
+		if _, _, err := a.Arm(ctx, h, txn, realPreStates()); err != nil {
+			t.Fatalf("the arm did not fall to at(1): %v", err)
+		}
+		state, known := a.DeadmanState(txn)
+		if !known || len(state.Legs) != 1 || state.Legs[0].Scheduler != "at" || !h.queued(state.Legs[0].JobID) {
+			t.Fatalf("the arm's legs are not the one queued at job: known=%v %+v", known, state)
+		}
+		if err := a.Cancel(ctx, h, txn); err != nil {
+			t.Fatalf("cancel of the at leg: %v", err)
+		}
+		if h.queued(state.Legs[0].JobID) {
+			t.Fatal("the at job is still queued after the cancel")
+		}
+	})
+
+	t.Run("a recorded systemd leg is gone", func(t *testing.T) {
+		h := newShellHost(t).withoutSystemd()
+		h.rootID = true
+		txn := uuid.New()
+		legs := []store.DeadmanLeg{{Scheduler: "systemd-run", JobID: "kensa-rollback-" + txn.String()}, {Scheduler: "opaque", JobID: txn.String()}}
+		got, err := deadman.New(0, nil).CancelRecorded(ctx, h, txn, legs)
+		if err != nil || len(got.Remaining) != 0 {
+			t.Fatalf("a systemd leg on a host without systemd as PID 1 was kept: %+v %v", got, err)
 		}
 	})
 }

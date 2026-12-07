@@ -127,14 +127,17 @@ func (a *Armer) CancelRecorded(ctx context.Context, transport api.Transport, txn
 }
 
 // cancelRecordedUnit stops a recorded systemd-run timer and confirms both
-// of its units are gone. A host without systemctl has no such unit.
+// of its units are gone. A host without systemctl, or whose PID 1 is not
+// systemd (no /run/systemd/system), has no such unit: a transient unit
+// lives only in a running systemd.
 func cancelRecordedUnit(ctx context.Context, transport api.Transport, unit string) error {
-	res, err := transport.Run(ctx, "command -v systemctl >/dev/null 2>&1 && echo __SYSTEMCTL__ || echo __NO_SYSTEMCTL__")
+	res, err := transport.Run(ctx, "if ! command -v systemctl >/dev/null 2>&1; then echo __NO_SYSTEMCTL__; "+
+		"elif [ -d /run/systemd/system ]; then echo __SYSTEMCTL__; else echo __SYSTEMD_NOT_PID1__; fi")
 	if err != nil {
 		return fmt.Errorf("systemctl probe: %w", err)
 	}
 	switch {
-	case strings.Contains(res.Stdout, "__NO_SYSTEMCTL__"):
+	case strings.Contains(res.Stdout, "__NO_SYSTEMCTL__"), strings.Contains(res.Stdout, "__SYSTEMD_NOT_PID1__"):
 		return nil
 	case !strings.Contains(res.Stdout, "__SYSTEMCTL__"):
 		return fmt.Errorf("systemctl probe gave no usable answer")

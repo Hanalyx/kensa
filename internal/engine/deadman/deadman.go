@@ -644,7 +644,12 @@ func availableSchedulers(ctx context.Context, transport api.Transport) ([]schedu
 		}
 		return nil
 	}
-	if err := probe("command -v systemd-run 2>/dev/null && echo __SDR_FOUND__ || true", "__SDR_FOUND__", schedulerSystemdRun); err != nil {
+	// systemd-run is usable only where systemd is PID 1: /run/systemd/system
+	// exists exactly then (sd_booted). Elsewhere it exits 1, no transient
+	// unit can exist, and systemctl show prints nothing, which a cleanup
+	// would read as an unconfirmed timer. Such a host arms at(1) alone, as
+	// when systemd-run refuses.
+	if err := probe("command -v systemd-run 2>/dev/null && [ -d /run/systemd/system ] && echo __SDR_FOUND__ || true", "__SDR_FOUND__", schedulerSystemdRun); err != nil {
 		return nil, err
 	}
 	if err := probe("command -v at 2>/dev/null && echo __AT_FOUND__ || true", "__AT_FOUND__", schedulerAt); err != nil {

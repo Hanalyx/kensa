@@ -539,6 +539,23 @@ spec:
           references_constraints: [C-11, C-13]
           priority: critical
 
+        - id: AC-25
+          description: |
+              On a host whose PID 1 is not systemd, the arm uses at(1) alone, and a recorded
+              systemd leg there is gone.
+          inputs:
+              fixture: |
+                  The AC-23 stand-in without /run/systemd/system, with systemd-run and
+                  systemctl replaying what a container whose PID 1 is not systemd prints:
+                  exit 1, "System has not been booted with systemd as init system (PID 1)".
+          expected_output:
+              assertions: |
+                  The arm succeeds with one at leg whose job is queued, and the cancel removes
+                  it. CancelRecorded counts systemd and opaque legs gone without reading unit
+                  state.
+          references_constraints: [C-11, C-13]
+          priority: critical
+
     # Deferred ACs — moved out of strict-coverage scope; track in
     # backlog for future deliverables. The spec keeps the AC IDs
     # reserved so re-introduction (when implemented) preserves the
