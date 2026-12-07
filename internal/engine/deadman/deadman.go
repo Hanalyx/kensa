@@ -973,6 +973,13 @@ func scheduleAt(ctx context.Context, transport api.Transport, txnID uuid.UUID, s
 		return "", unconfirmedArmError{fmt.Errorf("deadman: could not parse at job ID from output: %q", combined)}
 	}
 
+	// A job line in a reply whose session exited 255 or below zero does not
+	// confirm the submission: the job may be queued, and its completion is
+	// unknown. The leg is kept under its number, never read as a refusal.
+	if res.ExitCode < 0 || res.ExitCode == 255 {
+		return jobID, unconfirmedArmError{fmt.Errorf("deadman: at(1) printed job %s but the submission's completion is unknown (exit %d)", jobID, res.ExitCode)}
+	}
+
 	// @ac AC-13 — a queued job is not a scheduled job.
 	//
 	// at(1) writes to a spool; atd(8) runs what is in it. They are separate,

@@ -158,8 +158,11 @@ any pair).
   Apply. A successful inert Arm clears its sentinel and records no gate; a
   crash between the sentinel write and that reply leaves a conservative gate
   that needs acknowledgment. A lost answer while arming refuses the arm
-  rather than continuing with one scheduler; an at(1) that refuses outright
-  leaves the systemd timer as the only leg. Run, ExecutePlan, Remediate,
+  rather than continuing with one scheduler. An at(1) reply that prints a job
+  line from a session that exits 255 or below zero is such a lost answer: the
+  arm is unconfirmed and the at job's leg is kept. Only an at(1) that refuses
+  outright, with an exit from 1 to 254 and no job line, leaves the systemd
+  timer as the only leg. Run, ExecutePlan, Remediate,
   Execute, manual rollback and recovery restoration refuse later mutation on
   the same host while any recorded leg may remain. The gate is checked under
   every host name in play: the host the caller named or the record stores, and

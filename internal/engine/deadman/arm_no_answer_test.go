@@ -3,6 +3,7 @@ package deadman_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -141,6 +142,42 @@ func TestAnArmThatLosesATimerToNoAnswerIsRefused(t *testing.T) {
 				if !ranAny(tp.Runs, "rm -f") {
 					t.Error("the arm's script was not removed")
 				}
+			}
+		})
+	}
+}
+
+// at(1) printing a job line in a reply whose session exits 255, or below
+// zero, does not confirm the submission: the job may be queued, so the arm
+// is unconfirmed and the at leg is kept under its job number. It is never
+// read as a refusal that leaves the systemd timer alone.
+//
+// @spec deadman-timer
+// @ac AC-15
+func TestAnAtJobLineWithALostExitIsUnconfirmed(t *testing.T) {
+	t.Log("// @spec deadman-timer\n// @ac AC-15")
+	for _, code := range []int{255, -1} {
+		t.Run(fmt.Sprintf("exit %d", code), func(t *testing.T) {
+			tp := bothSchedulersTP()
+			hookFirst(tp, func(cmd string) (*api.CommandResult, bool) {
+				if strings.Contains(cmd, "| at now +") {
+					return &api.CommandResult{ExitCode: code, Stdout: "job 5 at Mon Dec  7 10:00:00 2026\n"}, true
+				}
+				return nil, false
+			})
+			a := deadman.New(120*time.Second, handler.Default())
+			txn := uuid.New()
+			_, _, err := a.Arm(context.Background(), tp, txn, realPreStates())
+			if !unconfirmedArm(err) {
+				t.Fatalf("a job line with exit %d armed or refused cleanly: %v; runs: %q", code, err, tp.Runs)
+			}
+			state, known := a.DeadmanState(txn)
+			kept := false
+			for _, leg := range state.Legs {
+				kept = kept || (leg.Scheduler == "at" && leg.JobID == "5")
+			}
+			if !known || !kept {
+				t.Fatalf("the at leg was not kept: known=%v %+v", known, state)
 			}
 		})
 	}
