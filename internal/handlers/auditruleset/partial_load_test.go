@@ -16,8 +16,8 @@ import (
 
 // The four xattr lines the STIG requires, in the text of the pending change
 // that adds the three missing ones to the xattr rule. A host remediated by
-// v0.13.0 holds only xattrLines[1], the b64 auid>=1000 line. v0.13.0 wrote it
-// with another syscall order, which builds the same wire.
+// v0.13.0's default implementation holds only xattrLines[1], the b64
+// auid>=1000 line, written byte-identical to this text.
 var xattrLines = []string{
 	"-a always,exit -F arch=b32 -S setxattr,lsetxattr,fsetxattr,removexattr,lremovexattr,fremovexattr -F auid>=1000 -F auid!=unset -k perm_mod",
 	"-a always,exit -F arch=b64 -S setxattr,lsetxattr,fsetxattr,removexattr,lremovexattr,fremovexattr -F auid>=1000 -F auid!=unset -k perm_mod",
@@ -157,8 +157,9 @@ func TestApplyNetlink_MidApplyFailureUndoesItsLoads(t *testing.T) {
 	if f.Files[xattrDropin] != priorFile {
 		t.Errorf("drop-in after failed Apply = %q, want %q", f.Files[xattrDropin], priorFile)
 	}
-	if !strings.Contains(res.Detail, "verified") {
-		t.Errorf("detail should say the undo was verified: %s", res.Detail)
+	// The second load was refused by the kernel, so only the first counts.
+	if want := "this apply's 1 load(s) are no longer listed (verified)"; !strings.Contains(res.Detail, want) {
+		t.Errorf("detail = %s, want %q", res.Detail, want)
 	}
 }
 
@@ -191,6 +192,9 @@ func TestApplyNetlink_RuleExistsInAnotherFormFailsAndUndoes(t *testing.T) {
 	}
 	if after := loadedKeys(f); !sameKeys(before, after) {
 		t.Errorf("kernel after refused Apply = %d rule(s), want the pre-state's %d", len(after), len(before))
+	}
+	if want := "this apply's 2 load(s) are no longer listed (verified)"; !strings.Contains(res.Detail, want) {
+		t.Errorf("detail = %s, want %q", res.Detail, want)
 	}
 }
 
@@ -264,6 +268,10 @@ func TestApplyNetlink_UnverifiedUndoNamesLinesLeftLoaded(t *testing.T) {
 	if strings.Contains(res.Detail, "verified") {
 		t.Errorf("detail claims a verified undo that did not happen: %s", res.Detail)
 	}
+	// The unload did not take: the v0.13.0 line plus this apply's two loads.
+	if f.LoadedCount() != 3 {
+		t.Errorf("%d rule(s) loaded, want 3", f.LoadedCount())
+	}
 }
 
 // Condition 1: Capture's added_rules and the set Apply loads come from one
@@ -274,7 +282,13 @@ func TestApplyNetlink_UnverifiedUndoNamesLinesLeftLoaded(t *testing.T) {
 // @ac AC-17
 func TestCaptureAddedEqualsApplyLoads(t *testing.T) {
 	t.Run("auditnl-rule-set/AC-17", func(t *testing.T) {})
-	for _, seeded := range [][]int{{}, {1}, {0, 3}, {0, 1, 2, 3}} {
+	for mask := 0; mask < 16; mask++ {
+		var seeded []int
+		for i := range xattrLines {
+			if mask&(1<<i) != 0 {
+				seeded = append(seeded, i)
+			}
+		}
 		f := auditnl.NewFakeAudit()
 		f.Enabled = 1
 		for _, i := range seeded {
@@ -293,6 +307,9 @@ func TestCaptureAddedEqualsApplyLoads(t *testing.T) {
 		res, err := h.Apply(context.Background(), f, xattrParams(), pre)
 		if err != nil || !res.Success {
 			t.Fatalf("seeded %v: Apply: err=%v res=%+v", seeded, err, res)
+		}
+		if want := len(xattrLines) - len(seeded); f.AddCalls != want {
+			t.Errorf("seeded %v: %d AddRule call(s), want %d", seeded, f.AddCalls, want)
 		}
 		var loadedNow []string
 		for _, k := range loadedKeys(f) {
@@ -403,7 +420,7 @@ func TestApplyNetlink_AmbiguousAddErrorUnloadsTheFailedLine(t *testing.T) {
 			t.Errorf("load %d: kernel after failed Apply = %d rule(s), want the pre-state's %d",
 				nth, len(after), len(before))
 		}
-		want := fmt.Sprintf("this apply's %d load(s) are no longer listed (verified)", nth)
+		want := fmt.Sprintf("this apply's %d load(s), counting the failed load whose result is unknown, are no longer listed (verified)", nth)
 		if !strings.Contains(res.Detail, want) {
 			t.Errorf("load %d: detail = %s, want %q", nth, res.Detail, want)
 		}
@@ -432,18 +449,26 @@ func TestApplyNetlink_RuleExistsOnFirstLoadClaimsNoUnload(t *testing.T) {
 	}
 }
 
+// published is a write fault after the new bytes are in place, as fsatomic
+// returns when it cannot sync the parent directory after its rename.
+var published = auditnl.WriteFault{Published: true,
+	Err: errors.New("fsatomic: fsync parent dir post-swap: input/output error (new bytes published but not durable until next sync)")}
+
+// intact is a write fault before publishing.
+var intact = auditnl.WriteFault{Err: errors.New("fsatomic: fsync temp: input/output error (old bytes intact)")}
+
 // A drop-in write that fails after the new bytes are in place leaves the
 // drop-in as Apply read it, the prior bytes or no file, and the kernel as it
-// was.
+// was. A write that fails before publishing leaves the file alone: it is not
+// rewritten.
 //
 // @spec auditnl-rule-set
 // @ac AC-21
-func TestApplyNetlink_PublishedWriteFailureRestoresDropin(t *testing.T) {
+func TestApplyNetlink_WriteFailureRestoresOnlyAPublishedDropin(t *testing.T) {
 	t.Run("auditnl-rule-set/AC-21", func(t *testing.T) {})
-	t.Run("drop-in existed", func(t *testing.T) {
+	t.Run("published over an existing drop-in", func(t *testing.T) {
 		f, pre, before, prior := v013Capture(t)
-		f.WriteFileFail = 1
-		f.WritePublished = true
+		f.WriteFaults = []auditnl.WriteFault{published}
 		_, err := auditruleset.New().Apply(context.Background(), f, xattrParams(), pre)
 		if err == nil {
 			t.Fatal("Apply succeeded over a failed drop-in write")
@@ -454,11 +479,11 @@ func TestApplyNetlink_PublishedWriteFailureRestoresDropin(t *testing.T) {
 		if after := loadedKeys(f); !sameKeys(before, after) {
 			t.Errorf("kernel changed")
 		}
-		if !strings.Contains(err.Error(), "restored "+xattrDropin+" to its prior bytes (verified)") {
+		if !strings.Contains(err.Error(), "restored the prior bytes of "+xattrDropin+" (bytes verified") {
 			t.Errorf("error = %v", err)
 		}
 	})
-	t.Run("drop-in absent", func(t *testing.T) {
+	t.Run("published with no prior drop-in", func(t *testing.T) {
 		f := auditnl.NewFakeAudit()
 		f.Enabled = 1
 		h := auditruleset.New()
@@ -466,8 +491,7 @@ func TestApplyNetlink_PublishedWriteFailureRestoresDropin(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Capture: %v", err)
 		}
-		f.WriteFileFail = 1
-		f.WritePublished = true
+		f.WriteFaults = []auditnl.WriteFault{published}
 		_, err = h.Apply(context.Background(), f, xattrParams(), pre)
 		if err == nil {
 			t.Fatal("Apply succeeded over a failed drop-in write")
@@ -478,14 +502,40 @@ func TestApplyNetlink_PublishedWriteFailureRestoresDropin(t *testing.T) {
 		if f.LoadedCount() != 0 {
 			t.Errorf("%d rule(s) left loaded", f.LoadedCount())
 		}
+		if !strings.Contains(err.Error(), "removed "+xattrDropin+", which did not exist before (verified)") {
+			t.Errorf("error = %v", err)
+		}
 	})
-	t.Run("restore also fails", func(t *testing.T) {
-		f, pre, _, _ := v013Capture(t)
-		f.WriteFileFail = 2
-		f.WritePublished = true
+	t.Run("failed before publishing", func(t *testing.T) {
+		f, pre, before, prior := v013Capture(t)
+		f.WriteFaults = []auditnl.WriteFault{intact}
+		calls := f.WriteCalls
 		_, err := auditruleset.New().Apply(context.Background(), f, xattrParams(), pre)
-		if err == nil || !strings.Contains(err.Error(), "could not restore") {
+		if err == nil {
+			t.Fatal("Apply succeeded over a failed drop-in write")
+		}
+		if f.WriteCalls-calls != 1 {
+			t.Errorf("%d drop-in write(s), want only the failed one: the file must not be rewritten", f.WriteCalls-calls)
+		}
+		if f.Files[xattrDropin] != prior {
+			t.Errorf("drop-in changed")
+		}
+		if after := loadedKeys(f); !sameKeys(before, after) {
+			t.Errorf("kernel changed")
+		}
+		if !strings.Contains(err.Error(), "left as it was: the write failed before publishing") {
+			t.Errorf("error = %v", err)
+		}
+	})
+	t.Run("the restore fails too", func(t *testing.T) {
+		f, pre, _, prior := v013Capture(t)
+		f.WriteFaults = []auditnl.WriteFault{published, intact}
+		_, err := auditruleset.New().Apply(context.Background(), f, xattrParams(), pre)
+		if err == nil || !strings.Contains(err.Error(), "could not restore "+xattrDropin) {
 			t.Errorf("error = %v, want it to say the drop-in could not be restored", err)
+		}
+		if f.Files[xattrDropin] == prior {
+			t.Errorf("drop-in holds its prior bytes, but the restore was made to fail")
 		}
 	})
 }
@@ -545,4 +595,92 @@ func TestApplyNetlink_RefusesUnlistableKernelAndShellPreState(t *testing.T) {
 			t.Errorf("AddRule called with a pre-state that records no loads")
 		}
 	})
+}
+
+// A staged apply (persist_only, or an immutable audit config) writes only the
+// drop-in. When that write fails after publishing, the drop-in is restored,
+// so a staged -e 2 cannot make the host boot immutable after a reported
+// failure. A write that fails before publishing leaves the file alone.
+//
+// @spec auditnl-rule-set
+// @ac AC-22
+func TestStagedWriteFailureRestoresOnlyAPublishedDropin(t *testing.T) {
+	t.Run("auditnl-rule-set/AC-22", func(t *testing.T) {})
+	const finalize = "/etc/audit/rules.d/99-finalize.rules"
+	kinds := []struct {
+		name    string
+		enabled int
+		params  api.Params
+	}{
+		{"immutable", 2, api.Params{"rule": xattrLines[0], "persist_file": xattrDropin}},
+		{"persist_only", 1, api.Params{"rule": "-e 2", "persist_file": finalize, "persist_only": true}},
+	}
+	for _, k := range kinds {
+		path := k.params["persist_file"].(string)
+		for _, c := range []struct {
+			name    string
+			existed bool
+			fault   auditnl.WriteFault
+		}{
+			{"published over an existing drop-in", true, published},
+			{"published with no prior drop-in", false, published},
+			{"failed before publishing", true, intact},
+		} {
+			t.Run(k.name+"/"+c.name, func(t *testing.T) {
+				f := auditnl.NewFakeAudit()
+				f.Enabled = k.enabled
+				const prior = "# prior content\n"
+				if c.existed {
+					f.Files[path] = prior
+				}
+				h := auditruleset.New()
+				pre, err := h.Capture(context.Background(), f, k.params)
+				if err != nil {
+					t.Fatalf("Capture: %v", err)
+				}
+				f.WriteFaults = []auditnl.WriteFault{c.fault}
+				calls := f.WriteCalls
+				_, err = h.Apply(context.Background(), f, k.params, pre)
+				if err == nil {
+					t.Fatal("Apply succeeded over a failed drop-in write")
+				}
+				got, ok := f.Files[path]
+				if ok != c.existed || (c.existed && got != prior) {
+					t.Errorf("drop-in = %q (present %v), want its prior state (present %v)", got, ok, c.existed)
+				}
+				if !c.fault.Published && f.WriteCalls-calls != 1 {
+					t.Errorf("%d write(s), want only the failed one", f.WriteCalls-calls)
+				}
+				if f.LoadedCount() != 0 {
+					t.Errorf("a staged apply loaded %d rule(s)", f.LoadedCount())
+				}
+			})
+		}
+	}
+}
+
+// A load the kernel refused ("error adding audit rule: <errno>") is not
+// loaded, so it is neither unloaded nor counted. Only a failure with no
+// kernel answer puts the failed line in the undo.
+//
+// @spec auditnl-rule-set
+// @ac AC-23
+func TestApplyNetlink_KernelRefusalIsNotUndoneOrCounted(t *testing.T) {
+	t.Run("auditnl-rule-set/AC-23", func(t *testing.T) {})
+	f, pre, before, _ := v013Capture(t)
+	f.AddFailAt = f.AddCalls + 3
+	f.AddFailErr = errors.New("error adding audit rule: invalid argument")
+	res, err := auditruleset.New().Apply(context.Background(), f, xattrParams(), pre)
+	if err != nil || res.Success {
+		t.Fatalf("Apply: err=%v res=%+v", err, res)
+	}
+	if f.DeleteCalls != 2 {
+		t.Errorf("%d DeleteRule call(s), want 2: the refused line was never loaded", f.DeleteCalls)
+	}
+	if want := "this apply's 2 load(s) are no longer listed (verified)"; !strings.Contains(res.Detail, want) {
+		t.Errorf("detail = %s, want %q", res.Detail, want)
+	}
+	if after := loadedKeys(f); !sameKeys(before, after) {
+		t.Errorf("kernel changed")
+	}
 }

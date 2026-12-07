@@ -411,24 +411,26 @@ func (h *Handler) applyNetlink(ctx context.Context, at auditnl.AuditTransport, p
 	}
 
 	// A line already loaded with the same wire is skipped above, so any
-	// AddRule error fails the step. go-libaudit's "rule exists" (a plain
-	// error that does not wrap EEXIST) is the kernel refusing a rule it
-	// already holds. After the wire check above that can be a rule loaded
-	// since GetRules, a rule that repeats one of its own lines, or a
+	// AddRule error fails the step. A parsed kernel refusal means the rule
+	// was not loaded (auditnl.AddRuleRefused): "error adding audit rule:
+	// <errno>", or go-libaudit's "rule exists", a plain error that does not
+	// wrap EEXIST. After the wire check above, "rule exists" can be a rule
+	// loaded since GetRules, a rule that repeats one of its own lines, or a
 	// BuildRule wire the kernel rewrites on load, so the listing never shows
 	// it. Tolerating it would leave the line in added_rules, and Rollback
-	// would unload a copy this apply did not load. Any other AddRule error can
-	// come after the kernel loaded the rule (a lost or garbled ACK), so that
-	// line is unloaded and read back with the loads that succeeded.
+	// would unload a copy this apply did not load. Every other AddRule error
+	// (a failed send or receive, no reply, an unexpected ACK type or
+	// sequence) can follow a load the kernel accepted, so that line is
+	// unloaded and read back with the loads that succeeded.
 	var done []pendingLine
 	for _, pl := range toLoad {
 		if aerr := c.AddRule(pl.wire); aerr != nil {
-			undo := done
-			if !auditnl.IsRuleExists(aerr) {
-				undo = append(append([]pendingLine{}, done...), pl)
+			undo, unconfirmed := done, false
+			if !auditnl.AddRuleRefused(aerr) {
+				undo, unconfirmed = append(append([]pendingLine{}, done...), pl), true
 			}
 			return &api.StepResult{Success: false, Detail: fmt.Sprintf(
-				"audit_rule_set: load rule %q: %v; %s", pl.line, aerr, undoLoads(c, undo))}, nil
+				"audit_rule_set: load rule %q: %v; %s", pl.line, aerr, undoLoads(c, undo, unconfirmed))}, nil
 		}
 		done = append(done, pl)
 	}
@@ -438,14 +440,14 @@ func (h *Handler) applyNetlink(ctx context.Context, at auditnl.AuditTransport, p
 	// grouped into the same file by CIS convention.
 	existing, existed, rerr := at.ReadFileIfExists(p.RuleFile)
 	if rerr != nil {
-		return nil, fmt.Errorf("audit_rule_set: read %s for merge: %w; %s", p.RuleFile, rerr, undoLoads(c, done))
+		return nil, fmt.Errorf("audit_rule_set: read %s for merge: %w; %s", p.RuleFile, rerr, undoLoads(c, done, false))
 	}
 	merged, _ := mergeRuleLines(existing, auditnl.RuleLines(p.Rule))
 	if werr := kernelio.WriteFile(ctx, at, p.RuleFile, auditFileMode, []byte(merged)); werr != nil {
 		// fsatomic can return an error after the new bytes are in place (a
 		// sync after the rename fails), so put the drop-in back as well.
 		return nil, fmt.Errorf("audit_rule_set: persist write: %w; %s; %s", werr,
-			restoreDropin(ctx, at, p.RuleFile, existing, existed), undoLoads(c, done))
+			restoreDropin(ctx, at, p.RuleFile, existing, existed, werr), undoLoads(c, done, false))
 	}
 	return &api.StepResult{
 		Success: true,
@@ -478,24 +480,31 @@ func unloadedLines(lines []string, loaded [][]byte) ([]pendingLine, error) {
 	return out, nil
 }
 
-// undoLoads unloads the lines this Apply loaded or may have loaded, newest
-// first, and reports whether a read-back of the kernel's list shows them
-// gone. The read-back decides: go-libaudit v2.6.2's DeleteRule reads the
-// kernel's reply but never parses its error code, so it returns nil even
-// when the kernel refuses the unload. The read-back compares wires, so it
-// relies on the kernel listing a rule with the wire BuildRule made of it.
-// That was measured for the shipped rule lines on RHEL 9 and RHEL 10 only.
-func undoLoads(c auditnl.AuditClient, done []pendingLine) string {
+// undoLoads unloads the lines this Apply loaded, newest first, and reports
+// whether a read-back of the kernel's list shows them gone. unconfirmed says
+// the newest line's load failed without a kernel answer, so it may or may
+// not be loaded and is unloaded too. The read-back decides: go-libaudit
+// v2.6.2's DeleteRule reads the kernel's reply but never parses its error
+// code, so it returns nil even when the kernel refuses the unload. The
+// read-back compares wires, so it relies on the kernel listing a rule with
+// the wire BuildRule made of it. That was measured for the shipped rule lines
+// on Rocky 9.8 (audit 3.1.5, 132 of 132) and RHEL 10.2 (audit 4.0.3, 133 of
+// 134, ssh-keysign not measured, on an older corpus) only.
+func undoLoads(c auditnl.AuditClient, done []pendingLine, unconfirmed bool) string {
 	if len(done) == 0 {
 		return "this apply loaded no rule, so there is nothing to unload"
+	}
+	what := fmt.Sprintf("this apply's %d load(s)", len(done))
+	if unconfirmed {
+		what = fmt.Sprintf("this apply's %d load(s), counting the failed load whose result is unknown,", len(done))
 	}
 	for i := len(done) - 1; i >= 0; i-- {
 		_ = c.DeleteRule(done[i].wire)
 	}
 	listed, err := c.GetRules()
 	if err != nil {
-		return fmt.Sprintf("unloaded the %d rule(s) this apply loaded, but could not list the rules to verify it "+
-			"(%v), so these may still be loaded: %s", len(done), err, quoteLines(lineTexts(done)))
+		return fmt.Sprintf("tried to unload %s but could not list the rules to verify it (%v), so these may still "+
+			"be loaded: %s", what, err, quoteLines(lineTexts(done)))
 	}
 	var left []string
 	for _, pl := range done {
@@ -507,32 +516,62 @@ func undoLoads(c auditnl.AuditClient, done []pendingLine) string {
 		return fmt.Sprintf("the undo failed, these rule(s) this apply loaded or may have loaded are still listed: %s",
 			quoteLines(left))
 	}
-	return fmt.Sprintf("this apply's %d load(s) are no longer listed (verified)", len(done))
+	return what + " are no longer listed (verified)"
 }
 
-// restoreDropin puts the drop-in back as Apply read it after a failed write:
-// the prior bytes, or no file when there was none. It reports the outcome
-// from a read-back.
-func restoreDropin(ctx context.Context, at auditnl.AuditTransport, path, prior string, existed bool) string {
+// writeIntact reports whether a file write error says the file was not
+// changed: fsatomic marks every error it returns before publishing with
+// "(old bytes intact)", and an unlink that did not happen with "(file
+// intact)".
+func writeIntact(err error) bool {
+	s := err.Error()
+	return strings.Contains(s, "old bytes intact") || strings.Contains(s, "(file intact)")
+}
+
+// restoreDropin puts the drop-in back as Apply read it after a failed write,
+// the prior bytes or no file, unless the write did not change it. A write
+// whose error says the old bytes are intact is left alone, and so is a file a
+// read shows still in its prior state, so a failure before publishing never
+// rewrites the file. A restore writes with auditFileMode, as Apply's own
+// write and Rollback do, so it verifies the bytes only: a prior mode, owner
+// or SELinux label other than what the agent writes is not kept. The outcome
+// comes from a read-back, which runs even when the restore itself errors.
+func restoreDropin(ctx context.Context, at auditnl.AuditTransport, path, prior string, existed bool, werr error) string {
+	if writeIntact(werr) {
+		return fmt.Sprintf("%s left as it was: the write failed before publishing", path)
+	}
+	inPrior := func() (bool, error) {
+		got, exists, err := at.ReadFileIfExists(path)
+		if err != nil {
+			return false, err
+		}
+		return exists == existed && (!existed || got == prior), nil
+	}
+	if same, err := inPrior(); err == nil && same {
+		return fmt.Sprintf("%s still holds its prior state (verified), so it was not rewritten", path)
+	}
 	var err error
 	if existed {
 		err = kernelio.WriteFile(ctx, at, path, auditFileMode, []byte(prior))
 	} else {
 		err = kernelio.RemoveFile(ctx, at, path)
 	}
-	if err != nil {
-		return fmt.Sprintf("could not restore %s (%v), so it may hold this apply's lines", path, err)
-	}
-	got, exists, rerr := at.ReadFileIfExists(path)
+	same, rerr := inPrior()
 	switch {
 	case rerr != nil:
-		return fmt.Sprintf("restored %s but could not read it back (%v)", path, rerr)
-	case existed && exists && got == prior:
-		return fmt.Sprintf("restored %s to its prior bytes (verified)", path)
-	case !existed && !exists:
-		return fmt.Sprintf("removed %s, which did not exist before (verified)", path)
-	default:
+		return fmt.Sprintf("tried to restore %s (%v) but could not read it back (%v), so it may hold this apply's lines",
+			path, err, rerr)
+	case !same && err != nil:
+		return fmt.Sprintf("could not restore %s (%v), so it holds this apply's lines", path, err)
+	case !same:
 		return fmt.Sprintf("%s does not match its prior state after the restore", path)
+	case !existed:
+		return fmt.Sprintf("removed %s, which did not exist before (verified)", path)
+	case err != nil:
+		return fmt.Sprintf("restoring %s reported an error (%v), but it holds its prior bytes again "+
+			"(bytes verified, written with mode %#o)", path, err, auditFileMode)
+	default:
+		return fmt.Sprintf("restored the prior bytes of %s (bytes verified, written with mode %#o)", path, auditFileMode)
 	}
 }
 
@@ -574,13 +613,17 @@ func quoteLines(lines []string) string {
 // runtime ruleset is intentionally left unchanged (it cannot be changed until
 // reboot anyway). Rollback removes exactly these lines from captured pre-state.
 func (h *Handler) stagePersistNetlink(ctx context.Context, at auditnl.AuditTransport, p *Params) (*api.StepResult, error) {
-	existing, _, rerr := at.ReadFileIfExists(p.RuleFile)
+	existing, existed, rerr := at.ReadFileIfExists(p.RuleFile)
 	if rerr != nil {
 		return nil, fmt.Errorf("audit_rule_set: read %s for staged merge: %w", p.RuleFile, rerr)
 	}
 	merged, _ := mergeRuleLines(existing, auditnl.RuleLines(p.Rule))
 	if werr := kernelio.WriteFile(ctx, at, p.RuleFile, auditFileMode, []byte(merged)); werr != nil {
-		return nil, fmt.Errorf("audit_rule_set: staged persist write: %w", werr)
+		// A failed staged write must not leave the line for the next boot to
+		// load: for a staged -e 2 the host would boot immutable after a
+		// reported failure.
+		return nil, fmt.Errorf("audit_rule_set: staged persist write: %w; %s", werr,
+			restoreDropin(ctx, at, p.RuleFile, existing, existed, werr))
 	}
 	reason := "audit config immutable (enabled 2)"
 	if p.PersistOnly {

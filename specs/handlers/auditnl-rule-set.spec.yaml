@@ -1,6 +1,6 @@
 spec:
     id: auditnl-rule-set
-    version: 0.6.0
+    version: 0.7.0
     status: draft
     tier: 1
 
@@ -238,26 +238,35 @@ spec:
               A failed netlink Apply MUST leave the kernel's rule list as it
               was: the engine reverses only steps that succeeded, so the
               handler undoes its own loads. Every AddRule error fails the
-              step, go-libaudit's "rule exists" included. On a failure after
-              a load, Apply unloads the lines it loaded, newest first. An
-              AddRule error other than "rule exists" may follow a load the
-              kernel accepted (a lost or garbled ACK), so that line is
-              unloaded too. Apply then reads the rule list back and says
-              either that this apply's loads are no longer listed (verified)
-              or which lines are still listed or may be. The read-back
-              compares wires, so it relies on the kernel listing a rule with
-              BuildRule's wire, measured for the shipped lines on RHEL 9 and
-              RHEL 10.
+              step. A load the kernel refused, a parsed NLMSG_ERROR ("error
+              adding audit rule: <errno>", or go-libaudit's "rule exists"),
+              was not loaded, so it is neither unloaded nor counted. Any other
+              AddRule error (a failed send or receive, no reply, an
+              unexpected ACK type or sequence) may follow a load the kernel
+              accepted, so that line is unloaded too and counted as a load
+              whose result is unknown. Apply unloads newest first, reads the
+              rule list back, and says either that this apply's loads are no
+              longer listed (verified) or which lines are still listed or
+              may be. The read-back compares wires, so it relies on the
+              kernel listing a rule with BuildRule's wire, measured for the
+              shipped lines on Rocky 9.8 (audit 3.1.5, 132 of 132) and RHEL
+              10.2 (audit 4.0.3, 133 of 134 with ssh-keysign not measured, on
+              an older corpus).
           type: security
           enforcement: error
         - id: C-16
           description: |
               When the drop-in cannot be read for the merge, Apply fails with
               its loads undone (C-15) and the drop-in untouched. When the
-              drop-in write fails, Apply also puts the drop-in back as it read
-              it, the prior bytes or no file, because an atomic write can fail
-              after the new bytes are in place. It reports the restore from a
-              read-back, or that the restore failed.
+              drop-in write fails, on the load path or the staged path
+              (persist_only, or an immutable config), Apply puts the drop-in
+              back as it read it, the prior bytes or no file, because an
+              atomic write can fail after the new bytes are in place. A write
+              whose error says the old bytes are intact, or a file a read
+              shows still in its prior state, is left alone and not
+              rewritten. A restore writes with the handler's drop-in mode, so
+              it verifies the bytes only, and it reports the outcome from a
+              read-back that runs even when the restore errors.
           type: security
           enforcement: error
         - id: C-12
@@ -429,15 +438,17 @@ spec:
               xattr rule) is remediated to all four through netlink without
               AddRule on the loaded line, and Rollback returns the kernel's
               list and the drop-in to their pre-state exactly. On kernels
-              seeded with any subset of the lines, the rules Apply loads are
-              exactly added_rules. The same holds when the loaded line has
-              auditctl's syscall order, which builds the same wire.
+              seeded with each of the 16 subsets of the lines, Apply makes
+              one AddRule per unloaded line and loads exactly added_rules.
+              The same holds when the loaded line has auditctl's syscall
+              order, which builds the same wire.
           inputs:
               rule: the four xattr lines (b32/b64, auid>=1000 and auid=0)
               kernel_loaded_at_capture: [b64 auid>=1000 line]
-              drop_in: holds the b64 auid>=1000 line
+              seeded_subsets: all 16
           expected_output:
-              apply: {success: true, add_rule_calls: 3, loaded_lines: 4}
+              apply: {success: true, add_rule_calls: 4 minus the seeded lines}
+              loaded_by_apply: equal to added_rules
               rollback: {success: true, kernel_list: equal to capture, drop_in: prior bytes}
           references_constraints: [C-14]
           priority: critical
@@ -456,20 +467,18 @@ spec:
         - id: AC-19
           description: |
               A load refused partway (a kernel refusal or "rule exists")
-              fails the step with the kernel's list as it was and the detail
-              saying the loads are no longer listed (verified). "rule exists"
-              on the first load reports nothing to unload. When the unload
-              does not take, the detail names each line still listed and
-              does not say verified.
+              fails the step with the kernel's list as it was, and the detail
+              counts only the loads that succeeded. "rule exists" on the
+              first load reports nothing to unload. When the unload does not
+              take, the detail names each line still listed, does not say
+              verified, and the lines stay loaded.
           inputs:
               kernel_loaded_at_capture: [b64 auid>=1000 line]
-              cases: [refusal on the 2nd load, rule exists on the 3rd load, rule exists on the 1st load, refusal with DeleteRule not removing]
+              cases: [refusal on the 2nd load, rule exists on the 3rd load, rule exists on the 1st load, rule exists on the 3rd load with DeleteRule not removing]
           expected_output:
               apply: {success: false}
-              kernel_list: equal to capture, except the DeleteRule case
-              detail: ["this apply's N load(s) are no longer listed (verified)", "nothing to unload", names each line still listed]
-          references_constraints: [C-15]
-          priority: critical
+              kernel_list: [equal to capture, equal to capture, equal to capture, capture plus the 2 loaded lines]
+              detail: ["this apply's 1 load(s) are no longer listed (verified)", "this apply's 2 load(s) are no longer listed (verified)", "nothing to unload", names both lines still listed]
         - id: AC-20
           description: |
               An AddRule that loads the rule and then returns an ACK error,
@@ -487,18 +496,52 @@ spec:
           priority: critical
         - id: AC-21
           description: |
-              A drop-in write that fails after publishing restores the prior
-              bytes, or removes a drop-in that did not exist, with the loads
-              undone; a restore that also fails is reported. A drop-in that
-              cannot be read for the merge leaves the kernel and the file as
-              they were.
+              On the load path, a drop-in write that fails after publishing
+              restores the prior bytes, or removes a drop-in that did not
+              exist, with the loads undone. A write that fails before
+              publishing leaves the drop-in unrewritten. A restore that also
+              fails is reported, with the drop-in still changed. A drop-in
+              that cannot be read for the merge leaves the kernel and the
+              file as they were.
           inputs:
-              cases: [write fails after publishing over an existing drop-in, write fails after publishing with no prior drop-in, restore write fails too, drop-in read fails]
+              cases: [published over an existing drop-in, published with no prior drop-in, failed before publishing, published then the restore fails before publishing, drop-in read fails]
           expected_output:
               apply: returns an error
-              drop_in: [prior bytes (verified), absent, could not restore is reported, untouched]
+              drop_in: [prior bytes, absent, prior bytes with one write call, holds this apply's lines, untouched]
+              detail: ["restored the prior bytes (bytes verified)", "removed, which did not exist before (verified)", "left as it was", "could not restore", none]
               kernel_list: equal to capture
           references_constraints: [C-16]
+          priority: critical
+        - id: AC-22
+          description: |
+              A staged Apply (an immutable config, or a persist_only -e 2)
+              whose drop-in write fails after publishing restores the prior
+              bytes or removes the drop-in, and one that fails before
+              publishing leaves the drop-in unrewritten. Nothing is loaded.
+          inputs:
+              kinds: [immutable config with a rule line, persist_only -e 2 into 99-finalize.rules]
+              cases: [published over an existing drop-in, published with no prior drop-in, failed before publishing]
+          expected_output:
+              apply: returns an error
+              drop_in: [prior bytes, absent, prior bytes with one write call]
+              loaded_rules: 0
+          references_constraints: [C-16]
+          priority: critical
+        - id: AC-23
+          description: |
+              go-libaudit's real AddRule, answered with an EEXIST or EINVAL
+              NLMSG_ERROR, returns an error the handler classes as a kernel
+              refusal; with no reply it does not. Apply neither unloads nor
+              counts a refused line.
+          inputs:
+              real_client_replies: [EEXIST, EINVAL, none]
+              apply: "kernel refusal 'error adding audit rule: invalid argument' on the 3rd load"
+          expected_output:
+              refused: [true, true, false]
+              rule_exists: [true, false, false]
+              apply_delete_calls: 2
+              detail: "this apply's 2 load(s) are no longer listed (verified)"
+          references_constraints: [C-15]
           priority: critical
 
     tags: [handler, auditnl, audit, netlink, agent, tier-1, phase-5]

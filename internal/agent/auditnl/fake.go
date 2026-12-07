@@ -53,15 +53,16 @@ type FakeAuditTransport struct {
 	// before it returns its error, modeling an ACK lost or garbled after the
 	// kernel accepted the load.
 	AddLoadsThenFails bool
+	// DeleteCalls counts DeleteRule calls.
+	DeleteCalls int
 	// ReadFileErr, when set, is returned by ReadFileIfExists.
 	ReadFileErr error
-	// WriteFileFail makes the next WriteFileFail drop-in writes (one per
-	// kernelio.WriteFile) fail with WriteFileErr, or a generic error. With
-	// WritePublished the new bytes are in place before the error, as
-	// fsatomic returns an error when a sync after its rename fails.
-	WriteFileFail  int
-	WriteFileErr   error
-	WritePublished bool
+	// WriteFaults fail the next file writes in order, one per
+	// kernelio.WriteFile call. A fault fires in the call where fsatomic
+	// publishes: AtomicWrite for a new file, AtomicReplace for an existing
+	// one. WriteCalls counts those publishing calls, failed ones included.
+	WriteFaults []WriteFault
+	WriteCalls  int
 	// GetRulesErr, when set, is returned by GetRules, modeling a rule
 	// listing that cannot be read.
 	GetRulesErr error
@@ -94,6 +95,15 @@ type fakeAuditClient struct{ t *FakeAuditTransport }
 
 func key(wire []byte) string { return hex.EncodeToString(wire) }
 
+// WriteFault is one injected file-write failure. With Published, the new
+// bytes are in place before Err is returned, as fsatomic returns "new bytes
+// published but not durable" when a sync after its rename fails. Without
+// it, the file is untouched, as on fsatomic's "(old bytes intact)" errors.
+type WriteFault struct {
+	Err       error
+	Published bool
+}
+
 // ErrFakeRuleExists is the error AddRule returns for a rule that is already
 // loaded. It is a plain error, not one that wraps EEXIST, because that is
 // what go-libaudit v2.6.2 returns: its AddRule replaces the kernel's EEXIST
@@ -122,8 +132,9 @@ func (c *fakeAuditClient) AddRule(wire []byte) error {
 }
 
 func (c *fakeAuditClient) DeleteRule(wire []byte) error {
+	c.t.DeleteCalls++
 	if c.t.DeleteErr != nil {
-		return c.t.DeleteErr // kernel rejected the unload (e.g. EPERM)
+		return c.t.DeleteErr // a failed send or receive; no kernel refusal reaches here
 	}
 	if c.t.DeleteNoop {
 		return nil // accepted but not removed (immutable-kernel model)
@@ -166,32 +177,43 @@ func (f *FakeAuditTransport) ReadFileIfExists(path string) (string, bool, error)
 	return f.FakeSysctlTransport.ReadFileIfExists(path)
 }
 
-// writeFault reports the injected failure for this write, if any, and
-// publishes content first when WritePublished is set.
+// writeFault counts a publishing write and returns the next injected fault,
+// publishing content first when the fault says so.
 func (f *FakeAuditTransport) writeFault(fullPath string, content []byte) error {
-	if f.WriteFileFail <= 0 {
+	f.WriteCalls++
+	if len(f.WriteFaults) == 0 {
 		return nil
 	}
-	f.WriteFileFail--
-	if f.WritePublished {
+	w := f.WriteFaults[0]
+	f.WriteFaults = f.WriteFaults[1:]
+	if w.Published {
 		f.Files[fullPath] = string(content)
 	}
-	if f.WriteFileErr != nil {
-		return f.WriteFileErr
+	if w.Err != nil {
+		return w.Err
 	}
 	return errors.New("fake drop-in write failure")
 }
 
-// AtomicWrite creates a new in-memory file, or fails as WriteFileFail says.
+// AtomicWrite creates a new in-memory file, or fails as WriteFaults says. On
+// an existing file it fails with ErrAlreadyExists, as fsatomic does, and
+// kernelio.WriteFile goes on to AtomicReplace, where the fault fires.
 func (f *FakeAuditTransport) AtomicWrite(ctx context.Context, dir, name string, mode fs.FileMode, content []byte) error {
-	if err := f.writeFault(filepath.Join(dir, name), content); err != nil {
+	p := filepath.Join(dir, name)
+	if _, ok := f.Files[p]; ok {
+		return f.FakeSysctlTransport.AtomicWrite(ctx, dir, name, mode, content)
+	}
+	if err := f.writeFault(p, content); err != nil {
 		return err
 	}
 	return f.FakeSysctlTransport.AtomicWrite(ctx, dir, name, mode, content)
 }
 
-// AtomicReplace replaces an in-memory file, or fails as WriteFileFail says.
+// AtomicReplace replaces an in-memory file, or fails as WriteFaults says.
 func (f *FakeAuditTransport) AtomicReplace(ctx context.Context, fullPath string, mode fs.FileMode, content []byte) error {
+	if _, ok := f.Files[fullPath]; !ok {
+		return f.FakeSysctlTransport.AtomicReplace(ctx, fullPath, mode, content)
+	}
 	if err := f.writeFault(fullPath, content); err != nil {
 		return err
 	}
