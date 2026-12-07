@@ -99,7 +99,7 @@ func TestSuccessfulTimerCancelClearsFireWindow(t *testing.T) {
 	reg := handler.NewRegistry()
 	reg.Register(&FakeHandler{HandlerName: "fake", IsCapturable: false})
 	e := New(WithRegistry(reg), WithDeadman(panelImmediateTimer{}))
-	txn := &api.Transaction{ID: uuid.New(), Transactional: false, StartedAt: time.Now().UTC(), Steps: []api.Step{{Index: 0, Mechanism: "fake"}}}
+	txn := &api.Transaction{ID: uuid.New(), HostID: "h", Transactional: false, StartedAt: time.Now().UTC(), Steps: []api.Step{{Index: 0, Mechanism: "fake"}}}
 	ctx := e.withExecution(context.Background(), txn)
 	r := e.executePrepared(ctx, NewFakeTransport(), txn, txn.StartedAt, []api.PreState{{StepIndex: 0, Mechanism: "fake", Capturable: false}}, true)
 	x := executionOf(ctx)

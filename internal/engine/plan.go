@@ -116,8 +116,12 @@ func (e *Engine) ExecutePlan(ctx context.Context, transport api.Transport, plan 
 	ctx = e.withExecution(ctx, txn)
 	startedAt := time.Now().UTC()
 	txn.StartedAt = startedAt
-	if shouldArmDeadman(txn, e.registry) && txn.HostID == "" {
-		return e.errored(ctx, txn, startedAt, api.PhaseCapture, fmt.Errorf("control-channel plan requires a non-empty host identity before deadman arm")), nil
+	// The plan's flag decides the arm. A missing host is refused when either
+	// it or the static mechanism set says arm; executePrepared checks the
+	// same value again before arming.
+	arm := plan.ControlChannelSensitive
+	if e.refusesEmptyHost(txn, arm) && txn.HostID == "" {
+		return e.errored(ctx, txn, startedAt, api.PhaseCapture, errMissingArmHost), nil
 	}
 	if err := e.retainedDeadmanRefusal(ctx, txn.HostID, txn.ID); err != nil {
 		return e.errored(ctx, txn, startedAt, api.PhaseCapture, err), nil
@@ -184,7 +188,7 @@ func (e *Engine) ExecutePlan(ctx context.Context, transport api.Transport, plan 
 		return e.errored(ctx, txn, startedAt, api.PhaseCapture, err), nil
 	}
 	faultExitAfterPrepare()
-	return e.executePrepared(ctx, transport, txn, startedAt, plan.PreStates, plan.ControlChannelSensitive), nil
+	return e.executePrepared(ctx, transport, txn, startedAt, plan.PreStates, arm), nil
 }
 
 // FormatPlan renders plan for human display. The CLI calls this

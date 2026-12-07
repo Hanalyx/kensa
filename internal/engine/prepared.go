@@ -20,6 +20,18 @@ func (e *Engine) prepare(ctx context.Context, txn *api.Transaction, pre []api.Pr
 // executePrepared is shared by Run and ExecutePlan after their admission and
 // freshness checks and durable PREPARE. The final decision precedes recording;
 // cancellation while recording cannot turn a committed host into a rollback.
+// errMissingArmHost refuses an arm with no host identity: its record could
+// not be matched to the host it guards.
+var errMissingArmHost = errors.New("control-channel transaction requires a non-empty host identity before deadman arm")
+
+// refusesEmptyHost reports whether a transaction with no host identity is
+// refused: when it arms, and also when the static mechanism set says it
+// would, whatever its own arm flag says. A host-less transaction cannot be
+// matched to the host it changes.
+func (e *Engine) refusesEmptyHost(txn *api.Transaction, arm bool) bool {
+	return arm || shouldArmDeadman(txn, e.registry)
+}
+
 func (e *Engine) executePrepared(ctx context.Context, tr api.Transport, txn *api.Transaction, start time.Time, pre []api.PreState, arm bool) *api.TransactionResult {
 	x := executionOf(ctx)
 	if err := ctx.Err(); err != nil {
@@ -65,6 +77,11 @@ func (e *Engine) executePrepared(ctx context.Context, tr api.Transport, txn *api
 		return err
 	}
 	armed := false
+	if e.refusesEmptyHost(txn, arm) && txn.HostID == "" {
+		// The same value the callers check decides this refusal, before
+		// anything is recorded or armed.
+		return e.errored(ctx, txn, start, api.PhaseCapture, errMissingArmHost)
+	}
 	if arm {
 		// The controller can die after the remote scheduler accepts a timer but
 		// before its reply is recorded. A durable arming sentinel closes that

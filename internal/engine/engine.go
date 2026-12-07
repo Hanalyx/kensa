@@ -335,8 +335,9 @@ func (e *Engine) Run(ctx context.Context, transport api.Transport, txn *api.Tran
 	}
 	defer recRelease()
 	ctx = e.withExecution(ctx, txn)
-	if shouldArmDeadman(txn, e.registry) && txn.HostID == "" {
-		return e.errored(ctx, txn, startedAt, api.PhaseCapture, errors.New("control-channel transaction requires a non-empty host identity before deadman arm")), nil
+	arm := shouldArmDeadman(txn, e.registry)
+	if e.refusesEmptyHost(txn, arm) && txn.HostID == "" {
+		return e.errored(ctx, txn, startedAt, api.PhaseCapture, errMissingArmHost), nil
 	}
 	if err := e.retainedDeadmanRefusal(ctx, txn.HostID, txn.ID); err != nil {
 		return e.errored(ctx, txn, startedAt, api.PhaseCapture, err), nil
@@ -375,7 +376,7 @@ func (e *Engine) Run(ctx context.Context, transport api.Transport, txn *api.Tran
 	e.publishPhaseCompleted(ctx, txn, api.PhaseCapture, true, time.Since(startedAt))
 	e.emitter.EmitPhase(txn.ID.String(), "capture", true)
 
-	return e.executePrepared(ctx, transport, txn, startedAt, preStates, shouldArmDeadman(txn, e.registry)), nil
+	return e.executePrepared(ctx, transport, txn, startedAt, preStates, arm), nil
 }
 
 // anyStaged reports whether any apply step deferred its change to reboot

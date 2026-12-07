@@ -769,7 +769,7 @@ func TestUncanceledCommitDoesNotWarnAboutClamps(t *testing.T) {
 	reg := handler.NewRegistry()
 	reg.Register(&FakeHandler{HandlerName: "fake", IsCapturable: false})
 	e := New(WithRegistry(reg), WithDeadman(panelImmediateTimer{}))
-	txn := &api.Transaction{ID: uuid.New(), RuleID: "quiet-commit", StartedAt: time.Now(), Steps: []api.Step{{Index: 0, Mechanism: "fake"}}}
+	txn := &api.Transaction{ID: uuid.New(), HostID: "h", RuleID: "quiet-commit", StartedAt: time.Now(), Steps: []api.Step{{Index: 0, Mechanism: "fake"}}}
 	ctx := e.withExecution(context.Background(), txn)
 	r := e.executePrepared(ctx, NewFakeTransport(), txn, txn.StartedAt, []api.PreState{{StepIndex: 0, Mechanism: "fake"}}, true)
 	if executionOf(ctx).shortfall || r.Status != api.StatusCommitted || r.Error != nil {
@@ -827,7 +827,7 @@ func TestEngineArmingOwnsContext(t *testing.T) {
 	h := &FakeHandler{HandlerName: "owned-arm", IsCapturable: true}
 	reg.Register(h)
 	e := New(WithRegistry(reg), WithDeadman(timer))
-	txn := &api.Transaction{ID: uuid.New(), RuleID: "arm", StartedAt: time.Now(), Steps: []api.Step{{Index: 0, Mechanism: h.Name()}}}
+	txn := &api.Transaction{ID: uuid.New(), HostID: "h", RuleID: "arm", StartedAt: time.Now(), Steps: []api.Step{{Index: 0, Mechanism: h.Name()}}}
 	ctx := e.withExecution(caller, txn)
 	r := e.executePrepared(ctx, NewFakeTransport(), txn, txn.StartedAt, []api.PreState{{StepIndex: 0, Mechanism: h.Name(), Capturable: true, Data: map[string]interface{}{"fake": true}}}, true)
 	if !timer.active || timer.cancels != 1 || h.ApplyCalls != 0 || !r.HostUnchanged {
