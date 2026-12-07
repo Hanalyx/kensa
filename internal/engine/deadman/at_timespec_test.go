@@ -800,7 +800,7 @@ func TestCancelRejectsAtJobThatStartsDuringAtrm(t *testing.T) {
 		case fired && strings.Contains(cmd, ".fired") && strings.Contains(cmd, "test -e"):
 			return &api.CommandResult{Stdout: "__FIRED__"}, true
 		case strings.Contains(cmd, "ActiveState"):
-			return &api.CommandResult{Stdout: "LoadState=not-found\nActiveState=inactive\n"}, true
+			return &api.CommandResult{Stdout: "LoadState=not-found\nActiveState=inactive\nJob=\n"}, true
 		}
 		if baseHook != nil {
 			return baseHook(cmd)

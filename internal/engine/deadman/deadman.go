@@ -545,8 +545,9 @@ func (a *Armer) Cancel(ctx context.Context, transport api.Transport, txnID uuid.
 		return fmt.Errorf("deadman: could not determine whether the rollback timer for %s fired: %w", txnID, err)
 	}
 	if fired {
-		_, _ = transport.Run(ctx, fmt.Sprintf("rm -f %s %s",
-			shellQuote(firedMarkerPath(txnID)), shellQuote(job.scriptPath)))
+		// The marker stays: it is the record that this host was reverted,
+		// and the transaction's timer is retained, not cleared, on this path.
+		_, _ = transport.Run(ctx, "rm -f "+shellQuote(job.scriptPath))
 		_ = cancelJob(ctx, transport, job, nil) // tear down the other leg regardless
 		a.mu.Lock()
 		delete(a.jobs, txnID)
@@ -761,6 +762,10 @@ func buildScript(txnID uuid.UUID, cmds []string) string {
 	// scheduler's mail.
 	fmt.Fprintf(&b, "LOCK=%s/kensa-rollback-%s.lock\n", lockDir, txnID)
 	fmt.Fprintf(&b, "FIRED=%s\n", firedMarkerPath(txnID))
+	// The fired marker is the script's FIRST effect, before the lock and the
+	// pid: a copy that starts at all is then visible to a cancel, even one
+	// that stands down because the other scheduler's copy holds the lock.
+	b.WriteString("echo \"$(date -u '+%Y-%m-%dT%H:%M:%SZ')\" > \"$FIRED\" 2>/dev/null || true\n")
 	fmt.Fprintf(&b, "mkdir -p %s 2>/dev/null || true\n", lockDir)
 	b.WriteString("if ! mkdir \"$LOCK\" 2>/dev/null; then\n")
 	// A held lock is only a reason to stand down if its holder is still alive.
@@ -787,10 +792,10 @@ func buildScript(txnID uuid.UUID, cmds []string) string {
 	// IDENTICAL to a timer that was canceled before it ever ran. Measured on
 	// RHEL 9.6, both cases side by side. Reading those properties was inert.
 	//
-	// Written before the commands rather than after, because a rollback that
-	// started and then failed has still begun reverting the host; reporting
-	// that as a clean cancel would be the more dangerous error.
-	b.WriteString("echo \"$(date -u '+%Y-%m-%dT%H:%M:%SZ')\" > \"$FIRED\" 2>/dev/null || true\n")
+	// Written before the commands rather than after (it is written first of
+	// all, above), because a rollback that started and then failed has still
+	// begun reverting the host; reporting that as a clean cancel would be the
+	// more dangerous error.
 	b.WriteString("cleanup() { rm -rf \"$LOCK\"; rm -f \"$0\"; }\n")
 	b.WriteString("trap cleanup EXIT\n")
 	b.WriteString("\n")
@@ -1243,7 +1248,7 @@ func verifySystemdUnitGone(ctx context.Context, transport api.Transport, unitNam
 	for _, suffix := range []string{"timer", "service"} {
 		unit := unitName + "." + suffix
 		res, err := transport.Run(ctx, fmt.Sprintf(
-			"systemctl show -p LoadState -p ActiveState %s 2>/dev/null; true",
+			"systemctl show -p LoadState -p ActiveState -p Job %s 2>/dev/null; true",
 			shellQuote(unit),
 		))
 		if err != nil {
@@ -1253,12 +1258,19 @@ func verifySystemdUnitGone(ctx context.Context, transport api.Transport, unitNam
 			return fmt.Errorf("deadman: could not verify %s was canceled", unit)
 		}
 		props := parseShowProperties(res.Stdout)
-		if props["LoadState"] == "" || props["ActiveState"] == "" {
+		job, jobKnown := props["Job"]
+		if props["LoadState"] == "" || props["ActiveState"] == "" || !jobKnown {
 			return fmt.Errorf("deadman: incomplete state while verifying %s was canceled", unit)
 		}
 		active := props["ActiveState"]
 		if active != "inactive" && active != "failed" {
 			return fmt.Errorf("deadman: unit %s still %s after cancel", unit, active)
+		}
+		// An elapsed timer can leave a start job queued for the service while
+		// the service still reads inactive. systemd 239 and 252 both print
+		// an empty Job= when the unit has none.
+		if job != "" {
+			return fmt.Errorf("deadman: unit %s has queued job %s after cancel", unit, job)
 		}
 		if afterStage != nil {
 			if err := afterStage(); err != nil {

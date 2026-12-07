@@ -50,7 +50,7 @@ func (f *cancelAfterSchedule) Run(ctx context.Context, cmd string) (*api.Command
 		if f.live {
 			state = "active"
 		}
-		return &api.CommandResult{Stdout: "LoadState=loaded\nActiveState=" + state + "\nLastTriggerUSecMonotonic=0\n"}, nil
+		return &api.CommandResult{Stdout: "LoadState=loaded\nActiveState=" + state + "\nJob=\nLastTriggerUSecMonotonic=0\n"}, nil
 	}
 	return f.substringFakeTransport.Run(ctx, cmd)
 }

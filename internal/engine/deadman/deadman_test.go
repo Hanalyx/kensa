@@ -116,7 +116,7 @@ func (f *substringFakeTransport) Run(_ context.Context, cmd string) (*api.Comman
 		}
 	}
 	if strings.Contains(cmd, "systemctl show") && strings.Contains(cmd, "ActiveState") {
-		return &api.CommandResult{Stdout: "LoadState=not-found\nActiveState=inactive\n"}, nil
+		return &api.CommandResult{Stdout: "LoadState=not-found\nActiveState=inactive\nJob=\n"}, nil
 	}
 	if _, pinned := f.Results["atq"]; !pinned {
 		if r, handled := f.atSpool(cmd); handled {
