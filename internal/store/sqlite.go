@@ -267,9 +267,11 @@ func readSchemaVersionSnapshot(ctx context.Context, db *sql.DB) (int, error) {
 // probe and the legacy fallback.
 var betweenSchemaProbes func()
 
-// ensureRound3ResolutionColumns repairs the exact schema-4 shape written by
-// the round-3 review candidate. That shape predates deadman_fires_at, while
-// migration 5 uses the column to preserve an existing conservative gate.
+// ensureRound3ResolutionColumns repairs the schema-4 shape written by the
+// earliest review candidates, whose migration 4 predates deadman_fires_at.
+// Migration 5 reads that column to preserve an existing conservative gate.
+// Stores written by later candidates already have the column, and this
+// does nothing for them.
 func ensureRound3ResolutionColumns(ctx context.Context, conn *sql.Conn) error {
 	var present bool
 	if err := conn.QueryRowContext(ctx,

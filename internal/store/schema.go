@@ -159,6 +159,13 @@ CREATE INDEX IF NOT EXISTS idx_recover_journal_host ON recover_journal(host_id);
 `,
 	// Migration 4: internal resolution metadata and a fail-closed old-reader
 	// guard. Keep numeric history, but make old integer-reading openers refuse.
+	//
+	// This migration was edited after review candidates had applied it: its
+	// CREATE statements became IF NOT EXISTS, and deadman_fires_at was added to the
+	// table. A store migrated by the earlier candidate therefore lacks that
+	// column; opening it adds the column before migration 5 runs (see
+	// ensureRound3ResolutionColumns). Stores migrated by later candidates
+	// already have it, and the repair does nothing for them.
 	`
 CREATE TABLE IF NOT EXISTS transaction_resolution (
     txn_id              TEXT PRIMARY KEY,
@@ -174,9 +181,11 @@ CREATE TABLE IF NOT EXISTS transaction_resolution (
 ALTER TABLE schema_version RENAME TO schema_migration_history;
 CREATE VIEW IF NOT EXISTS schema_version AS SELECT 'kensa-store:4' AS version;
 `,
-	// Migration 5: durable deadman-leg identity. Migration 4 shipped on the
-	// review branch, so extend it rather than editing it in place: databases
-	// already opened by round-3/round-4 candidates must upgrade cleanly.
+	// Migration 5: durable deadman-leg identity, and the split of work
+	// uncertainty from timer uncertainty. It adds deadman_legs_json and
+	// work_quiescence_unknown; deadman_fires_at comes from migration 4. It is
+	// a new migration rather than another edit to migration 4, so stores that
+	// review candidates already migrated to version 4 upgrade cleanly.
 	`
 ALTER TABLE transaction_resolution ADD COLUMN deadman_legs_json TEXT;
 ALTER TABLE transaction_resolution ADD COLUMN work_quiescence_unknown INTEGER NOT NULL DEFAULT 0

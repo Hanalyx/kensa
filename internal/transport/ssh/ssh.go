@@ -114,8 +114,12 @@ type Transport struct {
 	ccSensitive bool
 }
 
-// HostID returns the target identity used to build this connection. Engine
-// execution uses it only when a prebuilt plan predates host identity wiring.
+// HostID returns the host name this connection was dialed with, as given
+// in its configuration. It is a name, not a verified machine identity: two
+// names for one machine return different values. The engine uses it as a
+// host key for the retained-deadman gate on every admission, beside the
+// caller's or the record's host, and as the plan's host when a prebuilt plan
+// carries none.
 func (t *Transport) HostID() string { return t.cfg.Host }
 
 // ControlSocket returns the path to this transport's live ControlMaster

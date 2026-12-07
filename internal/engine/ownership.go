@@ -218,10 +218,17 @@ func (e *Engine) cancelRecordedLegs(ctx context.Context, transport api.Transport
 
 // RetainedDeadmanError is the refusal of work on a host with retained
 // deadman work. Its text names each retained leg and the acknowledgment
-// that releases it.
-type RetainedDeadmanError struct{ msg string }
+// that releases it. It is also the refusal when the retained records could
+// not be read, other than because the caller was canceled.
+type RetainedDeadmanError struct {
+	msg   string
+	cause error
+}
 
 func (e *RetainedDeadmanError) Error() string { return e.msg }
+
+// Unwrap returns the store error when the gate could not be read.
+func (e *RetainedDeadmanError) Unwrap() error { return e.cause }
 
 // retainedDeadmanRefusal refuses new work while any transaction other than
 // exclude has retained deadman work recorded under any of the host keys.
@@ -235,7 +242,12 @@ func (e *Engine) retainedDeadmanRefusal(ctx context.Context, keys []string, excl
 	for _, host := range keys {
 		found, err := rs.RetainedDeadmen(ctx, host, exclude)
 		if err != nil {
-			return fmt.Errorf("check retained deadman for host %q: %w", host, err)
+			if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return fmt.Errorf("check retained deadman for host %q: %w", host, err)
+			}
+			// Fail closed, as a gate refusal: the host may have retained
+			// work that could not be read.
+			return &RetainedDeadmanError{msg: fmt.Sprintf("could not check host %q for retained deadman work, so no new work starts on it: %v", host, err), cause: err}
 		}
 		for _, record := range found {
 			if !seen[record.TransactionID] {
