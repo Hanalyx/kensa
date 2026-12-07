@@ -171,6 +171,9 @@ func TestLint_W005_KeyScope(t *testing.T) {
 	}{
 		{"mode key", api.Params{"path": "/etc/selinux/config", "key": "SELINUX"}, true},
 		{"mode key with surrounding space", api.Params{"path": "/etc/selinux/config", "key": "SELINUX "}, true},
+		// config_value matches keys case-sensitively, so "selinux" does not
+		// read the mode and must not warn.
+		{"lowercase mode key", api.Params{"path": "/etc/selinux/config", "key": "selinux"}, false},
 		{"no key", api.Params{"path": "/etc/selinux/config"}, true},
 		{"policy type key", api.Params{"path": "/etc/selinux/config", "key": "SELINUXTYPE"}, false},
 		{"other key", api.Params{"path": "/etc/selinux/config", "key": "SETLOCALDEFS"}, false},
