@@ -76,6 +76,11 @@ type FakeAuditTransport struct {
 	// GetRulesErr, when set, is returned by GetRules, modeling a rule
 	// listing that cannot be read.
 	GetRulesErr error
+	// GetRulesErrAt, when positive, makes the GetRulesErrAt-th GetRules call
+	// (counted in GetRulesCalls from 1) fail, so a later listing, such as
+	// the one an undo reads back, can fail alone.
+	GetRulesErrAt int
+	GetRulesCalls int
 	// GetStatusErr, when set, is returned by GetStatus, modeling an audit
 	// status that cannot be read.
 	GetStatusErr error
@@ -112,7 +117,13 @@ func key(wire []byte) string { return hex.EncodeToString(wire) }
 type WriteFault struct {
 	Err       error
 	Published bool
+	// Silent makes the write report success without changing the file,
+	// modeling a write that claims to land but does not.
+	Silent bool
 }
+
+// errSilentWrite tells AtomicWrite and AtomicReplace to skip a Silent write.
+var errSilentWrite = errors.New("fake silent write")
 
 // ErrFakeRuleExists is the error AddRule returns for a rule that is already
 // loaded. It is a plain error, not one that wraps EEXIST, because that is
@@ -155,6 +166,10 @@ func (c *fakeAuditClient) DeleteRule(wire []byte) error {
 }
 
 func (c *fakeAuditClient) GetRules() ([][]byte, error) {
+	c.t.GetRulesCalls++
+	if c.t.GetRulesErrAt > 0 && c.t.GetRulesCalls == c.t.GetRulesErrAt {
+		return nil, errors.New("fake list failure")
+	}
 	if c.t.GetRulesErr != nil {
 		return nil, c.t.GetRulesErr
 	}
@@ -201,6 +216,9 @@ func (f *FakeAuditTransport) writeFault(fullPath string, content []byte) error {
 	}
 	w := f.WriteFaults[0]
 	f.WriteFaults = f.WriteFaults[1:]
+	if w.Silent {
+		return errSilentWrite
+	}
 	if w.Published {
 		f.Files[fullPath] = string(content)
 	}
@@ -219,6 +237,9 @@ func (f *FakeAuditTransport) AtomicWrite(ctx context.Context, dir, name string, 
 		return f.FakeSysctlTransport.AtomicWrite(ctx, dir, name, mode, content)
 	}
 	if err := f.writeFault(p, content); err != nil {
+		if errors.Is(err, errSilentWrite) {
+			return nil
+		}
 		return err
 	}
 	return f.FakeSysctlTransport.AtomicWrite(ctx, dir, name, mode, content)
@@ -230,6 +251,9 @@ func (f *FakeAuditTransport) AtomicReplace(ctx context.Context, fullPath string,
 		return f.FakeSysctlTransport.AtomicReplace(ctx, fullPath, mode, content)
 	}
 	if err := f.writeFault(fullPath, content); err != nil {
+		if errors.Is(err, errSilentWrite) {
+			return nil
+		}
 		return err
 	}
 	return f.FakeSysctlTransport.AtomicReplace(ctx, fullPath, mode, content)

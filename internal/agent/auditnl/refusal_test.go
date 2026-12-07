@@ -14,18 +14,23 @@ import (
 // ackNetlink is a netlink socket stand-in for go-libaudit's real client. It
 // answers each request with the reply set in reply, or with no reply.
 type ackNetlink struct {
-	seq   uint32
-	reply func(seq uint32) []syscall.NetlinkMessage
+	seq     uint32
+	reply   func(seq uint32) []syscall.NetlinkMessage
+	sendErr error
+	recvErr error
 }
 
 func (n *ackNetlink) Send(msg syscall.NetlinkMessage) (uint32, error) {
 	n.seq++
-	return n.seq, nil
+	return n.seq, n.sendErr
 }
 
 func (n *ackNetlink) SendNoWait(msg syscall.NetlinkMessage) (uint32, error) { return n.Send(msg) }
 
 func (n *ackNetlink) Receive(bool, libaudit.NetlinkParser) ([]syscall.NetlinkMessage, error) {
+	if n.recvErr != nil {
+		return nil, n.recvErr
+	}
 	if n.reply == nil {
 		return nil, nil
 	}
@@ -57,8 +62,10 @@ func shortAck(seq uint32) []syscall.NetlinkMessage {
 // go-libaudit v2.6.2's real AddRule, fed the kernel's answers: EEXIST comes
 // back as a plain "rule exists", and another errno as "error adding audit
 // rule: <errno>". Both are refusals, so the rule was not loaded. No reply,
-// and an NLMSG_ERROR too short to hold an errno, are not refusals: the
-// kernel may have loaded the rule.
+// an NLMSG_ERROR too short to hold an errno, and a send or receive that
+// fails with an errno, are not refusals: the kernel may have loaded the rule.
+// go-libaudit wraps the send and receive errnos too, so the "error adding
+// audit rule: " prefix is what keeps them out of the refusals.
 //
 // @spec auditnl-rule-set
 // @ac AC-23
@@ -71,18 +78,22 @@ func TestAddRuleRefusedOnTheRealClient(t *testing.T) {
 	cases := []struct {
 		name        string
 		reply       func(uint32) []syscall.NetlinkMessage
+		sendErr     error
+		recvErr     error
 		exists      bool
 		refused     bool
 		errContains string
 	}{
-		{"EEXIST", errnoAck(syscall.EEXIST), true, true, "rule exists"},
-		{"EINVAL", errnoAck(syscall.EINVAL), false, true, "error adding audit rule: invalid argument"},
-		{"no reply", nil, false, false, "no reply received"},
-		{"truncated NLMSG_ERROR", shortAck, false, false, "data too short to read errno"},
+		{"EEXIST", errnoAck(syscall.EEXIST), nil, nil, true, true, "rule exists"},
+		{"EINVAL", errnoAck(syscall.EINVAL), nil, nil, false, true, "error adding audit rule: invalid argument"},
+		{"no reply", nil, nil, nil, false, false, "no reply received"},
+		{"truncated NLMSG_ERROR", shortAck, nil, nil, false, false, "data too short to read errno"},
+		{"send fails with an errno", nil, syscall.ENOBUFS, nil, false, false, "failed sending add rule request: no buffer space available"},
+		{"receive fails with an errno", nil, nil, syscall.ENOBUFS, false, false, "error receiving audit reply: no buffer space available"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			client := &libaudit.AuditClient{Netlink: &ackNetlink{reply: c.reply}}
+			client := &libaudit.AuditClient{Netlink: &ackNetlink{reply: c.reply, sendErr: c.sendErr, recvErr: c.recvErr}}
 			aerr := client.AddRule(wire)
 			if aerr == nil || aerr.Error() == "" {
 				t.Fatalf("AddRule returned %v, want an error", aerr)

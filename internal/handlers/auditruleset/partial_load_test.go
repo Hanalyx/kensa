@@ -758,3 +758,134 @@ func TestRestoreDropinReportsEachOutcome(t *testing.T) {
 		}
 	})
 }
+
+// A send that fails with an errno, as go-libaudit wraps it, has no kernel
+// answer, so the line may be loaded: it joins the undo and the count.
+//
+// @spec auditnl-rule-set
+// @ac AC-20
+func TestApplyNetlink_SendErrnoIsUndoneAsUnknown(t *testing.T) {
+	t.Run("auditnl-rule-set/AC-20", func(t *testing.T) {})
+	f, pre, before, _ := v013Capture(t)
+	f.AddFailAt = f.AddCalls + 2
+	f.AddLoadsThenFails = true
+	f.AddFailErr = fmt.Errorf("failed sending add rule request: %w", syscall.ENOBUFS)
+	res, err := auditruleset.New().Apply(context.Background(), f, xattrParams(), pre)
+	if err != nil || res.Success {
+		t.Fatalf("Apply: err=%v res=%+v", err, res)
+	}
+	if after := loadedKeys(f); !sameKeys(before, after) {
+		t.Errorf("kernel after failed Apply = %d rule(s), want the pre-state's %d", len(after), len(before))
+	}
+	want := "this apply's 2 load(s), counting the failed load whose result is unknown, are no longer listed (verified)"
+	if !strings.Contains(res.Detail, want) {
+		t.Errorf("detail = %s, want %q", res.Detail, want)
+	}
+}
+
+// Drift that keeps the count (one of the rule's lines unloaded, another
+// loaded since capture) is refused before any load, and so is a failed
+// listing when capture found every line unloaded.
+//
+// @spec auditnl-rule-set
+// @ac AC-18
+func TestApplyNetlink_RefusesSameCountDriftAndUnlistableKernel(t *testing.T) {
+	t.Run("auditnl-rule-set/AC-18", func(t *testing.T) {})
+	t.Run("same count, different lines", func(t *testing.T) {
+		f, pre, _, _ := v013Capture(t)
+		delete(f.Loaded, hexOf(mustWire(t, xattrLines[1])))
+		f.Loaded[hexOf(mustWire(t, xattrLines[0]))] = mustWire(t, xattrLines[0])
+		calls := f.AddCalls
+		res, err := auditruleset.New().Apply(context.Background(), f, xattrParams(), pre)
+		if err != nil || res.Success {
+			t.Fatalf("Apply: err=%v res=%+v", err, res)
+		}
+		if f.AddCalls != calls {
+			t.Errorf("AddRule called %d time(s) after drift", f.AddCalls-calls)
+		}
+		if !strings.Contains(res.Detail, "changed since capture") {
+			t.Errorf("detail = %s", res.Detail)
+		}
+	})
+	t.Run("listing fails, capture found every line unloaded", func(t *testing.T) {
+		f := auditnl.NewFakeAudit()
+		f.Enabled = 1
+		pre, err := auditruleset.New().Capture(context.Background(), f, xattrParams())
+		if err != nil {
+			t.Fatalf("Capture: %v", err)
+		}
+		f.GetRulesErr = errors.New("fake list failure")
+		res, err := auditruleset.New().Apply(context.Background(), f, xattrParams(), pre)
+		if err != nil || res.Success {
+			t.Fatalf("Apply: err=%v res=%+v", err, res)
+		}
+		if f.AddCalls != 0 || f.LoadedCount() != 0 {
+			t.Errorf("%d load(s), %d rule(s) loaded after a failed listing", f.AddCalls, f.LoadedCount())
+		}
+		if !strings.Contains(res.Detail, "cannot list the loaded audit rules") {
+			t.Errorf("detail = %s", res.Detail)
+		}
+	})
+}
+
+// An undo whose read-back listing fails does not claim it was verified.
+//
+// @spec auditnl-rule-set
+// @ac AC-19
+func TestApplyNetlink_UndoListFailureIsNotVerified(t *testing.T) {
+	t.Run("auditnl-rule-set/AC-19", func(t *testing.T) {})
+	f, pre, _, _ := v013Capture(t)
+	f.AddFailAt = f.AddCalls + 2
+	f.AddFailErr = fmt.Errorf("error adding audit rule: %w", syscall.EINVAL)
+	// Apply's own listing, then the undo's read-back.
+	f.GetRulesErrAt = f.GetRulesCalls + 2
+	res, err := auditruleset.New().Apply(context.Background(), f, xattrParams(), pre)
+	if err != nil || res.Success {
+		t.Fatalf("Apply: err=%v res=%+v", err, res)
+	}
+	if !strings.Contains(res.Detail, "tried to unload this apply's 1 load(s) but could not list the rules to verify it") {
+		t.Errorf("detail = %s", res.Detail)
+	}
+	if strings.Contains(res.Detail, "(verified)") {
+		t.Errorf("detail claims a verified undo: %s", res.Detail)
+	}
+}
+
+// The remaining restore outcomes each report what the read-back shows.
+//
+// @spec auditnl-rule-set
+// @ac AC-21
+func TestRestoreDropinReportsRestoreErrors(t *testing.T) {
+	t.Run("auditnl-rule-set/AC-21", func(t *testing.T) {})
+	restoreErr := errors.New("fsatomic: fsync parent dir post-swap: input/output error (new bytes published but not durable until next sync)")
+	cases := []struct {
+		name   string
+		second auditnl.WriteFault
+		readAt int // the ReadFileIfExists call to fail, counted from Apply's merge read; 0 for none
+		want   string
+		prior  bool // the drop-in ends in its prior bytes
+	}{
+		{"read-back fails after a restore error", auditnl.WriteFault{Err: errors.New("fsatomic: rename: permission denied")}, 3,
+			"tried to restore " + xattrDropin + " (fsatomic: rename: permission denied) but could not read it back (fake read failure)", false},
+		{"bytes differ after a clean restore", auditnl.WriteFault{Silent: true}, 0,
+			xattrDropin + " does not match its prior state after the restore", false},
+		{"restore errored but landed", auditnl.WriteFault{Published: true, Err: restoreErr}, 0,
+			"restoring " + xattrDropin + " reported an error (" + restoreErr.Error() + "), but it holds its prior bytes again (bytes verified, written with mode 0640)", true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f, pre, _, prior := v013Capture(t)
+			f.WriteFaults = []auditnl.WriteFault{published, c.second}
+			if c.readAt > 0 {
+				f.ReadFileErrAt = f.ReadCalls + c.readAt
+			}
+			_, err := auditruleset.New().Apply(context.Background(), f, xattrParams(), pre)
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Errorf("error = %v, want %q", err, c.want)
+			}
+			if got := f.Files[xattrDropin] == prior; got != c.prior {
+				t.Errorf("drop-in holds its prior bytes = %v, want %v", got, c.prior)
+			}
+		})
+	}
+}
