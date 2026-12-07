@@ -300,15 +300,16 @@ func (e *Engine) errored(ctx context.Context, txn *api.Transaction, startedAt ti
 	var noTimer bool
 	if x := executionOf(ctx); x != nil {
 		x.mu.Lock()
-		if x.timerUnsafe {
+		switch {
+		case x.timerUnsafe:
 			unsafe = x
 			result.HostUnchanged = false
 			result.Error = errors.Join(result.Error, x.issues)
-		} else if x.uncleared {
+		case x.uncleared:
 			// A confirmed cancel whose record could not be cleared: the
 			// host is unchanged, and the record stays unresolved.
 			unsafe = x
-		} else if x.noTimer {
+		case x.noTimer:
 			noTimer = true
 		}
 		x.mu.Unlock()
