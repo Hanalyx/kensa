@@ -513,10 +513,11 @@ func readFault(err error) string {
 
 // RouteStoreFault adds UndecodableRoute to an error whose cause is a stored
 // value that cannot be decoded, unless it already names the permanent
-// route; any other error is returned as it is. The commands that act on a
-// transaction (remediate, recover and rollback --txn) apply it once, so a
-// route they print for a corrupted record ends at restoring by hand, never
-// at a command that fails the same way.
+// route; any other error is returned as it is. recover applies it where
+// the CLI prints its error, and rollback --txn on its own error path, once
+// each, so a route they print for a corrupted record ends at restoring by
+// hand, never at a command that fails the same way. remediate's refusals
+// carry the engine's own route.
 func RouteStoreFault(err error) error {
 	if err == nil || !errors.Is(err, store.ErrUndecodable) || strings.Contains(err.Error(), permanentLead[2:]) {
 		return err

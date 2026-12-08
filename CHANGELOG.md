@@ -202,17 +202,19 @@ any pair).
   cannot be decoded or converted, as in an edited store, it is named as
   permanent and prints the route to restore the host by hand, with a warning
   that a recorded deadman or restoration-gate timer may still be armed. The
-  route names the transaction when the value is in that transaction's own
-  record; a refusal from a check of every transaction on the host names
-  none. A recovery refused for a newer entry or for retained deadman work
+  route names the transaction when only that transaction's record was read;
+  a refusal from a check of every transaction on the host names none, even
+  when the value is in the rollback's own safety record or journal entry. A
+  recovery refused for a newer entry or for retained deadman work
   still also prints its advice to run recovery again. Read-only commands
   print the store's error alone. A few values are still read as zero when
   they do not parse, with no error: a transaction's started and finished
   times wherever its record is read or listed, a listed transaction's id, a
   journal entry's creation time and the history statistics' earliest and
-  latest times. `kensa migrate`, which reads each host's earliest start and
-  latest finish to group transactions into sessions, refuses such a time as
-  undecodable. A store file whose pages are damaged is reported as the
+  latest times. `kensa migrate`, which groups a host's transactions that
+  have no session into one, refuses as undecodable a start or finish time
+  that does not parse when it is that host's earliest start or latest finish
+  among those transactions. A store file whose pages are damaged is reported as the
   database's own error. The cost: after an
   interruption, or a run or recovery whose own rollback left a step to
   restore, nothing new runs on that host until that transaction is

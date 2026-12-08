@@ -176,8 +176,9 @@ recovery again; follow the by-hand route. Read-only commands such as
 finished times wherever its record is read or listed, a listed
 transaction's id, a journal entry's creation time and the history
 statistics' earliest and latest times are still read as zero when they do
-not parse; `kensa migrate` refuses such a start or finish time as
-undecodable. A store file whose pages are damaged is reported as the
+not parse. `kensa migrate` refuses as undecodable a start or finish time
+that does not parse when it is a host's earliest start or latest finish
+among its transactions that have no session. A store file whose pages are damaged is reported as the
 database's own error. The check and the new transaction's first durable write are
 one step under the store's write lock, so two `kensa` processes sharing a
 store are never both admitted. `remediate` also checks before it
@@ -266,9 +267,13 @@ job), it may still be armed on the host and write the captured pre-states
 when it fires; check the host for it before you restore by hand.
 
 When a refusal says a stored record cannot be decoded, it names the
-transaction when the value is in that transaction's own record. A refusal
-from a check of every transaction on the host names none; `kensa history`
-lists the host's transactions if their records can be read. `kensa
+transaction when only that transaction's record was read. A refusal from a
+check of every transaction on the host names none, even when the value is
+in the rollback's own safety record or journal entry. `kensa history`
+lists the host's finished transactions if their records can be read. An
+interrupted transaction has no record there, so it is not listed, and no
+command in this release lists interrupted transactions without acting on
+them; the refusal of new work on the host names the one it finds. `kensa
 history --txn` prints a finished transaction's record, but not an
 interrupted one, and it may not print a record that cannot be decoded. It
 does print one whose only undecodable value is in its safety record or

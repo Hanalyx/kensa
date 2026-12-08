@@ -129,8 +129,9 @@ spec:
               Reads of a transaction's record or listing (its started and finished times, and
               a listed transaction's id), of a journal entry's creation time and of the
               statistics' times read a value that does not parse as zero, and return no
-              error. The session backfill's read of each host's earliest start and latest
-              finish returns ErrUndecodable for a time that does not parse.
+              error. The session backfill returns ErrUndecodable for a start or finish time
+              that does not parse when it is a host's earliest start or latest finish among
+              its transactions that have no session.
 
           type: technical
           enforcement: error

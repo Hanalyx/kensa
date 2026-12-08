@@ -772,13 +772,14 @@ spec:
                   recover: a failed read is named as retryable with nothing decided, and a
                   value that cannot be decoded is named as permanent with the by-hand route.
                   Each named command, followed, reports the value as undecodable and ends at
-                  the by-hand route, which names the transaction whose own record failed,
-                  does not point at kensa history --txn and warns that a recorded timer may
+                  the by-hand route, which names the transaction when only that
+                  transaction's record was read, does not point at kensa history --txn and warns that a recorded timer may
                   still be armed, with no command sent and the store and the target
                   unchanged. The refusal of new work beside the pending outcome whose cursor
                   cannot be converted says to restore its steps by hand and warns of the
                   timer. A rollback refused for another transaction's record does not name
-                  its own transaction as the one whose record failed. A read-only command
+                  its own transaction as the one whose record failed: a refusal from a check
+                  of every transaction on the host names none. A read-only command
                   (history --txn, history, list sessions) that meets such a value prints the
                   store's error with no by-hand route.
           references_constraints: [C-01, C-06, C-07]

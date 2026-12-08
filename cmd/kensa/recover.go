@@ -219,12 +219,14 @@ func acknowledgedIn(report *engine.RecoveryReport, id uuid.UUID) bool {
 	return false
 }
 
-// namedFault names transaction id when a stored value of its own record
-// cannot be decoded, so the by-hand route says which transaction to
-// restore. A refusal from a check of every transaction on the host (an
-// unfinished transaction or retained deadman work) reports another
-// transaction's read, which may not be id's, so it is returned as it is;
-// so is any other error, or one that already names id.
+// namedFault names transaction id when a stored value cannot be decoded
+// and only id's record was read, so the by-hand route says which
+// transaction to restore. A refusal from a check of every transaction on
+// the host (an unfinished transaction or retained deadman work) reads
+// every transaction's record, id's own included, and cannot tell whose
+// value failed, so it is returned as it is and names none, even when the
+// value is in id's own safety record or journal entry; so is any other
+// error, or one that already names id.
 func namedFault(id uuid.UUID, err error) error {
 	var unfinished *engine.UnfinishedTransactionError
 	var retained *engine.RetainedDeadmanError
