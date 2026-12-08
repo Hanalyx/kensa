@@ -12,6 +12,7 @@ import (
 
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/store"
+	"github.com/Hanalyx/kensa/internal/targetid"
 )
 
 // rollback preserves base compensation for earlier successful steps. Only
@@ -106,7 +107,46 @@ func (e *Engine) rollback(ctx context.Context, transport api.Transport, applyRes
 // apply results and its PreStates field populated with the captured
 // pre-state bundle. Both are available from [api.LogQuery.Get] with
 // the default options.
+//
+// It waits for the record host's lock, as Run takes it, so a manual
+// rollback never interleaves with a same-process transaction on that host.
+// The wait ends with ctx's error, before any host work, when ctx ends.
+// It does not check target identity; see [Engine.RollbackTransactionChecked].
 func (e *Engine) RollbackTransaction(ctx context.Context, transport api.Transport, record *api.TransactionRecord) (*api.RollbackResult, error) {
+	release, err := e.locks.acquireContext(ctx, record.HostID)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	return e.rollbackTransaction(ctx, transport, record, nil)
+}
+
+// RollbackTransactionChecked implements [api.TargetCheckedRollbacker]. Under
+// the host lock and the recover fence, and before any other refusal check,
+// store write or host work, it reads the target's identity read-only and
+// compares it with record.TargetIdentity. A refusal is a
+// [*api.TargetIdentityError] and leaves the store and the host unchanged.
+// opts.AcceptTarget overrides identity only, never the refusals of a
+// manual rollback that follow.
+func (e *Engine) RollbackTransactionChecked(ctx context.Context, transport api.Transport, record *api.TransactionRecord, opts api.RollbackTargetOptions) (*api.RollbackResult, error) {
+	if record == nil {
+		return nil, fmt.Errorf("manual rollback: nil record")
+	}
+	release, err := e.locks.acquireContext(ctx, record.HostID)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	check := func() error {
+		return targetid.Check(ctx, transport, record.ID, record.TargetIdentity, opts.AcceptTarget)
+	}
+	return e.rollbackTransaction(ctx, transport, record, check)
+}
+
+// rollbackTransaction is the manual rollback body. The caller holds the host
+// lock. check, when non-nil, runs after the recover fence is taken and
+// before every other refusal, any store write and any host mutation.
+func (e *Engine) rollbackTransaction(ctx context.Context, transport api.Transport, record *api.TransactionRecord, check func() error) (*api.RollbackResult, error) {
 	// Cross-process fence: a rollback mutates the host too, so hold the store's
 	// recover lock SHARED so a concurrent `kensa recover` can't fight it (#14).
 	// No-op on a bare engine; api.ErrRecoverActive if a recover holds exclusive.
@@ -115,6 +155,11 @@ func (e *Engine) RollbackTransaction(ctx context.Context, transport api.Transpor
 		return nil, rerr
 	}
 	defer recRelease()
+	if check != nil {
+		if err := check(); err != nil {
+			return nil, err
+		}
+	}
 	// A manual rollback is refused while its host has another unfinished
 	// transaction, naming the command that finishes that one; while the
 	// transaction waits on its own idle restoration gate, naming the plain

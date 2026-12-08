@@ -533,6 +533,13 @@ func remediateWithOptionalOverrides(ctx context.Context, scanner ScannerBackend,
 // transaction then no longer waits for it.
 // This refusal can return an error even when no inverse ran.
 //
+// Rollback does not check that host reaches the machine the transaction
+// changed: a hostname or IP reused by another machine receives this
+// transaction's pre-state. Use [Kensa.RollbackCheckedTarget], which refuses
+// before any inverse when the connected target is not shown to be that
+// machine. Rollback waits for the per-host lock that a remediation by the
+// same Kensa instance holds; the wait ends with ctx.
+//
 // Returns [ErrNotYetImplemented] when [Config.Log] is nil or
 // [Config.Engine] is nil.
 func (k *Kensa) Rollback(ctx context.Context, host HostConfig, txnID uuid.UUID) (*RollbackResult, error) {
@@ -552,6 +559,44 @@ func (k *Kensa) Rollback(ctx context.Context, host HostConfig, txnID uuid.UUID) 
 	defer func() { _ = transport.Close() }()
 
 	return k.config.Engine.RollbackTransaction(ctx, transport, record)
+}
+
+// RollbackCheckedTarget is [Kensa.Rollback] with a target-identity check.
+// Before any inverse it reads the connected target's identity and compares
+// it with the identity recorded for the transaction. It refuses with a
+// [*TargetIdentityError] when the target is a different machine, when it
+// cannot be verified, or when the probe result cannot be trusted; the
+// refusal happens before any host mutation or store write. The zero
+// [RollbackTargetOptions] is strict.
+//
+// It refuses with [ErrTargetUnverified] when the configured engine does not
+// implement [TargetCheckedRollbacker]; it never falls back to an unchecked
+// rollback. Every refusal of [Kensa.Rollback] still applies after the
+// identity check, and an accepted token overrides none of them.
+//
+// Returns [ErrNotYetImplemented] when [Config.Log], [Config.Engine] or
+// [Config.TransportFactory] is nil.
+func (k *Kensa) RollbackCheckedTarget(ctx context.Context, host HostConfig, txnID uuid.UUID, opts RollbackTargetOptions) (*RollbackResult, error) {
+	if k.config.Engine == nil || k.config.Log == nil || k.config.TransportFactory == nil {
+		return nil, ErrNotYetImplemented
+	}
+	checked, ok := k.config.Engine.(TargetCheckedRollbacker)
+	if !ok {
+		return nil, fmt.Errorf("rollback %s: configured engine cannot verify target identity: %w", txnID, ErrTargetUnverified)
+	}
+
+	record, err := k.config.Log.Get(ctx, txnID)
+	if err != nil {
+		return nil, err
+	}
+
+	transport, err := k.config.TransportFactory.Connect(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = transport.Close() }()
+
+	return checked.RollbackTransactionChecked(ctx, transport, record, opts)
 }
 
 // optsToNonBlocking inspects opts for [WithNonBlocking].

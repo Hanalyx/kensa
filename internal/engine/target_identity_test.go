@@ -125,11 +125,197 @@ func (*machine) Get(context.Context, string, string) error {
 func (*machine) ControlChannelSensitive() bool { return false }
 func (*machine) Close() error                  { return nil }
 
+func (m *machine) hostRuns() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []string
+	for _, r := range m.runs {
+		if !strings.Contains(r, targetid.ProbeTag) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
 func identityTxn(host string) *api.Transaction {
 	return &api.Transaction{
 		ID: uuid.New(), RuleID: "target-identity-fixture", HostID: host, Transactional: true,
 		Steps: []api.Step{{Index: 0, Mechanism: "file_content", Params: api.Params{"path": fixtureFile, "content": "changed\n", "mode": "0644"}}},
 	}
+}
+
+type identityFixture struct {
+	sqlite *store.SQLite
+	engine *engine.Engine
+}
+
+func newIdentityFixture(t *testing.T) *identityFixture {
+	t.Helper()
+	s, err := store.OpenSQLite(context.Background(), filepath.Join(t.TempDir(), "store.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	r := handler.NewRegistry()
+	r.Register(filecontent.New())
+	return &identityFixture{sqlite: s, engine: engine.New(engine.WithStore(s), engine.WithRegistry(r))}
+}
+
+func (f *identityFixture) remediate(t *testing.T, m *machine, host string) *api.TransactionRecord {
+	t.Helper()
+	txn := identityTxn(host)
+	res, err := f.engine.Run(context.Background(), m, txn, false)
+	if err != nil || res.Status != api.StatusCommitted {
+		t.Fatalf("remediate: %+v %v", res, err)
+	}
+	rec, err := f.sqlite.Get(context.Background(), txn.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rec
+}
+
+func checked(t *testing.T, e *engine.Engine) api.TargetCheckedRollbacker {
+	t.Helper()
+	var x any = e
+	c, ok := x.(api.TargetCheckedRollbacker)
+	if !ok {
+		t.Fatal("engine does not implement api.TargetCheckedRollbacker")
+	}
+	return c
+}
+
+// @spec target-identity
+// @ac AC-03
+func TestTargetIdentity_AC03_CheckedRollbackRefusesOtherMachine(t *testing.T) {
+	t.Log("// @spec target-identity\n// @ac AC-03")
+	f := newIdentityFixture(t)
+	a, b := newMachine(t, "a-before\n"), newMachine(t, "b-state\n")
+	rec := f.remediate(t, a, "127.0.0.1")
+	if rec.TargetIdentity == nil {
+		t.Fatal("committed record carries no identity")
+	}
+	_, err := checked(t, f.engine).RollbackTransactionChecked(context.Background(), b, rec, api.RollbackTargetOptions{})
+	var tie *api.TargetIdentityError
+	if !errors.Is(err, api.ErrTargetMismatch) || !errors.As(err, &tie) || tie.Token != "" {
+		t.Fatalf("rollback against B: %v", err)
+	}
+	if got := b.read(t, fixtureFile); got != "b-state\n" || len(b.hostRuns()) != 0 {
+		t.Fatalf("B touched: %q %q", got, b.hostRuns())
+	}
+	if got := b.read(t, targetid.MarkerPath); got != "<absent>" {
+		t.Fatalf("the compensation probe created a marker on B: %q", got)
+	}
+	after, _ := f.sqlite.Get(context.Background(), rec.ID)
+	if after.Status != api.StatusCommitted {
+		t.Fatalf("record changed by a refused rollback: %s", after.Status)
+	}
+	res, err := checked(t, f.engine).RollbackTransactionChecked(context.Background(), a, rec, api.RollbackTargetOptions{})
+	if err != nil || !res.Success || a.read(t, fixtureFile) != "a-before\n" {
+		t.Fatalf("rollback against A: %+v %v %q", res, err, a.read(t, fixtureFile))
+	}
+}
+
+// @spec target-identity
+// @ac AC-10
+func TestTargetIdentity_AC10_CannotHoldProceedsAndRollbackNeedsToken(t *testing.T) {
+	t.Log("// @spec target-identity\n// @ac AC-10")
+	if os.Geteuid() == 0 {
+		t.Skip("a read-only directory does not stop root")
+	}
+	f := newIdentityFixture(t)
+	a := newMachine(t, "a-before\n")
+	if err := os.Chmod(a.path("/var/lib"), 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(a.path("/var/lib"), 0o755) })
+	rec := f.remediate(t, a, "127.0.0.1")
+	if rec.TargetIdentity != nil {
+		t.Fatalf("identity recorded on a target that cannot hold one: %+v", rec.TargetIdentity)
+	}
+	c := checked(t, f.engine)
+	_, err := c.RollbackTransactionChecked(context.Background(), a, rec, api.RollbackTargetOptions{})
+	var tie *api.TargetIdentityError
+	if !errors.As(err, &tie) || tie.Class != api.TargetUnverified || tie.Token == "" {
+		t.Fatalf("rollback without identity: %v", err)
+	}
+	if got := a.read(t, fixtureFile); got != "changed\n" {
+		t.Fatalf("a refused rollback changed the target: %q", got)
+	}
+	if res, err := c.RollbackTransactionChecked(context.Background(), a, rec, api.RollbackTargetOptions{AcceptTarget: tie.Token}); err != nil || !res.Success {
+		t.Fatalf("accepted rollback: %+v %v", res, err)
+	}
+	if got := a.read(t, fixtureFile); got != "a-before\n" {
+		t.Fatalf("not restored: %q", got)
+	}
+}
+
+// identityBlockingHandler holds Run inside Apply until released, so the host lock
+// stays held.
+type identityBlockingHandler struct {
+	*engine.FakeHandler
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (h *identityBlockingHandler) Apply(ctx context.Context, t api.Transport, p api.Params, pre *api.PreState) (*api.StepResult, error) {
+	close(h.entered)
+	<-h.release
+	return h.FakeHandler.Apply(ctx, t, p, pre)
+}
+
+// @spec target-identity
+// @ac AC-19
+func TestTargetIdentity_AC19_RollbackLockWaitHonorsContext(t *testing.T) {
+	t.Log("// @spec target-identity\n// @ac AC-19")
+	s, err := store.OpenSQLite(context.Background(), filepath.Join(t.TempDir(), "s.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	h := &identityBlockingHandler{FakeHandler: &engine.FakeHandler{HandlerName: "blocker", IsCapturable: true}, entered: make(chan struct{}), release: make(chan struct{})}
+	e := durabilityEngine(t, s, nil, h)
+	busy := engine.NewFakeTransport()
+	done := make(chan struct{})
+	var releaseOnce sync.Once
+	t.Cleanup(func() { releaseOnce.Do(func() { close(h.release) }) })
+	go func() {
+		defer close(done)
+		_, _ = e.Run(context.Background(), busy, &api.Transaction{ID: uuid.New(), RuleID: "r", HostID: "locked-host", Transactional: true, Steps: []api.Step{{Index: 0, Mechanism: "blocker"}}}, false)
+	}()
+	<-h.entered
+	rb := engine.NewFakeTransport()
+	rec := &api.TransactionRecord{ID: uuid.New(), HostID: "locked-host", Status: api.StatusCommitted, TargetIdentity: engine.FakeObservedIdentity(engine.FakeTargetIdentity)}
+	// Each call gets its own fresh deadline, so a call that never waits for
+	// the lock cannot borrow an earlier call's expired context.
+	for name, call := range map[string]func(context.Context) error{
+		"checked": func(ctx context.Context) error {
+			_, err := checked(t, e).RollbackTransactionChecked(ctx, rb, rec, api.RollbackTargetOptions{})
+			return err
+		},
+		"unchecked": func(ctx context.Context) error { _, err := e.RollbackTransaction(ctx, rb, rec); return err },
+	} {
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		start := time.Now()
+		got := make(chan error, 1)
+		go func() { got <- call(ctx) }()
+		var err error
+		select {
+		case err = <-got:
+		case <-time.After(5 * time.Second):
+			cancel()
+			t.Fatalf("%s: rollback still waiting 5s after its 50ms context ended", name)
+		}
+		cancel()
+		if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) < 40*time.Millisecond {
+			t.Fatalf("%s: rollback returned %v after %v, want the context error after waiting for the lock", name, err, time.Since(start))
+		}
+	}
+	if len(rb.Runs) != 0 || len(rb.ProbeRuns) != 0 {
+		t.Fatalf("host work before the lock: %q %q", rb.Runs, rb.ProbeRuns)
+	}
+	releaseOnce.Do(func() { close(h.release) })
+	<-done
 }
 
 // @spec target-identity
