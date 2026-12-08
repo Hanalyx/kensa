@@ -137,8 +137,9 @@ through `kensa rollback --txn`; manual rollback keeps the existing
 failed-step skip, and it records no restoration gate of its own.
 
 A step whose restoration fails every time keeps the host gated, and each
-plain `recover` tries it again and fails the same way. Find the cause in
-the failure `recover` prints, fix it on the host (for example a full disk,
+plain `recover` tries it again and fails the same way. `recover` prints
+the cause on stderr, as `step N (mechanism) was not restored: cause`. Fix
+it on the host (for example a full disk,
 a read-only mount or a changed permission), then run a plain `recover`:
 it resumes the pending step, and the gate is removed once nothing is left
 pending. A step that can never be restored keeps the host gated; there is
@@ -151,13 +152,24 @@ recorded; see [Transactions left by older releases](#transactions-left-by-older-
 after it on the same host still has steps to restore, and the refusal
 (`newer_restoration_pending`) names that transaction and how to restore
 it first: recover it, or, when it is a run whose own rollback failed,
-`kensa rollback --txn` it. Then recover this one. `kensa rollback --txn`
-does not check this order itself: when a newer transaction on the host
-holds steps a run could not restore, roll it back before you recover or
-roll back an older one. A manual rollback, like recovery's own
-restoration, is not refused by another transaction's idle restoration
-gate, so the rollback a refusal names goes ahead while the older
-transaction waits; a running gate or recorded timers still refuse it.
+`kensa rollback --txn` it. Then recover this one.
+
+`kensa rollback --txn` checks this order only against restoration gates.
+It passes the idle gate of a transaction prepared before the one it rolls
+back, so the rollback a refusal names goes ahead while the older
+transaction waits. It is refused, before anything changes, by:
+
+- the idle gate of a newer transaction;
+- the idle gate of the transaction you roll back;
+- any idle gate, when the order is not recorded: a committed transaction
+  keeps no journal entry;
+- a running gate, or recorded timers.
+
+The refusal of an idle gate names a plain `kensa recover`, which resumes
+the gated transaction first; then run the rollback again. Against a newer
+transaction that holds no gate, `kensa rollback --txn` does not check the
+order: when a newer transaction on the host holds steps a run could not
+restore, roll it back before you recover or roll back an older one.
 
 ### Transactions left by older releases
 

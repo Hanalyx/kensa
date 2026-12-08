@@ -47,7 +47,8 @@ type RetainedDeadman struct {
 	Legs          []DeadmanLeg
 	// RestorationIdle: the only leg is the transaction's restoration gate
 	// and its completion is known, so no restoration of it is running. New
-	// work is still refused by it; another entry's restoration is not.
+	// work is still refused by it; another entry's recovery is not, nor a
+	// manual rollback of an entry prepared after it.
 	RestorationIdle bool
 	// StartSeq is the order the transaction's journal entry was prepared
 	// in; StartKnown is false when the entry has no recorded order.
@@ -325,7 +326,8 @@ func (s *SQLite) BeginRestoration(ctx context.Context, id uuid.UUID) error {
 // the entry's recorded legs, which the caller has confirmed gone, are
 // replaced by its restoration gate, as ClearDeadman clears them. No
 // restoring command was sent, so the gate is idle: it refuses new work but
-// not another entry's restoration.
+// not another entry's recovery, nor a manual rollback of an entry prepared
+// after it.
 func (s *SQLite) ParkRestoration(ctx context.Context, id uuid.UUID) error {
 	gate, err := deadmanJSON([]DeadmanLeg{RestorationGate(id)})
 	if err != nil {

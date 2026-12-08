@@ -171,12 +171,16 @@ any pair).
   after it on the same host still has steps to restore, whoever wrote its
   outcome, and the refusal names that one and how to restore it first:
   recover it, or, for a run whose own rollback failed, kensa rollback
-  --txn. kensa rollback --txn itself does not check this order, so roll
-  back the newer transaction before recovering an older one. A manual
-  rollback, like recovery's own restoration, is not refused by another
-  transaction's idle gate, so the rollback a refusal names goes ahead while
-  the older transaction waits; a running gate or recorded timers still
-  refuse it. An acknowledgment always
+  --txn. kensa rollback --txn checks this order only against restoration
+  gates: it passes the idle gate of a transaction prepared before the one it
+  rolls back, so the rollback a refusal names goes ahead while the older
+  transaction waits. It is refused, before any change, by a newer
+  transaction's idle gate, by the rolled-back transaction's own, and by any
+  idle gate when the order is not recorded (a committed transaction keeps no
+  journal entry); that refusal names a plain kensa recover, which resumes
+  the gated transaction first. A running gate or recorded timers refuse it
+  too. Against a newer transaction that holds no gate it does not check the
+  order, so roll back the newer transaction first. An acknowledgment always
   lands once the transaction's own timers are confirmed canceled: its gate
   replaces them, idle, and keeps new work refused while the restoration
   waits its turn. Recovery cancels a transaction's own recorded timers
@@ -184,8 +188,9 @@ any pair).
   transaction that another one's retained work refuses keeps its gate in
   place of the timers it confirmed canceled, so two transactions on one host
   never refuse each other forever. An idle gate, of a restoration not yet
-  started, never refuses another transaction's restoration; the leg of an
-  arm that was not confirmed always does. Recover never resumes a run's own outcome. Other terminal outcomes remain honestly
+  started, never refuses another transaction's recovery, and refuses a
+  manual rollback only as described above; the leg of an arm that was not
+  confirmed always refuses both. Recover never resumes a run's own outcome. Other terminal outcomes remain honestly
   recorded, and manual rollback retains its existing failed-step skip.
 
   Pruning keeps open PREPARE data and a session explicitly linked from that
@@ -216,7 +221,9 @@ any pair).
   and recovery counts a recorded systemd leg there as gone, since no systemd
   timer can run on it. Run, ExecutePlan, Remediate,
   Execute, manual rollback and recovery restoration refuse later mutation on
-  the same host while any recorded leg may remain. The gate is checked under
+  the same host while any recorded timer leg may remain, and while a
+  restoration gate is held, except the idle gates described above. The gate
+  is checked under
   the host name the caller gave or the record stores, and, on the bundled SSH
   transport, under the name that transport dials. It never asks the machine
   which host it is, so another name or address for the same machine is not
@@ -279,7 +286,8 @@ any pair).
   distinguish a physical status from an error that requires attention.
 
   **Compatibility:** OpenWatch's database upgrade is one way. Returning to
-  v0.12.0 after upgrading requires a consistent pre-upgrade database backup;
+  any earlier release (v0.13.0 or older) after upgrading requires a
+  consistent pre-upgrade database backup;
   changing only the library pin fails at store open. OpenWatch's own transport
   keeps earlier-step compensation and the failed-step skip. Manual Rollback
   can return a new unknown-quiescence refusal, with usable UUID clearance

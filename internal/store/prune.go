@@ -41,9 +41,12 @@ type PruneReport struct {
 // `kensa migrate` first to shed old data (C-04 in spec).
 //
 // Unfinished PREPARE entries retain their journal and explicitly linked session.
-// Terminal rows remain prunable unless their durable deadman record can still
-// gate host mutation. That record and its journal are retained until confirmed
-// gone or explicitly acknowledged.
+// Terminal rows remain prunable with two exceptions. A durable deadman record
+// that can still gate host mutation is retained, with its journal, until it
+// is confirmed gone or explicitly acknowledged. A rollback_failed or errored
+// outcome whose restoration did not finish (unresolved, with pending steps
+// and an open journal) is retained with its pre-states, which recovery or
+// kensa rollback --txn needs to restore it.
 //
 // All work runs in a single SQLite transaction (C-02 in spec):
 // an interrupt mid-run leaves the store either fully pruned or

@@ -358,9 +358,9 @@ Current phase. Indicates:
   (OpenWatch, the CLI and unassessed consumers), operator-visible effects
   and migration guidance, including the internal store upgrade and
   downgrade restrictions. OpenWatch's written clearance is required and
-  applies only to OpenWatch. The full independent Red review, Codex review,
-  existing notice requirements and founder release acceptance remain
-  required. This draft grants no merge or release permission, selects no
+  applies only to OpenWatch. The full independent Red review and a second
+  independent review, existing notice requirements and founder release
+  acceptance remain required. This draft grants no merge or release permission, selects no
   release version and approves no other change.
 - No long-term support commitment for 0.x lines
 
