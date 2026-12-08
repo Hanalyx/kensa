@@ -62,6 +62,12 @@ func TestResolutionMigrationPreservesLegacyBytesAndGuardsOldReaders(t *testing.T
  VALUES(?,'h','legacy',1,'applying',0,'[]','2026-11-01T00:00:00Z')`, open.String()); err != nil {
 		t.Fatal(err)
 	}
+	// A legacy transaction whose journal entry is already gone.
+	orphan := uuid.New().String()
+	if _, err := raw.Exec(`INSERT INTO transactions(id,rule_id,host_id,status,transactional,started_at,finished_at,envelope_json,envelope_sig)
+ VALUES(?,'legacy','h','committed',1,'2026-11-01T00:00:00Z','2026-11-01T00:00:01Z','{}',?)`, orphan, []byte{}); err != nil {
+		t.Fatal(err)
+	}
 	if err := raw.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -76,6 +82,17 @@ func TestResolutionMigrationPreservesLegacyBytesAndGuardsOldReaders(t *testing.T
 		if err := s.db.QueryRow("SELECT envelope_json,envelope_sig FROM transactions WHERE id=?", id).Scan(&got, &sig); err != nil || got != want || string(sig) != string([]byte{1, 2, 3}) {
 			t.Fatalf("legacy bytes changed: %q %v %v", got, sig, err)
 		}
+	}
+	// Each legacy transaction with a journal entry takes that entry's start
+	// order; the one without has none.
+	for id := range original {
+		var tseq, jseq sql.NullInt64
+		if err := s.db.QueryRow("SELECT t.start_seq, j.start_seq FROM transactions t JOIN recover_journal j ON j.txn_id=t.id WHERE t.id=?", id).Scan(&tseq, &jseq); err != nil || !tseq.Valid || tseq != jseq {
+			t.Fatalf("the legacy transaction did not take its journal entry's start order: %v %v %v", tseq, jseq, err)
+		}
+	}
+	if _, known, err := s.StartOrder(ctx, uuid.MustParse(orphan)); err != nil || known {
+		t.Fatalf("a legacy transaction without a journal entry has a start order: %v %v", known, err)
 	}
 	var count int
 	if err := s.db.QueryRow("SELECT count(*) FROM transaction_resolution").Scan(&count); err != nil || count != 0 {

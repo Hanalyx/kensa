@@ -2,6 +2,7 @@ package engine_test
 
 import (
 	"context"
+	"database/sql"
 	"os"
 	"strings"
 	"testing"
@@ -395,81 +396,170 @@ func parkOnOwnGate(t *testing.T, f *cancellationFixture, id uuid.UUID) {
 	}
 }
 
-// A manual rollback passes only the idle gates of entries prepared before
-// its target. Beside a newer entry's idle gate, beside any idle gate when
-// the target has no recorded order, and on the target holding the idle gate itself it is
-// refused before any change, naming a plain recover; following that advice,
-// then the rollback, converges.
+// commitOn runs a transaction that changes file to content and commits.
+func commitOn(t *testing.T, f *cancellationFixture, file int, content string) uuid.UUID {
+	t.Helper()
+	txn := &api.Transaction{ID: uuid.New(), RuleID: "commit-" + content, HostID: f.txn.HostID, Transactional: true, StartedAt: time.Now().UTC(),
+		Steps: []api.Step{f.txn.Steps[0]}}
+	txn.Steps[0].Params = api.Params{"path": f.files[file], "content": content, "mode": "0600"}
+	r, err := f.engine.Run(context.Background(), f.transport, txn, false)
+	if err != nil || r == nil || r.Status != api.StatusCommitted {
+		t.Fatalf("the transaction did not commit: %+v %v", r, err)
+	}
+	return txn.ID
+}
+
+// A manual rollback passes only the idle gates of transactions prepared
+// before its target, by the start order the target's journal entry or, once
+// that is gone, its transactions row records. On one shared file: a
+// committed or run target newer than the gated transaction rolls back first
+// and the recovery then finishes the older one; an older target is refused
+// before any change, naming a plain recover and this rollback again, and
+// following that converges. The target's own gate names the plain recover
+// that finishes it. A target with no recorded order is refused and the
+// refusal says the order is unknown, naming no order.
 //
 // @spec recovery-replay
 // @ac AC-29
 func TestAManualRollbackPassesOnlyOlderIdleGates(t *testing.T) {
 	t.Log("// @spec recovery-replay\n// @ac AC-29")
 	ctx := context.Background()
-	for _, arm := range []string{"an older run outcome beside a newer idle gate", "a committed transaction beside an idle gate", "the target holding the idle gate itself"} {
-		t.Run(arm, func(t *testing.T) {
+	rollback := func(t *testing.T, f *cancellationFixture, id uuid.UUID) (*api.RollbackResult, error) {
+		t.Helper()
+		record, err := f.store.Get(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f.engine.RollbackTransaction(ctx, f.transport, record)
+	}
+	recoverResumes := func(t *testing.T, f *cancellationFixture, id uuid.UUID) {
+		t.Helper()
+		report, err := f.engine.RecoverReport(ctx, f.transport, f.txn.HostID)
+		if err != nil || len(report.Results) != 1 || report.Results[0].TransactionID != id || len(report.Refusals) != 0 {
+			t.Fatalf("the plain recover did not resume %s: %+v %v", id, report, err)
+		}
+	}
+	end := func(t *testing.T, f *cancellationFixture) {
+		t.Helper()
+		fileIs(t, f, 0, f.before[0])
+		if r := workOn(t, f.engine, f); r.Status != api.StatusCommitted {
+			t.Fatalf("new work was not admitted: %+v %v", r, r.Error)
+		}
+	}
+	t.Run("a committed target newer than the gated transaction on one file", func(t *testing.T) {
+		f := newCancellationFixture(t, engine.WithDeadman(&legsGone{}))
+		holder := entryOn(t, f, 0, "by holder\n", nil, false)
+		target := commitOn(t, f, 0, "by target\n")
+		parkOnOwnGate(t, f, holder)
+		if rb, err := rollback(t, f, target); err != nil || !rb.Success {
+			t.Fatalf("the newer committed target was not rolled back first: %+v %v", rb, err)
+		}
+		fileIs(t, f, 0, "by holder\n")
+		recoverResumes(t, f, holder)
+		end(t, f)
+	})
+	t.Run("a run outcome newer than the gated transaction on one file", func(t *testing.T) {
+		f := newCancellationFixture(t, engine.WithDeadman(&legsGone{}))
+		holder := entryOn(t, f, 0, "by holder\n", nil, false)
+		target := entryOn(t, f, 0, "by target\n", nil, false)
+		runRollbackFailed(t, f, target)
+		// Recovery refuses the holder, naming the newer run, and parks it
+		// on its idle gate.
+		report, err := f.engine.RecoverReport(ctx, f.transport, f.txn.HostID)
+		if err != nil || len(report.Refusals) != 1 || report.Refusals[0].TransactionID != holder {
+			t.Fatalf("the holder was not refused behind the newer run: %+v %v", report, err)
+		}
+		if rb, err := rollback(t, f, target); err != nil || !rb.Success {
+			t.Fatalf("the newer run outcome was not rolled back first: %+v %v", rb, err)
+		}
+		recoverResumes(t, f, holder)
+		end(t, f)
+	})
+	for _, kind := range []string{"a committed target", "a run outcome"} {
+		t.Run(kind+" older than the gated transaction on one file", func(t *testing.T) {
 			f := newCancellationFixture(t, engine.WithDeadman(&legsGone{}))
-			var target, holder uuid.UUID
-			file, want := 0, f.before[0]
-			switch arm {
-			case "an older run outcome beside a newer idle gate":
-				target = entryOn(t, f, 0, "by older\n", nil, false)
+			var target uuid.UUID
+			if kind == "a committed target" {
+				target = commitOn(t, f, 0, "by target\n")
+			} else {
+				target = entryOn(t, f, 0, "by target\n", nil, false)
 				runRollbackFailed(t, f, target)
-				holder = entryOn(t, f, 0, "by newer\n", nil, false)
-				parkOnOwnGate(t, f, holder)
-			case "a committed transaction beside an idle gate":
-				committed := workOn(t, f.engine, f)
-				if committed.Status != api.StatusCommitted {
-					t.Fatalf("the transaction did not commit: %+v %v", committed, committed.Error)
-				}
-				target, file, want = committed.TransactionID, 2, f.before[2]
-				holder = entryOn(t, f, 0, "by newer\n", nil, false)
-				parkOnOwnGate(t, f, holder)
-			case "the target holding the idle gate itself":
-				target = entryOn(t, f, 0, "by entry\n", nil, false)
-				parkOnOwnGate(t, f, target)
-				holder = target
 			}
-			beforeFiles := [3]string{}
-			for i := range beforeFiles {
-				b, _ := os.ReadFile(f.files[i])
-				beforeFiles[i] = string(b)
-			}
-			record, err := f.store.Get(ctx, target)
-			if err != nil {
-				t.Fatal(err)
-			}
-			rb, err := f.engine.RollbackTransaction(ctx, f.transport, record)
+			holder := entryOn(t, f, 0, "by holder\n", nil, false)
+			parkOnOwnGate(t, f, holder)
+			before, _ := os.ReadFile(f.files[0])
+			rb, err := rollback(t, f, target)
 			if err == nil {
-				t.Fatalf("the manual rollback went ahead beside %s: %+v", arm, rb)
+				t.Fatalf("the older target was rolled back before the newer gated one: %+v", rb)
 			}
-			if msg := err.Error(); !strings.Contains(msg, "resume it with a plain kensa recover") || !strings.Contains(msg, holder.String()) {
-				t.Fatalf("the refusal does not name a plain recover for %s: %s", holder, msg)
+			if msg := err.Error(); !strings.Contains(msg, holder.String()+" on this host was prepared after "+target.String()) ||
+				!strings.Contains(msg, "run a plain kensa recover --host") || !strings.Contains(msg, "then run this rollback again") ||
+				strings.Contains(msg, "new work") || strings.Contains(msg, "timer") {
+				t.Fatalf("the refusal does not name the plain recover and the rerun: %s", msg)
 			}
-			for i := range beforeFiles {
-				fileIs(t, f, i, beforeFiles[i])
+			fileIs(t, f, 0, string(before))
+			recoverResumes(t, f, holder)
+			fileIs(t, f, 0, "by target\n")
+			if rb, err := rollback(t, f, target); err != nil || rb == nil {
+				t.Fatalf("the rerun rollback did not run: %+v %v", rb, err)
 			}
-
-			report, err := f.engine.RecoverReport(ctx, f.transport, f.txn.HostID)
-			if err != nil || len(report.Results) != 1 || report.Results[0].TransactionID != holder || len(report.Refusals) != 0 {
-				t.Fatalf("the plain recover did not resume %s: %+v %v", holder, report, err)
-			}
-			if arm != "the target holding the idle gate itself" {
-				record, err = f.store.Get(ctx, target)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if rb, err := f.engine.RollbackTransaction(ctx, f.transport, record); err != nil || rb.Success != true {
-					t.Fatalf("the manual rollback after the advice did not run: %+v %v", rb, err)
-				}
-			}
-			fileIs(t, f, file, want)
-			fileIs(t, f, 0, f.before[0])
-			if r := workOn(t, f.engine, f); r.Status != api.StatusCommitted {
-				t.Fatalf("new work was not admitted: %+v %v", r, r.Error)
-			}
+			end(t, f)
 		})
 	}
+	t.Run("the target holding the idle gate itself", func(t *testing.T) {
+		f := newCancellationFixture(t, engine.WithDeadman(&legsGone{}))
+		target := entryOn(t, f, 0, "by target\n", nil, false)
+		parkOnOwnGate(t, f, target)
+		before, _ := os.ReadFile(f.files[0])
+		_, err := rollback(t, f, target)
+		if err == nil || !strings.Contains(err.Error(), target.String()+" waits on its own restoration gate") || !strings.Contains(err.Error(), "a plain kensa recover --host") {
+			t.Fatalf("the rollback on its own gate was not refused with the plain recover: %v", err)
+		}
+		fileIs(t, f, 0, string(before))
+		recoverResumes(t, f, target)
+		end(t, f)
+	})
+	t.Run("a target with no recorded order", func(t *testing.T) {
+		f := newCancellationFixture(t, engine.WithDeadman(&legsGone{}))
+		target := commitOn(t, f, 0, "by target\n")
+		holder := entryOn(t, f, 0, "by holder\n", nil, false)
+		parkOnOwnGate(t, f, holder)
+		db, err := sql.Open("sqlite", f.db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec("UPDATE transactions SET start_seq=NULL WHERE id=?", target.String()); err != nil {
+			t.Fatal(err)
+		}
+		_ = db.Close()
+		before, _ := os.ReadFile(f.files[0])
+		_, err = rollback(t, f, target)
+		if err == nil || !strings.Contains(err.Error(), target.String()+" has no recorded start order") || !strings.Contains(err.Error(), "is unknown") ||
+			strings.Contains(err.Error(), "plain kensa recover") {
+			t.Fatalf("the rollback with no recorded order was not refused as unordered: %v", err)
+		}
+		fileIs(t, f, 0, string(before))
+	})
+	t.Run("a gated transaction with no recorded order, only in an edited store", func(t *testing.T) {
+		f := newCancellationFixture(t, engine.WithDeadman(&legsGone{}))
+		target := commitOn(t, f, 1, "by target\n")
+		holder := entryOn(t, f, 0, "by holder\n", nil, false)
+		parkOnOwnGate(t, f, holder)
+		db, err := sql.Open("sqlite", f.db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec("UPDATE recover_journal SET start_seq=NULL WHERE txn_id=?", holder.String()); err != nil {
+			t.Fatal(err)
+		}
+		_ = db.Close()
+		before, _ := os.ReadFile(f.files[1])
+		_, err = rollback(t, f, target)
+		if err == nil || !strings.Contains(err.Error(), holder.String()+" has no recorded start order, which only an edited store leaves") || !strings.Contains(err.Error(), "is unknown") {
+			t.Fatalf("the rollback beside a gate with no recorded order was not refused as unordered: %v", err)
+		}
+		fileIs(t, f, 1, string(before))
+	})
 }
 
 // A recovery whose restoration fails cleanly reports the failed step with

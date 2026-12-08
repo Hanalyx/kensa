@@ -160,8 +160,11 @@ any pair).
   unknown mark, and only the acknowledgment resumes it. A restoration that
   fails cleanly keeps the gate with its outcome known, and a plain recover
   resumes it. A step that fails every time keeps the host gated until its
-  cause is fixed and a plain recover restores it; a step that can never be
-  restored keeps the host gated. A restoration that fails with a definite
+  cause is fixed and a plain recover restores it, and recover names each
+  such step and its cause on stderr; a step whose restoration completion
+  was lost with the connection is not named as unrestored, since whether
+  it restored is unknown, but as one that may or may not have run. A step
+  that can never be restored keeps the host gated. A restoration that fails with a definite
   error keeps its journal entry while a step is pending.
 
   Interrupted transactions on one host are restored newest first, by the
@@ -171,15 +174,18 @@ any pair).
   after it on the same host still has steps to restore, whoever wrote its
   outcome, and the refusal names that one and how to restore it first:
   recover it, or, for a run whose own rollback failed, kensa rollback
-  --txn. kensa rollback --txn checks this order only against restoration
-  gates: it passes the idle gate of a transaction prepared before the one it
-  rolls back, so the rollback a refusal names goes ahead while the older
-  transaction waits. It is refused, before any change, by a newer
-  transaction's idle gate, by the rolled-back transaction's own, and by any
-  idle gate when the order is not recorded (a committed transaction keeps no
-  journal entry); that refusal names a plain kensa recover, which resumes
-  the gated transaction first. A running gate or recorded timers refuse it
-  too. Against a newer transaction that holds no gate it does not check the
+  --txn. Each transaction's record keeps the order it was prepared in, so
+  a committed transaction has one too. kensa rollback --txn checks this
+  order only against restoration gates: it passes the idle gate of a
+  transaction prepared before the one it rolls back, so the rollback a
+  refusal names goes ahead while the older transaction waits, and a newer
+  transaction is rolled back before an older one is recovered. It is
+  refused, before any change, by the idle gate of a transaction prepared
+  after the one it rolls back, naming a plain kensa recover and then the
+  rollback again; by the rolled-back transaction's own, naming the plain
+  recover that finishes it; and by any idle gate when the order is not
+  recorded (a transaction recorded by an older release), saying the order
+  is unknown. A running gate or recorded timers refuse it too. Against a newer transaction that holds no gate it does not check the
   order, so roll back the newer transaction first. An acknowledgment always
   lands once the transaction's own timers are confirmed canceled: its gate
   replaces them, idle, and keeps new work refused while the restoration

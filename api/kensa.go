@@ -493,8 +493,13 @@ func remediateWithOptionalOverrides(ctx context.Context, scanner ScannerBackend,
 // the [RollbackResult] for the operation.
 // Recorded unknown quiescence and a retained deadman are refused. A
 // restoration gate refuses it too, except the idle gate of a transaction
-// prepared before txnID's; an idle gate that refuses it names a plain
-// kensa recover, which resumes that transaction first. Kensa first
+// prepared before txnID's, by the start order each transaction's record
+// keeps. The idle gate of a transaction prepared after txnID's refuses it
+// and names a plain kensa recover, which restores that transaction first,
+// and then this rollback again; txnID's own idle gate names the plain
+// recover that finishes it; and when the order is not recorded (txnID was
+// recorded before this order existed) the refusal says the order is
+// unknown. Kensa first
 // lists each retained scheduler identity; the operator confirms on that host
 // that remote work stopped and every listed timer completed its rollback or is
 // gone without running, then uses

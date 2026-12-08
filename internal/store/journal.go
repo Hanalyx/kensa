@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -35,7 +34,7 @@ func (s *SQLite) PrepareTransaction(ctx context.Context, entry api.JournalEntry,
 	if _, err := tx.ExecContext(ctx, `
         INSERT OR REPLACE INTO recover_journal
             (txn_id, host_id, rule_id, transactional, session_id, phase, cursor, intent_json, created_at, start_seq)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(start_seq), 0) + 1 FROM recover_journal))`,
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, `+nextStartSeq+`)`,
 		entry.TxnID.String(), entry.HostID, entry.RuleID, boolToInt(entry.Transactional),
 		nullString(entry.SessionID), entry.Phase, entry.Cursor, string(intentJSON),
 		entry.CreatedAt.UTC().Format(time.RFC3339Nano),
@@ -170,15 +169,21 @@ func (s *SQLite) NewerJournalEntries(ctx context.Context, id uuid.UUID, hosts []
 	return out, rows.Err()
 }
 
-// StartOrder returns the order id's journal entry was prepared in. known is
-// false, with no error, when id has no journal entry (a committed
-// transaction's is deleted) or the entry has no recorded order.
+// nextStartSeq is the next start order. One counter serves the journal and
+// the transactions rows, which keep a journal entry's order after the entry
+// is deleted, so no order is given twice while either row remains.
+const nextStartSeq = `(SELECT MAX(COALESCE((SELECT MAX(start_seq) FROM recover_journal), 0),
+        COALESCE((SELECT MAX(start_seq) FROM transactions), 0)) + 1)`
+
+// StartOrder returns the order id was prepared in, from its journal entry
+// or, once that is deleted, from its transactions row. known is false, with
+// no error, when neither records one: a transaction recorded before this
+// order existed, or one that never prepared.
 func (s *SQLite) StartOrder(ctx context.Context, id uuid.UUID) (seq int64, known bool, err error) {
 	var v sql.NullInt64
-	switch err := s.db.QueryRowContext(ctx, `SELECT start_seq FROM recover_journal WHERE txn_id=?`, id.String()).Scan(&v); {
-	case errors.Is(err, sql.ErrNoRows):
-		return 0, false, nil
-	case err != nil:
+	if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(
+	        (SELECT start_seq FROM recover_journal WHERE txn_id=?),
+	        (SELECT start_seq FROM transactions WHERE id=?))`, id.String(), id.String()).Scan(&v); err != nil {
 		return 0, false, fmt.Errorf("store: read the start order of %s: %w", id, err)
 	}
 	return v.Int64, v.Valid, nil

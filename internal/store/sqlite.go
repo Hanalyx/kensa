@@ -384,8 +384,10 @@ func (s *SQLite) persistResult(ctx context.Context, result *api.TransactionResul
         INSERT OR REPLACE INTO transactions (
             id, rule_id, host_id, fleet_id, status, transactional, severity,
             started_at, finished_at, committed_at, rolled_back_at,
-            envelope_json, envelope_sig, error_text)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            envelope_json, envelope_sig, error_text, start_seq)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+            COALESCE((SELECT start_seq FROM recover_journal WHERE txn_id=?1),
+                     (SELECT start_seq FROM transactions WHERE id=?1)))`,
 		result.TransactionID.String(),
 		result.Envelope.RuleID,
 		result.Envelope.HostID,

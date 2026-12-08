@@ -332,14 +332,26 @@ type startOrderStore interface {
 	StartOrder(context.Context, uuid.UUID) (int64, bool, error)
 }
 
-// manualRollbackRefusal is retainedDeadmanRefusal for a manual rollback of
-// target. Only the idle restoration gates of entries prepared before target
-// let it pass: those entries wait for target, newest first. The idle gate
-// of a newer entry, the target's own, or one whose order against target is
-// not recorded (a committed target has no journal entry) refuses it, and
-// names a plain kensa recover, which resumes that entry first. Running
-// gates and recorded timers refuse it.
+// manualRollbackRefusal refuses a manual rollback of target while
+// restoration work on its host must come first. Running gates and recorded
+// timers refuse it as they refuse new work. Of the idle restoration gates,
+// only those of transactions prepared before target let it pass: target
+// changed the host after them, so it is restored first. The idle gate of a
+// transaction prepared after target refuses it, naming a plain kensa
+// recover and then this rollback again; target's own idle gate refuses it,
+// naming the plain recover that finishes it. When the order of target and
+// a gate's transaction is not recorded, the refusal says so and names no
+// order: a target recorded before this release, or one that never
+// prepared, has none, and a gate's transaction lacks one only in an edited
+// store.
 func (e *Engine) manualRollbackRefusal(ctx context.Context, keys []string, target uuid.UUID) error {
+	if err := e.retainedWorkRefusal(ctx, keys, uuid.Nil, func(r store.RetainedDeadman) bool { return r.RestorationIdle }); err != nil {
+		return err
+	}
+	rs, ok := e.store.(retainedDeadmanStore)
+	if !ok {
+		return nil
+	}
 	var seq int64
 	known := false
 	if so, ok := e.store.(startOrderStore); ok {
@@ -349,9 +361,53 @@ func (e *Engine) manualRollbackRefusal(ctx context.Context, keys []string, targe
 		}
 		seq, known = s, k
 	}
-	return e.retainedWorkRefusal(ctx, keys, uuid.Nil, func(r store.RetainedDeadman) bool {
-		return r.RestorationIdle && r.TransactionID != target && known && r.StartKnown && r.StartSeq < seq
-	})
+	host := ""
+	if len(keys) > 0 {
+		host = keys[0]
+	}
+	if host == "" {
+		host = "HOST"
+	}
+	var own, newer, unordered []string
+	seen := map[uuid.UUID]bool{}
+	for _, key := range keys {
+		found, err := rs.RetainedDeadmen(ctx, key, uuid.Nil)
+		if err != nil {
+			return &RetainedDeadmanError{msg: fmt.Sprintf("could not check host %q for restoration gates, so transaction %s is not rolled back: %v", key, target, err), cause: err}
+		}
+		for _, r := range found {
+			if !r.RestorationIdle || seen[r.TransactionID] {
+				continue
+			}
+			seen[r.TransactionID] = true
+			switch {
+			case r.TransactionID == target:
+				own = append(own, r.TransactionID.String())
+			case !known || !r.StartKnown:
+				unordered = append(unordered, r.TransactionID.String())
+			case r.StartSeq > seq:
+				newer = append(newer, r.TransactionID.String())
+			}
+		}
+	}
+	var parts []string
+	if len(own) > 0 {
+		parts = append(parts, fmt.Sprintf("transaction %s waits on its own restoration gate, with steps still to restore and no restoration running: a plain kensa recover --host %s, with the connection flags you use to reach it, finishes its restoration, and a manual rollback of it is not needed", target, host))
+	}
+	if len(newer) > 0 {
+		parts = append(parts, fmt.Sprintf("transaction %s on this host was prepared after %s and waits on its restoration gate with steps still to restore: run a plain kensa recover --host %s, with the connection flags you use to reach it, which restores it first, then run this rollback again", strings.Join(newer, ", "), target, host))
+	}
+	if len(unordered) > 0 {
+		why := fmt.Sprintf("transaction %s has no recorded start order (it was recorded before this release, or never prepared)", target)
+		if known {
+			why = fmt.Sprintf("transaction %s has no recorded start order, which only an edited store leaves", strings.Join(unordered, ", "))
+		}
+		parts = append(parts, fmt.Sprintf("transaction %s waits on its restoration gate with steps still to restore, and %s, so which of it and %s changed the host last, and is restored first, is unknown; this rollback is refused while that gate is held", strings.Join(unordered, ", "), why, target))
+	}
+	if len(parts) == 0 {
+		return nil
+	}
+	return &RetainedDeadmanError{msg: strings.Join(parts, "; ")}
 }
 
 // retainedWorkRefusal refuses while a host key has retained deadman work

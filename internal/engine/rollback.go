@@ -111,15 +111,17 @@ func (e *Engine) RollbackTransaction(ctx context.Context, transport api.Transpor
 		return nil, rerr
 	}
 	defer recRelease()
-	// A manual rollback passes only the idle restoration gates of entries
-	// prepared before this one: recovery's newest-first refusal names
-	// kensa rollback --txn for a newer run's own failed outcome, and the
-	// older entry waiting on it holds such a gate. A newer entry's idle
-	// gate, this transaction's own, or one whose order is not recorded
-	// refuses with a plain kensa recover first. Running gates and recorded
-	// timers refuse.
+	// A manual rollback passes only the idle restoration gates of
+	// transactions prepared before this one, by the start order its
+	// journal entry or transactions row records: recovery's newest-first
+	// refusal names kensa rollback --txn for a newer run's own failed
+	// outcome, and the older entry waiting on it holds such a gate. A newer
+	// transaction's idle gate refuses it with a plain kensa recover and
+	// then this rollback again; its own, with the plain recover that
+	// finishes it; one whose order is not recorded, saying the order is
+	// unknown. Running gates and recorded timers refuse it.
 	if err := e.manualRollbackRefusal(ctx, hostKeys(transport, record.HostID), record.ID); err != nil {
-		return nil, fmt.Errorf("manual rollback refused by retained deadman: %w", err)
+		return nil, fmt.Errorf("manual rollback refused: %w", err)
 	}
 
 	var resolution *store.Resolution

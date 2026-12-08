@@ -417,7 +417,10 @@ spec:
                   after every entry present, including after a clear. Recovery loads them
                   newest first. The entries prepared after one are those on its hosts with a
                   later number that still have steps to restore; a resolved one is not
-                  among them, and an entry with no journal row has no order.
+                  among them, and an entry with no journal row has no order. A transaction's
+                  record keeps its entry's order after the entry is cleared, from the same
+                  counter, so no later entry is given that order or an earlier one; a record
+                  migrated with no journal entry, or written without a PREPARE, has none.
           references_constraints: [C-06]
           priority: high
 

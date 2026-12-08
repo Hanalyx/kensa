@@ -51,7 +51,9 @@ type RetainedDeadman struct {
 	// manual rollback of an entry prepared after it.
 	RestorationIdle bool
 	// StartSeq is the order the transaction's journal entry was prepared
-	// in; StartKnown is false when the entry has no recorded order.
+	// in; StartKnown is false when the entry has no recorded order, which
+	// only an edited store leaves: every entry is given one at PREPARE and
+	// migration gives one to every entry it finds.
 	StartSeq   int64
 	StartKnown bool
 }
@@ -359,6 +361,11 @@ func (s *SQLite) ParkRestoration(ctx context.Context, id uuid.UUID) error {
 // prune can delete the journal of another terminal outcome that still lists
 // pending steps. Recovery refuses to restore an entry that has no journal
 // row, since it has no recorded start order.
+//
+// The join on recover_journal loses no marker the engine writes: an entry
+// whose marker records legs keeps its journal entry until the legs are
+// cleared (ClearJournalEntry, clearTerminalJournal, persistRollback and
+// prune each keep it), so only an edited store has legs without one.
 func (s *SQLite) RetainedDeadmen(ctx context.Context, host string, exclude uuid.UUID) ([]RetainedDeadman, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT m.txn_id,j.host_id,m.deadman_fires_at,m.deadman_legs_json,m.quiescence_unknown,j.start_seq
 	        FROM transaction_resolution m

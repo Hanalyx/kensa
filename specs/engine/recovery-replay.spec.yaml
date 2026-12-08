@@ -628,25 +628,35 @@ spec:
 
         - id: AC-29
           description: |
-              A manual rollback passes only the idle restoration gates of entries prepared
-              before the transaction it rolls back. Any other gate refuses it before any
-              change, and an idle one names a plain kensa recover.
+              A manual rollback passes only the idle restoration gates of transactions
+              prepared before the one it rolls back, by the start order the transaction's
+              journal entry or, once that is cleared, its record keeps. Any other gate
+              refuses it before any change: a newer transaction's idle gate names a plain
+              kensa recover and then the rollback again, its own names the plain recover
+              that finishes it, and an unrecorded order is named as unknown.
           inputs:
               fixture: |
-                  On one file: an older run outcome whose own rollback failed with its step
-                  pending, beside a newer entry whose recovery failed cleanly and waits on its
-                  own idle gate; a committed transaction, which keeps no journal entry, beside
-                  such an idle gate; and an entry whose recovery failed cleanly, rolled back
-                  manually on its own idle gate. Separately, a newer run outcome beside an
-                  older entry whose restoration gate is running, or whose timers are recorded.
+                  On one shared file, an entry whose recovery failed cleanly and waits on its
+                  own idle gate, beside a committed transaction or a run outcome whose own
+                  rollback failed, prepared after it in one arm and before it in another; an
+                  entry rolled back manually on its own idle gate; a committed transaction
+                  whose record has no start order; and a store in which the order survives
+                  the committed transaction's cleared journal entry. Separately, a newer run
+                  outcome beside an older entry whose restoration gate is running, or whose
+                  timers are recorded.
           expected_output:
               assertions: |
-                  In each idle-gate case the manual rollback is refused, every file is
-                  unchanged, and the refusal names the gate's transaction and a plain kensa
-                  recover. A plain recovery then resumes that transaction; the manual rollback
-                  then runs; the files end at their bytes from before every transaction, and
-                  new work is admitted. Beside a running gate or recorded timers the manual
-                  rollback is refused and the file is unchanged.
+                  A target prepared after the gated entry is rolled back first, and a plain
+                  recovery then resumes the entry. A target prepared before it is refused with
+                  the file unchanged, naming the gate's transaction, a plain kensa recover and
+                  the rollback again; following that advice runs the recovery, then the
+                  rollback. A target on its own idle gate is refused, naming the plain recover
+                  that finishes it. A target with no recorded order is refused with the file
+                  unchanged, and the refusal says the order is unknown and names no plain
+                  recover. In every arm that follows the advice the file ends at its bytes
+                  from before every transaction and new work is admitted. Beside a running
+                  gate or recorded timers the manual rollback is refused and the file is
+                  unchanged.
           references_constraints: [C-01, C-06, C-07]
           priority: critical
 
