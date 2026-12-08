@@ -169,19 +169,27 @@ func requireRoot(ctx context.Context, transport api.Transport) error {
 }
 
 // atJobsCarrying lists the at jobs whose body contains token. A host
-// without atq has none. An atq that fails, a job whose body cannot be read,
-// a cut that fails or lists no job from a queue that has one, and a grep
-// that neither matches nor fails to match, are each no answer.
+// without atq and without an at spool has none. An atq missing beside an at
+// spool, an atq that fails, a job whose body cannot be read or is empty, a
+// cut that fails or lists no job from a queue that has one, and a grep that
+// neither matches nor fails to match, or that misses the body's own first
+// line, are each no answer.
 func atJobsCarrying(ctx context.Context, transport api.Transport, token string) ([]string, error) {
-	cmd := fmt.Sprintf("if command -v atq >/dev/null 2>&1; then "+
+	cmd := fmt.Sprintf("NL=$(printf '\\nx'); NL=${NL%%x}; "+
+		"if command -v atq >/dev/null 2>&1; then "+
 		"Q=$(atq) || { echo __ATQ_FAILED__; exit 0; }; "+
 		"J=$(printf '%%s\\n' \"$Q\" | cut -f1) || { echo __CUT_FAILED__; exit 0; }; "+
 		"if [ -n \"$Q\" ] && [ -z \"$J\" ]; then echo __CUT_FAILED__; exit 0; fi; "+
 		"for j in $J; do "+
 		"B=$(at -c \"$j\" 2>/dev/null) || { echo \"__AT_C_FAILED__:$j\"; continue; }; "+
+		"[ -n \"$B\" ] || { echo \"__AT_C_FAILED__:$j\"; continue; }; "+
+		"F=${B%%%%\"$NL\"*}; "+
+		"printf '%%s\\n' \"$B\" | grep -qF -- \"$F\" || { echo \"__GREP_FAILED__:$j\"; continue; }; "+
 		"printf '%%s\\n' \"$B\" | grep -qF -- %s; r=$?; "+
 		"if [ \"$r\" = 0 ]; then echo \"job:$j\"; elif [ \"$r\" != 1 ]; then echo \"__GREP_FAILED__:$j\"; fi; done; "+
-		"echo __ATQ_DONE__; else echo __NO_AT__; fi",
+		"echo __ATQ_DONE__; "+
+		"elif [ -e /var/spool/at ] || [ -e /var/spool/cron/atjobs ]; then echo __ATQ_MISSING__; "+
+		"else echo __NO_AT__; fi",
 		shellQuote(token))
 	res, err := transport.Run(ctx, cmd)
 	if err != nil {
@@ -201,12 +209,14 @@ func atJobsCarrying(ctx context.Context, transport api.Transport, token string) 
 		}
 	}
 	switch {
+	case strings.Contains(res.Stdout, "__ATQ_MISSING__"):
+		return nil, fmt.Errorf("atq is not on the session's PATH but an at spool (/var/spool/at or /var/spool/cron/atjobs) exists, so the at queue is unknown; put atq on the PATH, or, if at was uninstalled, its spool is what keeps this answer unknown")
 	case strings.Contains(res.Stdout, "__ATQ_FAILED__"):
 		return nil, fmt.Errorf("atq failed, so the at queue is unknown")
 	case strings.Contains(res.Stdout, "__CUT_FAILED__"):
 		return nil, fmt.Errorf("the at queue's job numbers could not be read, so the at queue is unknown")
 	case len(unread) > 0:
-		return nil, fmt.Errorf("at -c could not read, or grep could not search, the bodies of at jobs %s, so whether they run this transaction's rollback is unknown", strings.Join(unread, ", "))
+		return nil, fmt.Errorf("at -c could not read, or printed nothing for, or grep could not search, the bodies of at jobs %s, so whether they run this transaction's rollback is unknown", strings.Join(unread, ", "))
 	case !strings.Contains(res.Stdout, "__ATQ_DONE__") && !strings.Contains(res.Stdout, "__NO_AT__"):
 		return nil, fmt.Errorf("at job search gave no usable answer")
 	}

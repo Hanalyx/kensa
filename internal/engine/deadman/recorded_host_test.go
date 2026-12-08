@@ -142,7 +142,7 @@ func (h *shellHost) Run(ctx context.Context, cmd string) (*api.CommandResult, er
 			return &api.CommandResult{Stdout: "0\n"}, nil
 		}
 	}
-	for _, p := range []string{"/var/lib/kensa/deadman", "/run/kensa/deadman", "/run/systemd/system"} {
+	for _, p := range []string{"/var/lib/kensa/deadman", "/run/kensa/deadman", "/run/systemd/system", "/var/spool/at", "/var/spool/cron/atjobs"} {
 		cmd = strings.ReplaceAll(cmd, p, h.path(p))
 	}
 	c := exec.CommandContext(ctx, "/bin/sh", "-c", cmd)
@@ -501,6 +501,55 @@ func TestAMissingMarkerDirectoryIsNotFiredUnderASearchableAncestor(t *testing.T)
 			}
 		})
 	}
+	// Three readings that looked like an empty at queue are no answer: atq
+	// missing from the PATH beside an at spool, a grep that misses the job
+	// body's own first line, and an at -c that prints nothing.
+	t.Run("a host whose atq is not on the PATH but whose at spool exists", func(t *testing.T) {
+		h := newShellHost(t).rootShell()
+		h.queueAt("7", h.atBody(txn))
+		if err := os.Remove(filepath.Join(h.bin, "atq")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(h.path("/var/spool/at"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		got, err := deadman.New(0, nil).CancelRecorded(ctx, h, txn, legs)
+		keptAll(t, got, err, legs, "atq is not on the session's PATH")
+	})
+	t.Run("a host without atq and without an at spool has no at jobs", func(t *testing.T) {
+		h := newShellHost(t).rootShell()
+		if err := os.Remove(filepath.Join(h.bin, "atq")); err != nil {
+			t.Fatal(err)
+		}
+		got, err := deadman.New(0, nil).CancelRecorded(ctx, h, txn, legs)
+		if err != nil || len(got.Remaining) != 0 {
+			t.Fatalf("a host with no at at all kept the at leg: %+v %v", got, err)
+		}
+	})
+	t.Run("a host whose grep exits 1 without searching, with the job still queued", func(t *testing.T) {
+		h := newShellHost(t).rootShell()
+		h.queueAt("7", h.atBody(txn))
+		if err := os.WriteFile(filepath.Join(h.bin, "grep"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		got, err := deadman.New(0, nil).CancelRecorded(ctx, h, txn, legs)
+		keptAll(t, got, err, legs, "at")
+		if !h.queued("7") || h.removed() != "" {
+			t.Fatalf("the queued job was touched: removed %q", h.removed())
+		}
+	})
+	t.Run("a host whose at -c prints nothing, with the job still queued", func(t *testing.T) {
+		h := newShellHost(t).rootShell()
+		h.queueAt("7", h.atBody(txn))
+		if err := os.WriteFile(filepath.Join(h.bin, "at"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		got, err := deadman.New(0, nil).CancelRecorded(ctx, h, txn, legs)
+		keptAll(t, got, err, legs, "printed nothing")
+		if !h.queued("7") || h.removed() != "" {
+			t.Fatalf("the queued job was touched: removed %q", h.removed())
+		}
+	})
 	t.Run("a host whose cat fails, with a fired rollback still running", func(t *testing.T) {
 		h := newShellHost(t).rootShell()
 		marker := h.path(fmt.Sprintf("/var/lib/kensa/deadman/kensa-rollback-%s.fired", txn))
