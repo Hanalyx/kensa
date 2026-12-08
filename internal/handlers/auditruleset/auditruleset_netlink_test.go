@@ -8,7 +8,6 @@ import (
 
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/agent/auditnl"
-	"github.com/Hanalyx/kensa/internal/engine"
 	"github.com/Hanalyx/kensa/internal/handlers/auditruleset"
 )
 
@@ -21,7 +20,7 @@ const auditPath = "/etc/audit/rules.d/99-kensa.rules"
 // @ac AC-02
 func TestApply_Netlink(t *testing.T) {
 	t.Run("auditnl-rule-set/AC-02", func(t *testing.T) {})
-	f := auditnl.NewFakeAudit()
+	f := fakeAudit()
 	res, err := auditruleset.New().Apply(context.Background(), f,
 		api.Params{"rule": ruleLine}, nil)
 	if err != nil || !res.Success {
@@ -44,7 +43,7 @@ func TestApply_Netlink(t *testing.T) {
 // @ac AC-03
 func TestSharedFile_MergeAndRollback_PreservesSibling(t *testing.T) {
 	t.Run("auditnl-rule-set/AC-03", func(t *testing.T) {})
-	f := auditnl.NewFakeAudit()
+	f := fakeAudit()
 	h := auditruleset.New()
 	ctx := context.Background()
 	const shared = "/etc/audit/rules.d/50-privileged.rules"
@@ -89,7 +88,7 @@ func TestSharedFile_MergeAndRollback_PreservesSibling(t *testing.T) {
 // @ac AC-02
 func TestApply_Netlink_BadRule(t *testing.T) {
 	t.Run("auditnl-rule-set/AC-02", func(t *testing.T) {})
-	f := auditnl.NewFakeAudit()
+	f := fakeAudit()
 	res, err := auditruleset.New().Apply(context.Background(), f,
 		api.Params{"rule": "not a valid audit rule"}, nil)
 	if err != nil {
@@ -113,7 +112,7 @@ func TestApply_Netlink_BadRule(t *testing.T) {
 // @ac AC-03
 func TestRoundTrip_Netlink(t *testing.T) {
 	t.Run("auditnl-rule-set/AC-03", func(t *testing.T) {})
-	f := auditnl.NewFakeAudit()
+	f := fakeAudit()
 	h := auditruleset.New()
 	params := api.Params{"rule": ruleLine}
 
@@ -146,7 +145,7 @@ func TestRoundTrip_Netlink(t *testing.T) {
 // @ac AC-04
 func TestRollback_Netlink_KeepsPreexisting(t *testing.T) {
 	t.Run("auditnl-rule-set/AC-04", func(t *testing.T) {})
-	f := auditnl.NewFakeAudit()
+	f := fakeAudit()
 	// Pre-load the rule, as if another drop-in owns it.
 	c, _ := f.AuditClient()
 	wire, _ := auditnl.BuildRule(ruleLine)
@@ -179,7 +178,7 @@ func TestRollback_Netlink_KeepsPreexisting(t *testing.T) {
 // @ac AC-06
 func TestRollback_Netlink_PartialWhenStillLoaded(t *testing.T) {
 	t.Run("auditnl-rule-set/AC-06", func(t *testing.T) {})
-	f := auditnl.NewFakeAudit()
+	f := fakeAudit()
 	f.DeleteNoop = true // kernel "accepts" the unload but leaves the rule
 	h := auditruleset.New()
 	params := api.Params{"rule": ruleLine}
@@ -212,7 +211,7 @@ func TestRollback_Netlink_PartialWhenStillLoaded(t *testing.T) {
 // @ac AC-06
 func TestRollback_Netlink_PartialWhenDeleteRejected(t *testing.T) {
 	t.Run("auditnl-rule-set/AC-06", func(t *testing.T) {})
-	f := auditnl.NewFakeAudit()
+	f := fakeAudit()
 	f.DeleteErr = errors.New("operation not permitted")
 	h := auditruleset.New()
 	params := api.Params{"rule": ruleLine}
@@ -242,14 +241,14 @@ func TestRollback_Netlink_PartialWhenDeleteRejected(t *testing.T) {
 // @ac AC-04
 func TestRollback_Shell_PartialWhenImmutable(t *testing.T) {
 	t.Run("handler-audit-rule-set/AC-04", func(t *testing.T) {})
-	tp := engine.NewFakeTransport()
+	tp := shellFake()
 	tp.Results["auditctl -s 2>/dev/null"] = &api.CommandResult{Stdout: "enabled 2\nfailure 1\n"}
 	rb, err := auditruleset.New().Rollback(context.Background(), tp, &api.PreState{
-		Data: map[string]interface{}{
+		Data: auditruleset.WithSteadyOutputs(map[string]interface{}{
 			"path":          auditPath,
 			"file_existed":  false,
 			"prior_content": "",
-		},
+		}),
 	})
 	if err != nil {
 		t.Fatalf("Rollback: %v", err)
@@ -266,7 +265,7 @@ func TestRollback_Shell_PartialWhenImmutable(t *testing.T) {
 // @ac AC-05
 func TestApply_FallsBackWhenAuditUnavailable(t *testing.T) {
 	t.Run("auditnl-rule-set/AC-05", func(t *testing.T) {})
-	f := auditnl.NewFakeAudit()
+	f := fakeAudit()
 	f.OpenErr = auditnl.ErrAuditUnavailable
 	res, err := auditruleset.New().Apply(context.Background(), f,
 		api.Params{"rule": ruleLine}, nil)
@@ -290,7 +289,7 @@ func TestApply_FallsBackWhenAuditUnavailable(t *testing.T) {
 // @ac AC-05
 func TestApply_FallsBackWhenNoCapability(t *testing.T) {
 	t.Run("auditnl-rule-set/AC-05", func(t *testing.T) {})
-	tp := engine.NewFakeTransport()
+	tp := shellFake()
 	res, err := auditruleset.New().Apply(context.Background(), tp,
 		api.Params{"rule": ruleLine}, nil)
 	if err != nil || !res.Success {
@@ -324,7 +323,7 @@ func TestApply_FallsBackWhenNoCapability(t *testing.T) {
 // @ac AC-06
 func TestPersistOnly_StagesAndNeverLoads(t *testing.T) {
 	t.Run("handler-audit-rule-set/AC-06", func(t *testing.T) {})
-	f := auditnl.NewFakeAudit()
+	f := fakeAudit()
 	h := auditruleset.New()
 	ctx := context.Background()
 	const finalize = "/etc/audit/rules.d/99-finalize.rules"

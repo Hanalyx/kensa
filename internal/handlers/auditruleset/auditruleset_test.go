@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/Hanalyx/kensa/api"
-	"github.com/Hanalyx/kensa/internal/engine"
 	"github.com/Hanalyx/kensa/internal/handlers/auditruleset"
 )
 
@@ -29,7 +28,7 @@ func lastAugenrulesCmd(t *testing.T, runs []string) string {
 func TestApply_WritesRuleAndLoads(t *testing.T) {
 	t.Log("// @spec handler-audit-rule-set")
 	t.Log("// @ac AC-01")
-	tp := engine.NewFakeTransport()
+	tp := shellFake()
 	h := auditruleset.New()
 	res, err := h.Apply(context.Background(), tp, api.Params{
 		"persist_file": "/etc/audit/rules.d/kensa-watch-passwd.rules",
@@ -57,14 +56,14 @@ func TestRollback_RemovesFileWhenAbsentAtCapture(t *testing.T) {
 	t.Log("// @spec handler-audit-rule-set")
 	t.Run("handler-audit-rule-set/AC-02", func(t *testing.T) {})
 	t.Run("handler-audit-rule-set/AC-03", func(t *testing.T) {})
-	tp := engine.NewFakeTransport()
+	tp := shellFake()
 	h := auditruleset.New()
 	pre := &api.PreState{
-		Data: map[string]interface{}{
+		Data: auditruleset.WithSteadyOutputs(map[string]interface{}{
 			"path":          "/etc/audit/rules.d/kensa-watch-passwd.rules",
 			"file_existed":  false,
 			"prior_content": "",
-		},
+		}),
 	}
 	res, err := h.Rollback(context.Background(), tp, pre)
 	if err != nil {

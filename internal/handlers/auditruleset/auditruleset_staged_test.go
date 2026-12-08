@@ -8,7 +8,6 @@ import (
 
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/agent/auditnl"
-	"github.com/Hanalyx/kensa/internal/engine"
 	"github.com/Hanalyx/kensa/internal/handlers/auditruleset"
 )
 
@@ -20,7 +19,7 @@ import (
 // @ac AC-07
 func TestApply_Netlink_StagedWhenImmutable(t *testing.T) {
 	t.Run("auditnl-rule-set/AC-07", func(t *testing.T) {})
-	f := auditnl.NewFakeAudit()
+	f := fakeAudit()
 	f.Enabled = 2 // immutable: kernel refuses runtime loads until reboot
 	res, err := auditruleset.New().Apply(context.Background(), f,
 		api.Params{"rule": ruleLine}, nil)
@@ -47,7 +46,7 @@ func TestApply_Netlink_StagedWhenImmutable(t *testing.T) {
 // @ac AC-07
 func TestRoundTrip_Netlink_StagedRollback(t *testing.T) {
 	t.Run("auditnl-rule-set/AC-07", func(t *testing.T) {})
-	f := auditnl.NewFakeAudit()
+	f := fakeAudit()
 	f.Enabled = 2
 	h := auditruleset.New()
 	params := api.Params{"rule": ruleLine}
@@ -86,7 +85,7 @@ func TestRoundTrip_Netlink_StagedRollback(t *testing.T) {
 // @ac AC-07
 func TestRollback_Netlink_StagedNoFalseUnloadFailure(t *testing.T) {
 	t.Run("auditnl-rule-set/AC-07", func(t *testing.T) {})
-	f := auditnl.NewFakeAudit()
+	f := fakeAudit()
 	f.Enabled = 2                                       // immutable
 	f.DeleteErr = errors.New("operation not permitted") // any unload failure
 	h := auditruleset.New()
@@ -129,7 +128,7 @@ func TestRollback_Netlink_StagedNoFalseUnloadFailure(t *testing.T) {
 // @ac AC-07
 func TestRollback_Netlink_StagedPostRebootReportsPartial(t *testing.T) {
 	t.Run("auditnl-rule-set/AC-07", func(t *testing.T) {})
-	f := auditnl.NewFakeAudit()
+	f := fakeAudit()
 	f.Enabled = 2 // immutable at capture → staged
 	h := auditruleset.New()
 	params := api.Params{"rule": ruleLine}
@@ -174,7 +173,7 @@ func TestRollback_Netlink_StagedPostRebootReportsPartial(t *testing.T) {
 func TestRollback_Shell_StagedSyscallPostRebootReportsPartial(t *testing.T) {
 	t.Run("auditnl-rule-set/AC-07", func(t *testing.T) {})
 	const syscallRule = "-a always,exit -F arch=b64 -S execve -k exec"
-	tp := engine.NewFakeTransport()
+	tp := shellFake()
 	// auditctl -l prints the loaded syscall rule NORMALISED (-k → -F key=).
 	tp.Results["auditctl -l"] = &api.CommandResult{
 		Stdout: "-a always,exit -F arch=b64 -S execve -F key=exec\n",
@@ -182,14 +181,14 @@ func TestRollback_Shell_StagedSyscallPostRebootReportsPartial(t *testing.T) {
 	measuredHost(tp, syscallRule, "-a always,exit -F arch=b64 -S execve -F key=exec")
 	pre := &api.PreState{
 		Mechanism: "audit_rule_set",
-		Data: map[string]interface{}{
+		Data: auditruleset.WithSteadyOutputs(map[string]interface{}{
 			"path":             auditPath,
 			"file_existed":     false,
 			"prior_content":    "",
 			"file_added_lines": []string{syscallRule},
 			"persist_only":     false,
 			"immutable_staged": true,
-		},
+		}),
 	}
 	rb, err := auditruleset.New().Rollback(context.Background(), tp, pre)
 	if err != nil {
@@ -208,7 +207,7 @@ func TestRollback_Shell_StagedSyscallPostRebootReportsPartial(t *testing.T) {
 // @ac AC-07
 func TestApply_Shell_StagedWhenImmutable(t *testing.T) {
 	t.Run("auditnl-rule-set/AC-07", func(t *testing.T) {})
-	tp := engine.NewFakeTransport()
+	tp := shellFake()
 	tp.Results["auditctl -s 2>/dev/null"] = &api.CommandResult{Stdout: "enabled 2\nfailure 1\n"}
 	res, err := auditruleset.New().Apply(context.Background(), tp,
 		api.Params{"rule": ruleLine}, nil)

@@ -45,7 +45,7 @@ func mustWire(t *testing.T, line string) []byte {
 // b64 auid>=1000 line loaded through netlink and written to the drop-in.
 func v013Host(t *testing.T) *auditnl.FakeAuditTransport {
 	t.Helper()
-	f := auditnl.NewFakeAudit()
+	f := fakeAudit()
 	f.Enabled = 1
 	f.Files[xattrDropin] = xattrLines[1] + "\n"
 	if _, err := auditruleset.New().Apply(context.Background(), f,
@@ -291,7 +291,7 @@ func TestCaptureAddedEqualsApplyLoads(t *testing.T) {
 				seeded = append(seeded, i)
 			}
 		}
-		f := auditnl.NewFakeAudit()
+		f := fakeAudit()
 		f.Enabled = 1
 		for _, i := range seeded {
 			w := mustWire(t, xattrLines[i])
@@ -355,7 +355,7 @@ func TestXattrLinesBuildTheAuditctlWire(t *testing.T) {
 	}
 
 	// The rebooted v0.13.0 host: the b64 auid>=1000 line in auditctl's wire.
-	f := auditnl.NewFakeAudit()
+	f := fakeAudit()
 	f.Enabled = 1
 	f.Files[xattrDropin] = xattrLines[1] + "\n"
 	w := mustWire(t, measured[1])
@@ -486,7 +486,7 @@ func TestApplyNetlink_WriteFailureRestoresOnlyAPublishedDropin(t *testing.T) {
 		}
 	})
 	t.Run("published with no prior drop-in", func(t *testing.T) {
-		f := auditnl.NewFakeAudit()
+		f := fakeAudit()
 		f.Enabled = 1
 		h := auditruleset.New()
 		pre, err := h.Capture(context.Background(), f, xattrParams())
@@ -629,7 +629,7 @@ func TestStagedWriteFailureRestoresOnlyAPublishedDropin(t *testing.T) {
 			{"failed before publishing", true, intact},
 		} {
 			t.Run(k.name+"/"+c.name, func(t *testing.T) {
-				f := auditnl.NewFakeAudit()
+				f := fakeAudit()
 				f.Enabled = k.enabled
 				const prior = "# prior content\n"
 				if c.existed {
@@ -711,7 +711,7 @@ func TestRestoreDropinReportsEachOutcome(t *testing.T) {
 		}
 	})
 	noPrior := func(t *testing.T) (*auditnl.FakeAuditTransport, *api.PreState) {
-		f := auditnl.NewFakeAudit()
+		f := fakeAudit()
 		f.Enabled = 1
 		pre, err := auditruleset.New().Capture(context.Background(), f, xattrParams())
 		if err != nil {
@@ -808,7 +808,7 @@ func TestApplyNetlink_RefusesSameCountDriftAndUnlistableKernel(t *testing.T) {
 		}
 	})
 	t.Run("listing fails, capture found every line unloaded", func(t *testing.T) {
-		f := auditnl.NewFakeAudit()
+		f := fakeAudit()
 		f.Enabled = 1
 		pre, err := auditruleset.New().Capture(context.Background(), f, xattrParams())
 		if err != nil {
