@@ -9,31 +9,35 @@ import (
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/prestatecheck"
 	"github.com/Hanalyx/kensa/internal/store"
+	"github.com/Hanalyx/kensa/internal/targetid"
 )
 
-// prepare writes the PREPARE. On a store with the admission gate it is
-// refused, writing nothing, while another transaction is unfinished on any
-// of keys; the check and the write are one step under the store's write
-// lock, so two processes on one store cannot both be admitted.
+// prepare writes the PREPARE with the target identity the PREPARE probe
+// observed (nil when the target cannot hold one). On a store with the
+// admission gate it is refused, writing nothing, while another transaction
+// is unfinished on any of keys; the check and the write are one step under
+// the store's write lock, so two processes on one store cannot both be
+// admitted. The probe has already run by then, so that refusal says the
+// instance marker may have been written.
 //
 // A pre-state holding text that is not valid UTF-8 is refused first, before
 // anything is written or armed: the store would keep it altered and a
 // rollback from the log would write the altered bytes (C-24).
-func (e *Engine) prepare(ctx context.Context, txn *api.Transaction, pre []api.PreState, keys []string) error {
+func (e *Engine) prepare(ctx context.Context, txn *api.Transaction, pre []api.PreState, keys []string, identity *api.TargetIdentity) error {
 	if err := refuseUnstorable(pre); err != nil {
 		return err
 	}
-	entry := api.JournalEntry{TxnID: txn.ID, HostID: txn.HostID, RuleID: txn.RuleID, Transactional: txn.Transactional, Phase: "prepared", Cursor: -1, Intent: txn.Steps, CreatedAt: time.Now().UTC()}
+	entry := api.JournalEntry{TxnID: txn.ID, HostID: txn.HostID, RuleID: txn.RuleID, Transactional: txn.Transactional, Phase: "prepared", Cursor: -1, Intent: txn.Steps, CreatedAt: time.Now().UTC(), TargetIdentity: identity}
 	if as, ok := e.store.(interface {
 		PrepareAdmitted(context.Context, api.JournalEntry, []api.PreState, []string) error
 	}); ok {
 		err := as.PrepareAdmitted(ctx, entry, pre, keys)
 		var unfinished *store.UnfinishedError
 		if errors.As(err, &unfinished) {
-			return e.describeUnfinished(ctx, unfinished.Unfinished, admissionConsequence)
+			return e.describeUnfinished(ctx, unfinished.Unfinished, admissionAfterProbe)
 		}
 		if errors.Is(err, store.ErrUndecodable) {
-			return &UnfinishedTransactionError{msg: fmt.Sprintf("could not check the host for unfinished transactions, so %s: %v%s", admissionConsequence, err, readFault(err)), cause: err}
+			return &UnfinishedTransactionError{msg: fmt.Sprintf("could not check the host for unfinished transactions, so %s: %v%s", admissionAfterProbe, err, readFault(err)), cause: err}
 		}
 		return err
 	}
@@ -54,8 +58,35 @@ func refuseUnstorable(pre []api.PreState) error {
 }
 
 // admissionConsequence is what an unfinished transaction refuses for new
-// work on its host.
+// work on its host, found by the read that runs before any command is sent.
 const admissionConsequence = "no new work starts on the host until it is finished; nothing was changed"
+
+// admissionAfterProbe is the same refusal from the check inside PREPARE,
+// which runs after the PREPARE identity probe: by then the probe may have
+// created the instance marker, and nothing else was changed.
+const admissionAfterProbe = "no new work starts on the host until it is finished; no change was applied, and only Kensa's instance marker (" + targetid.MarkerPath + ") may have been created"
+
+// prepareTargetIdentity runs the PREPARE identity probe over the
+// transaction's own transport, after the admission reads and before the
+// journal write (target-identity C-02). It returns a nil identity, without
+// error, when the target answered but cannot hold one; the transaction then
+// proceeds and records none, and a later compensation refuses it as
+// unverified unless an operator accepts the target. A probe with no usable
+// answer is an error, so the transaction ends before the journal write and
+// before any change is applied.
+func (e *Engine) prepareTargetIdentity(ctx context.Context, tr api.Transport) (*api.TargetIdentity, error) {
+	outcome, identity, err := targetid.Probe(ctx, tr, true)
+	switch outcome {
+	case targetid.Observed:
+		return identity, nil
+	case targetid.CannotHold:
+		return nil, nil
+	}
+	if err == nil {
+		err = errors.New("no usable result")
+	}
+	return nil, fmt.Errorf("target identity unknown before PREPARE, so no change was applied; the probe may have created Kensa's instance marker (%s): %w", targetid.MarkerPath, err)
+}
 
 // errMissingArmHost refuses an arm with no host identity: its record could
 // not be matched to the host it guards.

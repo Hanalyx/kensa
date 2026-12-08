@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/Hanalyx/kensa/internal/handler"
 	"github.com/Hanalyx/kensa/internal/handlers/filecontent"
 	"github.com/Hanalyx/kensa/internal/store"
+	"github.com/Hanalyx/kensa/internal/targetid"
 )
 
 // classifiedNativeFixture acknowledges actual local command returns. Native file
@@ -28,6 +30,14 @@ func (*classifiedNativeFixture) BeginTransactionCall(ctx context.Context) (conte
 	return completion.Begin(ctx)
 }
 func (tr *classifiedNativeFixture) Run(ctx context.Context, command string) (*api.CommandResult, error) {
+	// The local transport runs on this machine. Answer the target-identity
+	// probe as a fixed machine, so the probe never reaches the real
+	// /var/lib/kensa, even when the tests run as root.
+	if strings.Contains(command, targetid.ProbeTag) {
+		completion.Acknowledge(ctx)
+		id := engine.FakeTargetIdentity
+		return engine.FakeProbeResult(command, &id), nil
+	}
 	r, err := tr.Transport.Run(ctx, command)
 	if err != nil {
 		completion.Unknown(ctx, err)

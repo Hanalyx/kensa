@@ -193,7 +193,11 @@ func (e *Engine) ExecutePlan(ctx context.Context, transport api.Transport, plan 
 	if err := ctx.Err(); err != nil {
 		return e.errored(ctx, txn, startedAt, api.PhaseCapture, err), nil
 	}
-	if err := e.prepare(ctx, txn, plan.PreStates, hostKeys(transport, txn.HostID)); err != nil {
+	identity, err := e.prepareTargetIdentity(ctx, transport)
+	if err != nil {
+		return e.errored(ctx, txn, startedAt, api.PhaseCapture, err), nil
+	}
+	if err := e.prepare(ctx, txn, plan.PreStates, hostKeys(transport, txn.HostID), identity); err != nil {
 		return e.errored(ctx, txn, startedAt, api.PhaseCapture, err), nil
 	}
 	faultExitAfterPrepare()

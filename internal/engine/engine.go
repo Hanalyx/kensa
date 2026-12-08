@@ -372,7 +372,11 @@ func (e *Engine) Run(ctx context.Context, transport api.Transport, txn *api.Tran
 	// the store supports crash-recovery journaling, the journal entry and the
 	// pre-states are written in one atomic commit (the write-ahead barrier);
 	// otherwise we fall back to a plain pre-state write.
-	if err := e.prepare(ctx, txn, preStates, hostKeys(transport, txn.HostID)); err != nil {
+	identity, err := e.prepareTargetIdentity(ctx, transport)
+	if err != nil {
+		return e.errored(ctx, txn, startedAt, api.PhaseCapture, err), nil
+	}
+	if err := e.prepare(ctx, txn, preStates, hostKeys(transport, txn.HostID), identity); err != nil {
 		return e.errored(ctx, txn, startedAt, api.PhaseCapture, err), nil
 	}
 	// Crash-injection point (no-op unless built with -tags kensa_fault): the

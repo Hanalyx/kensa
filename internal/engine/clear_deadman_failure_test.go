@@ -39,7 +39,7 @@ func runOwned(t *testing.T, e *Engine, h *FakeHandler, host string) (*api.Transa
 	txn := &api.Transaction{ID: uuid.New(), HostID: host, RuleID: "clear", Transactional: true, StartedAt: time.Now().UTC(),
 		Steps: []api.Step{{Index: 0, Mechanism: h.Name()}}}
 	pre := []api.PreState{{StepIndex: 0, Mechanism: h.Name(), Capturable: true, Data: map[string]interface{}{"fake": true}}}
-	if err := e.prepare(ctx, txn, pre, nil); err != nil {
+	if err := e.prepare(ctx, txn, pre, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	return txn, e.executePrepared(e.withExecution(ctx, txn), NewFakeTransport(), txn, txn.StartedAt, pre, true)

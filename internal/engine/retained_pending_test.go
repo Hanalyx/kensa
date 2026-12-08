@@ -37,7 +37,7 @@ func TestARetainedTimerBeforeAnyApplyLeavesNoStepPending(t *testing.T) {
 		{StepIndex: 0, Mechanism: h.Name(), Capturable: true, Data: map[string]interface{}{"fake": true}},
 		{StepIndex: 1, Mechanism: h.Name(), Capturable: true, Data: map[string]interface{}{"fake": true}},
 	}
-	if err := e.prepare(ctx, txn, pre, nil); err != nil {
+	if err := e.prepare(ctx, txn, pre, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	e.executePrepared(e.withExecution(ctx, txn), NewFakeTransport(), txn, txn.StartedAt, pre, true)
