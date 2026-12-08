@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"os"
 	"os/exec"
@@ -9,6 +10,7 @@ import (
 	"strconv"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/store"
@@ -74,6 +76,18 @@ func TestSQLite_ConcurrentHandlesInOneProcess(t *testing.T) {
 //
 // The child re-runs this binary with KENSA_LEDGER_WRITER set, so the writers are
 // genuinely separate processes rather than goroutines.
+//
+// The parent holds the write lock until every writer has opened the ledger, so
+// every writer's first write meets a lock another process holds and must wait
+// it out. That is the regression: a connection without busy_timeout fails at
+// once. The writers then do only a little work each, because SQLite's busy wait
+// is a poll, not a queue: a process that commits and writes again retakes the
+// lock before a sleeping waiter wakes, so one waiter's five seconds must cover
+// every other writer's whole run. Six writers with forty back-to-back
+// transactions each need more than five seconds of commits on an ordinary disk,
+// and the last writer to get in then fails with ErrLedgerBusy, as the store
+// says it will. Holding the lock until all are ready makes the contention
+// certain without making the total work depend on disk speed.
 func TestSQLite_ConcurrentProcessesShareOneLedger(t *testing.T) {
 	if os.Getenv("KENSA_LEDGER_WRITER") != "" {
 		runLedgerWriter(t)
@@ -85,7 +99,7 @@ func TestSQLite_ConcurrentProcessesShareOneLedger(t *testing.T) {
 
 	const (
 		writers       = 6
-		txnsPerWriter = 40
+		txnsPerWriter = 2
 	)
 
 	dir := t.TempDir()
@@ -99,6 +113,20 @@ func TestSQLite_ConcurrentProcessesShareOneLedger(t *testing.T) {
 		t.Fatalf("seed OpenSQLite: %v", err)
 	}
 	_ = seed.Close()
+
+	holder, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatalf("holder open: %v", err)
+	}
+	defer func() { _ = holder.Close() }()
+	hold, err := holder.Conn(ctx)
+	if err != nil {
+		t.Fatalf("holder conn: %v", err)
+	}
+	defer func() { _ = hold.Close() }()
+	if _, err := hold.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		t.Fatalf("holder BEGIN IMMEDIATE: %v", err)
+	}
 
 	exe, err := os.Executable()
 	if err != nil {
@@ -128,6 +156,23 @@ func TestSQLite_ConcurrentProcessesShareOneLedger(t *testing.T) {
 				mu.Unlock()
 			}
 		}(i)
+	}
+	// Release once every writer has opened the store and is about to write,
+	// or has already exited, so each one waits on this process's lock.
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		ready, _ := filepath.Glob(path + ".ready.*")
+		mu.Lock()
+		done := len(ready)+len(failed) >= writers
+		mu.Unlock()
+		if done {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if _, err := hold.ExecContext(ctx, "COMMIT"); err != nil {
+		t.Fatalf("holder COMMIT: %v", err)
 	}
 	wg.Wait()
 
@@ -162,6 +207,9 @@ func runLedgerWriter(t *testing.T) {
 		t.Fatalf("writer %d: OpenSQLite: %v", writer, err)
 	}
 	defer func() { _ = s.Close() }()
+	if err := os.WriteFile(os.Getenv("KENSA_LEDGER_PATH")+".ready."+strconv.Itoa(writer), nil, 0o600); err != nil {
+		t.Fatalf("writer %d: ready marker: %v", writer, err)
+	}
 
 	for n := 0; n < total; n++ {
 		if err := writeOne(ctx, t, s, writer, n); err != nil {
