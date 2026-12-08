@@ -298,7 +298,7 @@ func TestDeadman_CronJobLowModeIsRecorded(t *testing.T) {
 	}
 	var restored bool
 	for _, c := range cmds {
-		if strings.Contains(c, "chmod 0044 ") {
+		if strings.Contains(c, "chmod 0045 ") {
 			restored = true
 		}
 	}
