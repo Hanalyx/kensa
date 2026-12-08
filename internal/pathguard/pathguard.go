@@ -130,7 +130,7 @@ kensa_guard_root() {
 kensa_xattr_names() {
   if command -v getfattr >/dev/null 2>&1; then
     _kg_o=$(getfattr --absolute-names -h -d -m - "$1" 2>&1) || kensa_refuse "getfattr could not read the extended attributes of $1: $_kg_o"
-    _kg_names=$(printf '%s\n' "$_kg_o" | grep -v '^# file:' | grep -v '^$' | cut -d= -f1)
+    _kg_names=$(printf '%s\n' "$_kg_o" | grep -av '^# file:' | grep -av '^$' | cut -d= -f1)
     return 0
   fi
   for _kg_py in python3 /usr/libexec/platform-python; do
@@ -164,7 +164,7 @@ kensa_identity_kept() {
   _kg_n=$(stat -c %h "$1") || kensa_refuse "cannot stat $1"
   if [ -f "$1" ] && [ "$_kg_n" -gt 1 ]; then kensa_refuse "$1 has $_kg_n hard links; replacing it would split them"; fi
   kensa_xattr_names "$1"
-  _kg_x=$(printf '%s\n' "$_kg_names" | grep -v '^security\.selinux$' | grep -v '^$' | tr '\n' ' ')
+  _kg_x=$(printf '%s\n' "$_kg_names" | grep -av '^security\.selinux$' | grep -av '^$' | tr '\n' ' ')
   if [ -n "$_kg_x" ]; then kensa_refuse "$1 carries extended attributes ($_kg_x) that replacing it would lose"; fi
 }
 `

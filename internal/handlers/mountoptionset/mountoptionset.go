@@ -324,13 +324,19 @@ func (h *Handler) captureKernel(ft kernelio.FileTransport, p *Params) (*api.PreS
 
 // captureShell extracts the matching fstab line via grep.
 func (h *Handler) captureShell(ctx context.Context, transport api.Transport, p *Params) (*api.PreState, error) {
-	// Extract the full fstab line for this mount point.
+	// Extract the full fstab line for this mount point. The greps run in the
+	// C locale with -a, so every byte is a character: in a UTF-8 locale the
+	// pattern's . and [^#] cannot match a byte that is not valid UTF-8, and
+	// grep, depending on its version, drops such a line or prints a "Binary
+	// file ... matches" message in its place. Either way Capture would record
+	// the wrong line. Kept as bytes, such a line is refused before any change
+	// (engine-transaction spec C-24).
 	// regexp.QuoteMeta the mount point before embedding it in the grep -E
 	// pattern: an unescaped ERE metacharacter in the mount point (e.g. "." or
 	// "|") would otherwise widen the match and let Capture snapshot — and
 	// Rollback restore — the wrong fstab line.
 	cmd := fmt.Sprintf(
-		`grep -E %s /etc/fstab | grep -v '^[[:space:]]*#' | head -1`,
+		`LC_ALL=C grep -aE %s /etc/fstab | LC_ALL=C grep -av '^[[:space:]]*#' | head -1`,
 		shellEscape(fmt.Sprintf(`^[^#].*[[:space:]]%s[[:space:]]`, regexp.QuoteMeta(p.MountPoint))),
 	)
 	cmd = pathguard.Wrap(cmd, pathguard.Leaf(fstabPath), pathguard.IdentityKept(fstabPath))

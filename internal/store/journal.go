@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/prestatecheck"
 )
 
 // PrepareTransaction writes the crash-recovery journal entry AND the
@@ -37,8 +38,13 @@ type execer interface {
 }
 
 // insertPrepared writes a PREPARE: the journal entry with the next start
-// order, its pre-states and an unresolved safety record.
+// order, its pre-states and an unresolved safety record. A bundle holding
+// text that is not valid UTF-8 is refused before anything is written: JSON
+// would store it altered (engine-transaction spec C-24).
 func insertPrepared(ctx context.Context, tx execer, entry api.JournalEntry, preStates []api.PreState) error {
+	if err := prestatecheck.PreStates(preStates); err != nil {
+		return fmt.Errorf("store: refuse pre-state: %w", err)
+	}
 	intentJSON, err := json.Marshal(entry.Intent)
 	if err != nil {
 		return fmt.Errorf("store: marshal journal intent: %w", err)

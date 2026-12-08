@@ -16,6 +16,7 @@ import (
 	_ "modernc.org/sqlite" // pure-Go SQLite driver
 
 	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/prestatecheck"
 	"github.com/Hanalyx/kensa/internal/redact"
 )
 
@@ -342,8 +343,13 @@ func readSchemaVersion(ctx context.Context, q schemaQuerier) (int, error) {
 }
 
 // PersistPreStates writes the pre-state bundle for txnID. Synchronous
-// (transaction-log spec AC-01).
+// (transaction-log spec AC-01). A bundle holding text that is not valid
+// UTF-8 is refused whole, writing nothing: JSON would store it altered
+// (engine-transaction spec C-24).
 func (s *SQLite) PersistPreStates(ctx context.Context, txnID uuid.UUID, preStates []api.PreState) error {
+	if err := prestatecheck.PreStates(preStates); err != nil {
+		return fmt.Errorf("store: refuse pre-state: %w", err)
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return s.busy(err)

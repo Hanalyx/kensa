@@ -489,6 +489,17 @@ any pair).
 
 ### Fixed
 
+- **A remediation whose captured pre-state holds text that is not valid
+  UTF-8 is refused before any change.** The transaction log cannot store such
+  text byte for byte, so a later `kensa rollback` wrote altered bytes and
+  reported success. Transactions recorded by earlier versions are not
+  checked. The refusal names the step, the mechanism and the captured field.
+  In agent mode the agent reports this pre-state refusal and keeps running.
+  `apt_present` and `apt_absent` no longer record an installed package as not
+  installed when its `dpkg -l` line holds such text. The shell check that
+  refuses replacing a file carrying extended attributes now also sees an
+  attribute whose name is not valid UTF-8.
+
 - **`Kensa.Remediate` transactions now carry their host and fleet, so
   `kensa recover --host` finds an interrupted one; `Service.RemediateWithProgress`
   transactions now also carry the fleet.** The scanner `pkg/kensa` wires into `api.Kensa`

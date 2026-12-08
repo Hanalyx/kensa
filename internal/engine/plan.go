@@ -138,6 +138,12 @@ func (e *Engine) ExecutePlan(ctx context.Context, transport api.Transport, plan 
 	if err != nil {
 		return nil, fmt.Errorf("execute plan: staleness capture: %w", err)
 	}
+	// The stale check below compares JSON, which writes every invalid UTF-8
+	// sequence as U+FFFD: a plan whose pre-state went through JSON would
+	// match a host it cannot restore. Check the live capture itself (C-24).
+	if err := refuseUnstorable(freshPreStates); err != nil {
+		return e.errored(ctx, txn, startedAt, api.PhaseCapture, err), nil
+	}
 
 	for i, ps := range plan.PreStates {
 		if !ps.Capturable {

@@ -78,7 +78,11 @@ func (h *Handler) Capture(ctx context.Context, transport api.Transport, p api.Pa
 	if err != nil {
 		return nil, err
 	}
-	cmd := fmt.Sprintf("dpkg -l %s 2>/dev/null | grep '^ii' || true", shellEscape(pr.Name))
+	// -a: without it, in a UTF-8 locale grep treats a line holding bytes that
+	// are not valid UTF-8 (a package description) as binary and, depending on
+	// its version, prints a "Binary file ... matches" message or nothing in
+	// its place, so Capture recorded a wrong package state or version.
+	cmd := fmt.Sprintf("dpkg -l %s 2>/dev/null | grep -a '^ii' || true", shellEscape(pr.Name))
 	res, err := transport.Run(ctx, cmd)
 	if err != nil {
 		return nil, fmt.Errorf("apt_absent: capture transport error: %w", err)
