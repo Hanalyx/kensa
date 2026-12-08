@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/prestatecheck"
 	"github.com/Hanalyx/kensa/internal/store"
 )
 
@@ -14,7 +15,14 @@ import (
 // refused, writing nothing, while another transaction is unfinished on any
 // of keys; the check and the write are one step under the store's write
 // lock, so two processes on one store cannot both be admitted.
+//
+// A pre-state holding text that is not valid UTF-8 is refused first, before
+// anything is written or armed: the store would keep it altered and a
+// rollback from the log would write the altered bytes (C-24).
 func (e *Engine) prepare(ctx context.Context, txn *api.Transaction, pre []api.PreState, keys []string) error {
+	if err := refuseUnstorable(pre); err != nil {
+		return err
+	}
 	entry := api.JournalEntry{TxnID: txn.ID, HostID: txn.HostID, RuleID: txn.RuleID, Transactional: txn.Transactional, Phase: "prepared", Cursor: -1, Intent: txn.Steps, CreatedAt: time.Now().UTC()}
 	if as, ok := e.store.(interface {
 		PrepareAdmitted(context.Context, api.JournalEntry, []api.PreState, []string) error
@@ -33,6 +41,16 @@ func (e *Engine) prepare(ctx context.Context, txn *api.Transaction, pre []api.Pr
 		return js.PrepareTransaction(ctx, entry, pre)
 	}
 	return e.store.PersistPreStates(ctx, txn.ID, pre)
+}
+
+// refuseUnstorable refuses a pre-state bundle the transaction log cannot keep
+// byte for byte. The error names the step, the mechanism and the Data key
+// path, never the bytes.
+func refuseUnstorable(pre []api.PreState) error {
+	if err := prestatecheck.PreStates(pre); err != nil {
+		return fmt.Errorf("refused before any change: %w", err)
+	}
+	return nil
 }
 
 // admissionConsequence is what an unfinished transaction refuses for new

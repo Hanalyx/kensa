@@ -264,7 +264,7 @@ func buildCaptureCmd(file, pattern string) string {
 	qPat := "'" + strings.ReplaceAll(pattern, "'", `'\''`) + "'"
 	// The direct-SSH capture runs after the symlink-leaf guard.
 	return pathguard.Wrap(fmt.Sprintf(
-		`if [ ! -e %[1]s ]; then printf '__KENSA_NOFILE__\n'; elif grep -qE %[2]s %[1]s 2>/dev/null; then grep -Em1 %[2]s %[1]s; else printf '__KENSA_ABSENT__\n'; fi`,
+		`if [ ! -e %[1]s ]; then printf '__KENSA_NOFILE__\n'; elif grep -aqE %[2]s %[1]s 2>/dev/null; then grep -aEm1 %[2]s %[1]s; else printf '__KENSA_ABSENT__\n'; fi`,
 		qFile, qPat,
 	), pathguard.Leaf(file), pathguard.IdentityKept(file))
 }

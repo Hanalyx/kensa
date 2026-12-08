@@ -324,13 +324,15 @@ func (h *Handler) captureKernel(ft kernelio.FileTransport, p *Params) (*api.PreS
 
 // captureShell extracts the matching fstab line via grep.
 func (h *Handler) captureShell(ctx context.Context, transport api.Transport, p *Params) (*api.PreState, error) {
-	// Extract the full fstab line for this mount point.
+	// Extract the full fstab line for this mount point. -a keeps a line
+	// holding bytes that are not valid UTF-8, which grep would otherwise
+	// treat as binary and drop in a UTF-8 locale.
 	// regexp.QuoteMeta the mount point before embedding it in the grep -E
 	// pattern: an unescaped ERE metacharacter in the mount point (e.g. "." or
 	// "|") would otherwise widen the match and let Capture snapshot — and
 	// Rollback restore — the wrong fstab line.
 	cmd := fmt.Sprintf(
-		`grep -E %s /etc/fstab | grep -v '^[[:space:]]*#' | head -1`,
+		`grep -aE %s /etc/fstab | grep -av '^[[:space:]]*#' | head -1`,
 		shellEscape(fmt.Sprintf(`^[^#].*[[:space:]]%s[[:space:]]`, regexp.QuoteMeta(p.MountPoint))),
 	)
 	cmd = pathguard.Wrap(cmd, pathguard.Leaf(fstabPath), pathguard.IdentityKept(fstabPath))

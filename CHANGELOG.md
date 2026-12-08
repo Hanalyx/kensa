@@ -489,6 +489,12 @@ any pair).
 
 ### Fixed
 
+- **A remediation whose target holds text that is not valid UTF-8 is refused
+  before any change.** The transaction log cannot store such text byte for
+  byte, so a later `kensa rollback` wrote altered bytes and reported success.
+  The refusal names the step, the mechanism and the captured field. In agent
+  mode the agent reports the refusal and keeps running.
+
 - **`Kensa.Remediate` transactions now carry their host and fleet, so
   `kensa recover --host` finds an interrupted one; `Service.RemediateWithProgress`
   transactions now also carry the fleet.** The scanner `pkg/kensa` wires into `api.Kensa`

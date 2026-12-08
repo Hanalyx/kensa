@@ -1,6 +1,6 @@
 spec:
     id: engine-transaction
-    version: 0.11.0
+    version: 0.12.0
     status: draft
     tier: 1
 
@@ -299,6 +299,21 @@ spec:
               never both admitted, whichever arms. The before-Apply check after the arm remains
               as a defense for a store written without that rule; two contenders there may both
               refuse. The per-host lock is in-process only.
+          type: security
+          enforcement: error
+
+        - id: C-24
+          description: |
+              Store captured pre-state only when the transaction log keeps it byte for byte.
+              The log stores pre-state Data as JSON, which cannot hold text that is not valid
+              UTF-8. When any string in a pre-state's Data, at any depth and including map
+              keys, is not valid UTF-8, Run and ExecutePlan refuse the transaction before
+              PREPARE, before any deadman arm and before any Apply. ExecutePlan checks its
+              live capture as well as the plan. The store refuses such a bundle at every
+              pre-state write and writes nothing. The agent refuses such a capture with an
+              error and keeps serving. Every refusal names the step or mechanism and the
+              Data key path, never the bytes. Capture never records a different value for
+              such text than the bytes on the host.
           type: security
           enforcement: error
 
@@ -1122,6 +1137,71 @@ spec:
                   command returns a runtime error (exit 1). Other errored or failing rules keep
                   exit 0.
           references_constraints: [C-23]
+          priority: critical
+
+        - id: AC-53
+          description: |
+              A target whose captured text is not valid UTF-8 is refused before any change,
+              for each handler whose pre-state holds a file body, a file line or a file name,
+              and for authselect's captured output.
+          inputs:
+              fixture: |
+                  Each such handler's real Capture of a file holding bytes that are not valid
+                  UTF-8, through a real shell on the test's own files or, for fixed host
+                  paths, a fake shell returning those bytes; the engine with the SQLite store.
+          expected_output:
+              assertions: |
+                  Run returns Errored with HostUnchanged, no Apply runs, no pre-state is
+                  stored and the file is byte-identical. The error names the step, the
+                  mechanism and the Data key path and does not contain the bytes.
+          references_constraints: [C-24, C-02]
+          priority: critical
+
+        - id: AC-54
+          description: |
+              The store refuses pre-state text that is not valid UTF-8 at every pre-state
+              write, and its refusal stops the transaction before Apply.
+          inputs:
+              fixture: |
+                  PersistPreStates, PrepareTransaction and PrepareAdmitted with a bundle
+                  holding such text in a nested map; a bundle of valid multi-byte text; every
+                  container shape handlers use; a store whose pre-state write fails.
+          expected_output:
+              assertions: |
+                  Each write is refused naming the step, mechanism and key path, and writes no
+                  pre-state row and no journal entry. Valid text is stored and read back
+                  unchanged. A failed pre-state write ends the run Errored with no Apply.
+          references_constraints: [C-24, C-02]
+          priority: critical
+
+        - id: AC-55
+          description: |
+              ExecutePlan refuses a live capture that is not valid UTF-8 even when the plan
+              went through JSON and matches it.
+          inputs:
+              fixture: |
+                  A plan from PlanTransaction for a file holding such bytes, marshalled to
+                  JSON and back, then executed against the same file.
+          expected_output:
+              assertions: |
+                  ExecutePlan returns Errored with HostUnchanged, no Apply runs, no pre-state
+                  is stored and the file is unchanged.
+          references_constraints: [C-24]
+          priority: critical
+
+        - id: AC-56
+          description: |
+              In agent mode a capture that is not valid UTF-8 is refused with an error and the
+              agent keeps serving.
+          inputs:
+              fixture: |
+                  The agent server and client over pipes, and a handler whose capture holds
+                  such text.
+          expected_output:
+              assertions: |
+                  The client's Capture returns an error naming the Data key path without the
+                  bytes, and a later request on the same agent succeeds.
+          references_constraints: [C-24]
           priority: critical
 
     depends_on:

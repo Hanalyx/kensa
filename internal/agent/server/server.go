@@ -44,6 +44,7 @@ import (
 	"github.com/Hanalyx/kensa/internal/agent/transport/local"
 	"github.com/Hanalyx/kensa/internal/agent/wirev1"
 	"github.com/Hanalyx/kensa/internal/handler"
+	"github.com/Hanalyx/kensa/internal/prestatecheck"
 )
 
 // Handle is the agent's typed Request → Response dispatcher.
@@ -312,6 +313,18 @@ func dispatchCapture(ctx context.Context, req *wirev1.CaptureRequest, resp *wire
 	}
 	if pre == nil {
 		setError(resp, "handler_error", fmt.Sprintf("Capture(%s) returned nil PreState", mechanism))
+		return nil
+	}
+	// Protobuf cannot carry a string that is not valid UTF-8: the response
+	// would fail to marshal and end the agent. Refuse it here instead, naming
+	// the Data key path and never the bytes, so the controller refuses the
+	// transaction before any change (engine-transaction spec C-24).
+	if path, deep, bad := prestatecheck.Data(pre.Data); bad {
+		reason := "holds text that is not valid UTF-8"
+		if deep {
+			reason = "is nested too deeply"
+		}
+		setError(resp, "handler_error", fmt.Sprintf("Capture(%s): pre-state %s at %s, so it cannot be stored byte for byte and rollback could not restore it", mechanism, reason, path))
 		return nil
 	}
 	wirePre, err := wirev1.APIPreStateToWire(*pre)
