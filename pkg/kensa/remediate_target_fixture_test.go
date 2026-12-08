@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/pathguard"
 	"github.com/Hanalyx/kensa/internal/shellcapture"
 )
 
@@ -180,7 +181,26 @@ func (h *targetHost) enumerate() map[string]func() *api.CommandResult {
 	return answers
 }
 
+// unguarded returns cmd without the path guards pathguard.Wrap puts in front
+// of it. This host has no symbolic links, so every guard would pass.
+func unguarded(cmd string) string {
+	prelude := pathguard.Prelude()
+	if !strings.HasPrefix(cmd, prelude) {
+		return cmd
+	}
+	rest := strings.TrimPrefix(cmd, prelude)
+	for strings.HasPrefix(rest, "kensa_guard_") {
+		i := strings.Index(rest, "\n")
+		if i < 0 {
+			return rest
+		}
+		rest = rest[i+1:]
+	}
+	return rest
+}
+
 func (h *targetHost) Run(_ context.Context, cmd string) (*api.CommandResult, error) {
+	cmd = unguarded(cmd)
 	h.mu.Lock()
 	answer, ok := h.answers[cmd]
 	h.commands = append(h.commands, cmd)

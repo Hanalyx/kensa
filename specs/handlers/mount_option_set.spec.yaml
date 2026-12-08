@@ -1,6 +1,6 @@
 spec:
     id: handler-mount-option-set
-    version: 0.2.0
+    version: 0.6.1
     status: draft
     tier: 1
     context:
@@ -50,6 +50,45 @@ spec:
               with a remedy, never a silent success.
           type: security
           enforcement: error
+
+        - id: C-05
+          description: |
+              On the kernel-IO path /etc/fstab is replaced with a new inode. Apply
+              MUST refuse, before rewriting fstab or remounting, when fstab has
+              more than one hard link or any extended attribute other than
+              security.selinux, or when that cannot be read.
+          type: security
+          enforcement: error
+        - id: C-06
+          description: |
+              The direct-SSH path rewrites /etc/fstab with awk > tmp && mv, which
+              replaces a symbolic link with a regular file. Its Capture, Apply and
+              Rollback MUST refuse a target that is a symbolic link, and a symbolic link among
+              its parents that fails the parent rule (file_permissions C-09), before any rewrite or remount.
+          type: security
+          enforcement: error
+
+        - id: C-07
+          description: |
+              On the direct-SSH path awk > tmp && mv gives the file a new inode, which
+              splits a hard link, drops extended attributes other than
+              security.selinux, and would take the session umask's mode and the
+              caller as owner. Capture and Apply MUST refuse an existing regular file
+              with more than one hard link or any other extended attribute, and MUST
+              refuse when getfattr, python3 and /usr/libexec/platform-python are all
+              missing; a guard refusal at Capture MUST be reported with its own
+              reason. Apply and Rollback MUST give the new file the replaced file's
+              owner and then mode (chown, then chmod --reference, since chown clears
+              setuid, and setgid on a group-executable file) before the mv and, where
+              the kernel reports SELinux enabled (/sys/fs/selinux/enforce exists),
+              its label (chcon --reference); a failed copy fails the command before
+              the mv. In agent mode an existing fstab keeps its mode (footprint-funnel
+              C-09), and 0644 applies only if the file must be created. Rollback
+              does not check identity, so it can still restore a file the change
+              itself replaced.
+          type: security
+          enforcement: error
+
     acceptance_criteria:
         - id: AC-01
           description: Apply adds the option to the fstab line and remounts.
@@ -71,7 +110,44 @@ spec:
               verified-partial restore with a remedy.
           references_constraints: [C-04]
           priority: critical
+        - id: AC-05
+          description: |
+              With the identity probe reporting an extended attribute, or failing,
+              Apply on the kernel-IO path returns Success=false with fstab unchanged
+              and no remount run.
+          references_constraints: [C-05]
+          priority: critical
+        - id: AC-06
+          description: |
+              Over a real shell on the direct-SSH path, a linked /etc/fstab refuses
+              Capture, Apply and Rollback, and is left a link to an unchanged file.
+          references_constraints: [C-06]
+          priority: critical
+        - id: AC-07
+          description: |
+              Over a real shell on the direct-SSH path, a hard-linked /etc/fstab
+              refuses Capture and Apply and keeps its inode and link.
+          references_constraints: [C-07]
+          priority: critical
+        - id: AC-08
+          description: |
+              Over a real shell with stub mount and findmnt, a 0640 fstab is still
+              0640 after Apply and after Rollback, and Rollback restores its
+              content.
+          references_constraints: [C-07]
+          priority: critical
+        - id: AC-09
+          description: |
+              Agent Apply and Rollback replace an existing 0640 fstab at 0640. Over a
+              real shell with the SELinux status file present, chcon --reference runs on
+              Apply and on Rollback, and a failing chcon fails Apply with fstab
+              unchanged. A 2755 fstab keeps setgid through Apply and Rollback over a
+              real shell.
+          references_constraints: [C-07]
+          priority: critical
+
     depends_on:
         - spec_id: handler-interface
           relationship: requires
+
     tags: [handler, capturable, tier-1, mount, fstab]

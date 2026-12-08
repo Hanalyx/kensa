@@ -65,6 +65,7 @@
 package fsatomic
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -72,6 +73,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 
@@ -202,7 +204,15 @@ func AtomicWrite(ctx context.Context, dir, name string, mode os.FileMode, conten
 //  3. Write content to a sibling temp file
 //     (`.<name>.fsatomic.<rand>`) with the requested mode
 //     via Openat into parentFd with O_NOFOLLOW.
-//  4. Fchmod + Fsync the temp file.
+//  4. Give the temp file the target's owner and group (Fchown),
+//     then the requested mode (Fchmod, after the chown, which
+//     clears setuid, and setgid on a group-executable file), then
+//     the target's SELinux label
+//     (security.selinux), and Fsync it. A new inode otherwise takes
+//     the writer's uid and gid and the label the kernel assigns at
+//     creation, and the replaced file's owner, group and label would
+//     be lost without any report. Any failure here removes the temp
+//     file and leaves the target as it was.
 //  5. Renameat2(RENAME_EXCHANGE) to swap temp ↔ target, OR
 //     fall back to Renameat (rename-into-place) on
 //     filesystems that don't support RENAME_EXCHANGE.
@@ -235,6 +245,10 @@ func AtomicReplace(ctx context.Context, fullPath string, mode os.FileMode, conte
 	if st.Mode&unix.S_IFMT != unix.S_IFREG {
 		return fmt.Errorf("fsatomic: target is not a regular file: %s (old bytes intact)", fullPath)
 	}
+	owner, err := readOwnerAndLabel(parentFd, base)
+	if err != nil {
+		return fmt.Errorf("fsatomic: read target owner and label: %w (old bytes intact)", err)
+	}
 
 	// Random temp suffix avoids intra-process goroutine
 	// collisions AND cross-process collisions.
@@ -260,15 +274,27 @@ func AtomicReplace(ctx context.Context, fullPath string, mode os.FileMode, conte
 		cleanup()
 		return fmt.Errorf("fsatomic: write temp: %w (old bytes intact)", err)
 	}
-	if err := tmpFile.Sync(); err != nil {
+	// Owner first: a chown clears setuid, and setgid on a
+	// group-executable file, so the mode must follow it.
+	if err := unix.Fchown(tmpFd, int(owner.uid), int(owner.gid)); err != nil {
 		cleanup()
-		return fmt.Errorf("fsatomic: fsync temp: %w (old bytes intact)", err)
+		return fmt.Errorf("fsatomic: fchown temp to the target's %d:%d: %w (old bytes intact)", owner.uid, owner.gid, err)
 	}
 	// Explicit Fchmod (umask may have masked off bits during
 	// O_CREAT).
 	if err := unix.Fchmod(tmpFd, uint32(mode)&0o7777); err != nil {
 		cleanup()
 		return fmt.Errorf("fsatomic: fchmod temp: %w (old bytes intact)", err)
+	}
+	if owner.label != nil {
+		if err := fsetxattr(tmpFd, labelXattr, owner.label, 0); err != nil {
+			cleanup()
+			return fmt.Errorf("fsatomic: copy the target's %s to temp: %w (old bytes intact)", labelXattr, err)
+		}
+	}
+	if err := tmpFile.Sync(); err != nil {
+		cleanup()
+		return fmt.Errorf("fsatomic: fsync temp: %w (old bytes intact)", err)
 	}
 	if err := tmpFile.Close(); err != nil {
 		_ = unix.Unlinkat(parentFd, tempName, 0)
@@ -296,6 +322,55 @@ func AtomicReplace(ctx context.Context, fullPath string, mode os.FileMode, conte
 		return fmt.Errorf("fsatomic: fsync parent dir post-swap: %w (new bytes published but not durable until next sync)", err)
 	}
 	return nil
+}
+
+// labelXattr is the attribute AtomicReplace copies from the target to the
+// new inode. Tests on hosts without SELinux point it at a user.* name.
+var labelXattr = "security.selinux"
+
+// fsetxattr is unix.Fsetxattr; tests replace it to inject a failure.
+var fsetxattr = unix.Fsetxattr
+
+// targetOwner is what AtomicReplace carries from the file it replaces to the
+// new inode.
+type targetOwner struct {
+	uid, gid uint32
+	label    []byte // nil when the target has no label
+}
+
+// readOwnerAndLabel opens base under parentFd without following a link and
+// reads its uid, gid and label. A filesystem or kernel without the label
+// attribute (ENODATA, ENOTSUP) gives a nil label; any other failure is an
+// error, so the caller refuses rather than publish a file without it.
+func readOwnerAndLabel(parentFd int, base string) (targetOwner, error) {
+	fd, err := unix.Openat(parentFd, base, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return targetOwner{}, err
+	}
+	defer unix.Close(fd)
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return targetOwner{}, err
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFREG {
+		return targetOwner{}, fmt.Errorf("target is not a regular file")
+	}
+	out := targetOwner{uid: st.Uid, gid: st.Gid}
+	for size := 256; ; size *= 2 {
+		buf := make([]byte, size)
+		n, err := unix.Fgetxattr(fd, labelXattr, buf)
+		switch {
+		case err == nil:
+			out.label = buf[:n]
+			return out, nil
+		case errors.Is(err, unix.ENODATA), errors.Is(err, unix.ENOTSUP), errors.Is(err, unix.EOPNOTSUPP):
+			return out, nil
+		case errors.Is(err, unix.ERANGE) && size < 1<<16:
+			continue
+		default:
+			return targetOwner{}, fmt.Errorf("read %s: %w", labelXattr, err)
+		}
+	}
 }
 
 // AtomicRemove unlinks fullPath. Errors with ErrNotExist if
@@ -346,6 +421,9 @@ func AtomicRemove(ctx context.Context, fullPath string) error {
 func safeOpenParentDir(fullPath string) (int, string, error) {
 	if !filepath.IsAbs(fullPath) {
 		return -1, "", fmt.Errorf("fsatomic: path must be absolute: %q", fullPath)
+	}
+	if hasDotDot(fullPath) {
+		return -1, "", fmt.Errorf("fsatomic: path must not have a '..' component: %q", fullPath)
 	}
 	cleaned := filepath.Clean(fullPath)
 	if cleaned == "/" {
@@ -457,4 +535,165 @@ func randomSuffix() string {
 	var b [8]byte
 	_, _ = rand.Read(b[:])
 	return hex.EncodeToString(b[:])
+}
+
+// IdentityLoss reports what an existing regular file at fullPath would lose if
+// it were replaced by a new inode or removed and re-created, which is what
+// AtomicReplace and AtomicRemove do. It returns a non-empty reason when the
+// file has more than one hard link (the other names would keep the old inode)
+// or carries any extended attribute other than security.selinux: POSIX ACLs,
+// file capabilities, IMA/EVM and user or trusted attributes are not carried to
+// the new inode, and no rollback restores them.
+//
+// A symbolic link at any component, the leaf included and dangling or not,
+// returns a reason. The primitives refuse such a path too, but only when they
+// reach that write, which in a step of several writes comes after the earlier
+// ones; reporting it here lets a caller refuse before the first write.
+//
+// An absent path, and anything else that is not a regular file, returns ""
+// with a nil error: there is nothing such a write would lose. Any error
+// reading the file's identity is returned, so a caller can refuse rather than
+// assume.
+//
+// This is a forward-path check. The primitives themselves do not apply it:
+// they also serve rollback, and rollback does not touch only files Kensa
+// wrote. Recovery rolls back every capturable pre-state, including one whose
+// step was never applied, so a rollback can replace a file as it was before
+// the transaction, without this check.
+func IdentityLoss(fullPath string) (string, error) {
+	if link, err := symlinkOnPath(fullPath); err != nil {
+		return "", err
+	} else if link != "" {
+		if link == filepath.Clean(fullPath) {
+			return "is a symbolic link, which the agent's writers refuse to replace", nil
+		}
+		return fmt.Sprintf("is reached through the symbolic link %s, which the agent's writers refuse to follow", link), nil
+	}
+	var st unix.Stat_t
+	if err := unix.Lstat(fullPath, &st); err != nil {
+		if errors.Is(err, unix.ENOENT) {
+			return "", nil
+		}
+		return "", fmt.Errorf("fsatomic: stat %s: %w", fullPath, err)
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFREG {
+		return "", nil
+	}
+	if st.Nlink > 1 {
+		return fmt.Sprintf("has %d hard links; replacing it would split them", st.Nlink), nil
+	}
+	fd, err := unix.Open(fullPath, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_NOCTTY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return "", fmt.Errorf("fsatomic: open %s to read its attributes: %w", fullPath, err)
+	}
+	defer unix.Close(fd)
+	var fst unix.Stat_t
+	if err := unix.Fstat(fd, &fst); err != nil {
+		return "", fmt.Errorf("fsatomic: fstat %s: %w", fullPath, err)
+	}
+	if fst.Dev != st.Dev || fst.Ino != st.Ino {
+		return "", fmt.Errorf("fsatomic: %s changed while its attributes were read", fullPath)
+	}
+	if fst.Nlink > 1 {
+		return fmt.Sprintf("has %d hard links; replacing it would split them", fst.Nlink), nil
+	}
+	names, err := listXattrs(fd)
+	if err != nil {
+		return "", fmt.Errorf("fsatomic: list extended attributes of %s: %w", fullPath, err)
+	}
+	var lost []string
+	for _, n := range names {
+		if n != "security.selinux" {
+			lost = append(lost, n)
+		}
+	}
+	if len(lost) > 0 {
+		sort.Strings(lost)
+		return fmt.Sprintf("carries extended attributes (%s) that replacing it would lose", strings.Join(lost, ", ")), nil
+	}
+	return "", nil
+}
+
+// listXattrs returns the extended attribute names of an open file. A
+// filesystem without extended attribute support has none.
+func listXattrs(fd int) ([]string, error) {
+	for {
+		size, err := unix.Flistxattr(fd, nil)
+		if errors.Is(err, unix.ENOTSUP) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if size == 0 {
+			return nil, nil
+		}
+		buf := make([]byte, size)
+		n, err := unix.Flistxattr(fd, buf)
+		if errors.Is(err, unix.ERANGE) {
+			continue // the list grew between the two calls
+		}
+		if err != nil {
+			return nil, err
+		}
+		var names []string
+		for _, b := range bytes.Split(buf[:n], []byte{0}) {
+			if len(b) > 0 {
+				names = append(names, string(b))
+			}
+		}
+		return names, nil
+	}
+}
+
+// SymlinkOnPath returns the first component of fullPath, the leaf included,
+// that is a symbolic link, or "" when there is none (an absent component ends
+// the walk). Rollback paths use it to refuse a link before their first
+// restore without the identity checks Apply needs.
+func SymlinkOnPath(fullPath string) (string, error) { return symlinkOnPath(fullPath) }
+
+// symlinkOnPath returns the first component of fullPath, the leaf included,
+// that is a symbolic link, as safeOpenParentDir and the primitives' leaf
+// checks would meet it. A missing component ends the walk: nothing below it
+// exists to be a link, and the write itself reports the missing parent. A
+// path with a ".." component is refused (hasDotDot).
+func symlinkOnPath(fullPath string) (string, error) {
+	if hasDotDot(fullPath) {
+		return "", fmt.Errorf("fsatomic: path must not have a '..' component: %q", fullPath)
+	}
+	cleaned := filepath.Clean(fullPath)
+	if !filepath.IsAbs(cleaned) {
+		return "", fmt.Errorf("fsatomic: path must be absolute: %q", fullPath)
+	}
+	cur := "/"
+	for _, component := range strings.Split(strings.TrimPrefix(cleaned, "/"), "/") {
+		if component == "" {
+			continue
+		}
+		cur = filepath.Join(cur, component)
+		var st unix.Stat_t
+		if err := unix.Lstat(cur, &st); err != nil {
+			if errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ENOTDIR) {
+				return "", nil
+			}
+			return "", fmt.Errorf("fsatomic: stat %s: %w", cur, err)
+		}
+		if st.Mode&unix.S_IFMT == unix.S_IFLNK {
+			return cur, nil
+		}
+	}
+	return "", nil
+}
+
+// hasDotDot reports whether p has a ".." component. The walks here follow the
+// lexically cleaned path, which differs from the kernel's reading of a path
+// whose ".." follows a symbolic link, so such a path is refused rather than
+// cleaned.
+func hasDotDot(p string) bool {
+	for _, c := range strings.Split(p, "/") {
+		if c == ".." {
+			return true
+		}
+	}
+	return false
 }

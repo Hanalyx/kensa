@@ -1,6 +1,6 @@
 spec:
     id: auditnl-rule-set
-    version: 0.7.2
+    version: 0.7.4
     status: draft
     tier: 1
 
@@ -275,8 +275,10 @@ spec:
               shows still in its prior state (fsatomic marks most errors
               before publishing that way; any other error is checked by that
               read), is left alone and not
-              rewritten. A restore writes with the handler's drop-in mode, so
-              it verifies the bytes only, and it reports the outcome from a
+              rewritten. A restore that leaves the prior bytes MUST report the
+              drop-in's mode and owner as observed after the restore, or say
+              they could not be read; it makes no claim about the mode, owner or
+              label the file had before. The restore reports the outcome from a
               read-back that runs even when the restore errors.
           type: security
           enforcement: error
@@ -562,6 +564,16 @@ spec:
               apply_delete_calls: 2
               detail: "this apply's 2 load(s) are no longer listed (verified)"
           references_constraints: [C-15]
+          priority: critical
+        - id: AC-24
+          description: |
+              On a real file, the result of a restore reports the mode and owner
+              the drop-in has afterwards: 0600 and its owner over an existing 0600
+              drop-in; 0640 and the agent's uid:gid for one removed before the
+              restore and re-created; and the observed values when the read before
+              the restore failed and the restore succeeded. It says nothing about
+              what the file kept or its label.
+          references_constraints: [C-16]
           priority: critical
 
     tags: [handler, auditnl, audit, netlink, agent, tier-1, phase-5]

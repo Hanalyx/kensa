@@ -9,12 +9,15 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/agent/fsatomic"
 	"github.com/Hanalyx/kensa/internal/agent/kernelio"
+	"github.com/Hanalyx/kensa/internal/pathguard"
 	"github.com/Hanalyx/kensa/internal/prestate"
 	"github.com/Hanalyx/kensa/internal/shellcapture"
 	"github.com/Hanalyx/kensa/internal/valueguard"
@@ -36,6 +39,16 @@ func existingMode(path string) os.FileMode {
 		return fsatomic.FileModeBits(info.Mode())
 	}
 	return cronFileMode
+}
+
+// statMode returns path's permission bits as read on the host, with any
+// error, so a caller that records or compares a mode does not assume one.
+func statMode(path string) (os.FileMode, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return 0, err
+	}
+	return fsatomic.FileModeBits(info.Mode()), nil
 }
 
 // Params is the decoded parameter struct for cron_job.
@@ -183,8 +196,8 @@ func (h *Handler) Apply(ctx context.Context, transport api.Transport, params api
 }
 
 // applyKernel writes the cron file atomically through the funnel (so the
-// footprint recorder observes the one file it touches), at the canonical
-// 0644 mode.
+// footprint recorder observes the one file it touches), keeping an existing
+// file's mode.
 func (h *Handler) applyKernel(ctx context.Context, ft kernelio.FileTransport, p *Params) (*api.StepResult, error) {
 	if err := kernelio.WriteFile(ctx, ft, p.Path, existingMode(p.Path), []byte(cronContent(p))); err != nil {
 		return nil, fmt.Errorf("cron_job: write %s: %w", p.Path, err)
@@ -202,6 +215,7 @@ func (h *Handler) applyShell(ctx context.Context, transport api.Transport, p *Pa
 		"printf '%%s' %s > %s && chmod 0644 %s",
 		shellEscape(cronContent(p)), shellEscape(path), shellEscape(path),
 	)
+	cmd = pathguard.Wrap(cmd, pathguard.Leaf(path))
 	res, err := transport.Run(ctx, cmd)
 	if err != nil {
 		return nil, fmt.Errorf("cron_job: apply transport error: %w", err)
@@ -231,15 +245,40 @@ func (h *Handler) Capture(ctx context.Context, transport api.Transport, params a
 	if err != nil {
 		return nil, err
 	}
+	data := map[string]interface{}{
+		"path":          path,
+		"file_existed":  fileExisted,
+		"prior_content": priorContent,
+	}
+	// The direct-SSH Apply sets mode 0644, so record the mode to put back.
+	// Recorded on both transports, so a rollback that runs over the shell
+	// can restore it whichever transport captured; only a pre-state from an
+	// earlier release lacks it. In agent mode the agent runs on the host and
+	// reads it directly.
+	if fileExisted {
+		if _, kio := transport.(kernelio.FileTransport); kio {
+			m, err := statMode(path)
+			if err != nil {
+				return nil, fmt.Errorf("cron_job: capture could not read the mode of %s: %w (%v)", path, api.ErrCaptureIncomplete, err)
+			}
+			data["prior_mode"] = fmt.Sprintf("%04o", m&0o7777)
+		} else {
+			mode, err := captureMode(ctx, transport, path)
+			if err != nil {
+				return nil, err
+			}
+			data["prior_mode"] = mode
+		}
+		// Rollback restores only a mode it can read back, so check it here.
+		if m, _ := data["prior_mode"].(string); !modePattern.MatchString(m) {
+			return nil, fmt.Errorf("cron_job: capture recorded mode %q of %s, which is not four octal digits: %w", m, path, api.ErrCaptureIncomplete)
+		}
+	}
 	return &api.PreState{
 		Mechanism:  mechanism,
 		Capturable: true,
 		CapturedAt: time.Now().UTC(),
-		Data: map[string]interface{}{
-			"path":          path,
-			"file_existed":  fileExisted,
-			"prior_content": priorContent,
-		},
+		Data:       data,
 	}, nil
 }
 
@@ -270,15 +309,31 @@ func (h *Handler) Rollback(ctx context.Context, transport api.Transport, pre *ap
 	priorContent, _ := pre.Data["prior_content"].(string)
 
 	if ft, ok := transport.(kernelio.FileTransport); ok {
-		return h.rollbackKernel(ctx, ft, path, priorContent, fileExisted)
+		priorMode, _ := pre.Data["prior_mode"].(string)
+		return h.rollbackKernel(ctx, ft, transport, path, priorContent, priorMode, fileExisted)
 	}
 
 	var cmd string
+	var legacy bool
 	if fileExisted {
 		cmd = fmt.Sprintf("printf '%%s' %s > %s", shellEscape(priorContent), shellEscape(path))
+		priorMode, _ := pre.Data["prior_mode"].(string)
+		switch {
+		case modePattern.MatchString(priorMode):
+			cmd += fmt.Sprintf(" && chmod %s %s", priorMode, shellEscape(path))
+		case priorMode == "":
+			legacy = true
+		default:
+			return &api.RollbackResult{
+				Success:    false,
+				Detail:     fmt.Sprintf("cron_job: rollback refused: recorded mode %q is not four octal digits", priorMode),
+				ExecutedAt: time.Now().UTC(),
+			}, nil
+		}
 	} else {
 		cmd = fmt.Sprintf("rm -f %s", shellEscape(path))
 	}
+	cmd = pathguard.Wrap(cmd, pathguard.Leaf(path))
 
 	res, err := transport.Run(ctx, cmd)
 	if err != nil {
@@ -291,6 +346,19 @@ func (h *Handler) Rollback(ctx context.Context, transport api.Transport, pre *ap
 			ExecutedAt: time.Now().UTC(),
 		}, nil
 	}
+	if legacy {
+		// The content is back, but Apply may have changed the mode (it sets
+		// 0644 over the shell) and the release that captured this pre-state
+		// did not record the old one, so the restore is not known to be
+		// complete. That is a failed rollback, as for file_absent's legacy
+		// pre-states.
+		return &api.RollbackResult{
+			Success: false,
+			Detail: fmt.Sprintf("cron_job: restored the content of %s, but its mode is unknown: the release that captured this pre-state did not record it, and Apply set 0644; check the mode by hand",
+				path),
+			ExecutedAt: time.Now().UTC(),
+		}, nil
+	}
 	return &api.RollbackResult{
 		Success:    true,
 		Detail:     fmt.Sprintf("cron_job: restored %s (file_existed=%v)", path, fileExisted),
@@ -299,11 +367,45 @@ func (h *Handler) Rollback(ctx context.Context, transport api.Transport, pre *ap
 }
 
 // rollbackKernel restores the prior cron file content atomically (or removes
-// it if it did not exist before Apply) through the funnel.
-func (h *Handler) rollbackKernel(ctx context.Context, ft kernelio.FileTransport, path, priorContent string, fileExisted bool) (*api.RollbackResult, error) {
+// it if it did not exist before Apply) through the funnel, then the recorded
+// mode, which a direct-SSH Apply may have changed to 0644.
+func (h *Handler) rollbackKernel(ctx context.Context, ft kernelio.FileTransport, transport api.Transport, path, priorContent, priorMode string, fileExisted bool) (*api.RollbackResult, error) {
 	if fileExisted {
+		if priorMode != "" && !modePattern.MatchString(priorMode) {
+			return &api.RollbackResult{
+				Success:    false,
+				Detail:     fmt.Sprintf("cron_job: rollback refused: recorded mode %q is not four octal digits", priorMode),
+				ExecutedAt: time.Now().UTC(),
+			}, nil
+		}
 		if err := kernelio.WriteFile(ctx, ft, path, existingMode(path), []byte(priorContent)); err != nil {
 			return nil, fmt.Errorf("cron_job: rollback restore %s: %w", path, err)
+		}
+		if priorMode == "" {
+			// As over the shell: an earlier release did not record the mode,
+			// and a direct-SSH Apply set 0644, so the restore is not known to
+			// be complete.
+			return &api.RollbackResult{
+				Success: false,
+				Detail: fmt.Sprintf("cron_job: restored the content of %s, but its mode is unknown: the release that captured this pre-state did not record it, and a direct-SSH Apply sets 0644; check the mode by hand",
+					path),
+				ExecutedAt: time.Now().UTC(),
+			}, nil
+		}
+		// A mode that cannot be read is set, not assumed.
+		want, _ := strconv.ParseUint(priorMode, 8, 32)
+		if m, err := statMode(path); err != nil || uint64(m&0o7777) != want {
+			res, err := transport.Run(ctx, pathguard.Wrap(fmt.Sprintf("chmod %s %s", priorMode, shellEscape(path)), pathguard.Leaf(path)))
+			if err != nil {
+				return nil, fmt.Errorf("cron_job: rollback chmod %s: %w", path, err)
+			}
+			if !res.OK() {
+				return &api.RollbackResult{
+					Success:    false,
+					Detail:     fmt.Sprintf("cron_job: restored the content of %s, but its mode %s could not be set: %s", path, priorMode, strings.TrimSpace(res.Stderr)),
+					ExecutedAt: time.Now().UTC(),
+				}, nil
+			}
 		}
 	} else if err := kernelio.RemoveFile(ctx, ft, path); err != nil {
 		return nil, fmt.Errorf("cron_job: rollback remove %s: %w", path, err)
@@ -325,7 +427,7 @@ func (h *Handler) readFile(ctx context.Context, transport api.Transport, path st
 		}
 		return c, existed, nil
 	}
-	cmd := shellcapture.ExistenceReadCmd("-e", shellEscape(path), "__KENSA_ABSENT__")
+	cmd := pathguard.Wrap(shellcapture.ExistenceReadCmd("-e", shellEscape(path), "__KENSA_ABSENT__"), pathguard.Leaf(path))
 	res, err := transport.Run(ctx, cmd)
 	if err != nil {
 		return "", false, fmt.Errorf("cron_job: capture transport error: %w", err)
@@ -343,6 +445,35 @@ func (h *Handler) readFile(ctx context.Context, transport api.Transport, path st
 		return "", false, fmt.Errorf("cron_job: capture decode failed for %s: %w", path, decErr)
 	}
 	return content, true, nil
+}
+
+// modePattern matches a recorded mode: four octal digits. No release
+// recorded a mode before this one, and a pre-state without one takes the
+// legacy branch.
+var modePattern = regexp.MustCompile(`^[0-7]{4}$`)
+
+// statModePattern matches what stat -c %a prints: the permission bits in
+// octal without leading zeros, so a file at 0044 prints 44.
+var statModePattern = regexp.MustCompile(`^[0-7]{1,4}$`)
+
+// captureMode reads path's permission bits over the shell, refusing a link.
+func captureMode(ctx context.Context, transport api.Transport, path string) (string, error) {
+	res, err := transport.Run(ctx, pathguard.Wrap("stat -c %a "+shellEscape(path), pathguard.Leaf(path)))
+	if err != nil {
+		return "", fmt.Errorf("cron_job: capture mode transport error: %w", err)
+	}
+	mode := strings.TrimSpace(res.Stdout)
+	if !res.OK() {
+		return "", fmt.Errorf("cron_job: capture mode failed for %s: %w (stderr: %s)", path, api.ErrCaptureIncomplete, strings.TrimSpace(res.Stderr))
+	}
+	if !statModePattern.MatchString(mode) {
+		return "", fmt.Errorf("cron_job: capture mode of %s: stat printed %q, which is not an octal mode: %w", path, mode, api.ErrCaptureIncomplete)
+	}
+	bits, err := strconv.ParseUint(mode, 8, 32)
+	if err != nil {
+		return "", fmt.Errorf("cron_job: capture mode of %s: %q: %v: %w", path, mode, err, api.ErrCaptureIncomplete)
+	}
+	return fmt.Sprintf("%04o", bits), nil
 }
 
 // shellEscape wraps s in single quotes for safe shell inclusion.

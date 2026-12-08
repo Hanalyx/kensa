@@ -13,6 +13,7 @@ import (
 	"github.com/Hanalyx/kensa/internal/agent/transport/local"
 	"github.com/Hanalyx/kensa/internal/engine"
 	"github.com/Hanalyx/kensa/internal/handlers/filecontent"
+	"github.com/Hanalyx/kensa/internal/pathguard"
 )
 
 // existingFileCapture returns the fake capture stdout for an existing file,
@@ -23,7 +24,7 @@ import (
 // what the real shell transport delivers.
 func existingFileCapture(mode, owner, group, selinux, content string) string {
 	b64 := base64.StdEncoding.EncodeToString([]byte(content))
-	return "EXISTS\n" + mode + "|" + owner + "|" + group + "\n" + selinux + "\n" + b64
+	return "EXISTS\n" + mode + "|" + owner + "|" + group + "|0|0\n" + selinux + "\n" + b64
 }
 
 // @spec handler-file-content
@@ -143,6 +144,8 @@ func TestRollback_AC05_RestoresPriorContent(t *testing.T) {
 			"mode":         "0644",
 			"owner":        "root",
 			"group":        "root",
+			"uid":          "0",
+			"gid":          "0",
 			"selinux":      "system_u:object_r:etc_t:s0",
 		},
 	}
@@ -163,7 +166,7 @@ func TestRollback_AC05_RestoresPriorContent(t *testing.T) {
 	if !strings.Contains(cmd, "chmod '0644'") {
 		t.Errorf("expected quoted chmod in restore pipeline; got %q", cmd)
 	}
-	if !strings.Contains(cmd, "chown 'root:root'") {
+	if !strings.Contains(cmd, "chown '+0:+0'") { // by the recorded ids
 		t.Errorf("expected quoted chown in restore pipeline; got %q", cmd)
 	}
 	if !strings.Contains(cmd, "chcon") {
@@ -457,10 +460,14 @@ func TestRollback_AgentMode_RestoresContent(t *testing.T) {
 // a given path, so tests can program FakeTransport responses.
 func captureCmd(path string) string {
 	q := "'" + strings.ReplaceAll(path, "'", `'\''`) + "'"
-	return fmt.Sprintf(
-		`if [ -e %[1]s ]; then printf 'EXISTS\n'; stat -c '%%a|%%U|%%G' %[1]s; ls -Zd %[1]s 2>/dev/null | awk '{print $1}'; base64 %[1]s; else printf 'ABSENT\n'; fi`,
+	base := fmt.Sprintf(
+		`if [ -e %[1]s ]; then printf 'EXISTS\n'; stat -c '%%a|%%U|%%G|%%u|%%g' %[1]s; ls -Zd %[1]s 2>/dev/null | awk '{print $1}'; base64 %[1]s; else printf 'ABSENT\n'; fi`,
 		q,
 	)
+	// Over a transport without fsatomic (the direct-SSH path), capture first
+	// refuses a symlinked target and a file capability.
+	return pathguard.Wrap(base, pathguard.Leaf(path),
+		pathguard.IfExists(path, pathguard.NoCapabilities([]string{path})))
 }
 
 // TestCaptureRollback_BytePerfect_TrailingNewline is the #247 regression test:

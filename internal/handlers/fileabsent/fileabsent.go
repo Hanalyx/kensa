@@ -14,6 +14,7 @@ import (
 
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/agent/fsatomic"
+	"github.com/Hanalyx/kensa/internal/pathguard"
 	"github.com/Hanalyx/kensa/internal/prestate"
 	"github.com/Hanalyx/kensa/internal/shellcapture"
 )
@@ -106,7 +107,7 @@ func (h *Handler) Apply(ctx context.Context, transport api.Transport, params api
 	}
 
 	// Direct-SSH fallback: shell pipeline (best-effort).
-	res, err := transport.Run(ctx, fmt.Sprintf("rm -f %s", shellEscape(p.Path)))
+	res, err := transport.Run(ctx, pathguard.Wrap(fmt.Sprintf("rm -f %s", shellEscape(p.Path)), pathguard.Leaf(p.Path)))
 	if err != nil {
 		return nil, fmt.Errorf("file_absent: apply transport error: %w", err)
 	}
@@ -134,7 +135,7 @@ func (h *Handler) Capture(ctx context.Context, transport api.Transport, params a
 	cmd := fmt.Sprintf(
 		`if [ -e %[1]s ]; then `+
 			`printf 'EXISTS\n'; `+
-			`stat -c '%%a|%%U|%%G' %[1]s; `+
+			`stat -c '%%a|%%U|%%G|%%u|%%g' %[1]s; `+
 			`ls -Zd %[1]s 2>/dev/null | awk '{print $1}'; `+
 			`base64 %[1]s; `+ // base64 (not cat): the transport trims stdout's
 			// trailing newline, dropping a file's final \n and restoring it one
@@ -142,6 +143,17 @@ func (h *Handler) Capture(ctx context.Context, transport api.Transport, params a
 			`else printf 'ABSENT\n'; fi`,
 		shellEscape(p.Path),
 	)
+	// Refuse a symlinked target before reading it: stat -c records the link's
+	// own mode while the shell tools follow it. Over the shell, Apply removes
+	// the file and rollback re-creates it as a new inode, which carries none
+	// of its hard links, ACLs or other extended attributes, so a direct-SSH
+	// capture refuses a file that has any. (In agent mode the pre-apply
+	// restorability gate makes the same refusal.)
+	guards := []string{pathguard.Leaf(p.Path)}
+	if _, agent := transport.(fsatomic.Transport); !agent {
+		guards = append(guards, pathguard.IdentityKept(p.Path))
+	}
+	cmd = pathguard.Wrap(cmd, guards...)
 	res, err := transport.Run(ctx, cmd)
 	if err != nil {
 		return nil, fmt.Errorf("file_absent: capture transport error: %w", err)
@@ -170,12 +182,13 @@ func (h *Handler) Capture(ctx context.Context, transport api.Transport, params a
 				"owner":        "",
 				"group":        "",
 				"selinux":      "",
+				"leaf_checked": true,
 			},
 		}, nil
 	}
 
 	rest := strings.TrimPrefix(res.Stdout, "EXISTS\n")
-	mode, owner, group, selinux, content, parseErr := parseCaptureOutput(rest)
+	mode, owner, group, uid, gid, selinux, content, parseErr := parseCaptureOutput(rest)
 	if parseErr != nil {
 		return nil, fmt.Errorf("file_absent: capture parse failed for %s: %w", p.Path, parseErr)
 	}
@@ -196,7 +209,10 @@ func (h *Handler) Capture(ctx context.Context, transport api.Transport, params a
 			"mode":         mode,
 			"owner":        owner,
 			"group":        group,
+			"uid":          uid,
+			"gid":          gid,
 			"selinux":      selinux,
+			"leaf_checked": true,
 		},
 	}, nil
 }
@@ -229,19 +245,21 @@ func (h *Handler) DescribePreState(pre *api.PreState) string {
 }
 
 // parseCaptureOutput parses: stat-line, SELinux-line, then file content.
-func parseCaptureOutput(s string) (mode, owner, group, selinux, content string, err error) {
+func parseCaptureOutput(s string) (mode, owner, group, uid, gid, selinux, content string, err error) {
 	idx := strings.Index(s, "\n")
 	if idx < 0 {
-		return "", "", "", "", "", fmt.Errorf("expected stat line in capture output")
+		return "", "", "", "", "", "", "", fmt.Errorf("expected stat line in capture output")
 	}
 	statLine := s[:idx]
 	rest := s[idx+1:]
 
-	fields := strings.SplitN(statLine, "|", 3)
-	if len(fields) != 3 {
-		return "", "", "", "", "", fmt.Errorf("expected 3 stat fields, got %d (line=%q)", len(fields), statLine)
+	// mode|owner|group|uid|gid; the ids let rollback chown a file whose owner
+	// or group has no name (stat prints UNKNOWN for it).
+	fields := strings.SplitN(statLine, "|", 5)
+	if len(fields) != 5 {
+		return "", "", "", "", "", "", "", fmt.Errorf("expected 5 stat fields, got %d (line=%q)", len(fields), statLine)
 	}
-	mode, owner, group = fields[0], fields[1], fields[2]
+	mode, owner, group, uid, gid = fields[0], fields[1], fields[2], fields[3], fields[4]
 	if len(mode) < 4 {
 		mode = strings.Repeat("0", 4-len(mode)) + mode
 	}
@@ -252,14 +270,14 @@ func parseCaptureOutput(s string) (mode, owner, group, selinux, content string, 
 		if selinux == "?" {
 			selinux = ""
 		}
-		return mode, owner, group, selinux, "", nil
+		return mode, owner, group, uid, gid, selinux, "", nil
 	}
 	selinux = strings.TrimSpace(rest[:idx])
 	if selinux == "?" {
 		selinux = ""
 	}
 	content = rest[idx+1:]
-	return mode, owner, group, selinux, content, nil
+	return mode, owner, group, uid, gid, selinux, content, nil
 }
 
 // Rollback recreates the file when file_existed=true. When
@@ -273,6 +291,43 @@ func (h *Handler) Rollback(ctx context.Context, transport api.Transport, pre *ap
 		return nil, errors.New("file_absent: pre-state missing 'path'")
 	}
 	fileExisted, _ := pre.Data["file_existed"].(bool)
+	// The owner is restored by the captured numeric ids when there are any:
+	// chown UNKNOWN (what stat prints for an id with no name) fails after the
+	// content is written. A pre-state with only that name cannot be put back,
+	// so it is refused before any change.
+	var chownSpec, namesCheck string
+	if fileExisted {
+		o, _ := pre.Data["owner"].(string)
+		g, _ := pre.Data["group"].(string)
+		u, _ := pre.Data["uid"].(string)
+		gi, _ := pre.Data["gid"].(string)
+		spec, specErr := shellcapture.ChownSpec(o, g, u, gi)
+		if specErr != nil {
+			return &api.RollbackResult{
+				Success:    false,
+				Detail:     fmt.Sprintf("file_absent: rollback refused before any change to %s: %v", path, specErr),
+				ExecutedAt: time.Now().UTC(),
+			}, nil
+		}
+		chownSpec = spec
+		// A pre-state from an earlier release has names only; a name that no
+		// longer resolves would fail at the chown after the write. Check it
+		// first, read-only.
+		if check := shellcapture.NamesResolveCommand(o, g, u, gi); check != "" {
+			namesCheck = check
+			res, runErr := transport.Run(ctx, check)
+			if runErr != nil {
+				return nil, fmt.Errorf("file_absent: rollback owner check transport error: %w", runErr)
+			}
+			if !res.OK() {
+				return &api.RollbackResult{
+					Success:    false,
+					Detail:     fmt.Sprintf("file_absent: rollback refused before any change to %s: the recorded owner %q or group %q no longer exists on the host, and the pre-state has no numeric ids", path, o, g),
+					ExecutedAt: time.Now().UTC(),
+				}, nil
+			}
+		}
+	}
 
 	if !fileExisted {
 		return &api.RollbackResult{
@@ -284,9 +339,22 @@ func (h *Handler) Rollback(ctx context.Context, transport api.Transport, pre *ap
 
 	content, _ := pre.Data["content"].(string)
 	mode, _ := pre.Data["mode"].(string)
-	owner, _ := pre.Data["owner"].(string)
-	group, _ := pre.Data["group"].(string)
 	selinux, _ := pre.Data["selinux"].(string)
+
+	// A release before this one did not refuse a link at capture, and stat -c
+	// records a link's own mode, 777; its Apply then removed the link. Such a
+	// pre-state looks like a real file at 0777, and re-creating it would make
+	// a world-writable file. Refuse a pre-state without this release's marker
+	// that holds that mode: a real 0777 file is rare, and unsafe anyway.
+	if checked, _ := pre.Data["leaf_checked"].(bool); !checked && (mode == "777" || mode == "0777") {
+		return &api.RollbackResult{
+			Success: false,
+			Detail: fmt.Sprintf("file_absent: rollback refused: the pre-state for %s was recorded by an earlier release with mode 0777, "+
+				"the mode that release recorded for a symbolic link, so %s was most likely a symbolic link that its Apply removed; "+
+				"re-creating a regular file at 0777 would leave a world-writable file, so re-create %s by hand as a link to its original target", path, path, path),
+			ExecutedAt: time.Now().UTC(),
+		}, nil
+	}
 
 	// When transport is
 	// fsatomic.Transport, use AtomicWrite for crash-safe file
@@ -337,27 +405,32 @@ func (h *Handler) Rollback(ctx context.Context, transport api.Transport, pre *ap
 		// chown/chcon via shell — single-syscall ops, no
 		// atomicity advantage from rewriting in Go today.
 		var attrCmds []string
-		if owner != "" || group != "" {
-			spec := owner
-			if group != "" {
-				spec += ":" + group
-			}
-			attrCmds = append(attrCmds, fmt.Sprintf("chown %s %s", shellEscape(spec), shellEscape(path)))
+		if chownSpec != "" {
+			spec := chownSpec
+			// chown clears setuid, and setgid on a group-executable file,
+			// so the captured mode is set again after it.
+			attrCmds = append(attrCmds, fmt.Sprintf("chown %s %s", shellEscape(spec), shellEscape(path)),
+				fmt.Sprintf("chmod %s %s", shellEscape(mode), shellEscape(path)))
 		}
 		if selinux != "" {
 			attrCmds = append(attrCmds, fmt.Sprintf("chcon --no-dereference %s %s", shellEscape(selinux), shellEscape(path)))
 		}
 		if len(attrCmds) > 0 {
-			res, err := transport.Run(ctx, strings.Join(attrCmds, " && "))
+			// The link check sits in the same command as the chown, chmod
+			// and chcon it protects: the write above refused a link, but the
+			// path is named again here.
+			res, err := transport.Run(ctx, pathguard.Wrap(strings.Join(attrCmds, " && "), pathguard.Leaf(path)))
 			if err != nil {
 				return nil, fmt.Errorf("file_absent: rollback attr-restore transport error: %w", err)
 			}
 			if !res.OK() {
 				return &api.RollbackResult{
-					Success:        false,
-					Detail:         fmt.Sprintf("file_absent: rollback wrote bytes but attr-restore failed (exit %d): %s", res.ExitCode, strings.TrimSpace(res.Stderr)),
-					PartialRestore: true,
-					ExecutedAt:     time.Now().UTC(),
+					Success: false,
+					// The content is back but the owner, mode or label is not:
+					// a failed rollback, not a partial restore (PartialRestore
+					// means the primary state was restored).
+					Detail:     fmt.Sprintf("file_absent: rollback wrote the content but restoring the owner, mode or label failed (exit %d): %s", res.ExitCode, strings.TrimSpace(res.Stderr)),
+					ExecutedAt: time.Now().UTC(),
 				}, nil
 			}
 		}
@@ -370,21 +443,29 @@ func (h *Handler) Rollback(ctx context.Context, transport api.Transport, pre *ap
 
 	// Direct-SSH fallback: shell pipeline.
 	cmds := []string{fmt.Sprintf("printf '%%s' %s > %s", shellEscape(content), shellEscape(path))}
+	// chown before chmod: chown clears setuid, and setgid on a
+	// group-executable file.
+	if chownSpec != "" {
+		spec := chownSpec
+		cmds = append(cmds, fmt.Sprintf("chown %s %s", shellEscape(spec), shellEscape(path)))
+	}
 	if mode != "" {
 		cmds = append(cmds, fmt.Sprintf("chmod %s %s", shellEscape(mode), shellEscape(path)))
-	}
-	if owner != "" || group != "" {
-		spec := owner
-		if group != "" {
-			spec += ":" + group
-		}
-		cmds = append(cmds, fmt.Sprintf("chown %s %s", shellEscape(spec), shellEscape(path)))
 	}
 	if selinux != "" {
 		cmds = append(cmds, fmt.Sprintf("chcon --no-dereference %s %s", shellEscape(selinux), shellEscape(path)))
 	}
 
-	res, err := transport.Run(ctx, strings.Join(cmds, " && "))
+	// Refuse a target that is now a symbolic link rather than write and
+	// chmod through it. A pre-state an earlier release captured through a
+	// link is refused above by its mode: that release's Apply removed the
+	// link, so the path is absent here and this guard passes.
+	if namesCheck != "" {
+		// The names check runs again in the command it protects: a deadman
+		// runs recorded commands one by one and may go on past the first.
+		cmds = append([]string{namesCheck}, cmds...)
+	}
+	res, err := transport.Run(ctx, pathguard.Wrap(strings.Join(cmds, " && "), pathguard.Leaf(path)))
 	if err != nil {
 		return nil, fmt.Errorf("file_absent: rollback transport error: %w", err)
 	}

@@ -1,6 +1,6 @@
 spec:
     id: handler-sysctl-set
-    version: 0.1.0
+    version: 0.3.2
     status: draft
     tier: 1
 
@@ -61,6 +61,33 @@ spec:
           type: security
           enforcement: error
 
+        - id: C-05
+          description: |
+              On the kernel-IO path the persist drop-in is replaced with a new
+              inode. Apply MUST refuse, before the runtime write and before any
+              file change, when the existing drop-in has more than one hard link or
+              any extended attribute other than security.selinux, or when that
+              cannot be read.
+          type: security
+          enforcement: error
+
+        - id: C-06
+          description: |
+              Over direct SSH, Apply and Rollback write through the leaf name with printf > path
+              and roll back with printf > path or rm -f path. Capture, Apply and Rollback
+              MUST refuse, before any change, a symbolic link at the file (dangling or
+              not) or a symbolic link among its parents that fails the parent rule
+              (file_permissions C-09). [ -e ] is false for a
+              dangling link, so without this a link was captured as absent, written
+              through, and "restored" by removing only the link.
+              The persist file's guard MUST run with the runtime write, in Apply and
+              in the shell Rollback, so the runtime value is unchanged when the drop-in
+              is refused, also when the recorded commands run one at a time. On the kernel-IO path the
+              identity check (C-05) MUST also refuse a symbolic link at any component of
+              the persist file, before the runtime write.
+          type: security
+          enforcement: error
+
     acceptance_criteria:
         - id: AC-01
           description: |
@@ -109,6 +136,26 @@ spec:
               persist-file is not touched.
           references_constraints: [C-01]
           priority: high
+        - id: AC-07
+          description: |
+              With the identity probe reporting a hard link, or failing, Apply on
+              the kernel-IO path returns Success=false with the runtime value and
+              the drop-in unchanged.
+          references_constraints: [C-05]
+          priority: critical
+        - id: AC-08
+          description: |
+              With the real identity probe, a persist file that is a symbolic link
+              refuses kernel-IO Apply with the runtime value and the files unchanged.
+          references_constraints: [C-06]
+          priority: critical
+        - id: AC-09
+          description: |
+              Over a real shell with a stub sysctl: a dangling link at the persist file
+              refuses Capture and Apply with no runtime write and nothing written at the
+              target; Rollback refuses, writes no runtime value and leaves the link.
+          references_constraints: [C-06]
+          priority: critical
 
     depends_on:
         - spec_id: handler-interface

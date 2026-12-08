@@ -870,7 +870,10 @@ func TestRestoreDropinReportsRestoreErrors(t *testing.T) {
 		{"bytes differ after a clean restore", auditnl.WriteFault{Silent: true}, 0,
 			xattrDropin + " does not match its prior state after the restore", false},
 		{"restore errored but landed", auditnl.WriteFault{Published: true, Err: restoreErr}, 0,
-			"restoring " + xattrDropin + " reported an error (" + restoreErr.Error() + "), but it holds its prior bytes again (bytes verified, written with mode 0640)", true},
+			"restoring " + xattrDropin + " reported an error (" + restoreErr.Error() + "), but it holds its prior bytes again (bytes verified; ", true},
+		// The mode and owner that follow are read from the host's own file
+		// system, which the fake transport does not touch; the real-file
+		// cases are TestRestoreDropin_ReportsTheObservedModeAndOwner.
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

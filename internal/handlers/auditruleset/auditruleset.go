@@ -20,13 +20,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/agent/auditnl"
 	"github.com/Hanalyx/kensa/internal/agent/kernelio"
 	"github.com/Hanalyx/kensa/internal/check"
+	"github.com/Hanalyx/kensa/internal/pathguard"
 	"github.com/Hanalyx/kensa/internal/prestate"
 	"github.com/Hanalyx/kensa/internal/shellcapture"
 )
@@ -539,10 +542,12 @@ func writeIntact(err error) bool {
 // the prior bytes or no file, unless the write did not change it. A write
 // whose error says the old bytes are intact is left alone, and so is a file a
 // read shows still in its prior state, so a failure before publishing does
-// not rewrite the file unless that read fails too. A restore writes with auditFileMode, as Apply's own
-// write and Rollback do, so it verifies the bytes only: a prior mode, owner
-// or SELinux label other than what the agent writes is not kept. The outcome
-// comes from a read-back, which runs even when the restore itself errors.
+// not rewrite the file unless that read fails too. A restore goes through
+// kernelio.WriteFile. The detail of a restore that left the prior bytes gives
+// the mode and owner the file has afterwards, read on the host, or says they
+// could not be read; it makes no claim about what they were before or about
+// the label. The outcome comes from a read-back, which runs even when the
+// restore itself errors.
 func restoreDropin(ctx context.Context, at auditnl.AuditTransport, path, prior string, existed bool, werr error) string {
 	if writeIntact(werr) {
 		return fmt.Sprintf("%s left as it was: the write failed before publishing", path)
@@ -564,6 +569,7 @@ func restoreDropin(ctx context.Context, at auditnl.AuditTransport, path, prior s
 		err = kernelio.RemoveFile(ctx, at, path)
 	}
 	same, rerr := inPrior()
+	attrs := observedModeOwner(path)
 	switch {
 	case rerr != nil && err != nil:
 		return fmt.Sprintf("tried to restore %s (%v) but could not read it back (%v), so it may hold this apply's lines",
@@ -581,10 +587,24 @@ func restoreDropin(ctx context.Context, at auditnl.AuditTransport, path, prior s
 		return fmt.Sprintf("removed %s, which did not exist before (verified)", path)
 	case err != nil:
 		return fmt.Sprintf("restoring %s reported an error (%v), but it holds its prior bytes again "+
-			"(bytes verified, written with mode %#o)", path, err, auditFileMode)
+			"(bytes verified; %s)", path, err, attrs)
 	default:
-		return fmt.Sprintf("restored the prior bytes of %s (bytes verified, written with mode %#o)", path, auditFileMode)
+		return fmt.Sprintf("restored the prior bytes of %s (bytes verified; %s)", path, attrs)
 	}
+}
+
+// observedModeOwner reports the mode and owner path has now, read on the host
+// (the agent runs there), or that they could not be read.
+func observedModeOwner(path string) string {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return fmt.Sprintf("its mode and owner could not be read (%v)", err)
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return "its mode and owner could not be read"
+	}
+	return fmt.Sprintf("it now has mode %04o, owner %d:%d", uint32(st.Mode)&0o7777, st.Uid, st.Gid)
 }
 
 func lineTexts(pls []pendingLine) []string {
@@ -670,7 +690,7 @@ func (h *Handler) applyShell(ctx context.Context, transport api.Transport, p *Pa
 	// would compile and load the directive, which is the thing this flag exists
 	// to avoid.
 	if p.PersistOnly {
-		cmd := fmt.Sprintf("printf '%%s' %s > %s", shellEscape(merged), shellEscape(path))
+		cmd := pathguard.Wrap(fmt.Sprintf("printf '%%s' %s > %s", shellEscape(merged), shellEscape(path)), pathguard.Leaf(path))
 		res, err := transport.Run(ctx, cmd)
 		if err != nil {
 			return nil, fmt.Errorf("audit_rule_set: persist_only write transport error: %w", err)
@@ -693,6 +713,7 @@ func (h *Handler) applyShell(ctx context.Context, transport api.Transport, p *Pa
 			"printf '%%s' %s > %s && { augenrules --load >/dev/null 2>&1 || true; }",
 			shellEscape(merged), shellEscape(path),
 		)
+		cmd = pathguard.Wrap(cmd, pathguard.Leaf(path))
 		res, err := transport.Run(ctx, cmd)
 		if err != nil {
 			return nil, fmt.Errorf("audit_rule_set: staged apply transport error: %w", err)
@@ -714,6 +735,7 @@ func (h *Handler) applyShell(ctx context.Context, transport api.Transport, p *Pa
 		"printf '%%s' %s > %s && augenrules --load",
 		shellEscape(merged), shellEscape(path),
 	)
+	cmd = pathguard.Wrap(cmd, pathguard.Leaf(path))
 	res, err := transport.Run(ctx, cmd)
 	if err != nil {
 		return nil, fmt.Errorf("audit_rule_set: apply transport error: %w", err)
@@ -833,7 +855,7 @@ func (h *Handler) captureNetlink(ctx context.Context, at auditnl.AuditTransport,
 // captureShell records whether the rule file existed and its content.
 func (h *Handler) captureShell(ctx context.Context, transport api.Transport, p *Params) (*api.PreState, error) {
 	path := p.RuleFile
-	cmd := shellcapture.ExistenceReadCmd("-e", shellEscape(path), "__KENSA_ABSENT__")
+	cmd := pathguard.Wrap(shellcapture.ExistenceReadCmd("-e", shellEscape(path), "__KENSA_ABSENT__"), pathguard.Leaf(path))
 	res, err := transport.Run(ctx, cmd)
 	if err != nil {
 		return nil, fmt.Errorf("audit_rule_set: capture transport error: %w", err)
@@ -1182,6 +1204,7 @@ func (h *Handler) rollbackShell(ctx context.Context, transport api.Transport, pa
 			shellEscape(r.content), shellEscape(path), augenrules,
 		)
 	}
+	cmd = pathguard.Wrap(cmd, pathguard.Leaf(path))
 
 	res, err := transport.Run(ctx, cmd)
 	if err != nil {

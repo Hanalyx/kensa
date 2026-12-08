@@ -1,6 +1,6 @@
 spec:
     id: handler-dconf-set
-    version: 0.2.0
+    version: 0.4.2
     status: draft
     tier: 1
     context:
@@ -98,6 +98,27 @@ spec:
               left as found.
           type: security
           enforcement: error
+
+        - id: C-09
+          description: |
+              Over direct SSH, Apply (profile, snippet, lock) and Rollback write through the leaf name with printf > path
+              and roll back with printf > path or rm -f path. Capture, Apply and Rollback
+              MUST refuse, before any change, a symbolic link at the file (dangling or
+              not) or a symbolic link among its parents that fails the parent rule
+              (file_permissions C-09). [ -e ] is false for a
+              dangling link, so without this a link was captured as absent, written
+              through, and "restored" by removing only the link.
+              Apply MUST check every file it writes in one read-only command before its
+              first write, and Rollback every file it restores before its first restore,
+              so a refusal never comes after another file was changed. In agent mode
+              Rollback MUST likewise check the lock and the snippet for a symbolic
+              link anywhere on their paths before restoring either. Each shell restore
+              command MUST check both files, so a link at either stops both restores,
+              also when the recorded commands run one at a time; so MUST the cleanup
+              of created directories and profile and the dconf update that follow.
+          type: security
+          enforcement: error
+
     acceptance_criteria:
         - id: AC-01
           description: Apply writes the key snippet and runs `dconf update`.
@@ -144,6 +165,21 @@ spec:
               leaving a still-shared profile/dir in place.
           references_constraints: [C-08]
           priority: critical
+        - id: AC-11
+          description: |
+              Over a real shell: a link at the lock refuses Apply before the profile or
+              the snippet is written, and refuses Rollback before the snippet is
+              restored; the link stays.
+          references_constraints: [C-09]
+          priority: critical
+        - id: AC-12
+          description: |
+              In agent mode, a rollback whose snippet became a link after Apply
+              refuses before restoring the lock: the lock keeps its applied content
+              and the link's target is not written.
+          references_constraints: [C-09]
+          priority: critical
+
     depends_on:
         - spec_id: handler-interface
           relationship: requires

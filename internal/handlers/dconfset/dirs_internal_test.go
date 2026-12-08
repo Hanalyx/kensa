@@ -7,6 +7,7 @@ import (
 
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/agent/kernelio"
+	"github.com/Hanalyx/kensa/internal/pathguard"
 )
 
 // decodeParams rejects a db/file that is not a single path component, so a
@@ -77,9 +78,10 @@ func TestRollback_RemovesDirsAndCreatedProfile(t *testing.T) {
 	t.Run("handler-dconf-set/AC-10", func(t *testing.T) {})
 	f := kernelio.NewFakeSysctl()
 	// rmdir of the db dir succeeds (empty) so the profile becomes removable.
-	f.RunResults = map[string]*api.CommandResult{
-		"rmdir '/etc/dconf/db/local.d' 2>/dev/null": {ExitCode: 0},
-	}
+	// Each cleanup command carries the step's guards for the lock and snippet.
+	guards := []string{pathguard.Leaf("/etc/dconf/db/local.d/locks/00-login"), pathguard.Leaf("/etc/dconf/db/local.d/00-login")}
+	rmdir := pathguard.Wrap("rmdir '/etc/dconf/db/local.d' 2>/dev/null", guards...)
+	f.RunResults = map[string]*api.CommandResult{rmdir: {ExitCode: 0}}
 	pre := &api.PreState{
 		Mechanism: mechanism,
 		Data: map[string]interface{}{
@@ -96,10 +98,10 @@ func TestRollback_RemovesDirsAndCreatedProfile(t *testing.T) {
 	}
 	var sawRmdir, sawProfileRm bool
 	for _, c := range f.Runs {
-		if c == "rmdir '/etc/dconf/db/local.d' 2>/dev/null" {
+		if c == rmdir {
 			sawRmdir = true
 		}
-		if c == "rm -f '/etc/dconf/profile/local'" {
+		if c == pathguard.Wrap("rm -f '/etc/dconf/profile/local'", append(guards, pathguard.Leaf("/etc/dconf/profile/local"))...) {
 			sawProfileRm = true
 		}
 	}
@@ -123,8 +125,9 @@ func TestRollback_KeepsProfileWhenDirShared(t *testing.T) {
 	t.Run("handler-dconf-set/AC-10", func(t *testing.T) {})
 	f := kernelio.NewFakeSysctl()
 	// rmdir fails (dir not empty — another snippet remains).
+	guards := []string{pathguard.Leaf("/etc/dconf/db/local.d/locks/00-login"), pathguard.Leaf("/etc/dconf/db/local.d/00-login")}
 	f.RunResults = map[string]*api.CommandResult{
-		"rmdir '/etc/dconf/db/local.d' 2>/dev/null": {ExitCode: 1, Stderr: "directory not empty"},
+		pathguard.Wrap("rmdir '/etc/dconf/db/local.d' 2>/dev/null", guards...): {ExitCode: 1, Stderr: "directory not empty"},
 	}
 	pre := &api.PreState{
 		Mechanism: mechanism,
@@ -140,7 +143,7 @@ func TestRollback_KeepsProfileWhenDirShared(t *testing.T) {
 		t.Fatalf("Rollback: %v", err)
 	}
 	for _, c := range f.Runs {
-		if c == "rm -f '/etc/dconf/profile/local'" {
+		if strings.Contains(c, "rm -f '/etc/dconf/profile/local'") {
 			t.Errorf("profile must NOT be removed when the db dir is still shared; Runs=%v", f.Runs)
 		}
 	}

@@ -2,12 +2,15 @@ package cronjob_test
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/agent/footprint"
 	"github.com/Hanalyx/kensa/internal/agent/kernelio"
+	"github.com/Hanalyx/kensa/internal/agent/transport/local"
 	"github.com/Hanalyx/kensa/internal/handlers/cronjob"
 )
 
@@ -71,6 +74,8 @@ func TestRoundTrip_Kernel_RemovesWhenAbsent(t *testing.T) {
 }
 
 // Kernel-IO round trip: a pre-existing cron file is restored byte-perfect.
+// It runs on a real file through the local agent transport, since capture
+// reads the file's mode on the host.
 //
 // @spec footprint-funnel
 // @ac AC-04
@@ -80,21 +85,33 @@ func TestRoundTrip_Kernel_RestoresPrior(t *testing.T) {
 	t.Run("footprint-funnel/AC-04", func(t *testing.T) {})
 	t.Run("handler-cron-job/AC-04", func(t *testing.T) {})
 	const prior = "# operator job\n0 1 * * * root /opt/old\n"
-	f := kernelio.NewFakeSysctl()
-	f.Files[kPath] = prior
+	path := filepath.Join(t.TempDir(), "kensa-audit")
+	if err := os.WriteFile(path, []byte(prior), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	params := kParams()
+	params["file"] = path
+	tr := local.New()
 	h := cronjob.New()
-	pre, err := h.Capture(context.Background(), f, kParams())
+	pre, err := h.Capture(context.Background(), tr, params)
 	if err != nil {
 		t.Fatalf("Capture: %v", err)
 	}
-	if _, err := h.Apply(context.Background(), f, kParams(), nil); err != nil {
+	if _, err := h.Apply(context.Background(), tr, params, nil); err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
-	if _, err := h.Rollback(context.Background(), f, pre); err != nil {
-		t.Fatalf("Rollback: %v", err)
+	if rb, err := h.Rollback(context.Background(), tr, pre); err != nil || !rb.Success {
+		t.Fatalf("Rollback: %v %+v", err, rb)
 	}
-	if f.Files[kPath] != prior {
-		t.Errorf("rollback not byte-perfect: got %q, want %q", f.Files[kPath], prior)
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != prior {
+		t.Errorf("rollback not byte-perfect: got %q, want %q", got, prior)
+	}
+	if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Errorf("rollback mode: %v %v, want 0600", fi.Mode(), err)
 	}
 }
 
