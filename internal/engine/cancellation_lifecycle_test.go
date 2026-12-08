@@ -28,10 +28,14 @@ type cancellationStore struct {
 }
 
 func (s *cancellationStore) PrepareTransaction(ctx context.Context, en api.JournalEntry, pre []api.PreState) error {
+	return s.PrepareAdmitted(ctx, en, pre, nil)
+}
+
+func (s *cancellationStore) PrepareAdmitted(ctx context.Context, en api.JournalEntry, pre []api.PreState, keys []string) error {
 	if s.prepareErr != nil {
 		return s.prepareErr
 	}
-	err := s.SQLite.PrepareTransaction(ctx, en, pre)
+	err := s.SQLite.PrepareAdmitted(ctx, en, pre, keys)
 	if err != nil {
 		return err
 	}

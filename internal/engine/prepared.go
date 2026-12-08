@@ -10,12 +10,31 @@ import (
 	"github.com/Hanalyx/kensa/internal/store"
 )
 
-func (e *Engine) prepare(ctx context.Context, txn *api.Transaction, pre []api.PreState) error {
+// prepare writes the PREPARE. On a store with the admission gate it is
+// refused, writing nothing, while another transaction is unfinished on any
+// of keys; the check and the write are one step under the store's write
+// lock, so two processes on one store cannot both be admitted.
+func (e *Engine) prepare(ctx context.Context, txn *api.Transaction, pre []api.PreState, keys []string) error {
+	entry := api.JournalEntry{TxnID: txn.ID, HostID: txn.HostID, RuleID: txn.RuleID, Transactional: txn.Transactional, Phase: "prepared", Cursor: -1, Intent: txn.Steps, CreatedAt: time.Now().UTC()}
+	if as, ok := e.store.(interface {
+		PrepareAdmitted(context.Context, api.JournalEntry, []api.PreState, []string) error
+	}); ok {
+		err := as.PrepareAdmitted(ctx, entry, pre, keys)
+		var unfinished *store.UnfinishedError
+		if errors.As(err, &unfinished) {
+			return e.describeUnfinished(ctx, unfinished.Unfinished, admissionConsequence)
+		}
+		return err
+	}
 	if js, ok := e.store.(JournalStore); ok {
-		return js.PrepareTransaction(ctx, api.JournalEntry{TxnID: txn.ID, HostID: txn.HostID, RuleID: txn.RuleID, Transactional: txn.Transactional, Phase: "prepared", Cursor: -1, Intent: txn.Steps, CreatedAt: time.Now().UTC()}, pre)
+		return js.PrepareTransaction(ctx, entry, pre)
 	}
 	return e.store.PersistPreStates(ctx, txn.ID, pre)
 }
+
+// admissionConsequence is what an unfinished transaction refuses for new
+// work on its host.
+const admissionConsequence = "no new work starts on the host until it is finished; nothing was changed"
 
 // errMissingArmHost refuses an arm with no host identity: its record could
 // not be matched to the host it guards.

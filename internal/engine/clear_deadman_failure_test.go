@@ -19,6 +19,16 @@ import (
 // record.
 type clearFailingStore struct{ *store.SQLite }
 
+// preGateStore hides the admission gate: the engine falls back to the
+// unguarded PREPARE, as a store shared with a process of a build without
+// the gate would let it. It is the only way two transactions on one host
+// reach the arm together, so it reaches the post-arm check that remains as
+// a defense.
+type preGateStore struct{ clearFailingStore }
+
+func (preGateStore) PrepareAdmitted() {}
+func (preGateStore) UnfinishedOn()    {}
+
 func (clearFailingStore) ClearDeadman(context.Context, uuid.UUID) error {
 	return errors.New("injected: clear retained deadman failed")
 }
@@ -29,7 +39,7 @@ func runOwned(t *testing.T, e *Engine, h *FakeHandler, host string) (*api.Transa
 	txn := &api.Transaction{ID: uuid.New(), HostID: host, RuleID: "clear", Transactional: true, StartedAt: time.Now().UTC(),
 		Steps: []api.Step{{Index: 0, Mechanism: h.Name()}}}
 	pre := []api.PreState{{StepIndex: 0, Mechanism: h.Name(), Capturable: true, Data: map[string]interface{}{"fake": true}}}
-	if err := e.prepare(ctx, txn, pre); err != nil {
+	if err := e.prepare(ctx, txn, pre, nil); err != nil {
 		t.Fatal(err)
 	}
 	return txn, e.executePrepared(e.withExecution(ctx, txn), NewFakeTransport(), txn, txn.StartedAt, pre, true)
@@ -84,7 +94,17 @@ func TestAConfirmedCancelWhoseRecordCannotBeClearedKeepsTheChange(t *testing.T) 
 		blocker := &retainedFailureTimer{cancelErr: errors.New("completion unknown")}
 		runOwned(t, New(WithStore(clearFailingStore{s}), WithRegistry(reg), WithDeadman(blocker)), h, "h")
 		applied := h.ApplyCalls
-		txn, refused := runOwned(t, e, h, "h")
+		captured := h.CaptureCalls
+		// The second run is refused before capture: the retained-work gate
+		// sees the first one's legs, and the admission gate stands behind it.
+		gated, err := e.Run(ctx, NewFakeTransport(), &api.Transaction{ID: uuid.New(), HostID: "h", RuleID: "clear", Transactional: true,
+			Steps: []api.Step{{Index: 0, Mechanism: h.Name()}}}, false)
+		if err != nil || gated.Error == nil || !(strings.Contains(gated.Error.Error(), "retained deadman work") || strings.Contains(gated.Error.Error(), "unfinished transaction")) ||
+			!gated.HostUnchanged || h.ApplyCalls != applied || h.CaptureCalls != captured {
+			t.Fatalf("the second run was not refused before capture: %v %v apply=%d/%d capture=%d/%d", gated.Error, err, h.ApplyCalls, applied, h.CaptureCalls, captured)
+		}
+		// Without the gate, the second arms and its post-arm check refuses.
+		txn, refused := runOwned(t, New(WithStore(preGateStore{clearFailingStore{s}}), WithRegistry(reg), WithDeadman(&retainedFailureTimer{})), h, "h")
 		if refused.Status != api.StatusErrored || !refused.HostUnchanged || h.ApplyCalls != applied {
 			t.Fatalf("the run was not refused before Apply: %+v", refused)
 		}

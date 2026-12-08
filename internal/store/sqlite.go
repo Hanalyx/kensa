@@ -210,6 +210,11 @@ func (s *SQLite) migrate(ctx context.Context) error {
 		return err
 	}
 	for v := current; v < schemaVersion; v++ {
+		if v == 3 {
+			if err := refuseInterruptedLegacy(ctx, conn, s.path); err != nil {
+				return err
+			}
+		}
 		if _, err := conn.ExecContext(ctx, migrations[v]); err != nil {
 			return fmt.Errorf("store: migration %d failed: %w", v+1, err)
 		}
@@ -225,6 +230,51 @@ func (s *SQLite) migrate(ctx context.Context) error {
 		return fmt.Errorf("store: commit migration: %w", err)
 	}
 	return nil
+}
+
+// ErrInterruptedLegacy refuses migration 4 of a store that holds a
+// transaction an earlier release left interrupted.
+var ErrInterruptedLegacy = errors.New("store: holds interrupted transactions recorded by an earlier release")
+
+// refuseInterruptedLegacy refuses migration 4 while the store holds a
+// journal entry with no recorded outcome: a transaction an earlier release
+// left interrupted. Such an entry records no timers and no safety record,
+// so this release could neither keep new work off its host nor know what
+// it left running. The earlier release's kensa recover finishes it; the
+// store is left unchanged (the caller rolls back) so that release can still
+// open it. A failed run's terminal outcome is not refused: earlier releases
+// record no pending steps for it, so nothing shows it unfinished.
+func refuseInterruptedLegacy(ctx context.Context, conn *sql.Conn, path string) error {
+	rows, err := conn.QueryContext(ctx, `SELECT j.txn_id, j.host_id FROM recover_journal j
+	    WHERE NOT EXISTS (SELECT 1 FROM transactions t WHERE t.id = j.txn_id) ORDER BY j.rowid`)
+	if err != nil {
+		return fmt.Errorf("store: check for interrupted transactions before migration 4: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var named []string
+	count := 0
+	for rows.Next() {
+		var id, host string
+		if err := rows.Scan(&id, &host); err != nil {
+			return err
+		}
+		count++
+		if len(named) < 5 {
+			named = append(named, fmt.Sprintf("%s on host %q", id, host))
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if count == 0 {
+		return nil
+	}
+	more := ""
+	if count > len(named) {
+		more = fmt.Sprintf(" and %d more", count-len(named))
+	}
+	return fmt.Errorf("%w: %s holds %d interrupted transaction(s) (%s%s); run the earlier release's kensa recover against each host first, then open the store with this release; nothing was changed",
+		ErrInterruptedLegacy, path, count, strings.Join(named, ", "), more)
 }
 
 // currentSchemaVersion returns the highest migration applied, or 0
@@ -462,7 +512,16 @@ func (s *SQLite) persistResult(ctx context.Context, result *api.TransactionResul
 // write path that closes the gap where a rollback reverted the host but the
 // transaction log kept reporting the transaction committed.
 func (s *SQLite) PersistRollback(ctx context.Context, txnID uuid.UUID, results []api.RollbackResult, rolledBackAt time.Time) error {
-	return s.persistRollback(ctx, txnID, results, rolledBackAt, false)
+	return s.persistRollback(ctx, txnID, results, rolledBackAt, false, false)
+}
+
+// PersistWholeRollback is PersistRollback for a manual rollback that
+// restored every step its transaction recorded, from the captured
+// pre-states: no effect of the run is left on the host, so the record's
+// unrestorable residual is cleared with its pending steps, and the record
+// resolves when no leg remains.
+func (s *SQLite) PersistWholeRollback(ctx context.Context, txnID uuid.UUID, results []api.RollbackResult, rolledBackAt time.Time) error {
+	return s.persistRollback(ctx, txnID, results, rolledBackAt, false, true)
 }
 
 // PersistResumedRestoration is PersistRollback for a recovery that resumed
@@ -473,10 +532,10 @@ func (s *SQLite) PersistRollback(ctx context.Context, txnID uuid.UUID, results [
 // way. Results may be empty: a resume that restored nothing still records
 // that its outcome is known.
 func (s *SQLite) PersistResumedRestoration(ctx context.Context, txnID uuid.UUID, results []api.RollbackResult, rolledBackAt time.Time) error {
-	return s.persistRollback(ctx, txnID, results, rolledBackAt, true)
+	return s.persistRollback(ctx, txnID, results, rolledBackAt, true, false)
 }
 
-func (s *SQLite) persistRollback(ctx context.Context, txnID uuid.UUID, results []api.RollbackResult, rolledBackAt time.Time, resumed bool) error {
+func (s *SQLite) persistRollback(ctx context.Context, txnID uuid.UUID, results []api.RollbackResult, rolledBackAt time.Time, resumed, whole bool) error {
 	if txnID == uuid.Nil {
 		return errors.New("store: PersistRollback requires a non-nil transaction id")
 	}
@@ -527,6 +586,9 @@ func (s *SQLite) persistRollback(ctx context.Context, txnID uuid.UUID, results [
 			}
 		}
 		marker.Pending = remaining
+		if whole && len(remaining) == 0 {
+			marker.Unrestorable, marker.Residual = false, ""
+		}
 		if resumed && len(remaining) == 0 {
 			kept := marker.DeadmanLegs[:0:0]
 			for _, leg := range marker.DeadmanLegs {

@@ -38,8 +38,9 @@ func (x *execution) resolution() store.Resolution {
 			}
 		case step.unknown:
 			// Keep the unknown effect pending. Acknowledgment clears only the
-			// quiescence flag; manual rollback still skips a failed step and must
-			// report the remaining index instead of claiming complete restoration.
+			// quiescence flag; a manual rollback of a run's own outcome then
+			// restores the step from its validated pre-state, or refuses before
+			// any change when it cannot.
 			r.Pending = append(r.Pending, index)
 		case !registered || !reversible:
 			r.Residual = api.StatusRollbackFailed

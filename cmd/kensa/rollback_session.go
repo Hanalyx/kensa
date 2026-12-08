@@ -11,7 +11,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/Hanalyx/kensa/api"
-	"github.com/Hanalyx/kensa/internal/engine"
 	"github.com/Hanalyx/kensa/internal/output"
 	"github.com/Hanalyx/kensa/internal/store"
 	"github.com/Hanalyx/kensa/pkg/kensa"
@@ -217,15 +216,12 @@ func writeRollbackInfoText(w io.Writer, sess *store.Session, txns []store.Sessio
 
 // rollbackStartResult is the JSON shape returned by --start.
 type rollbackStartResult struct {
-	SessionID string `json:"session_id"`
-	Attempted int    `json:"attempted"`
-	Succeeded int    `json:"succeeded"`
-	Partial   int    `json:"partial"`
-	Failed    int    `json:"failed"`
-	// Unconfirmed counts rollbacks whose restoration completion was lost:
-	// whether they ran is not known.
-	Unconfirmed int                     `json:"unconfirmed,omitempty"`
-	PerTxn      []rollbackStartTxnEntry `json:"per_txn"`
+	SessionID string                  `json:"session_id"`
+	Attempted int                     `json:"attempted"`
+	Succeeded int                     `json:"succeeded"`
+	Partial   int                     `json:"partial"`
+	Failed    int                     `json:"failed"`
+	PerTxn    []rollbackStartTxnEntry `json:"per_txn"`
 }
 
 type rollbackStartTxnEntry struct {
@@ -235,10 +231,8 @@ type rollbackStartTxnEntry struct {
 	// the host (RollbackResult.PartialRestore) — e.g. a staged audit rule the
 	// host loaded after a reboot cannot be unloaded until the next reboot. The
 	// on-disk change is reverted; the running state is not yet.
-	Partial bool `json:"partial,omitempty"`
-	// Unconfirmed marks a rollback whose restoration completion was lost.
-	Unconfirmed bool   `json:"unconfirmed,omitempty"`
-	Error       string `json:"error,omitempty"`
+	Partial bool   `json:"partial,omitempty"`
+	Error   string `json:"error,omitempty"`
 	// Warning carries a best-effort-recording notice: the host was reverted
 	// but the rollback outcome could not be written to the transaction log; or,
 	// for a partial restore, the reason the revert is incomplete.
@@ -340,13 +334,6 @@ func rollbackTxns(ctx context.Context, dbPath string, hostCfg api.HostConfig, tx
 			result.Partial++
 		case rollbackSucceeded:
 			result.Succeeded++
-		case rollbackUnconfirmed:
-			result.Unconfirmed++
-			entry.Warning = fmt.Sprintf("%s; whether the restoration ran is not known: %s, then run kensa recover --host %s --txn %s --acknowledge-quiescence, with the connection flags you use to reach it, and kensa rollback --txn %s for the steps still pending",
-				entry.Warning, store.QuiescenceAcknowledgmentPrecondition, hostCfg.Hostname, ref.TxnID, ref.TxnID)
-			fmt.Fprintf(os.Stderr, "kensa rollback --start: %s rollback unconfirmed: %s\n", ref.RuleID, entry.Warning)
-			result.PerTxn = append(result.PerTxn, entry)
-			continue
 		}
 		if entry.Error != "" {
 			fmt.Fprintf(os.Stderr, "kensa rollback --start: %s rollback failed: %s\n", ref.RuleID, entry.Error)
@@ -384,8 +371,8 @@ func runRollbackStart(ctx context.Context, dbPath string, sessID uuid.UUID, host
 		writeRollbackStartText(out, &result)
 	}
 
-	if result.Failed > 0 || result.Unconfirmed > 0 {
-		return fmt.Errorf("%d/%d transaction rollback(s) failed and %d unconfirmed", result.Failed, result.Attempted, result.Unconfirmed)
+	if result.Failed > 0 {
+		return fmt.Errorf("%d/%d transaction rollback(s) failed", result.Failed, result.Attempted)
 	}
 	return nil
 }
@@ -396,9 +383,6 @@ func writeRollbackStartText(w io.Writer, r *rollbackStartResult) {
 	fmt.Fprintf(w, "  succeeded:  %d\n", r.Succeeded)
 	if r.Partial > 0 {
 		fmt.Fprintf(w, "  partial:    %d (disk reverted; running state clears on reboot)\n", r.Partial)
-	}
-	if r.Unconfirmed > 0 {
-		fmt.Fprintf(w, "  unconfirmed: %d (a restoration ran, but its completion was lost)\n", r.Unconfirmed)
 	}
 	fmt.Fprintf(w, "  failed:     %d\n", r.Failed)
 	for _, e := range r.PerTxn {
@@ -423,7 +407,6 @@ const (
 	rollbackFailed rollbackOutcome = iota
 	rollbackPartial
 	rollbackSucceeded
-	rollbackUnconfirmed
 )
 
 // classifyRollbackOutcome decides how one transaction's rollback is counted and
@@ -460,11 +443,6 @@ func classifyRollbackOutcome(ruleID string, res *api.RollbackResult, err error) 
 		return rollbackPartial, rollbackStartTxnEntry{
 			RuleID: ruleID, Success: false, Partial: true, Warning: res.Detail,
 		}
-	}
-	// A restoration whose completion was lost may or may not have run: it
-	// is not counted as failed, and its acknowledgment is named.
-	if !res.Success && strings.Contains(res.Detail, engine.CompletionUnknownReason) {
-		return rollbackUnconfirmed, rollbackStartTxnEntry{RuleID: ruleID, Success: false, Unconfirmed: true, Warning: res.Detail}
 	}
 	if !res.Success {
 		return rollbackFailed, rollbackStartTxnEntry{RuleID: ruleID, Success: false, Error: res.Detail}

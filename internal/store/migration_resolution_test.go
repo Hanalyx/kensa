@@ -2,8 +2,10 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"database/sql/driver"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -71,6 +73,28 @@ func TestResolutionMigrationPreservesLegacyBytesAndGuardsOldReaders(t *testing.T
 	if err := raw.Close(); err != nil {
 		t.Fatal(err)
 	}
+	// The open entry, interrupted under the earlier release, refuses the
+	// migration and leaves the store unchanged.
+	before := fileSum(t, path)
+	if _, err := OpenSQLite(ctx, path); !errors.Is(err, ErrInterruptedLegacy) || !strings.Contains(err.Error(), open.String()) ||
+		!strings.Contains(err.Error(), "run the earlier release's kensa recover") {
+		t.Fatalf("a store with an interrupted legacy entry was not refused: %v", err)
+	}
+	if after := fileSum(t, path); after != before {
+		t.Fatalf("the refused store changed: %s -> %s", before, after)
+	}
+	// What the earlier release's recover leaves: the entry's outcome.
+	raw, err := sql.Open("sqlite", dsn(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`INSERT INTO transactions(id,rule_id,host_id,status,transactional,started_at,finished_at,envelope_json,envelope_sig)
+ VALUES(?,'legacy','h','recovered',1,'2026-11-01T00:00:00Z','2026-11-01T00:00:01Z','{}',?)`, open.String(), []byte{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatal(err)
+	}
 	s, err := OpenSQLite(ctx, path)
 	if err != nil {
 		t.Fatal(err)
@@ -99,7 +123,8 @@ func TestResolutionMigrationPreservesLegacyBytesAndGuardsOldReaders(t *testing.T
 	if err := s.db.QueryRow("SELECT MAX(start_seq) FROM recover_journal").Scan(&top); err != nil {
 		t.Fatal(err)
 	}
-	if mark, err := s.StartMark(ctx); err != nil || mark != top {
+	var mark int64
+	if err := s.db.QueryRow("SELECT legacy_max FROM start_order_mark").Scan(&mark); err != nil || mark != top {
 		t.Fatalf("the mark is not the largest migrated journal order: %d, want %d, %v", mark, top, err)
 	}
 	var count int
@@ -107,7 +132,7 @@ func TestResolutionMigrationPreservesLegacyBytesAndGuardsOldReaders(t *testing.T
 		t.Fatalf("legacy markers backfilled: count=%d error=%v", count, err)
 	}
 	entries, err := s.LoadOpenJournalEntries(ctx)
-	if err != nil || len(entries) != 1 || entries[0].TxnID != open {
+	if err != nil || len(entries) != 0 {
 		t.Fatalf("legacy reclassified: %+v %v", entries, err)
 	}
 	t.Run("transaction-log/AC-16", func(t *testing.T) {
@@ -189,4 +214,14 @@ func TestResolutionMigrationCrashAndRetry(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+}
+
+// fileSum is the sha256 of a store's main file.
+func fileSum(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(b))
 }

@@ -274,14 +274,13 @@ func (e *Engine) retainedDeadmanRefusal(ctx context.Context, keys []string, excl
 // returns a newer entry with no terminal record, and a newer rollback_failed
 // or errored outcome with pending steps, whoever wrote it. The refusal names
 // the newer entry and how it is restored: by recovery when it has no
-// terminal record or a recovery wrote its outcome, otherwise by kensa
-// rollback --txn. When no newer entry remains, newerChangeRefusal refuses
-// it while a transaction prepared after it, or not known to be older, has
-// no journal entry and still carries its change. Both run before any
-// restoring command, so recovery never restores an entry under a newer
-// change. An error reading the newer entries refuses, and so does an entry
-// with no journal row or no recorded order; a store without
-// NewerJournalEntries does not order entries.
+// terminal record or a recovery wrote its outcome. A run's own outcome
+// would need its manual rollback, which this unfinished entry refuses, so
+// the refusal says neither is restored. The admission gate keeps a host to
+// one unfinished transaction, so this ordering matters only for a store
+// written without it; it is kept as a defense. An error reading the newer entries refuses, and
+// so does an entry with no journal row or no recorded order; a store
+// without NewerJournalEntries does not order entries.
 func (e *Engine) newerRestorationRefusal(ctx context.Context, keys []string, id uuid.UUID) error {
 	ns, ok := e.store.(interface {
 		NewerJournalEntries(context.Context, uuid.UUID, []string) ([]uuid.UUID, error)
@@ -297,7 +296,7 @@ func (e *Engine) newerRestorationRefusal(ctx context.Context, keys []string, id 
 		return refuse("the entries prepared after this one could not be read, so nothing was restored: " + err.Error())
 	}
 	if len(newer) == 0 {
-		return e.newerChangeRefusal(ctx, keys, id, refuse)
+		return nil
 	}
 	other := newer[0]
 	first := "recover it first, then this one"
@@ -317,7 +316,9 @@ func (e *Engine) newerRestorationRefusal(ctx context.Context, keys []string, id 
 				return refuse(fmt.Sprintf("transaction %s, prepared after this one, could not be read: %v", other, err))
 			}
 			if !ResumableRestoration(record, marker) {
-				first = fmt.Sprintf("restore it first with kensa rollback --txn %s, then recover this one", other)
+				// Its manual rollback is refused beside this unfinished
+				// entry, and this entry cannot restore under its change.
+				first = "this release admits one unfinished transaction per host and never records two, so this store was written without that rule or edited. Kensa restores neither: restoring either one first could write over the other's change. Restore the host by hand to its state before both"
 			}
 		}
 	}
@@ -332,123 +333,137 @@ func (e *Engine) restorationRefusal(ctx context.Context, keys []string, exclude 
 	return e.retainedWorkRefusal(ctx, keys, exclude, func(r store.RetainedDeadman) bool { return r.RestorationIdle })
 }
 
-// newerChangeRefusal refuses to restore id while a transaction on its host
-// with no journal entry, prepared after it or not known to be before it,
-// still carries its change: a committed one, above all, whose journal
-// entry was cleared at commit. Restoring id first would write id's
-// pre-state over that later change, and that transaction's own rollback
-// would then write id's change back. The refusal names kensa rollback
-// --txn for the newer transaction. It runs before any restoring command.
-func (e *Engine) newerChangeRefusal(ctx context.Context, keys []string, id uuid.UUID, refuse func(string) error) error {
-	ns, ok := e.store.(interface {
-		NewerChanges(context.Context, uuid.UUID, []string) ([]store.NewerChange, error)
-	})
-	if !ok {
-		return nil
-	}
-	changes, err := ns.NewerChanges(ctx, id, keys)
-	if err != nil {
-		return refuse("the transactions recorded after this one could not be read, so nothing was restored: " + err.Error())
-	}
-	if len(changes) == 0 {
-		return nil
-	}
-	c := changes[0]
-	if c.Ordered {
-		return refuse(fmt.Sprintf("transaction %s on this host was prepared after this one and its change is still on the host (status %s): restore it first with kensa rollback --txn %s, then recover this one", c.TransactionID, c.Status, c.TransactionID))
-	}
-	why := "it was recorded by an earlier release and this one was prepared before the upgrade"
-	if !c.Recorded {
-		why = "it has no recorded start order (it never prepared, or the store was edited)"
-	}
-	return refuse(fmt.Sprintf("transaction %s on this host still carries its change (status %s), and which of it and this one changed the host last is unknown: %s, so nothing was restored. Rolling %s back first is right only if it changed the host after this one; check the host's state before you choose what to restore", c.TransactionID, c.Status, why, c.TransactionID))
-}
-
-type startOrderStore interface {
-	StartOrder(context.Context, uuid.UUID) (int64, bool, error)
-	StartMark(context.Context) (int64, error)
-}
-
-// manualRollbackRefusal refuses a manual rollback of target while
-// restoration work on its host must come first. Running gates and recorded
-// timers refuse it as they refuse new work. Of the idle restoration gates,
-// only those of transactions prepared before target let it pass. That is
-// safe because such a holder has sent no restoring command since target
-// changed the host: from its first restoring command its gate is held,
-// and new work is refused, until nothing of it is pending; and recovery
-// sends none while a transaction prepared after it still carries its
-// change (newerRestorationRefusal). So target, the later change, is
-// restored first. The idle gate of a transaction prepared after target
-// refuses it, naming a plain kensa recover for that transaction's host and
-// then this rollback again; target's own idle gate refuses it, naming the
-// plain recover that finishes it. When the order of target and a gate's
-// transaction is not known (store.StartAfter), the refusal says so, says
-// that releasing the gate does not establish it, and asks for the host to
-// be checked.
+// manualRollbackRefusal refuses a manual rollback of target while its host
+// has another unfinished transaction, a running restoration gate or
+// recorded timers, or while target waits on its own idle restoration gate.
+// A host holds at most one unfinished transaction: rolling back any other
+// one underneath it could write that one's pre-state over a change it
+// still has to restore, or the reverse. The unfinished transaction itself
+// passes, so a run's own outcome with steps pending is rolled back here.
 func (e *Engine) manualRollbackRefusal(ctx context.Context, keys []string, target uuid.UUID) error {
 	if err := e.retainedWorkRefusal(ctx, keys, uuid.Nil, func(r store.RetainedDeadman) bool { return r.RestorationIdle }); err != nil {
+		return err
+	}
+	if err := e.unfinishedRefusal(ctx, keys, target, "this rollback is refused until it is finished, so it cannot restore underneath that transaction's change"); err != nil {
 		return err
 	}
 	rs, ok := e.store.(retainedDeadmanStore)
 	if !ok {
 		return nil
 	}
-	var seq, mark int64
-	known := false
-	if so, ok := e.store.(startOrderStore); ok {
-		s, k, err := so.StartOrder(ctx, target)
-		if err == nil {
-			mark, err = so.StartMark(ctx)
-		}
-		if err != nil {
-			return &RetainedDeadmanError{msg: fmt.Sprintf("could not read the start order of transaction %s, so it is not rolled back beside another transaction's restoration: %v", target, err), cause: err}
-		}
-		seq, known = s, k
-	}
-	hostOf := func(r store.RetainedDeadman) string {
-		if r.HostID == "" {
-			return "HOST (the host the transaction changed; its record names none)"
-		}
-		return r.HostID
-	}
-	var parts []string
-	seen := map[uuid.UUID]bool{}
 	for _, key := range keys {
 		found, err := rs.RetainedDeadmen(ctx, key, uuid.Nil)
 		if err != nil {
 			return &RetainedDeadmanError{msg: fmt.Sprintf("could not check host %q for restoration gates, so transaction %s is not rolled back: %v", key, target, err), cause: err}
 		}
 		for _, r := range found {
-			if !r.RestorationIdle || seen[r.TransactionID] {
-				continue
-			}
-			seen[r.TransactionID] = true
-			if r.TransactionID == target {
-				parts = append(parts, fmt.Sprintf("transaction %s waits on its own restoration gate, with steps still to restore and no restoration running: a plain kensa recover --host %s, with the connection flags you use to reach it, finishes its restoration, and a manual rollback of it is not needed", target, hostOf(r)))
-				continue
-			}
-			after, ordered := store.StartAfter(r.StartSeq, r.StartKnown, seq, known, mark)
-			switch {
-			case ordered && after:
-				parts = append(parts, fmt.Sprintf("transaction %s on this host was prepared after %s and waits on its restoration gate with steps still to restore: run a plain kensa recover --host %s, with the connection flags you use to reach it, which restores it first, then run this rollback again", r.TransactionID, target, hostOf(r)))
-			case !ordered:
-				var why string
-				switch {
-				case !known:
-					why = fmt.Sprintf("%s has no recorded start order (it never prepared, or the store was edited)", target)
-				case !r.StartKnown:
-					why = fmt.Sprintf("%s has no recorded start order, which only an edited store leaves", r.TransactionID)
-				default:
-					why = fmt.Sprintf("%s was recorded by an earlier release and %s was prepared before the upgrade, and the two were not ordered then", target, r.TransactionID)
+			if r.RestorationIdle && r.TransactionID == target {
+				host := r.HostID
+				if host == "" {
+					host = "HOST (the host the transaction changed; its record names none)"
 				}
-				parts = append(parts, fmt.Sprintf("transaction %s waits on its restoration gate with steps still to restore, and which of it and %s changed the host last is unknown: %s. This rollback is refused while that gate is held, and releasing the gate does not establish the order: if %s changed the host after %s, recovering %s and then rolling back %s leaves %s's change on the host. Check the host's state before you choose what to restore", r.TransactionID, target, why, target, r.TransactionID, r.TransactionID, target, r.TransactionID))
+				return &RetainedDeadmanError{msg: fmt.Sprintf("transaction %s waits on its own restoration gate, with steps still to restore and no restoration running: a plain kensa recover --host %s, with the connection flags you use to reach it, finishes its restoration, and a manual rollback of it is not needed", target, host)}
 			}
 		}
 	}
-	if len(parts) == 0 {
+	return nil
+}
+
+// UnfinishedTransactionError refuses work on a host that has an unfinished
+// transaction, and names the command that finishes it.
+type UnfinishedTransactionError struct {
+	msg   string
+	cause error
+}
+
+func (e *UnfinishedTransactionError) Error() string { return e.msg }
+
+// Unwrap returns the store error when the check could not be read.
+func (e *UnfinishedTransactionError) Unwrap() error { return e.cause }
+
+type unfinishedStore interface {
+	UnfinishedOn(context.Context, []string, uuid.UUID) ([]store.Unfinished, error)
+}
+
+// unfinishedRefusal refuses, with consequence, while a transaction other
+// than exclude is unfinished on any of keys. A store that cannot report
+// unfinished transactions admits.
+func (e *Engine) unfinishedRefusal(ctx context.Context, keys []string, exclude uuid.UUID, consequence string) error {
+	us, ok := e.store.(unfinishedStore)
+	if !ok {
 		return nil
 	}
-	return &RetainedDeadmanError{msg: strings.Join(parts, "; ")}
+	found, err := us.UnfinishedOn(ctx, keys, exclude)
+	if err != nil {
+		if ctx.Err() != nil {
+			return fmt.Errorf("check unfinished transactions: %w", err)
+		}
+		return &UnfinishedTransactionError{msg: fmt.Sprintf("could not check the host for unfinished transactions, so %s: %v", consequence, err), cause: err}
+	}
+	return e.describeUnfinished(ctx, found, consequence)
+}
+
+// describeUnfinished names each unfinished transaction and the command
+// that finishes it, or returns nil when there is none.
+func (e *Engine) describeUnfinished(ctx context.Context, found []store.Unfinished, consequence string) error {
+	if len(found) == 0 {
+		return nil
+	}
+	parts := make([]string, 0, len(found))
+	for _, u := range found {
+		parts = append(parts, e.finishRoute(ctx, u))
+	}
+	return &UnfinishedTransactionError{msg: fmt.Sprintf("the host has an unfinished transaction, and %s: %s", consequence, strings.Join(parts, "; "))}
+}
+
+// finishRoute names an unfinished transaction, why it is unfinished, and
+// the command that finishes it: the acknowledgment when its completion is
+// unknown, kensa rollback --txn for a run's own outcome with steps pending
+// (recovery never resumes one), and a plain kensa recover otherwise.
+func (e *Engine) finishRoute(ctx context.Context, u store.Unfinished) string {
+	host := u.HostID
+	where := ""
+	if host == "" {
+		host = "HOST"
+		where = ", where HOST is the machine the transaction ran on"
+	}
+	flags := "with the --user, --key and --sudo flags you use to reach it"
+	ack := fmt.Sprintf("%s, then run kensa recover --host %s --txn %s --acknowledge-quiescence%s, %s", store.QuiescenceAcknowledgmentPrecondition, host, u.TransactionID, where, flags)
+	recover := fmt.Sprintf("run a plain kensa recover --host %s%s, %s", host, where, flags)
+	var marker *store.Resolution
+	if rs, ok := e.store.(resolutionStore); ok {
+		if m, err := rs.LoadResolution(ctx, u.TransactionID); err == nil {
+			marker = m
+		}
+	}
+	// An unknown completion comes first, whatever else is left: every
+	// restoring command refuses until it is acknowledged.
+	unknown := marker != nil && (marker.QuiescenceUnknown || marker.WorkQuiescenceUnknown)
+	switch {
+	case u.Kind == store.UnfinishedOpen && unknown:
+		return fmt.Sprintf("transaction %s was interrupted and whether its last command completed is unknown: %s", u.TransactionID, ack)
+	case u.Kind == store.UnfinishedOpen:
+		// The store cannot tell a live run from a dead one; recover's lock
+		// refuses while a Kensa process is still running it.
+		return fmt.Sprintf("transaction %s has no recorded outcome: it is still running, or it was interrupted. Once no Kensa process is running it, %s", u.TransactionID, recover)
+	case u.Kind == store.UnfinishedUnknown || unknown:
+		return fmt.Sprintf("transaction %s has a recorded outcome whose completion is unknown: %s; anything still to restore is named after that", u.TransactionID, ack)
+	case u.Kind == store.UnfinishedPending:
+		reader, _ := e.store.(interface {
+			Get(context.Context, uuid.UUID, ...api.GetOption) (*api.TransactionRecord, error)
+		})
+		if reader != nil {
+			if record, err := reader.Get(ctx, u.TransactionID); err == nil && !ResumableRestoration(record, marker) {
+				if problem := e.pendingProblem(record, marker); problem != "" {
+					return fmt.Sprintf("transaction %s is a run whose own rollback left steps to restore, and %s", u.TransactionID, problem)
+				}
+				return fmt.Sprintf("transaction %s is a run whose own rollback left steps to restore, which recovery does not resume: run kensa rollback --host %s --txn %s%s, %s", u.TransactionID, host, u.TransactionID, where, flags)
+			}
+		}
+		return fmt.Sprintf("transaction %s has steps still to restore: %s", u.TransactionID, recover)
+	default:
+		return fmt.Sprintf("transaction %s still records deadman or restoration-gate timers: %s", u.TransactionID, ack)
+	}
 }
 
 // retainedWorkRefusal refuses while a host key has retained deadman work

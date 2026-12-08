@@ -190,15 +190,8 @@ func (e *Engine) recoverReport(ctx context.Context, transport api.Transport, hos
 		// Validate private pending indices before an explicit clearance, too.
 		pending := map[int]bool{}
 		if marker != nil && marker.Pending != nil {
-			valid := true
-			for _, index := range marker.Pending {
-				ps := findState(preStates, index)
-				if pending[index] || ps == nil || !ps.Capturable {
-					valid = false
-					break
-				}
-				pending[index] = true
-			}
+			var valid bool
+			pending, valid = pendingSet(marker.Pending, preStates)
 			if !valid {
 				refuse([]RecoveryFinding{{Code: FindingResolutionInvalid, StepIndex: -1, Detail: "pending restoration indices do not match the captured bundle"}})
 				continue
@@ -374,6 +367,21 @@ func (e *Engine) recoverReport(ctx context.Context, transport api.Transport, hos
 		return nil, fmt.Errorf("no unknown unresolved transaction %s for host %q", selected, hostID)
 	}
 	return report, nil
+}
+
+// pendingSet validates a safety record's pending step indices against the
+// captured bundle: each names a distinct step with a capturable pre-state.
+// It returns them as a set, and false when any does not.
+func pendingSet(indices []int, preStates []api.PreState) (map[int]bool, bool) {
+	set := map[int]bool{}
+	for _, index := range indices {
+		ps := findState(preStates, index)
+		if set[index] || ps == nil || !ps.Capturable {
+			return set, false
+		}
+		set[index] = true
+	}
+	return set, true
 }
 
 // ResumableRestoration reports whether a terminal record is a recovery

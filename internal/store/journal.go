@@ -20,17 +20,29 @@ import (
 // crash mid-apply leaves a recoverable record. It replaces the standalone
 // PersistPreStates write on the prepared path.
 func (s *SQLite) PrepareTransaction(ctx context.Context, entry api.JournalEntry, preStates []api.PreState) error {
-	intentJSON, err := json.Marshal(entry.Intent)
-	if err != nil {
-		return fmt.Errorf("store: marshal journal intent: %w", err)
-	}
-
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if err := insertPrepared(ctx, tx, entry, preStates); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
 
+// execer is the part of *sql.Tx and *sql.Conn the PREPARE insert uses.
+type execer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+// insertPrepared writes a PREPARE: the journal entry with the next start
+// order, its pre-states and an unresolved safety record.
+func insertPrepared(ctx context.Context, tx execer, entry api.JournalEntry, preStates []api.PreState) error {
+	intentJSON, err := json.Marshal(entry.Intent)
+	if err != nil {
+		return fmt.Errorf("store: marshal journal intent: %w", err)
+	}
 	if _, err := tx.ExecContext(ctx, `
         INSERT OR REPLACE INTO recover_journal
             (txn_id, host_id, rule_id, transactional, session_id, phase, cursor, intent_json, created_at, start_seq)
@@ -41,7 +53,6 @@ func (s *SQLite) PrepareTransaction(ctx context.Context, entry api.JournalEntry,
 	); err != nil {
 		return fmt.Errorf("store: insert journal entry: %w", err)
 	}
-
 	for _, p := range preStates {
 		dataJSON, err := json.Marshal(p.Data)
 		if err != nil {
@@ -61,7 +72,7 @@ func (s *SQLite) PrepareTransaction(ctx context.Context, entry api.JournalEntry,
         (txn_id, resolved, quiescence_unknown) VALUES (?,0,0)`, entry.TxnID.String()); err != nil {
 		return fmt.Errorf("store: prepare resolution marker: %w", err)
 	}
-	return tx.Commit()
+	return nil
 }
 
 // AdvanceJournalCursor records, WRITE-AHEAD of the step it guards, the highest

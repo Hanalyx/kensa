@@ -62,7 +62,7 @@ func TestRecoveryCancelsRecordedLegsBeforeItClearsThem(t *testing.T) {
 		e := New(WithStore(s), WithRegistry(reg), WithDeadman(timer))
 		txn := &api.Transaction{ID: uuid.New(), HostID: "h", RuleID: "interrupted", Transactional: true, StartedAt: time.Now().UTC(),
 			Steps: []api.Step{{Index: 0, Mechanism: h.Name()}}}
-		if err := e.prepare(ctx, txn, []api.PreState{{StepIndex: 0, Mechanism: h.Name(), Capturable: true, Data: map[string]interface{}{"fake": true}}}); err != nil {
+		if err := e.prepare(ctx, txn, []api.PreState{{StepIndex: 0, Mechanism: h.Name(), Capturable: true, Data: map[string]interface{}{"fake": true}}}, nil); err != nil {
 			t.Fatal(err)
 		}
 		if err := s.RecordDeadman(ctx, txn.ID, legs, time.Time{}); err != nil {

@@ -32,6 +32,12 @@ func TestJournalEntriesKeepTheirStartOrder(t *testing.T) {
  VALUES(?,'h','legacy',1,'applying',0,'[]',?)`, id.String(), time.Date(2026, 11, 2-i, 0, 0, 0, 0, time.UTC).Format(time.RFC3339Nano)); err != nil {
 			t.Fatal(err)
 		}
+		// Each has its outcome, with the journal entry left behind (its
+		// clear failed): an interrupted one would refuse the migration.
+		if _, err := raw.Exec(`INSERT INTO transactions(id,rule_id,host_id,status,transactional,started_at,finished_at,envelope_json,envelope_sig)
+ VALUES(?,'legacy','h','committed',1,'2026-11-01T00:00:00Z','2026-11-01T00:00:01Z','{}',?)`, id.String(), []byte{}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := raw.Close(); err != nil {
 		t.Fatal(err)
@@ -84,7 +90,7 @@ func TestJournalEntriesKeepTheirStartOrder(t *testing.T) {
 	for _, e := range entries {
 		order = append(order, e.TxnID)
 	}
-	want := []uuid.UUID{c, other, a, legacy[1], legacy[0]}
+	want := []uuid.UUID{c, other, a}
 	if len(order) != len(want) {
 		t.Fatalf("recoverable entries %v, want %v", order, want)
 	}
@@ -94,9 +100,9 @@ func TestJournalEntriesKeepTheirStartOrder(t *testing.T) {
 		}
 	}
 
-	newer, err := s.NewerJournalEntries(ctx, legacy[0], []string{"h"})
-	if err != nil || len(newer) != 3 || newer[0] != c || newer[1] != a || newer[2] != legacy[1] {
-		t.Fatalf("newer entries on h than the oldest: %v %v", newer, err)
+	newer, err := s.NewerJournalEntries(ctx, a, []string{"h"})
+	if err != nil || len(newer) != 1 || newer[0] != c {
+		t.Fatalf("newer entries on h than a: %v %v", newer, err)
 	}
 	if _, err := s.db.Exec(`UPDATE transaction_resolution SET resolved=1 WHERE txn_id=?`, c.String()); err != nil {
 		t.Fatal(err)

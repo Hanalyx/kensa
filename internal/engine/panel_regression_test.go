@@ -179,38 +179,60 @@ func TestManualRollbackClosesRecoveryState(t *testing.T) {
 	f.expectMarker(t, true, false)
 }
 
+// A run's pending failed step, which its deadman covered, is restored by
+// its manual rollback from the captured pre-state, after any earlier
+// successful step, and only then does the record close. When that
+// restoration fails, the rollback reports non-success, names the pending
+// index, keeps the original status and the pending marker, and never says
+// the host is unchanged.
+//
 // @spec engine-transaction
 // @ac AC-48
 func TestManualRollbackCannotClosePendingFailedStep(t *testing.T) {
 	t.Log("// @spec engine-transaction\n// @ac AC-48")
 	for _, stepCount := range []int{1, 2} {
-		t.Run(fmt.Sprintf("steps-%d", stepCount), func(t *testing.T) {
-			f := terminalFailedApplyFixture(t, stepCount)
-			ctx := context.Background()
-			record, err := f.store.Get(ctx, f.txn.ID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			result, err := f.engine.RollbackTransaction(ctx, f.transport, record)
-			pending := stepCount - 1
-			if err != nil || result == nil || result.Success ||
-				!strings.Contains(result.Detail, fmt.Sprintf("pending step indices [%d]", pending)) ||
-				strings.Contains(result.Detail, "host unchanged") {
-				t.Fatalf("pending failed step closed or misreported: result=%+v error=%v", result, err)
-			}
-			for i := 0; i < pending; i++ {
-				f.expectFile(t, i, true)
-			}
-			f.expectFile(t, pending, false)
-			stored, err := f.store.Get(ctx, f.txn.ID)
-			if err != nil || stored.Status != api.StatusRollbackFailed {
-				t.Fatalf("terminal status changed with pending work: %+v %v", stored, err)
-			}
-			marker, err := f.store.LoadResolution(ctx, f.txn.ID)
-			if err != nil || marker == nil || marker.Resolved || len(marker.Pending) != 1 || marker.Pending[0] != pending {
-				t.Fatalf("pending marker closed: %+v %v", marker, err)
-			}
-		})
+		for _, fails := range []bool{false, true} {
+			t.Run(fmt.Sprintf("steps-%d/restore-fails-%v", stepCount, fails), func(t *testing.T) {
+				f := terminalFailedApplyFixture(t, stepCount)
+				ctx := context.Background()
+				pending := stepCount - 1
+				if fails {
+					f.transport.target, f.transport.mode = f.files[pending], "partial"
+				}
+				record, err := f.store.Get(ctx, f.txn.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				result, err := f.engine.RollbackTransaction(ctx, f.transport, record)
+				stored, getErr := f.store.Get(ctx, f.txn.ID)
+				marker, markerErr := f.store.LoadResolution(ctx, f.txn.ID)
+				if getErr != nil || markerErr != nil {
+					t.Fatal(getErr, markerErr)
+				}
+				if !fails {
+					if err != nil || result == nil || !result.Success {
+						t.Fatalf("the pending failed step was not restored: result=%+v error=%v", result, err)
+					}
+					for i := 0; i < stepCount; i++ {
+						f.expectFile(t, i, true)
+					}
+					if stored.Status != api.StatusRolledBack || marker == nil || !marker.Resolved || len(marker.Pending) != 0 {
+						t.Fatalf("the restored record did not close: %+v %+v", stored.Status, marker)
+					}
+					return
+				}
+				if err != nil || result == nil || result.Success || result.StepIndex != pending ||
+					strings.Contains(result.Detail, "host unchanged") {
+					t.Fatalf("pending failed step closed or misreported: result=%+v error=%v", result, err)
+				}
+				if stored.Status != api.StatusRollbackFailed {
+					t.Fatalf("terminal status changed with pending work: %+v", stored.Status)
+				}
+				if marker == nil || marker.Resolved || len(marker.Pending) != 1 || marker.Pending[0] != pending {
+					t.Fatalf("pending marker closed: %+v", marker)
+				}
+			})
+		}
 	}
 }
 

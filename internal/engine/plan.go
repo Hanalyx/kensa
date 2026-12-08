@@ -126,6 +126,9 @@ func (e *Engine) ExecutePlan(ctx context.Context, transport api.Transport, plan 
 	if err := e.retainedDeadmanRefusal(ctx, hostKeys(transport, txn.HostID), txn.ID); err != nil {
 		return e.errored(ctx, txn, startedAt, api.PhaseCapture, err), nil
 	}
+	if err := e.unfinishedRefusal(ctx, hostKeys(transport, txn.HostID), txn.ID, admissionConsequence); err != nil {
+		return e.errored(ctx, txn, startedAt, api.PhaseCapture, err), nil
+	}
 	if err := ctx.Err(); err != nil {
 		return e.errored(ctx, txn, time.Now().UTC(), api.PhaseCapture, err), nil
 	}
@@ -184,7 +187,7 @@ func (e *Engine) ExecutePlan(ctx context.Context, transport api.Transport, plan 
 	if err := ctx.Err(); err != nil {
 		return e.errored(ctx, txn, startedAt, api.PhaseCapture, err), nil
 	}
-	if err := e.prepare(ctx, txn, plan.PreStates); err != nil {
+	if err := e.prepare(ctx, txn, plan.PreStates, hostKeys(transport, txn.HostID)); err != nil {
 		return e.errored(ctx, txn, startedAt, api.PhaseCapture, err), nil
 	}
 	faultExitAfterPrepare()

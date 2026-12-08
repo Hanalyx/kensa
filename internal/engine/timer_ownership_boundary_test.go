@@ -175,7 +175,7 @@ func TestNearExpiryKeepsRestorerAndMarker(t *testing.T) {
 	e := New(WithStore(s), WithRegistry(reg), WithDeadman(timer))
 	txn := &api.Transaction{ID: uuid.New(), HostID: "fixture", RuleID: "near-expiry", Transactional: true, StartedAt: time.Now().UTC(), Steps: []api.Step{{Index: 0, Mechanism: h.Name()}}}
 	pre := []api.PreState{{StepIndex: 0, Mechanism: h.Name(), Capturable: true, Data: map[string]interface{}{"fake": true}}}
-	if err := e.prepare(caller, txn, pre); err != nil {
+	if err := e.prepare(caller, txn, pre, nil); err != nil {
 		t.Fatal(err)
 	}
 	r := e.executePrepared(e.withExecution(caller, txn), NewFakeTransport(), txn, txn.StartedAt, pre, true)
@@ -212,7 +212,7 @@ func TestRetainedUnexpiredTimerBlocksLaterHostMutation(t *testing.T) {
 		Steps: []api.Step{{Index: 0, Mechanism: h.Name()}},
 	}
 	pre := []api.PreState{{StepIndex: 0, Mechanism: h.Name(), Capturable: true, Data: map[string]interface{}{"before": true}}}
-	if err := e.prepare(ctx, first, pre); err != nil {
+	if err := e.prepare(ctx, first, pre, nil); err != nil {
 		t.Fatal(err)
 	}
 	failed := e.executePrepared(e.withExecution(ctx, first), NewFakeTransport(), first, first.StartedAt, pre, true)
@@ -238,6 +238,25 @@ func TestRetainedUnexpiredTimerBlocksLaterHostMutation(t *testing.T) {
 	if err := s.AcknowledgeQuiescence(ctx, first.ID, first.HostID); err != nil {
 		t.Fatal(err)
 	}
+	// Clearing the timer does not finish the first transaction: its own
+	// rollback left a step to restore, so the host stays gated and the
+	// refusal names the manual rollback that finishes it.
+	still, err := e.Run(ctx, NewFakeTransport(), &api.Transaction{
+		ID: uuid.New(), HostID: first.HostID, RuleID: "retained-still",
+		Transactional: true, Steps: []api.Step{{Index: 0, Mechanism: h.Name()}},
+	}, false)
+	route := "kensa rollback --host " + first.HostID + " --txn " + first.ID.String()
+	if err != nil || still.Status != api.StatusErrored || !still.HostUnchanged || still.Error == nil ||
+		!strings.Contains(still.Error.Error(), route) || h.ApplyCalls != 1 {
+		t.Fatalf("a run beside the unfinished rollback was not refused with its route: %+v %v", still, err)
+	}
+	record, err := s.Get(ctx, first.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rr, err := e.RollbackTransaction(ctx, NewFakeTransport(), record); err != nil || rr == nil || !rr.Success {
+		t.Fatalf("the printed rollback did not finish the first transaction: %+v %v", rr, err)
+	}
 	third := &api.Transaction{
 		ID: uuid.New(), HostID: first.HostID, RuleID: "retained-third",
 		Transactional: true, StartedAt: time.Now().UTC(),
@@ -245,7 +264,7 @@ func TestRetainedUnexpiredTimerBlocksLaterHostMutation(t *testing.T) {
 	}
 	admitted, err := e.Run(ctx, NewFakeTransport(), third, false)
 	if err != nil || admitted == nil || admitted.Status != api.StatusCommitted || h.ApplyCalls != 2 {
-		t.Fatalf("explicit timer clearance did not release the host gate: result=%+v error=%v apply=%d", admitted, err, h.ApplyCalls)
+		t.Fatalf("finishing the first transaction did not release the host gate: result=%+v error=%v apply=%d", admitted, err, h.ApplyCalls)
 	}
 }
 
@@ -272,7 +291,7 @@ func TestRetainedTimerGateDoesNotExpireByClock(t *testing.T) {
 		Steps: []api.Step{{Index: 0, Mechanism: h.Name()}},
 	}
 	pre := []api.PreState{{StepIndex: 0, Mechanism: h.Name(), Capturable: true, Data: map[string]interface{}{"before": true}}}
-	if err := e.prepare(ctx, first, pre); err != nil {
+	if err := e.prepare(ctx, first, pre, nil); err != nil {
 		t.Fatal(err)
 	}
 	failed := e.executePrepared(e.withExecution(ctx, first), NewFakeTransport(), first, first.StartedAt, pre, true)
@@ -309,7 +328,7 @@ func TestUnconfirmedArmBlocksSameHost(t *testing.T) {
 	firstEngine := New(WithStore(s), WithRegistry(reg), WithDeadman(failedArmTimer{nearExpiryTimer: &nearExpiryTimer{}, unsafe: true}))
 	first := &api.Transaction{ID: uuid.New(), HostID: "unconfirmed-host", RuleID: "arm", Transactional: true, StartedAt: time.Now().UTC(), Steps: []api.Step{{Index: 0, Mechanism: h.Name()}}}
 	pre := []api.PreState{{StepIndex: 0, Mechanism: h.Name(), Capturable: true, Data: map[string]interface{}{"fake": true}}}
-	if err := firstEngine.prepare(ctx, first, pre); err != nil {
+	if err := firstEngine.prepare(ctx, first, pre, nil); err != nil {
 		t.Fatal(err)
 	}
 	unsafe := firstEngine.executePrepared(firstEngine.withExecution(ctx, first), NewFakeTransport(), first, first.StartedAt, pre, true)
@@ -501,12 +520,14 @@ func TestConcurrentArmsCannotBothReachApply(t *testing.T) {
 	}
 	var refused int
 	for r := range results {
-		if r != nil && r.Error != nil && strings.Contains(r.Error.Error(), "retained deadman") {
+		// The admission gate refuses one at PREPARE; the post-arm check
+		// remains as a defense.
+		if r != nil && r.Error != nil && (strings.Contains(r.Error.Error(), "retained deadman") || strings.Contains(r.Error.Error(), "unfinished transaction")) {
 			refused++
 		}
 	}
 	if refused == 0 {
-		t.Fatal("neither concurrent transaction observed the other's durable timer record")
+		t.Fatal("neither concurrent transaction was refused by the other's durable record")
 	}
 }
 
@@ -661,7 +682,7 @@ func TestTimerCancelFailureRetainsUnresolvedIntent(t *testing.T) {
 		Steps: []api.Step{{Index: 0, Mechanism: h.Name()}},
 	}
 	pre := []api.PreState{{StepIndex: 0, Mechanism: h.Name(), Capturable: true, Data: map[string]interface{}{"before": true}}}
-	if err := e.prepare(ctx, txn, pre); err != nil {
+	if err := e.prepare(ctx, txn, pre, nil); err != nil {
 		t.Fatal(err)
 	}
 	result := e.executePrepared(e.withExecution(ctx, txn), NewFakeTransport(), txn, txn.StartedAt, pre, true)
@@ -709,7 +730,7 @@ func TestUnconfirmedArmIsNotClean(t *testing.T) {
 			e := New(WithStore(s), WithRegistry(reg), WithDeadman(timer))
 			txn := &api.Transaction{ID: uuid.New(), HostID: "h", RuleID: "arm", Transactional: true, StartedAt: time.Now().UTC(), Steps: []api.Step{{Index: 0, Mechanism: h.Name()}}}
 			pre := []api.PreState{{StepIndex: 0, Mechanism: h.Name(), Capturable: true, Data: map[string]interface{}{"fake": true}}}
-			if err := e.prepare(context.Background(), txn, pre); err != nil {
+			if err := e.prepare(context.Background(), txn, pre, nil); err != nil {
 				t.Fatal(err)
 			}
 			r := e.executePrepared(e.withExecution(context.Background(), txn), NewFakeTransport(), txn, txn.StartedAt, pre, true)
@@ -747,7 +768,7 @@ func TestDetectionMarkerHasIndependentBudget(t *testing.T) {
 	e := New(WithStore(st), WithRegistry(reg))
 	txn := &api.Transaction{ID: uuid.New(), HostID: "h", RuleID: "record-before-finalize"}
 	pre := []api.PreState{{StepIndex: 0, Mechanism: h.Name(), Capturable: true, Data: map[string]interface{}{"fake": true}}}
-	if err := e.prepare(caller, txn, pre); err != nil {
+	if err := e.prepare(caller, txn, pre, nil); err != nil {
 		t.Fatal(err)
 	}
 	ctx := e.withExecution(caller, txn)

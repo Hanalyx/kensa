@@ -29,6 +29,13 @@ func (s crashStore) PrepareTransaction(ctx context.Context, e api.JournalEntry, 
 	}
 	return s.SQLite.PrepareTransaction(ctx, e, pre)
 }
+
+func (s crashStore) PrepareAdmitted(ctx context.Context, e api.JournalEntry, pre []api.PreState, keys []string) error {
+	if s.cut == "before-prepare" {
+		os.Exit(77)
+	}
+	return s.SQLite.PrepareAdmitted(ctx, e, pre, keys)
+}
 func (s crashStore) MarkQuiescenceUnknown(ctx context.Context, id uuid.UUID, r store.Resolution) error {
 	err := s.SQLite.MarkQuiescenceUnknown(ctx, id, r)
 	if err == nil && s.cut == "after-detected-flag" {

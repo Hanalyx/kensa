@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/Hanalyx/kensa/api"
-	"github.com/Hanalyx/kensa/internal/engine"
 
 	"github.com/google/uuid"
 	_ "modernc.org/sqlite"
@@ -613,8 +612,6 @@ func TestClassifyRollbackOutcome(t *testing.T) {
 		{"restore command exited non-zero",
 			&api.RollbackResult{Success: false, Detail: "rollback failed (exit 1)"}, nil, rollbackFailed, true},
 		{"genuine success", &api.RollbackResult{Success: true, Detail: "restored"}, nil, rollbackSucceeded, false},
-		{"restoration completion lost",
-			&api.RollbackResult{Success: false, Detail: "manual rollback incomplete; pending step indices [0] remain unrestored; " + engine.CompletionUnknownReason + "; original transaction status retained"}, nil, rollbackUnconfirmed, false},
 		{"success with a persistence warning",
 			&api.RollbackResult{Success: true, Detail: "restored WARNING: log not updated"}, nil, rollbackSucceeded, false},
 	} {

@@ -1592,8 +1592,9 @@ func runRemediate(ctx context.Context, dbPath string, args []string) error {
 }
 
 // reportGateRefusals writes to w, for every rule refused because the host
-// has retained deadman work, the refusal: it names each retained leg and
-// the acknowledgment that releases it. Every output format leaves stdout
+// has retained deadman work or an unfinished transaction, the refusal: it
+// names each retained leg or unfinished transaction and the command that
+// releases it. Every output format leaves stdout
 // as it was, so the reason reaches the operator here. When any rule was
 // refused this way the command could not proceed, and the returned error
 // makes it exit 1.
@@ -1604,7 +1605,16 @@ func reportGateRefusals(w io.Writer, result *api.RemediationResult) error {
 	refused := 0
 	for _, txr := range result.Transactions {
 		var gate *engine.RetainedDeadmanError
-		if txr.Error == nil || !errors.As(txr.Error, &gate) {
+		var unfinished *engine.UnfinishedTransactionError
+		var refusal error
+		switch {
+		case txr.Error == nil:
+			continue
+		case errors.As(txr.Error, &gate):
+			refusal = gate
+		case errors.As(txr.Error, &unfinished):
+			refusal = unfinished
+		default:
 			continue
 		}
 		refused++
@@ -1612,10 +1622,10 @@ func reportGateRefusals(w io.Writer, result *api.RemediationResult) error {
 		if txr.Envelope != nil && txr.Envelope.RuleID != "" {
 			rule = txr.Envelope.RuleID
 		}
-		fmt.Fprintf(w, "kensa remediate: %s refused: %s\n", rule, gate.Error())
+		fmt.Fprintf(w, "kensa remediate: %s refused: %s\n", rule, refusal.Error())
 	}
 	if refused > 0 {
-		return fmt.Errorf("remediate could not proceed: %d rule(s) refused because the host has retained deadman work; see the refusals above", refused)
+		return fmt.Errorf("remediate could not proceed: %d rule(s) refused because the host has retained deadman work or an unfinished transaction; see the refusals above", refused)
 	}
 	return nil
 }

@@ -424,6 +424,31 @@ spec:
           references_constraints: [C-06]
           priority: high
 
+        - id: AC-22
+          description: |
+              A host holds at most one unfinished transaction: a PREPARE is admitted only
+              while no other transaction on any of its host keys is unfinished, and the
+              check and the write are one step for every process on the store.
+          inputs:
+              fixture: |
+                  One transaction on a host in each unfinished state: a journal entry with
+                  no outcome; an unresolved safety record with a step pending under a
+                  rollback_failed, errored or committed status; one whose completion is
+                  unknown; one with recorded legs. Then finished transactions of every
+                  status, including a scan's row with no journal entry. Then three processes
+                  that PREPARE on one host at once, each pausing between its check and its
+                  write.
+          expected_output:
+              assertions: |
+                  Each unfinished transaction is reported for its host with its kind, never
+                  for itself or another host, and for every host under an empty key. A
+                  PREPARE beside it is refused naming it and writes neither its entry nor its
+                  safety record; one on another host is admitted. Finished transactions hold
+                  nothing. Of the three processes exactly one is admitted and the store
+                  holds one PREPARE.
+          references_constraints: [C-06]
+          priority: critical
+
     depends_on:
         - spec_id: evidence-envelope
           relationship: requires

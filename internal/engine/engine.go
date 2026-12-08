@@ -342,6 +342,11 @@ func (e *Engine) Run(ctx context.Context, transport api.Transport, txn *api.Tran
 	if err := e.retainedDeadmanRefusal(ctx, hostKeys(transport, txn.HostID), txn.ID); err != nil {
 		return e.errored(ctx, txn, startedAt, api.PhaseCapture, err), nil
 	}
+	// A read, so a refused run sends no capture command; the check that
+	// decides is the one inside PREPARE.
+	if err := e.unfinishedRefusal(ctx, hostKeys(transport, txn.HostID), txn.ID, admissionConsequence); err != nil {
+		return e.errored(ctx, txn, startedAt, api.PhaseCapture, err), nil
+	}
 
 	e.publishStarted(ctx, txn)
 	e.emitter.EmitPhase(txn.ID.String(), "started", true)
@@ -367,7 +372,7 @@ func (e *Engine) Run(ctx context.Context, transport api.Transport, txn *api.Tran
 	// the store supports crash-recovery journaling, the journal entry and the
 	// pre-states are written in one atomic commit (the write-ahead barrier);
 	// otherwise we fall back to a plain pre-state write.
-	if err := e.prepare(ctx, txn, preStates); err != nil {
+	if err := e.prepare(ctx, txn, preStates, hostKeys(transport, txn.HostID)); err != nil {
 		return e.errored(ctx, txn, startedAt, api.PhaseCapture, err), nil
 	}
 	// Crash-injection point (no-op unless built with -tags kensa_fault): the

@@ -8,7 +8,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/Hanalyx/kensa/api"
-	"github.com/Hanalyx/kensa/internal/store"
 )
 
 // A transaction's start order is set once, at PREPARE, and outlives its
@@ -74,42 +73,5 @@ func TestTheStartOrderOutlivesTheJournalEntry(t *testing.T) {
 	}
 	if _, known := order(uuid.New()); known {
 		t.Fatal("an unknown transaction has a start order")
-	}
-}
-
-// StartAfter orders two start orders: recorded ones by value; order 0, a
-// transaction recorded before the order existed, before every order above
-// the mark and unordered against 0 or an order at or below it; and an
-// unrecorded order against nothing.
-//
-// @spec recovery-replay
-// @ac AC-29
-func TestStartAfterOrdersLegacyAndUnrecordedOrders(t *testing.T) {
-	t.Log("// @spec recovery-replay\n// @ac AC-29")
-	const mark = 5
-	for _, c := range []struct {
-		name         string
-		a            int64
-		aKnown       bool
-		b            int64
-		bKnown       bool
-		after, known bool
-	}{
-		{"later recorded order", 9, true, 7, true, true, true},
-		{"earlier recorded order", 7, true, 9, true, false, true},
-		{"legacy against an order above the mark", 0, true, 6, true, false, true},
-		{"an order above the mark against legacy", 6, true, 0, true, true, true},
-		{"legacy against an order at the mark", 0, true, 5, true, false, false},
-		{"an order at the mark against legacy", 5, true, 0, true, false, false},
-		{"legacy against legacy", 0, true, 0, true, false, false},
-		{"unrecorded against recorded", 0, false, 3, true, false, false},
-		{"recorded against unrecorded", 3, true, 0, false, false, false},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			after, known := store.StartAfter(c.a, c.aKnown, c.b, c.bKnown, mark)
-			if after != c.after || known != c.known {
-				t.Fatalf("StartAfter(%d,%v,%d,%v)=%v,%v want %v,%v", c.a, c.aKnown, c.b, c.bKnown, after, known, c.after, c.known)
-			}
-		})
 	}
 }

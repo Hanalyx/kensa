@@ -20,7 +20,10 @@ import (
 	"github.com/Hanalyx/kensa/internal/store"
 )
 
-func panelIncompleteRollbackFixture(t *testing.T, stepCount int) (dbPath string, paths []string, id uuid.UUID) {
+// panelIncompleteRollbackFixture records a run whose last step failed and
+// is pending; with residual, the run also applied a step it could not
+// capture, which no restoration undoes.
+func panelIncompleteRollbackFixture(t *testing.T, stepCount int, residual bool) (dbPath string, paths []string, id uuid.UUID) {
 	t.Helper()
 	dir := t.TempDir()
 	ctx := context.Background()
@@ -68,7 +71,13 @@ func panelIncompleteRollbackFixture(t *testing.T, stepCount int) (dbPath string,
 			StartedAt: now, FinishedAt: now, ApplySteps: results, Signature: []byte{},
 		},
 	}
-	if err := s.PersistOutcome(ctx, result, store.Resolution{Pending: []int{stepCount - 1}}); err != nil {
+	marker := store.Resolution{Pending: []int{stepCount - 1}}
+	if residual {
+		results = append(results, api.StepResult{StepIndex: stepCount, Mechanism: "command_exec", Success: true})
+		result.Steps, result.Envelope.ApplySteps = results, results
+		marker.Unrestorable, marker.Residual = true, api.StatusRollbackFailed
+	}
+	if err := s.PersistOutcome(ctx, result, marker); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Close(); err != nil {
@@ -148,28 +157,34 @@ func TestCLIRollbackRefusesUnknownQuiescence(t *testing.T) {
 	}
 }
 
+// kensa rollback --txn restores a run's pending failed step with the
+// others and exits 0. When the run also applied a step it could not
+// capture, the rollback restores every captured step, says it is
+// incomplete, and exits nonzero.
+//
 // @spec engine-transaction
 // @ac AC-48
 func TestCLIRollbackTxnExitsNonzeroWhenIncomplete(t *testing.T) {
 	t.Log("// @spec engine-transaction\n// @ac AC-48")
 	for _, stepCount := range []int{1, 2} {
-		t.Run(fmt.Sprintf("steps-%d", stepCount), func(t *testing.T) {
-			dbPath, paths, id := panelIncompleteRollbackFixture(t, stepCount)
-			err := runRollback(context.Background(), dbPath, []string{"--host", "fixture.invalid", "--user", "fixture", "--txn", id.String(), "--quiet"})
-			if err == nil || !strings.Contains(err.Error(), "incomplete") {
-				t.Fatalf("incomplete rollback exited successfully: %v", err)
-			}
-			for i, path := range paths {
-				body, readErr := os.ReadFile(path)
-				want := fmt.Sprintf("before-%d\n", i)
-				if i == stepCount-1 {
-					want = fmt.Sprintf("changed-%d\n", i)
+		for _, residual := range []bool{false, true} {
+			t.Run(fmt.Sprintf("steps-%d/residual-%v", stepCount, residual), func(t *testing.T) {
+				dbPath, paths, id := panelIncompleteRollbackFixture(t, stepCount, residual)
+				err := runRollback(context.Background(), dbPath, []string{"--host", "fixture.invalid", "--user", "fixture", "--txn", id.String(), "--quiet"})
+				if residual && (err == nil || !strings.Contains(err.Error(), "incomplete")) {
+					t.Fatalf("incomplete rollback exited successfully: %v", err)
 				}
-				if readErr != nil || string(body) != want {
-					t.Fatalf("step %d bytes=%q want=%q error=%v", i, body, want, readErr)
+				if !residual && err != nil {
+					t.Fatalf("the rollback of the pending failed step failed: %v", err)
 				}
-			}
-		})
+				for i, path := range paths {
+					body, readErr := os.ReadFile(path)
+					if want := fmt.Sprintf("before-%d\n", i); readErr != nil || string(body) != want {
+						t.Fatalf("step %d bytes=%q want=%q error=%v", i, body, want, readErr)
+					}
+				}
+			})
+		}
 	}
 }
 func TestRecoverAcknowledgmentNoWorkMessage(t *testing.T) {

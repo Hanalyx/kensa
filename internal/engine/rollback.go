@@ -3,8 +3,11 @@ package engine
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/store"
@@ -111,15 +114,11 @@ func (e *Engine) RollbackTransaction(ctx context.Context, transport api.Transpor
 		return nil, rerr
 	}
 	defer recRelease()
-	// A manual rollback passes only the idle restoration gates of
-	// transactions prepared before this one, by the start order its
-	// journal entry or transactions row records: recovery's newest-first
-	// refusal names kensa rollback --txn for a newer run's own failed
-	// outcome, and the older entry waiting on it holds such a gate. A newer
-	// transaction's idle gate refuses it with a plain kensa recover and
-	// then this rollback again; its own, with the plain recover that
-	// finishes it; one whose order is not recorded, saying the order is
-	// unknown. Running gates and recorded timers refuse it.
+	// A manual rollback is refused while its host has another unfinished
+	// transaction, naming the command that finishes that one; while the
+	// transaction waits on its own idle restoration gate, naming the plain
+	// recover that finishes it; and beside running gates or recorded
+	// timers. The unfinished transaction itself passes.
 	if err := e.manualRollbackRefusal(ctx, hostKeys(transport, record.HostID), record.ID); err != nil {
 		return nil, fmt.Errorf("manual rollback refused: %w", err)
 	}
@@ -145,6 +144,20 @@ func (e *Engine) RollbackTransaction(ctx context.Context, transport api.Transpor
 	copy(applyResults, record.Steps)
 
 	preStates := record.PreStates
+
+	// A run's own outcome whose safety record still lists pending steps
+	// also restores those steps, from their captured pre-states, with the
+	// handler's own Rollback: the restoration its deadman would have run.
+	// A step the run reported failed is one of them when its deadman
+	// covered it. Every pending step must be restorable, or nothing runs.
+	var pending map[int]bool
+	if ownPending(record, resolution) {
+		if problem := e.pendingProblem(record, resolution); problem != "" {
+			return nil, fmt.Errorf("manual rollback refused before any change: %s", problem)
+		}
+		pending, _ = pendingSet(resolution.Pending, preStates)
+		applyResults = withPending(applyResults, preStates, pending)
+	}
 
 	rbResults := e.rollback(ctx, transport, applyResults, preStates, "manual")
 
@@ -201,7 +214,15 @@ func (e *Engine) RollbackTransaction(ctx context.Context, transport api.Transpor
 	if rs, ok := e.store.(RollbackStore); ok {
 		pc, done := ownedPhase(ctx, persistBudget)
 		defer done()
-		if err := rs.PersistRollback(pc, record.ID, rbResults, rolledBackAt); err != nil {
+		persist := rs.PersistRollback
+		// Every recorded step restored from its pre-state leaves none of
+		// the run's effects on the host, so its residual goes too.
+		if ws, ok := rs.(interface {
+			PersistWholeRollback(context.Context, uuid.UUID, []api.RollbackResult, time.Time) error
+		}); ok && pending != nil && restoredWhole(applyResults, rbResults) {
+			persist = ws.PersistWholeRollback
+		}
+		if err := persist(pc, record.ID, rbResults, rolledBackAt); err != nil {
 			persistErr = err
 			detail = fmt.Sprintf("all rollback steps succeeded; WARNING: host reverted but recording the rollback outcome to the transaction log failed: %v", err)
 		}
@@ -258,11 +279,6 @@ func incompleteManualRollback(marker *store.Resolution, at time.Time, recordingE
 	}
 }
 
-// CompletionUnknownReason is the part of an incomplete manual rollback's
-// detail that says a restoration's completion was lost: whether it ran is
-// not known.
-const CompletionUnknownReason = "its completion is unknown"
-
 // unresolvedReason names what keeps a restoration's record unresolved:
 // pending steps, a residual status no restoration can undo, recorded legs,
 // or an unknown completion. It never prints an empty pending list.
@@ -278,10 +294,93 @@ func unresolvedReason(marker *store.Resolution) string {
 		parts = append(parts, fmt.Sprintf("%d recorded deadman or restoration-gate legs remain", len(marker.DeadmanLegs)))
 	}
 	if marker.QuiescenceUnknown {
-		parts = append(parts, CompletionUnknownReason)
+		parts = append(parts, "its completion is unknown")
 	}
 	if len(parts) == 0 {
 		return "its safety record is unresolved"
 	}
 	return strings.Join(parts, "; ")
+}
+
+// ownPending reports whether a manual rollback of record also restores its
+// safety record's pending steps: a run's own outcome, not a recovery that
+// did not finish (recovery resumes that one), whose record is unresolved
+// and lists pending steps. Only the host's unfinished transaction has
+// such a record, and the admission gate refuses a manual rollback of any
+// other transaction beside it.
+func ownPending(record *api.TransactionRecord, marker *store.Resolution) bool {
+	return marker != nil && !marker.Resolved && len(marker.Pending) > 0 && !ResumableRestoration(record, marker)
+}
+
+// pendingProblem says why a manual rollback cannot restore every pending
+// step of record, or returns "": each must pass the validator recovery
+// uses, have a recorded step or a pre-state naming its mechanism, and a
+// registered handler that can restore it.
+func (e *Engine) pendingProblem(record *api.TransactionRecord, marker *store.Resolution) string {
+	cannot := fmt.Sprintf("pending step indices %v cannot all be restored by Kensa", marker.Pending)
+	tail := "; restore them by hand from the transaction's captured pre-states, which kensa history --txn shows; no command in this release clears the record, so this store keeps refusing new work on the host"
+	if _, valid := pendingSet(marker.Pending, record.PreStates); !valid {
+		return cannot + ": they do not match the captured pre-states" + tail
+	}
+	for _, index := range marker.Pending {
+		mechanism := findState(record.PreStates, index).Mechanism
+		for _, step := range record.Steps {
+			if step.StepIndex == index {
+				if !step.Capturable {
+					return fmt.Sprintf("%s: step %d was not captured%s", cannot, index, tail)
+				}
+				mechanism = step.Mechanism
+			}
+		}
+		h, ok := e.lookupHandler(mechanism)
+		if !ok {
+			return fmt.Sprintf("%s: step %d's mechanism %q has no handler%s", cannot, index, mechanism, tail)
+		}
+		if _, ok := h.(api.RollbackHandler); !ok {
+			return fmt.Sprintf("%s: step %d's mechanism %q cannot restore%s", cannot, index, mechanism, tail)
+		}
+	}
+	return ""
+}
+
+// withPending returns steps with every pending step marked for
+// restoration: a recorded step keeps its outcome but is restored, and a
+// pending step the run never recorded is added from its pre-state. The
+// result is in step order, so the rollback restores newest first.
+func withPending(steps []api.StepResult, preStates []api.PreState, pending map[int]bool) []api.StepResult {
+	out := make([]api.StepResult, 0, len(steps)+len(pending))
+	seen := map[int]bool{}
+	for _, step := range steps {
+		if pending[step.StepIndex] {
+			step.Success = true
+		}
+		seen[step.StepIndex] = true
+		out = append(out, step)
+	}
+	for index := range pending {
+		if !seen[index] {
+			ps := findState(preStates, index)
+			out = append(out, api.StepResult{StepIndex: index, Mechanism: ps.Mechanism, Capturable: true, Success: true})
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].StepIndex < out[j].StepIndex })
+	return out
+}
+
+// restoredWhole reports whether a rollback restored every step it was
+// given, each completely: then none of the run's effects is left.
+func restoredWhole(steps []api.StepResult, results []api.RollbackResult) bool {
+	done := map[int]bool{}
+	for _, r := range results {
+		if !r.Success || r.PartialRestore {
+			return false
+		}
+		done[r.StepIndex] = true
+	}
+	for _, step := range steps {
+		if !step.Capturable || !done[step.StepIndex] {
+			return false
+		}
+	}
+	return true
 }
