@@ -64,7 +64,7 @@ func TestEveryRefusalNamesEveryLegKind(t *testing.T) {
 			e := New(WithStore(s), WithRegistry(reg))
 			txn := &api.Transaction{ID: uuid.New(), HostID: "h", RuleID: "legs", Transactional: true, StartedAt: time.Now().UTC(),
 				Steps: []api.Step{{Index: 0, Mechanism: h.Name()}}}
-			if err := e.prepare(ctx, txn, []api.PreState{{StepIndex: 0, Mechanism: h.Name(), Capturable: true, Data: map[string]interface{}{"fake": true}}}, nil, nil); err != nil {
+			if err := e.prepare(ctx, txn, []api.PreState{{StepIndex: 0, Mechanism: h.Name(), Capturable: true, Data: map[string]interface{}{"fake": true}}}, nil, FakeObservedIdentity(FakeTargetIdentity)); err != nil {
 				t.Fatal(err)
 			}
 			if err := s.RecordDeadman(ctx, txn.ID, []store.DeadmanLeg{c.leg}, time.Time{}); err != nil {

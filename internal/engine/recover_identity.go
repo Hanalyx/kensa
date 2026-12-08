@@ -18,6 +18,15 @@ type RecoveryFindingCode string
 const (
 	// FindingQuiescenceUnknown refuses automatic restoration while remote work may run.
 	FindingQuiescenceUnknown RecoveryFindingCode = "quiescence_unknown"
+	// FindingTargetMismatch: the connected target is, or may be, a
+	// different machine from the one the entry changed.
+	FindingTargetMismatch RecoveryFindingCode = RecoveryFindingCode(api.TargetMismatch)
+	// FindingTargetUnverified: the entry recorded no identity, or a recorded
+	// part cannot be read now.
+	FindingTargetUnverified RecoveryFindingCode = RecoveryFindingCode(api.TargetUnverified)
+	// FindingTargetProbeUnknown: the target's identity could not be read
+	// reliably.
+	FindingTargetProbeUnknown RecoveryFindingCode = RecoveryFindingCode(api.TargetProbeUnknown)
 	// FindingResolutionInvalid refuses malformed private recovery metadata.
 	FindingResolutionInvalid RecoveryFindingCode = "resolution_invalid"
 	// FindingPreStatesUnloadable: the pre-state bundle could not be read.
@@ -63,6 +72,8 @@ type RecoveryRefusal struct {
 	HostID        string
 	RuleID        string
 	Findings      []RecoveryFinding
+	// Target is set when the refusal is a target-identity refusal.
+	Target *api.TargetIdentityError
 }
 
 // RecoveryReport is everything one recovery run did: the transactions it

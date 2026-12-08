@@ -37,7 +37,7 @@ func terminalFileFixture(t *testing.T) *cancellationFixture {
 	pre.StepIndex = 0
 	now := time.Now().UTC().Add(-time.Second)
 	f.txn.StartedAt = now
-	if err := f.store.PrepareTransaction(ctx, api.JournalEntry{TxnID: f.txn.ID, HostID: f.txn.HostID, RuleID: f.txn.RuleID, Transactional: true, Phase: "applying", Cursor: 0, Intent: f.txn.Steps, CreatedAt: now}, []api.PreState{*pre}); err != nil {
+	if err := f.store.PrepareTransaction(ctx, api.JournalEntry{TargetIdentity: engine.FakeObservedIdentity(engine.FakeTargetIdentity), TxnID: f.txn.ID, HostID: f.txn.HostID, RuleID: f.txn.RuleID, Transactional: true, Phase: "applying", Cursor: 0, Intent: f.txn.Steps, CreatedAt: now}, []api.PreState{*pre}); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(f.files[0], []byte("changed-0\n"), 0600); err != nil {
@@ -93,7 +93,7 @@ func terminalFailedApplyFixture(t *testing.T, stepCount int) *cancellationFixtur
 	now := time.Now().UTC().Add(-time.Second)
 	f.txn.StartedAt = now
 	if err := f.store.PrepareTransaction(ctx, api.JournalEntry{
-		TxnID: f.txn.ID, HostID: f.txn.HostID, RuleID: f.txn.RuleID,
+		TargetIdentity: engine.FakeObservedIdentity(engine.FakeTargetIdentity), TxnID: f.txn.ID, HostID: f.txn.HostID, RuleID: f.txn.RuleID,
 		Transactional: true, Phase: "applying", Cursor: stepCount - 1,
 		Intent: f.txn.Steps, CreatedAt: now,
 	}, pre); err != nil {
@@ -280,7 +280,7 @@ func TestRetainedTimerGatesManualRollbackAndRecovery(t *testing.T) {
 			t.Fatal(err)
 		}
 		pre.StepIndex = 0
-		if err = f.store.PrepareTransaction(ctx, api.JournalEntry{TxnID: f.txn.ID, HostID: f.txn.HostID, RuleID: f.txn.RuleID, Transactional: true, Phase: "applying", Cursor: 0, Intent: f.txn.Steps, CreatedAt: time.Now().UTC()}, []api.PreState{*pre}); err != nil {
+		if err = f.store.PrepareTransaction(ctx, api.JournalEntry{TargetIdentity: engine.FakeObservedIdentity(engine.FakeTargetIdentity), TxnID: f.txn.ID, HostID: f.txn.HostID, RuleID: f.txn.RuleID, Transactional: true, Phase: "applying", Cursor: 0, Intent: f.txn.Steps, CreatedAt: time.Now().UTC()}, []api.PreState{*pre}); err != nil {
 			t.Fatal(err)
 		}
 		if err = os.WriteFile(f.files[0], []byte("changed-0\n"), 0600); err != nil {
@@ -315,7 +315,7 @@ func TestRetainedTimerGatesManualRollbackAndRecovery(t *testing.T) {
 			t.Fatal(err)
 		}
 		pre.StepIndex = 0
-		if err = f.store.PrepareTransaction(ctx, api.JournalEntry{TxnID: f.txn.ID, HostID: f.txn.HostID, RuleID: f.txn.RuleID, Transactional: true, Phase: "applying", Cursor: 0, Intent: f.txn.Steps, CreatedAt: time.Now().UTC()}, []api.PreState{*pre}); err != nil {
+		if err = f.store.PrepareTransaction(ctx, api.JournalEntry{TargetIdentity: engine.FakeObservedIdentity(engine.FakeTargetIdentity), TxnID: f.txn.ID, HostID: f.txn.HostID, RuleID: f.txn.RuleID, Transactional: true, Phase: "applying", Cursor: 0, Intent: f.txn.Steps, CreatedAt: time.Now().UTC()}, []api.PreState{*pre}); err != nil {
 			t.Fatal(err)
 		}
 		if err = os.WriteFile(f.files[0], []byte("changed-0\n"), 0600); err != nil {

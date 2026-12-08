@@ -17,14 +17,15 @@ func prepareCrashedTxn(t *testing.T, js *journalRecorderStore, mechanism, hostID
 	t.Helper()
 	txnID := uuid.New()
 	entry := api.JournalEntry{
-		TxnID:         txnID,
-		HostID:        hostID,
-		RuleID:        "crashed-rule",
-		Transactional: true,
-		Phase:         "prepared",
-		Cursor:        -1,
-		Intent:        []api.Step{{Index: 0, Mechanism: mechanism}},
-		CreatedAt:     time.Now().UTC(),
+		TargetIdentity: engine.FakeObservedIdentity(engine.FakeTargetIdentity),
+		TxnID:          txnID,
+		HostID:         hostID,
+		RuleID:         "crashed-rule",
+		Transactional:  true,
+		Phase:          "prepared",
+		Cursor:         -1,
+		Intent:         []api.Step{{Index: 0, Mechanism: mechanism}},
+		CreatedAt:      time.Now().UTC(),
 	}
 	pre := []api.PreState{
 		{StepIndex: 0, Mechanism: mechanism, Capturable: true, Data: map[string]interface{}{"v": "pre"}},

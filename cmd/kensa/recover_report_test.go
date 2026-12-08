@@ -154,7 +154,7 @@ func TestACutRecoveryDoesNotReportAnUnconfirmedStepAsUnrestored(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := uuid.New()
-	if err := s.PrepareTransaction(ctx, api.JournalEntry{TxnID: id, HostID: "fixture.invalid", RuleID: "fixture", Transactional: true, Phase: "applying", Cursor: 0, CreatedAt: time.Now().UTC(),
+	if err := s.PrepareTransaction(ctx, api.JournalEntry{TargetIdentity: cliFixtureIdentity(), TxnID: id, HostID: "fixture.invalid", RuleID: "fixture", Transactional: true, Phase: "applying", Cursor: 0, CreatedAt: time.Now().UTC(),
 		Intent: []api.Step{{Index: 0, Mechanism: "file_content", Params: api.Params{"path": path, "content": "changed\n"}}}}, []api.PreState{*pre}); err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +173,7 @@ func TestACutRecoveryDoesNotReportAnUnconfirmedStepAsUnrestored(t *testing.T) {
 		t.Fatal(err)
 	}
 	shim := filepath.Join(dir, "ssh")
-	body := "#!/bin/sh\nfor arg do last=$arg; done\ncase \"$*\" in *ControlMaster*|*' -O '*) exit 0;; esac\n" +
+	body := "#!/bin/sh\nfor arg do last=$arg; done\ncase \"$*\" in *ControlMaster*|*' -O '*) exit 0;; esac\n" + cliProbeCase() +
 		"case \"$last\" in \"printf \"*'" + path + "'*|*\"\nprintf '%s' \"*'" + path + "'*) if [ -e '" + cut + "' ]; then rm -f '" + cut + "'; sh -c \"$last\"; exit 255; fi;; esac\n" +
 		"exec sh -c \"$last\"\n"
 	if err := os.WriteFile(shim, []byte(body), 0o700); err != nil {

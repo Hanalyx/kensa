@@ -37,7 +37,7 @@ func cutRecoveryAfter(t *testing.T, prepared func(*cancellationFixture), options
 		pre.StepIndex = i
 		pres = append(pres, *pre)
 	}
-	if err := f.store.PrepareTransaction(ctx, api.JournalEntry{TxnID: f.txn.ID, HostID: f.txn.HostID, RuleID: f.txn.RuleID, Transactional: true, Phase: "applying", Cursor: 1, Intent: f.txn.Steps, CreatedAt: time.Now().UTC()}, pres); err != nil {
+	if err := f.store.PrepareTransaction(ctx, api.JournalEntry{TargetIdentity: engine.FakeObservedIdentity(engine.FakeTargetIdentity), TxnID: f.txn.ID, HostID: f.txn.HostID, RuleID: f.txn.RuleID, Transactional: true, Phase: "applying", Cursor: 1, Intent: f.txn.Steps, CreatedAt: time.Now().UTC()}, pres); err != nil {
 		t.Fatal(err)
 	}
 	for i := range f.txn.Steps {
