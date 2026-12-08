@@ -1,6 +1,6 @@
 spec:
     id: cli-rollback-session-aware
-    version: 0.3.0
+    version: 0.4.0
     status: draft
     tier: 3
 
@@ -113,6 +113,14 @@ spec:
               backfilled session has no recorded host so
               targeting any --host is unsafe (peer
               review caught the silent passthrough).
+              A matching hostname is necessary but not
+              sufficient: before the agent starts and
+              before the first inverse, every committed
+              transaction of the session passes the
+              target-identity check, or the whole session
+              is refused with no host change. --start
+              accepts no --accept-target token
+              (target-identity C-10).
           type: business
           enforcement: error
         - id: C-08

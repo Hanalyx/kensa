@@ -1,0 +1,830 @@
+spec:
+    id: target-identity
+    version: 0.1.0
+    status: draft
+    tier: 1
+
+    context:
+        system: kensa
+        feature: recovery-target-identity
+        description: |
+            A stored transaction names its target by hostname only, so a hostname
+            reached on a different port, behind NAT, or after reassignment can be a
+            different machine. Recovery and manual rollback compensate a stored
+            transaction by writing its captured pre-state back to a target; writing
+            it to the wrong machine overwrites that machine and signs a false
+            recovery. This spec records which machine a transaction changed, and
+            requires every compensation path to establish that it is connected to
+            that machine, or refuse before any mutation.
+
+            Host keys and /etc/machine-id alone do not identify a machine: images
+            and clones that bake both in are common, and two containers from one
+            image present identical values. The identity therefore includes a
+            Kensa-written instance marker.
+
+            The admission gate refuses new work under a host name while a
+            transaction there is unfinished. When the machine that transaction
+            changed is gone and another machine answers under its name, an
+            explicit operator acknowledgment can record a gate clearance that
+            admits new work on that one other machine, and on no other.
+
+        related_specs:
+            - recovery-replay
+            - recovery-journal
+            - engine-transaction
+            - transaction-log
+            - cli-rollback-session-aware
+
+    objective:
+        summary: |
+            Record a three-part target identity at PREPARE, compare it before every
+            compensation, and refuse before mutation on any mismatch or when the
+            target cannot be verified. Offer a single-transaction, single-observation
+            override only where the evidence still points to the same machine. Let
+            an explicit acknowledgment clear the admission gate for one replacement
+            machine without restoring, canceling or resolving anything.
+
+        scope:
+            includes:
+                - The instance marker /var/lib/kensa/instance-id and its creation rule
+                - The PREPARE identity probe in engine Run and ExecutePlan
+                - The read-only compensation probe and the comparison rule
+                - Identity checks in engine recovery and manual rollback, kensa recover (--host and --txn), and kensa rollback (--txn and --start)
+                - The additive api surface (TargetIdentity, TargetIdentityError, RollbackCheckedTarget, TargetCheckedRollbacker, and the TargetIdentity fields of TransactionRecord and JournalEntry)
+                - The override token and its --accept-target flag
+                - The identity check of the agent connection in kensa recover and kensa rollback
+                - A gate clearance that admits new work on a replacement machine under the same host name
+                - The blocking, context-honoring per-host lock in manual rollback, which api.Kensa.Rollback now also waits for
+            excludes:
+                - A target-identity check in api.Kensa.Rollback; it performs none, and no gate clearance applies to it
+                - An identity check of the agent connection kensa remediate opens
+                - Admission, locks and gates keyed by target identity; they stay keyed by host name
+                - Resolving an unfinished transaction without restoring it; a gate clearance admits other work beside it and leaves it unfinished
+                - Recording identity over a transport that answers the probe without one (the transaction proceeds and records none, C-02)
+
+    constraints:
+        - id: C-01
+          description: |
+              Target identity has three parts: instance_id, the UUID in
+              /var/lib/kensa/instance-id; machine_id, the first line of
+              /etc/machine-id or, when that is unreadable or empty,
+              /var/lib/dbus/machine-id; and host_keys_sha256, a sha256 over the
+              sorted "type blob" pairs of /etc/ssh/ssh_host_*_key.pub. A host-key
+              read that cannot read every host public key file, finds a malformed
+              key line, or cannot list /etc/ssh observes no digest and sets
+              host_keys_unreadable, because a digest over part of the keys would
+              read as different keys on an unchanged machine. Kensa creates the
+              marker at most once per host, with a generated UUID, by writing a
+              temporary file and hard-linking it into place, so a concurrent
+              creator never sees a partial value and an existing marker is never
+              rewritten. A marker whose content is not a nonzero UUID is never
+              rewritten: a read-only read counts it as absent, and the PREPARE
+              probe reports that the target cannot hold an identity. Two
+              observations are the same machine when all three parts are equal and
+              the instance_id is not empty. A part the transaction did not record
+              is not compared, and two empty machine_ids or two empty host-key
+              digests compare equal; this is an accepted limit, because a host
+              without /etc/machine-id could otherwise never be bound.
+          type: security
+          enforcement: error
+        - id: C-02
+          description: |
+              Engine Run and ExecutePlan run the PREPARE probe over the
+              transaction's own transport, after the admission reads and before
+              the PREPARE journal write. The probe classifies three outcomes.
+              Identity: the parts read, with instance_id present; it is recorded.
+              Unknown: a transport failure only (a Go error, a nil result, a
+              negative exit or exit 255); the transaction ends errored in the
+              capture phase with no journal row, no pre-state row and no change
+              applied, and its error says the probe may have created Kensa's
+              instance marker. Cannot-hold: every other result without an identity
+              (the fixed cannot-hold exit 73, any other nonzero exit, exit 0 with
+              output that lacks the end line or has text after it, or a marker that
+              cannot be created or read, or is not a valid UUID); the transaction
+              proceeds and records no identity. A missing /var/lib/kensa is created
+              with mode 0755 regardless of umask, and the marker with mode 0644; an
+              existing directory's mode is never changed, and a /var/lib/kensa that
+              is not a directory is reported by the probe as the cause.
+          type: security
+          enforcement: error
+        - id: C-03
+          description: |
+              The recorded identity is written in the same atomic commit as the
+              PREPARE journal entry and pre-states. The terminal transactions row
+              copies it from the journal entry, or keeps it from the row it
+              replaces once the entry is deleted. The PREPARE probe runs before
+              that commit, so a run that fails between them leaves on the host at
+              most the instance marker, /var/lib/kensa when it was missing, and,
+              after a cut between the probe's mktemp and rm, one
+              /var/lib/kensa/.instance-id.XXXXXX file, and no store row. A refused
+              run leaves the marker behind only when all of these hold: it is the
+              first Kensa PREPARE to reach that host, so no marker existed; it
+              passes the read-only admission check before capture; and PREPARE
+              then fails, because the admission check inside PREPARE refuses
+              (another process opened a transaction on the host in that window),
+              the journal write fails, or the context ends. That admission refusal
+              says that no change was applied and that only Kensa's instance
+              marker may have been created. The marker is Kensa's own record: no
+              rule targets it, and no rule's capture or rollback covers it. No
+              rollback, recovery or deadman restore removes it, so a rolled_back,
+              recovered or errored transaction can report HostUnchanged although
+              the marker was created during it.
+          type: security
+          enforcement: error
+        - id: C-04
+          description: |
+              The compensation probe is read-only. It never creates the marker, the
+              directory, or any other file.
+          type: security
+          enforcement: error
+        - id: C-05
+          description: |
+              Comparison before compensation, in this order. A probe with no
+              usable result is target_probe_unknown with no token. A marker that
+              is present but unreadable by the connecting account (including one
+              behind a /var/lib/kensa it cannot search) is target_unverified with
+              no token and guidance to use --sudo, whatever was recorded; only an
+              absent marker is missing. A transaction that recorded no identity,
+              or none with an instance_id, is target_unverified with a token. A
+              target that answers the read without an identity (any nonzero exit
+              other than 255, or output without the end line), for a transaction
+              that recorded one, is target_unverified with no token. An absent or
+              different instance marker is target_mismatch with no token. A
+              recorded machine_id that differs is target_mismatch with no token. A
+              recorded host_keys_sha256 that differs, with the marker equal and the
+              machine_id equal, unreadable now or not recorded, is target_mismatch
+              with a token. A recorded machine_id or host_keys_sha256 that cannot
+              be read now (empty, or host keys not all readable) is
+              target_unverified with a token.
+          type: security
+          enforcement: error
+        - id: C-06
+          description: |
+              Recovery checks the target's identity over the connection it
+              restores on before it restores an interrupted entry, resumes a
+              restoration that did not finish, or, with --acknowledge-quiescence,
+              cancels a transaction's recorded deadman legs. A finished
+              transaction with no recorded legs and nothing to resume uses no
+              connection and is not checked. A checked manual rollback reads the
+              identity under the host lock and the recover fence, before every
+              other refusal. A refusal happens before any other host command and
+              any store write: no inverse runs, no recorded leg is canceled, no
+              restoration gate is recorded, no rollback or recovery result is
+              recorded, no envelope is signed, no quiescence acknowledgment is
+              stored, and an interrupted entry's journal entry stays open. The one
+              exception is the operator's explicit acknowledgment of C-13, which
+              records a gate clearance and, on a machine without a marker, first
+              writes the marker.
+          type: security
+          enforcement: error
+        - id: C-07
+          description: |
+              The override is a token, never a bare switch. A refusal offers it
+              only for target_unverified and the host-keys case of
+              target_mismatch, never for a marker or machine_id mismatch, an
+              unreadable marker, a target that answered without an identity when
+              one was recorded, or target_probe_unknown. The token is "kt1-"
+              followed by the first 32 hex digits of a sha256 over the canonical
+              JSON of the transaction ID, the recorded identity or null, and the
+              observed identity. It binds one transaction to what was observed: a
+              token for another transaction, or for a target whose observed parts
+              changed since the refusal, does not match, and the command refuses
+              again and says why the token was not used. kensa rollback --txn and
+              kensa recover --txn take it as --accept-target TOKEN. It cannot tell
+              apart machines that answer identically: when a transaction recorded
+              no identity and the target has no marker, machines sharing machine-id
+              and host keys (marker-less image twins) produce the same token, so
+              accepting it can restore one machine's pre-state onto its twin. This
+              is a stated limit. A full clone taken after Kensa ran, with nothing
+              regenerated, is a stated limit too: it carries the source's marker,
+              machine-id and host keys, so no check tells it apart from the source
+              and no refusal or token arises on either machine; a template or
+              image built from a remediated machine must remove
+              /var/lib/kensa/instance-id along with /etc/machine-id and the SSH
+              host keys. The token is a binding, not a secret or an authorization.
+              It overrides identity only: it never satisfies a quiescence-unknown
+              marker, the retained-deadman gate, or any other refusal of recovery
+              or manual rollback.
+          type: security
+          enforcement: error
+        - id: C-08
+          description: |
+              api additions are additive. Kensa.RollbackCheckedTarget(ctx, host,
+              txnID, RollbackTargetOptions) is strict at the zero value and returns
+              ErrNotYetImplemented when Config.Log, Config.Engine or
+              Config.TransportFactory is nil. When the configured engine does not
+              implement TargetCheckedRollbacker it refuses with
+              ErrTargetUnverified, before reading the record or connecting, and
+              never falls back to an unchecked rollback. TargetIdentityError
+              exposes the transaction ID, the classification, the recorded and
+              observed identities, the token (empty when none is offered) and the
+              reason, and matches ErrTargetMismatch (target_mismatch) or
+              ErrTargetUnverified (target_unverified and target_probe_unknown)
+              through errors.Is. TransactionRecord.TargetIdentity and
+              JournalEntry.TargetIdentity carry the recorded identity, nil when
+              none was recorded. Kensa.Rollback performs no target-identity check
+              of the transaction it rolls back and gives its gates no observation,
+              so no gate clearance applies to it. It now waits for the per-host
+              lock (C-09).
+          type: technical
+          enforcement: error
+        - id: C-09
+          description: |
+              Manual rollback, checked or not, takes the same per-host lock as Run,
+              keyed by the record's host. It waits for the lock, and the wait ends
+              with the context's error, before any host work, when the context
+              ends. No path calls manual rollback while already holding that
+              host's lock.
+          type: technical
+          enforcement: error
+        - id: C-10
+          description: |
+              kensa rollback --start reads every transaction's record and the
+              target's identity, read-only, over one connection, before the agent
+              starts and before the first inverse. It refuses the whole session,
+              with no host mutation, when any transaction fails the comparison,
+              and names each refused transaction with both identities. It accepts
+              no token. When every refusal offers a token, the refusal lists one
+              rollback --txn command per transaction of the session, newest first,
+              each refused transaction's command carrying its own token, to be run
+              one at a time in that order. When any refusal offers no token, it
+              lists no command and says the session cannot be rolled back on this
+              machine. Each transaction of an admitted session, and the one of
+              kensa rollback --txn, is then rolled back through
+              RollbackCheckedTarget, so the connection the work uses is checked
+              again. Bulk recovery (kensa
+              recover --host) refuses the affected entry, processes the others and
+              exits nonzero. It accepts no token; when a refusal offers one, it
+              prints that entry's recover --txn command with it, and repeats
+              --acknowledge-quiescence when the run acknowledged. Printed commands
+              repeat the non-secret connection flags and a --db path other than
+              the default; a password or sudo password is never printed, and the
+              output says to supply it again.
+          type: security
+          enforcement: error
+        - id: C-11
+          description: |
+              In agent mode, kensa recover and kensa rollback read the target's
+              identity, read-only, over the agent bootstrap connection before the
+              agent starts. It must be the same machine as the first observation
+              in all three parts, with the instance marker present on both; an
+              empty marker never matches. The first observation is, for recover,
+              one read-only read of the connection the engine restores over, and
+              for rollback --txn and --start, the precheck connection's read
+              (C-10). Any difference, an unknown read on either connection, or a
+              first observation without a marker refuses before the agent starts,
+              names both identities where both were read, and says that nothing
+              was restored and the agent was not started. The refusal of a first
+              observation without a marker also names KENSA_NO_AGENT=1, unless
+              the read was unknown.
+              Recovery uses the same first observation to decide whether to start
+              the agent at all: it starts no agent when no entry it would act on
+              matches the observation (or is accepted by the supplied token for
+              the selected entry), starts it when the observation is unknown so
+              that this check refuses the run, and refuses on a store read error.
+              With KENSA_NO_AGENT=1 no agent starts and this check does not run.
+          type: security
+          enforcement: error
+        - id: C-13
+          description: |
+              A gate clearance lets new work proceed under a host name on a
+              machine that replaced the recorded one, beside an unfinished
+              transaction T that the name still holds.
+
+              Recording. Only the operator's explicit kensa recover --txn T
+              --acknowledge-quiescence, run against that machine, records one, and
+              only when T's own identity check runs (C-06: an interrupted entry, a
+              restoration that did not finish, or a finished transaction with
+              recorded deadman legs) and refuses the connected machine as
+              target_mismatch with no token, told apart from the recorded machine.
+              Nothing records a clearance implicitly. Default recovery records
+              none; its refusal names the clearing command when the target is told
+              apart. An unreadable marker, a target that answered without an
+              identity, an unknown read, a token-offering refusal and a machine
+              that cannot be told apart record none.
+
+              Told apart. A target is told apart from the recorded machine only
+              when its observed instance_id differs from the recorded one (absent,
+              not a valid UUID, or another value), the transaction recorded a
+              non-empty machine_id and a complete, non-empty host-key digest, and
+              both are observed non-empty and different. When the transaction
+              recorded no machine_id, could not read all of the recorded machine's
+              host keys, or recorded no digest because the machine had no host
+              public keys, no target can be told apart, and the refusal says that
+              no gate clearance applies and that only the recorded machine, with
+              its instance marker in place, can resolve the entry. A nil or
+              markerless record, a nil observation and an equal marker never read
+              as told apart. Otherwise a target that cannot be told apart is
+              refused naming the parts that did not differ, naming regeneration of
+              the machine-id and the SSH host keys for a replacement cloned from
+              the recorded machine's image, and --sudo when host keys were not all
+              readable, and warning not to do so on the recorded machine while its
+              deadman may still fire, with the checks to run there as root
+              (systemctl list-timers 'kensa-rollback-*', sudo atq, sudo ls
+              /var/lib/kensa/deadman).
+
+              Marker. When the connected machine has no instance marker, the
+              acknowledgment runs the PREPARE probe on it, which creates the marker
+              and never rewrites one. It records the clearance only when the new
+              observation has the machine-id and host-key digest first read and is
+              still told apart from the recorded machine; otherwise it records
+              nothing and says the probe may have created the marker. Its output
+              says when it created the marker.
+
+              What it records and keeps. The clearance holds the observed
+              identity, instance marker included, and the time, on T's safety
+              record. The store records one only for a transaction unfinished
+              under that host name and an observation with a marker. Recording it
+              cancels, restores and resolves nothing: T stays unfinished with its
+              quiescence flags, recorded legs and pending steps; recovery and a
+              checked rollback still refuse T on the cleared machine; and the
+              command exits nonzero. The output names the recorded identity and
+              the cleared one. An acknowledgment of T, the store write that clears
+              its quiescence flags and legs, drops the clearance, so an
+              acknowledgment on the recorded machine refuses the cleared machine
+              again until T is finished.
+
+              Admission. A cleared row admits an observation only when it is the
+              cleared machine (all three parts equal, marker present) and is told
+              apart from T's recorded identity. Each host-name gate applies this
+              with the identity already established for its operation: new work's
+              read-only admission check before capture, which, when every
+              transaction that refuses carries a clearance, reads the target's
+              identity read-only and checks again with it, so no command beyond
+              that read reaches a machine the clearance does not admit and the
+              recorded machine gets no write from new work; the check inside
+              PREPARE under the store's write lock, with the identity PREPARE
+              records; an armed run's check after it arms, with that identity; and
+              a manual rollback and recovery's restoration gate, with the identity
+              their own check observed. A gate given no observation applies no
+              clearance. A refusal from a cleared row that does not admit the
+              target names the cleared identity and the observed one, or says the
+              target's identity was not read. A stored clearance that cannot be
+              decoded is store.ErrUndecodable for every reader, never none and
+              never one that admits.
+
+              Limit. Only a row whose recovery path runs the identity check can be
+              cleared. A run's own outcome whose only open item is its pending
+              steps, whose route is kensa rollback --txn, cannot: recovery passes
+              over it, a checked rollback on the replacement refuses it, and an
+              acknowledgment does not clear it, because it holds neither an unknown
+              completion nor legs. Under its host name a replacement stays refused new work until
+              that row is finished on the recorded machine. The gate is per host
+              name: the name the caller gives or the record stores, and on the SSH
+              transport the name it dials. A replacement reached under another
+              configured name is not held by that row; work under the old name and
+              a rollback of that row there stay refused. Otherwise only an
+              unsupported edit of the store removes the row.
+          type: security
+          enforcement: error
+
+    acceptance_criteria:
+        - id: AC-01
+          description: |
+              Recovery refuses the observed misdirect, same hostname and different
+              machine, before any other use of the connection.
+          inputs:
+              fixture: |
+                  Two targets share a hostname, host keys and machine-id and differ
+                  only in instance marker. A transaction against A is interrupted
+                  after apply; recovery connects to B. Also, on another machine: an
+                  interrupted entry with a recorded deadman leg under default
+                  recovery; a finished transaction with an unknown completion and a
+                  recorded leg under its acknowledgment; and a restoration that did
+                  not finish, under default recovery and under its acknowledgment.
+          expected_output:
+              assertions: |
+                  Each is refused with target_mismatch and no token. B's state is
+                  unchanged, no command beyond the read-only probe reaches it, no
+                  marker is created on it, and nothing is recorded or signed. The
+                  journal entry stays open, the recorded leg and the unknown flag stay
+                  recorded, nothing is acknowledged, the pending step is not written,
+                  and the refusal says nothing was canceled, restored or recorded.
+          references_constraints: [C-05, C-06]
+          priority: critical
+        - id: AC-02
+          description: |
+              The correct machine still recovers byte for byte.
+          inputs:
+              fixture: Same as AC-01, recovery connects to A.
+          expected_output:
+              assertions: |
+                  A is restored to its pre-state exactly and the outcome is recorded
+                  recovered, with the recorded identity on the terminal row.
+          references_constraints: [C-03, C-05]
+          priority: critical
+        - id: AC-03
+          description: |
+              Checked manual rollback refuses the misdirect.
+          inputs:
+              fixture: |
+                  A committed transaction recorded against A; rollback connects to B,
+                  through RollbackTransactionChecked and through kensa rollback --txn.
+          expected_output:
+              assertions: |
+                  The refusal is a TargetIdentityError matching ErrTargetMismatch with
+                  no token, and the CLI says no override is available. No inverse and
+                  no other command runs on B, no marker is created on B, and the record
+                  stays committed. Against A the rollback restores. A target that
+                  matches the command line's first read and is another machine at the
+                  engine's read on the working connection is refused, with no command
+                  run on it. In agent mode a refused rollback, --txn or --start, never
+                  reaches the agent bootstrap.
+          references_constraints: [C-05, C-06, C-08, C-10]
+          priority: critical
+        - id: AC-04
+          description: |
+              A transaction with no recorded identity refuses as unverified and offers
+              a token, which compensates it.
+          inputs:
+              fixture: |
+                  A committed record without identity, through
+                  RollbackTransactionChecked and kensa rollback --txn; a finished
+                  transaction without identity whose restoration did not finish,
+                  through kensa recover.
+          expected_output:
+              assertions: |
+                  Each refuses as target_unverified with a token, and the CLI prints the
+                  exact single-transaction command with it. A wrong token is refused
+                  with nothing changed. The printed command rolls back, or resumes the
+                  restoration, on the same target.
+          references_constraints: [C-05, C-07, C-10]
+          priority: critical
+        - id: AC-05
+          description: |
+              A token binds one transaction, its recorded identity and one
+              observation.
+          inputs:
+              fixture: |
+                  Tokens for transaction T1 against target A. Use one for T2; use
+                  another after A's host keys change again. Derive tokens with each
+                  input changed in turn.
+          expected_output:
+              assertions: |
+                  The token reads "kt1-" and 32 hex digits and is deterministic. Each
+                  changed input gives another token. Both uses refuse again with
+                  nothing written.
+          references_constraints: [C-07]
+          priority: critical
+        - id: AC-06
+          description: |
+              Identity-proving differences are never overridable.
+          inputs:
+              fixture: |
+                  Observed instance_id differs; observed machine_id differs; recorded
+                  instance_id now absent on the target, with a token supplied.
+          expected_output:
+              assertions: |
+                  Each refuses as target_mismatch with an empty token; the absent case
+                  names the recorded marker as absent, the compensation probe does not
+                  recreate it, and the supplied token is reported as not used because
+                  no override is available.
+          references_constraints: [C-05, C-07]
+          priority: critical
+        - id: AC-07
+          description: |
+              A host-keys-only difference is overridable.
+          inputs:
+              fixture: instance_id and machine_id equal, host keys rotated.
+          expected_output:
+              assertions: |
+                  Refuses as target_mismatch with a token; the token is accepted, and
+                  the command printed to accept it repeats the non-secret connection
+                  flags and never a password.
+          references_constraints: [C-05, C-07, C-10]
+          priority: critical
+        - id: AC-08
+          description: |
+              A recorded machine_id now unreadable, with instance_id equal, is
+              unverified and overridable, with operator guidance.
+          inputs:
+              fixture: Recorded machine_id non-empty; observed machine_id empty.
+          expected_output:
+              assertions: |
+                  Refuses as target_unverified with a token; the message names
+                  /etc/machine-id permissions and a template that kept the instance
+                  marker.
+          references_constraints: [C-05, C-07]
+          priority: critical
+        - id: AC-09
+          description: |
+              A PREPARE probe transport failure refuses before the journal write.
+          inputs:
+              fixture: The probe returns a transport error, a nil result, exit -1, or exit 255.
+          expected_output:
+              assertions: |
+                  Each transaction ends errored; no journal row, no pre-state row, and
+                  no Apply is dispatched.
+          references_constraints: [C-02]
+          priority: critical
+        - id: AC-10
+          description: |
+              A target that cannot hold identity proceeds and records none.
+          inputs:
+              fixture: The marker directory cannot be created.
+          expected_output:
+              assertions: |
+                  The transaction proceeds and its record carries no identity; a later
+                  checked rollback refuses as target_unverified and succeeds with the
+                  token.
+          references_constraints: [C-02, C-05, C-07]
+          priority: critical
+        - id: AC-11
+          description: |
+              The compensation probe writes nothing.
+          inputs:
+              fixture: The compensation probe's script, and a target without a marker.
+          expected_output:
+              assertions: |
+                  The script has no redirection and no command that creates, links,
+                  moves, writes or removes a file; the target's tree is unchanged and
+                  no instance_id is reported.
+          references_constraints: [C-04]
+          priority: critical
+        - id: AC-12
+          description: |
+              A run that fails after the PREPARE probe and before the journal commit.
+          inputs:
+              fixture: |
+                  A fault in the PREPARE commit; another transaction admitted on the
+                  same host while the PREPARE probe runs.
+          expected_output:
+              assertions: |
+                  The store has no journal row for the transaction; the host differs
+                  only by the instance marker. The admission refusal names the other
+                  transaction and the instance marker, and does not say nothing was
+                  changed.
+          references_constraints: [C-03]
+          priority: critical
+        - id: AC-13
+          description: |
+              Identity is durable with the journal and copied to the terminal row.
+          inputs:
+              fixture: |
+                  An entry prepared with an identity, then given a pending outcome,
+                  then resolved with its journal entry deleted and its terminal row
+                  rewritten; an entry prepared without one; a stored identity damaged
+                  in turn as one without instance_id, not JSON, and of the wrong type.
+          expected_output:
+              assertions: |
+                  The journal loaders and Get return the identity while the entry
+                  exists, after it is deleted, and after the terminal row is rewritten;
+                  an entry without one stores NULL. A damaged value is ErrUndecodable for
+                  every reader of it, never "no identity recorded".
+          references_constraints: [C-03]
+          priority: critical
+        - id: AC-14
+          description: |
+              The token never satisfies unknown quiescence.
+          inputs:
+              fixture: |
+                  An interrupted entry that is quiescence-unknown and whose recorded
+                  machine-id cannot be read now, so a token is on offer; recovery of
+                  that entry with the token and without --acknowledge-quiescence.
+          expected_output:
+              assertions: |
+                  Nothing is restored and the quiescence-unknown flag stays recorded;
+                  the entry stays open.
+          references_constraints: [C-07]
+          priority: critical
+        - id: AC-15
+          description: |
+              Session rollback refuses the whole session before any inverse.
+          inputs:
+              fixture: |
+                  A session whose first transaction matches and second mismatches;
+                  then a session whose transactions all match; then a session of three
+                  transactions where only the middle one recorded the target's
+                  identity.
+          expected_output:
+              assertions: |
+                  The first is refused naming only the mismatched transaction and how
+                  many failed; no inverse runs for either transaction, and host and
+                  store are unchanged. The second is rolled back. The third is refused
+                  with nothing changed and lists three rollback --txn commands, newest
+                  first, with a token on exactly the two refused ones; run one at a
+                  time in that order, they restore every file. A token from one
+                  transaction does not roll back another.
+          references_constraints: [C-10]
+          priority: critical
+        - id: AC-16
+          description: |
+              Bulk recovery refuses one entry and recovers the others.
+          inputs:
+              fixture: |
+                  Two open entries met by one recovery, one recorded against the
+                  connected target and one against another machine; in the engine and
+                  through kensa recover --host.
+          expected_output:
+              assertions: |
+                  The matching entry recovers; the other refuses, names both
+                  identities and that no override is available, and stays open; the
+                  command exits nonzero.
+          references_constraints: [C-10]
+          priority: critical
+        - id: AC-17
+          description: |
+              The checked api fails closed on an engine without the interface.
+          inputs:
+              fixture: |
+                  A Kensa configured with an engine lacking TargetCheckedRollbacker;
+                  then one with an engine that implements it.
+          expected_output:
+              assertions: |
+                  The first returns ErrTargetUnverified and neither rolls back nor
+                  connects. The second passes the caller's options to the engine's
+                  checked rollback.
+          references_constraints: [C-08]
+          priority: critical
+        - id: AC-18
+          description: |
+              The error exposes classification, both identities and the token.
+          inputs:
+              fixture: Each refusal classification.
+          expected_output:
+              assertions: |
+                  errors.As yields TargetIdentityError with the fields populated, and
+                  errors.Is matches the classification's sentinel and not the other.
+          references_constraints: [C-08]
+          priority: critical
+        - id: AC-19
+          description: |
+              Manual rollback waits for the per-host lock and the wait honors context.
+          inputs:
+              fixture: |
+                  The host lock held by a running transaction in the same engine; a
+                  checked and an unchecked rollback each with a 50 ms context; through
+                  pkg/kensa, a library Rollback while a remediation by the same service
+                  holds the lock, and one with a context that already ended.
+          expected_output:
+              assertions: |
+                  Each waiting rollback returns the context's error after waiting, with
+                  no host command or identity read before the lock; one with an ended
+                  context returns at once.
+          references_constraints: [C-09]
+          priority: critical
+        - id: AC-20
+          description: |
+              In agent mode, recover and rollback refuse when the agent connection
+              reaches a different machine.
+          inputs:
+              fixture: |
+                  The agent connection observes a different instance_id, or the same
+                  instance_id with a different machine_id, than the first observation;
+                  both observations lack an instance_id; an unknown read on either
+                  side. kensa recover and kensa rollback --txn with the agent
+                  connection routed to another machine, then to the same one. The
+                  agent-start decisions of recovery.
+          expected_output:
+              assertions: |
+                  Each mismatch refuses before the agent starts, naming both
+                  identities; the agent bootstrap is not reached, no command beyond
+                  the read-only probe runs on either connection, and the files and the
+                  store are unchanged. With both connections on the same machine the
+                  run reaches the agent bootstrap, unless the rollback was refused on
+                  identity first. Recovery starts no agent with no
+                  entries or no matching entry, starts it for a matching entry, an
+                  accepted token or an unknown observation, and refuses on a store
+                  read error.
+          references_constraints: [C-11]
+          priority: critical
+        - id: AC-21
+          description: |
+              Marker creation is atomic and never rewrites.
+          inputs:
+              fixture: |
+                  An absent marker probed twice; an invalid marker; an absent marker
+                  with concurrent PREPARE probes; a /var/lib/kensa that is a regular
+                  file.
+          expected_output:
+              assertions: |
+                  The created value is kept and read back alike, with no temporary
+                  file left; concurrent creators observe one value; an invalid marker
+                  is not rewritten and the target cannot hold identity; a
+                  /var/lib/kensa that is not a directory is named as the cause.
+          references_constraints: [C-01, C-02]
+          priority: critical
+        - id: AC-22
+          description: |
+              Only an explicit acknowledgment on a machine told apart from the
+              recorded one clears the admission gate, and only for that machine.
+          inputs:
+              fixture: |
+                  An interrupted entry recorded on A under a shared host name; an
+                  unmarked replacement B with its own machine-id and host keys; a
+                  third machine. New work on B before any clearance, default recovery
+                  on B, then kensa recover --txn --acknowledge-quiescence of that entry
+                  on B, in the engine and through the CLI. Then new work on B, A and
+                  the third machine. A finished transaction with an unknown completion
+                  and a retained leg, cleared on a replacement, then work on the
+                  replacement: a checked rollback, an interrupted run's recovery and
+                  an armed run, and the cleared transaction's own recovery and checked
+                  rollback there. A twin of A; a replacement whose second read shows
+                  another machine; a run's own outcome with a step pending; the
+                  acknowledgment on B with a token. Store
+                  records: PREPAREs with each identity beside a clearance, a clearance
+                  of a machine that cannot be told apart, refused clearance writes, an
+                  acknowledgment, and damaged clearance values. The told-apart rule
+                  over recorded and observed parts, and host-key reads that are
+                  incomplete.
+          expected_output:
+              assertions: |
+                  Before a clearance, new work on B is refused with no command and no
+                  marker on B, and default recovery names the clearing command and
+                  records nothing. The acknowledgment on B creates B's marker, records
+                  a clearance with B's identity, names both identities, keeps the
+                  leg, the flags and the open entry, restores and cancels nothing,
+                  changes nothing else on A or B, and exits nonzero. The same
+                  acknowledgment with --accept-target records no clearance and writes
+                  no marker, and says so. New work on B is
+                  then admitted; new work on A is refused naming the cleared identity
+                  and A's; the third machine is refused with only the identity read
+                  and no marker written. On a cleared replacement, its own work rolls
+                  back, recovers and arms there, while the cleared transaction is
+                  still refused there with its leg, flags and clearance kept and no
+                  command sent for it, and the recorded machine is refused naming
+                  both machines. A twin gets no clearance and no marker, and a
+                  replacement whose second read shows another machine gets no
+                  clearance. The run's own
+                  pending outcome is not cleared by an acknowledgment, is passed over
+                  by recovery and refused by a checked rollback on the replacement,
+                  keeps the shared name refused, and does not refuse the replacement
+                  under another name. The store admits a PREPARE beside a clearance
+                  only for the cleared machine, marker included, never for a machine
+                  that cannot be told apart, refuses each invalid clearance write
+                  with nothing written, drops the clearance on acknowledgment, and
+                  reports a damaged clearance as ErrUndecodable. A record without a
+                  marker, a machine-id or a complete host-key digest is never
+                  clearable, and an incomplete host-key read never tells a target
+                  apart and names --sudo.
+          references_constraints: [C-06, C-13]
+          priority: critical
+        - id: AC-23
+          description: |
+              The replaced-machine refusal states the limit honestly.
+          inputs:
+              fixture: An interrupted entry whose recorded instance_id differs from the target.
+          expected_output:
+              assertions: |
+                  The refusal says the entry stays open, that kensa recover --host
+                  exits nonzero while it remains, and that this release has no
+                  command that restores it on another machine or resolves it without
+                  restoring; it suggests no command that does not exist.
+          references_constraints: [C-05, C-10]
+          priority: high
+        - id: AC-24
+          description: |
+              A probe that reaches the target without an identity proceeds at PREPARE
+              and is unverified at compensation.
+          inputs:
+              fixture: |
+                  Exit 127, exit 1, the cannot-hold exit, exit 0 with empty output,
+                  output without the end line, and text after the end line, at
+                  PREPARE and at compensation; a transport failure at compensation.
+          expected_output:
+              assertions: |
+                  PREPARE proceeds and records no identity. Compensation refuses with
+                  no token when an identity was recorded, with a token when none was,
+                  and as target_probe_unknown on a transport failure.
+          references_constraints: [C-02, C-05, C-06]
+          priority: critical
+        - id: AC-25
+          description: |
+              The marker directory is world-readable and an unreadable marker is
+              unverified.
+          inputs:
+              fixture: |
+                  PREPARE under umask 077; an existing 0700 directory; a marker file
+                  that is unreadable; a directory that is not searchable; an absent
+                  marker; an unreadable marker against a transaction with no record.
+          expected_output:
+              assertions: |
+                  The created directory is 0755 and the marker 0644; the existing
+                  directory keeps 0700; both unreadable cases refuse as
+                  target_unverified with no token and --sudo guidance, with or without
+                  a record; an absent marker is a mismatch.
+          references_constraints: [C-02, C-05]
+          priority: critical
+        - id: AC-27
+          description: |
+              kensa recover never acts on a finished transaction for a token alone.
+          inputs:
+              fixture: |
+                  A finished transaction, quiescence-unknown with a step pending;
+                  recover --txn with --accept-target and without
+                  --acknowledge-quiescence.
+          expected_output:
+              assertions: |
+                  The command refuses with the terminal-outcome message naming kensa
+                  rollback --txn, before connecting; the store is unchanged and no
+                  command reaches the host.
+          references_constraints: [C-06]
+          priority: high
+
+    depends_on:
+        - spec_id: recovery-replay
+          relationship: extends
+        - spec_id: recovery-journal
+          relationship: requires
+
+    tags: [engine, recovery, rollback, identity, tier-1]

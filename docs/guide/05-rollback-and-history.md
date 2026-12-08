@@ -37,6 +37,9 @@ The key distinction: **`rolled_back`** is the engine undoing a failure
 *committed* transaction later; **`recovered`** is `kensa recover`
 cleaning up a *crash*.
 
+`HostUnchanged` does not count Kensa's instance marker, which a
+transaction can create (see [Target identity](#target-identity)).
+
 A capturable mechanism writes its pre-state to durable storage **before**
 any host change, which is what lets rollback and recovery restore the
 host. A `transactional: false` rule captures nothing, so it is outside
@@ -83,6 +86,7 @@ kensa rollback --txn <txn-uuid> -H rhel9-host.example.com -u admin --sudo
 |---|---|
 | `--start SESSION_ID` | Execute rollback for **every** committed transaction in the session. Needs `--host`. |
 | `-T, --txn TXN_UUID` | Legacy: roll back a single transaction by UUID. Needs `--host`. |
+| `--accept-target TOKEN` | With `--txn` only: accept one target-identity refusal, by the token it printed. |
 
 `--start` reverses a whole **session** and is the primary path, including for
 a `kensa remediate` you ran on the CLI, which records a session you can find
@@ -129,6 +133,17 @@ start order is ordered by it, and a refusal by the newer-transaction check can
 still come after `--start` has rolled back part of it.
 
 Output: `--format text` (default) or `json`; `-q/--quiet` suppresses it.
+
+Both modes check, before any inverse runs, that the host is the machine the
+transaction changed (see [Target identity](#target-identity)). A
+matching host name is not enough. `--start` checks every transaction of the
+session first and refuses the whole session, with nothing changed, if any
+one fails. It accepts no token. When every refusal offers a token, it lists
+one `kensa rollback --txn` command per transaction of the session, newest
+first, each refused one with its token. Once you have confirmed the
+machine, run them one at a time, in that order. When any refusal offers no
+token, it lists none, and the session cannot be rolled back on that
+machine.
 
 > What rollback restores depends on the mechanism. File mechanisms
 > restore byte-for-byte; reversible mechanisms restore the captured state
@@ -242,7 +257,9 @@ finished.
 The rule holds per host name. Another name or address for the same
 machine is not matched, and a transaction a library caller records with no
 host name is not seen by work on a named host; `kensa recover --host`
-cannot name it.
+cannot name it. A gate clearance is the one exception: it admits new work
+beside the transaction on one replacement machine (see
+[Target identity](#target-identity)).
 
 Interrupted transactions are still restored newest first, by the order in
 which they were prepared. With one unfinished transaction per host that
@@ -379,9 +396,9 @@ If a transaction retained a deadman, its recorded timers also block new
 work on the host before any mutation: Run, ExecutePlan, Remediate, Execute,
 manual rollback and recovery restoration. The gate is checked under the
 host name the caller gave or the record stores, and, on the bundled SSH
-transport, under the name that transport dials. It never asks the machine
-which host it is, so another name or address for the same machine is not
-matched. An empty host name is checked against every host's records.
+transport, under the name that transport dials. Another name or address for
+the same machine is not matched. The gate uses the machine's identity only
+to apply a gate clearance (see [Target identity](#target-identity)). An empty host name is checked against every host's records.
 
 `kensa remediate` prints each refused rule to stderr and exits `1`. The
 refusal lists the recorded host, each systemd timer and service, each at(1)
@@ -430,8 +447,9 @@ recorded. After a confirmed cancel, recovery leaves the timer's rollback
 script and any fired marker in `/var/lib/kensa/deadman` on the host; the
 marker is the only record there that a rollback ran.
 
-A timer reads as gone on any machine that has no such timer. Recovery
-does not check that the connection reached the machine that armed it.
+A timer reads as gone on any machine that has no such timer. So before it
+cancels any timer, recovery checks that the connection reached the machine
+the transaction changed (see [Target identity](#target-identity)).
 
 Recorded timers need the host reachable. When it cannot be reached,
 nothing is acknowledged and the gate stays. There is no way to clear the
@@ -473,9 +491,12 @@ What happens next depends on the transaction:
 Acknowledgment does not waive recovery's identity checks. An unfinished
 transaction with no stored host is refused: a supplied host cannot
 establish which machine it changed. A supplied host must not contradict a
-nonempty stored host. Both
-acknowledgment flags must be used together; malformed or unpaired flags
-fail before opening the store. Failed recovery outcomes are reported as
+nonempty stored host. `--txn` needs `--acknowledge-quiescence`,
+`--accept-target`, or both, and each of those needs `--txn`. Malformed or
+unpaired flags, and an empty token, fail before opening the store.
+`--txn` with only `--accept-target` does not act on a finished
+transaction that has no restoration to resume: it names `kensa rollback
+--txn`, which takes the token. Failed recovery outcomes are reported as
 failed and return a nonzero exit.
 
 An embedding program has no library call for this acknowledgment; clear a
@@ -489,11 +510,148 @@ does not check whether the host changed since.
 | Flag | Meaning |
 |---|---|
 | `--host` | Target for restoration; optional for clearing a terminal transaction with no recorded timers and nothing pending. |
-| `--txn UUID` | Select one unknown transaction; use with acknowledgment. |
-| `--acknowledge-quiescence` | Assert remote work stopped and every listed timer completed its rollback or is gone without running; recorded timers are canceled on the host first. |
+| `--txn UUID` | Act on one transaction; needs `--acknowledge-quiescence`, `--accept-target`, or both. |
+| `--acknowledge-quiescence` | Assert remote work stopped and every listed timer completed its rollback or is gone without running; recorded timers are canceled on the host first. On a replacement machine it can record a gate clearance instead (see [Target identity](#target-identity)). |
+| `--accept-target TOKEN` | With `--txn`: accept one target-identity refusal, by the token it printed. |
 | `--user`, `--port`, `--key` | SSH connection settings for actual restoration. |
 | `--sudo` | Use sudo for host operations. |
 | `--quiet` | Suppress normal output; refusals and required attention still appear. |
+
+### Target identity
+
+A host name can reach a different machine: another port, NAT, or a name
+that was reassigned. Recovery and rollback write a transaction's captured
+pre-state back to the host, so Kensa checks that the host is the machine
+the transaction changed before it writes anything.
+
+**What is recorded.** Before a transaction's journal entry is written,
+Kensa reads three values over the transaction's own connection and
+records them with the entry:
+
+- the instance marker, a UUID Kensa writes once to
+  `/var/lib/kensa/instance-id`;
+- the machine-id, from `/etc/machine-id` or `/var/lib/dbus/machine-id`;
+- a SHA-256 digest of the SSH host public keys,
+  `/etc/ssh/ssh_host_*_key.pub`.
+
+Images and clones carry the same machine-id and host keys, so those two
+alone do not identify a machine. The marker does. Kensa creates it the
+first time a transaction reaches the host, and never rewrites it. A
+missing `/var/lib/kensa` is created with mode 0755 and the marker with
+mode 0644. No rollback, recovery or deadman removes the marker. The read
+happens after the first check for other unfinished work. A first
+transaction that passes that check and is then refused, because another
+`kensa` process opened a transaction on the host in the meantime, can
+leave the marker behind; its refusal says so. When the read does not
+complete, the transaction ends `errored` before any change, and the
+marker may exist. When the host cannot keep a marker, for example when
+`/var/lib/kensa` cannot be created, the transaction runs and records no
+identity.
+
+**When commands refuse.** `kensa recover`, `kensa rollback --txn` and
+`kensa rollback --start` read the identity again, without writing
+anything, before they restore anything. Recovery also reads it before it
+cancels a recorded timer. A refusal names the recorded and the observed
+identity:
+
+| Class | Cause | Override |
+|---|---|---|
+| `target_mismatch` | The marker is missing or different, or the machine-id differs. | None. |
+| `target_mismatch` | Only the host keys differ, as after a key rotation. | Token. |
+| `target_unverified` | The transaction recorded no identity, as for one recorded by an earlier release. | Token. |
+| `target_unverified` | A recorded machine-id or host-key digest cannot be read now. | Token. |
+| `target_unverified` | The marker exists but this account cannot read it. | None; run again with `--sudo`. |
+| `target_unverified` | The host answered without an identity, though one was recorded. | None. |
+| `target_probe_unknown` | The read did not complete. | None; run again. |
+
+A refused transaction is left as it was: no inverse runs, no timer is
+canceled, nothing is recorded, and an interrupted entry stays open. The
+only exception is the gate clearance below. `kensa recover --host`
+refuses only the affected entry, recovers the others and exits nonzero.
+`kensa rollback --start` refuses the whole session (see
+[Executing a rollback](#executing-a-rollback-host-required)).
+
+**Accepting a token.** A refusal that offers a token prints the exact
+command that accepts it: `kensa recover --txn` or `kensa rollback --txn`
+with `--accept-target TOKEN`. The command repeats the connection flags you
+gave. It never prints a password; supply it again. The token binds one
+transaction to the identity just observed. It is not a secret and not an
+authorization. A token printed for another transaction, or before the
+host's identity changed, does not match: the command refuses again and
+says why. A token overrides only the identity check. It never clears
+unknown quiescence or recorded timers.
+
+Confirm the machine before you accept a token. A token cannot tell two
+machines apart when they answer the same way:
+
+- Unmarked machines cloned from one image share the machine-id and host
+  keys. For a transaction recorded without an identity, they produce the
+  same token, so accepting it on the wrong one writes one machine's
+  pre-state onto the other.
+- A full clone taken after Kensa ran, with nothing regenerated, carries
+  the source's marker, machine-id and host keys. No check tells it from
+  the source, and no refusal arises. Before you build a template or image
+  from a machine Kensa remediated, remove `/var/lib/kensa/instance-id`
+  along with `/etc/machine-id` and the SSH host keys.
+
+**Agent mode.** `kensa recover` and `kensa rollback` open a second SSH
+connection for the agent. Before the agent is copied or started, they read
+the identity over that connection, without writing, and refuse unless it
+reaches the same machine as the first read, with the marker present on
+both. The refusal names both identities and says that nothing was
+restored and the agent was not started. Recovery starts no agent when no
+transaction it would act on matches the host or is accepted by a token. With `KENSA_NO_AGENT=1` no
+agent starts and this check does not run.
+
+**A replaced machine.** An unfinished transaction refuses new work under
+its host name (see
+[One unfinished transaction per host](#one-unfinished-transaction-per-host)).
+When the machine it changed is gone and another machine answers under the
+name, recovery refuses the transaction there as `target_mismatch`. When
+the new machine can be told apart from the recorded one, the refusal
+names this command:
+
+```bash
+kensa recover --host HOST --txn UUID --acknowledge-quiescence
+```
+
+Run against the new machine, it records a gate clearance for that machine
+only. With `--accept-target` added it records none. If the machine has no instance marker, it writes one first and says
+so. It restores, cancels and resolves nothing, and it exits nonzero. The
+transaction stays unfinished, with its timers, flags and pending steps,
+and it is still refused on the new machine. After that:
+
+- New work under the host name is admitted on the cleared machine, after
+  a read of its identity that writes nothing. Its own rollbacks and
+  recoveries are admitted there too.
+- Any other machine under the name, including the recorded one, stays
+  refused. The refusal names the cleared identity and the observed one.
+- An acknowledgment of the transaction on the recorded machine drops the
+  clearance.
+
+The new machine is told apart only when its marker differs from the
+recorded one, and its machine-id and host-key digest are both read and
+both differ from the recorded values. A machine cloned from the recorded
+machine's image is refused with no clearance, and the refusal names the
+parts that match. On such a replacement, regenerate the machine-id (remove
+`/etc/machine-id`, run `systemd-machine-id-setup`) and the SSH host keys
+(remove `/etc/ssh/ssh_host_*`, run `ssh-keygen -A`, restart sshd), and run
+the command again. Never do this on the recorded
+machine while its deadman may still fire: the refusal lists the checks to
+run there as root first. When the transaction recorded no machine-id, or
+not every host key, no machine can be told apart, and only the recorded
+machine, with its marker, can finish the transaction.
+
+**Limit.** Only a transaction that recovery checks can be cleared: an
+interrupted one, a recovery that did not finish, or one with recorded
+timers. A run whose own rollback left steps pending, which `kensa rollback
+--txn` finishes, cannot be cleared, and acknowledging it does not clear
+it. It keeps its host name refused on a replacement machine until it is
+finished on the recorded machine. The gate is per host name, so the
+replacement reached under another configured name or address is not held
+by it, while work under the old name and the rollback of that transaction
+stay refused there. Otherwise only an edit of the store removes it, and
+that is not supported.
 
 ## `history`: query the transaction log
 

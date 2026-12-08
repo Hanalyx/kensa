@@ -1,6 +1,6 @@
 spec:
     id: recovery-replay
-    version: 0.5.0
+    version: 0.6.0
     status: draft
     tier: 1
 
@@ -24,6 +24,7 @@ spec:
         related_specs:
             - recovery-journal
             - engine-transaction
+            - target-identity
 
     objective:
         summary: |
@@ -120,8 +121,15 @@ spec:
           enforcement: error
         - id: C-07
           description: |
-              CLI acknowledgment requires --txn UUID and --acknowledge-quiescence together.
-              Either flag alone is a usage error before opening a store or connecting. Resolve
+              --txn UUID requires --acknowledge-quiescence, --accept-target TOKEN, or both;
+              --txn alone, either of those flags without --txn, and --accept-target with an
+              empty token are usage errors before opening a store or connecting.
+              --accept-target overrides target identity only (target-identity C-07): it never
+              clears quiescence or the retained-deadman gate, and --txn with it alone refuses a
+              finished transaction that has no restoration to resume. Before recovery uses the
+              connection for an entry it checks the target's identity (target-identity C-06);
+              an acknowledgment refused there as a machine told apart from the recorded one
+              records a gate clearance instead of an acknowledgment (target-identity C-13). Resolve
               a terminal selected UUID independently of stored host emptiness; reject a supplied host
               that contradicts a nonempty stored host. Never print an empty --host argument.
               An open entry requires nonempty recorded host identity; an operator-supplied host
@@ -348,12 +356,15 @@ spec:
           inputs:
               fixture: |
                   Separate arms use --acknowledge-quiescence without --txn; --txn
-                  11111111-1111-4111-8111-111111111111 without --acknowledge-quiescence; both
-                  flags with malformed UUID; or a batch/all selector.
+                  11111111-1111-4111-8111-111111111111 without --acknowledge-quiescence or
+                  --accept-target; both flags with malformed UUID; or a batch/all selector.
+                  Further arms use --accept-target without --txn and --txn with an empty
+                  --accept-target; then --txn with only a token, which is a complete request.
           expected_output:
               assertions: |
-                  Every arm exits with usage status 2 before store open/migration, clearance
-                  write, transport connection or recovery dispatch.
+                  Every invalid arm exits with usage status 2 before store open/migration,
+                  clearance write, transport connection or recovery dispatch. --txn with only
+                  a token is not a usage error: it goes on to the store.
           references_constraints: [C-07]
           priority: critical
         - id: AC-14
@@ -732,7 +743,7 @@ spec:
           description: |
               A host holds one unfinished transaction: new work and an executed plan beside
               one are refused before any change, and the refusal names the command that
-              finishes it. Following only the printed text finishes it, restores its file
+              finishes it. A gate clearance is the one exception (target-identity C-13). Following only the printed text finishes it, restores its file
               and admits the new work. A finished transaction holds nothing.
           inputs:
               fixture: |

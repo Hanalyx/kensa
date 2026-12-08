@@ -292,8 +292,11 @@ func TestTargetIdentityIsDurableWithTheJournalAndTheTerminalRow(t *testing.T) {
 //
 // @spec target-identity
 // @ac AC-13
+// @spec transaction-log
+// @ac AC-23
 func TestTargetIdentityDamagedValueIsNotLegacy(t *testing.T) {
 	t.Log("// @spec target-identity\n// @ac AC-13")
+	t.Log("// @spec transaction-log\n// @ac AC-23")
 	ctx := context.Background()
 	for _, bad := range []string{`{"machine_id":"m"}`, `not json`, `{"instance_id":7}`} {
 		t.Run(bad, func(t *testing.T) {

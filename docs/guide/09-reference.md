@@ -273,9 +273,16 @@ kensa rollback [MODE] [flags]
 | | `--info` | `SESSION_ID` | Show session detail (txns + statuses) |
 | | `--start` | `SESSION_ID` | Execute rollback for every committed transaction in the session (needs `--host`) |
 | `-T` | `--txn` | `TXN_UUID` | Legacy: single-transaction rollback (needs `--host`) |
+| | `--accept-target` | `TOKEN` | With `--txn` only: accept one target-identity refusal, by the token it printed |
 | | `--detail` | | Modifier: per-step breakdown that composes with `--list` and `--info` (not `--start` or `--txn`) |
 
 Find session UUIDs first with `kensa list sessions`.
+
+`--start` and `--txn` check, before any inverse, that the host is the
+machine each transaction changed. `--start` checks every transaction first
+and refuses the whole session if one fails; it accepts no token. A refusal
+that offers a token prints the `--txn` command that accepts it. See
+[05 · Target identity](05-rollback-and-history.md#target-identity).
 
 **Target options** (required for `--start` and `--txn`): `-H, --host`
 (required for those modes), `-u, --user`, `-k, --key`, `-P, --port`,
@@ -323,9 +330,21 @@ keeps it from recovery, recovery cancels them on the host and restores only
 when the host confirms every one gone; only a root session (`--sudo`) can
 confirm one.
 
-`--host` is required for restoration. For one transaction with detected
-unknown quiescence, `--txn UUID` and `--acknowledge-quiescence` must be
-supplied together, after the operator confirms that remote work stopped and
+Before it restores a transaction, cancels its recorded timers or resumes its
+restoration, recovery checks that the host is the machine the transaction
+changed. A refused transaction is left as it was, the other transactions are
+still recovered, and the command exits nonzero. A refusal that offers a token
+prints the `--txn UUID --accept-target TOKEN` command that accepts it. On a
+replacement machine told apart from the recorded one, `--txn UUID
+--acknowledge-quiescence` records a gate clearance for that machine instead:
+new work under the host name is then admitted there, and nothing is restored.
+In agent mode the agent's own connection must reach the same machine. See
+[05 · Target identity](05-rollback-and-history.md#target-identity).
+
+`--host` is required for restoration. `--txn` needs
+`--acknowledge-quiescence`, `--accept-target`, or both, and each of those
+needs `--txn`. For one transaction with detected unknown quiescence, supply
+`--txn UUID` and `--acknowledge-quiescence` after the operator confirms that remote work stopped and
 every listed timer completed its rollback or is gone without running. That
 form cancels recorded timers on the host first and is refused unless the host
 confirms each one gone, so it needs the host reachable; timers held by the
@@ -349,8 +368,9 @@ kensa recover [flags]
 | | `--sudo` | | | Wrap commands in sudo |
 | | `--sudo-password` | `string` | | Sudo password for non-NOPASSWD hosts |
 | | `--strict-host-keys` | | | Verify SSH host keys; reject unknown |
-| | `--txn` | `UUID` | | Select one unknown transaction; requires `--acknowledge-quiescence` |
+| | `--txn` | `UUID` | | Act on one transaction; requires `--acknowledge-quiescence`, `--accept-target`, or both |
 | | `--acknowledge-quiescence` | | | Assert remote work stopped and every listed timer completed its rollback or is gone without running; recorded timers are canceled on the host first; requires `--txn` |
+| | `--accept-target` | `TOKEN` | | Accept one target-identity refusal, by the token it printed; requires `--txn` |
 | `-q` | `--quiet` | | | Suppress default output |
 | `-D` | `--db` | `string` | `.kensa/results.db` | SQLite transaction-log path |
 

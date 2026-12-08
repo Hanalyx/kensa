@@ -45,8 +45,11 @@ func clearanceColumn(t *testing.T, s *SQLite, id uuid.UUID) *string {
 //
 // @spec target-identity
 // @ac AC-22
+// @spec transaction-log
+// @ac AC-22
 func TestGateClearanceAdmitsOnlyTheClearedMachine(t *testing.T) {
 	t.Log("// @spec target-identity\n// @ac AC-22")
+	t.Log("// @spec transaction-log\n// @ac AC-22")
 	ctx := context.Background()
 	s := admissionStore(t)
 	id := openRecorded(t, s, "h")
@@ -140,8 +143,11 @@ func TestGateClearanceAdmitsOnlyTheClearedMachine(t *testing.T) {
 //
 // @spec target-identity
 // @ac AC-22
+// @spec transaction-log
+// @ac AC-23
 func TestGateClearanceUndecodableFailsClosed(t *testing.T) {
 	t.Log("// @spec target-identity\n// @ac AC-22")
+	t.Log("// @spec transaction-log\n// @ac AC-23")
 	ctx := context.Background()
 	s := admissionStore(t)
 	id := openRecorded(t, s, "h")
