@@ -144,11 +144,14 @@ func (s *SQLite) LoadRecoverableJournalEntries(ctx context.Context) ([]api.Journ
 // returned too: it may be newer. An id with no journal entry is an error.
 func (s *SQLite) NewerJournalEntries(ctx context.Context, id uuid.UUID, hosts []string) ([]uuid.UUID, error) {
 	var seq sql.NullInt64
-	if err := s.db.QueryRowContext(ctx, `SELECT start_seq FROM recover_journal WHERE txn_id=?`, id.String()).Scan(&seq); err != nil {
+	if err := markScan(s.db.QueryRowContext(ctx, `SELECT start_seq FROM recover_journal WHERE txn_id=?`, id.String()).Scan(&seq)); err != nil {
 		return nil, fmt.Errorf("store: read the start order of %s: %w", id, err)
 	}
-	if !seq.Valid || seq.Int64 <= 0 || len(hosts) == 0 {
-		return nil, fmt.Errorf("store: %s has no recorded start order", id)
+	if !seq.Valid || seq.Int64 <= 0 {
+		return nil, fmt.Errorf("store: %s has no recorded start order: %w", id, ErrUndecodable)
+	}
+	if len(hosts) == 0 {
+		return nil, fmt.Errorf("store: no host names to compare the start order of %s with", id)
 	}
 	args := []any{seq.Int64, id.String()}
 	marks := make([]string, 0, len(hosts))
@@ -169,12 +172,12 @@ func (s *SQLite) NewerJournalEntries(ctx context.Context, id uuid.UUID, hosts []
 	var out []uuid.UUID
 	for rows.Next() {
 		var raw string
-		if err := rows.Scan(&raw); err != nil {
+		if err := markScan(rows.Scan(&raw)); err != nil {
 			return nil, err
 		}
 		newer, err := uuid.Parse(raw)
 		if err != nil {
-			return nil, fmt.Errorf("store: parse journal txn_id %q: %w", raw, err)
+			return nil, fmt.Errorf("store: parse journal txn_id %q: %w: %w", raw, ErrUndecodable, err)
 		}
 		out = append(out, newer)
 	}
@@ -198,9 +201,9 @@ const nextStartSeq = `(SELECT MAX(COALESCE((SELECT MAX(start_seq) FROM recover_j
 // never prepared, or an edited store.
 func (s *SQLite) StartOrder(ctx context.Context, id uuid.UUID) (seq int64, known bool, err error) {
 	var v sql.NullInt64
-	if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(
+	if err := markScan(s.db.QueryRowContext(ctx, `SELECT COALESCE(
 	        (SELECT start_seq FROM recover_journal WHERE txn_id=?),
-	        (SELECT start_seq FROM transactions WHERE id=?))`, id.String(), id.String()).Scan(&v); err != nil {
+	        (SELECT start_seq FROM transactions WHERE id=?))`, id.String(), id.String()).Scan(&v)); err != nil {
 		return 0, false, fmt.Errorf("store: read the start order of %s: %w", id, err)
 	}
 	return v.Int64, v.Valid, nil
@@ -240,8 +243,8 @@ func (s *SQLite) loadJournalEntries(ctx context.Context, query string, args ...a
 			sessionID                                           sql.NullString
 			transactional, cursor                               int
 		)
-		if err := rows.Scan(&idStr, &hostID, &ruleID, &transactional,
-			&sessionID, &phase, &cursor, &intentJSON, &createdAt); err != nil {
+		if err := markScan(rows.Scan(&idStr, &hostID, &ruleID, &transactional,
+			&sessionID, &phase, &cursor, &intentJSON, &createdAt)); err != nil {
 			return nil, fmt.Errorf("store: scan journal entry: %w", err)
 		}
 		id, err := uuid.Parse(idStr)
@@ -273,7 +276,7 @@ func (s *SQLite) loadJournalEntries(ctx context.Context, query string, args ...a
 // Deleting a non-existent entry is not an error.
 func (s *SQLite) ClearJournalEntry(ctx context.Context, txnID uuid.UUID) error {
 	var actionable bool
-	err := s.db.QueryRowContext(ctx, `SELECT (m.quiescence_unknown=1 OR m.deadman_legs_json IS NOT NULL OR (m.resolved=0 AND NOT EXISTS(SELECT 1 FROM transactions t WHERE t.id=m.txn_id))) FROM transaction_resolution m WHERE txn_id=?`, txnID.String()).Scan(&actionable)
+	err := markScan(s.db.QueryRowContext(ctx, `SELECT (m.quiescence_unknown=1 OR m.deadman_legs_json IS NOT NULL OR (m.resolved=0 AND NOT EXISTS(SELECT 1 FROM transactions t WHERE t.id=m.txn_id))) FROM transaction_resolution m WHERE txn_id=?`, txnID.String()).Scan(&actionable))
 	if err != nil && err != sql.ErrNoRows {
 		return err
 	}

@@ -24,6 +24,9 @@ func (e *Engine) prepare(ctx context.Context, txn *api.Transaction, pre []api.Pr
 		if errors.As(err, &unfinished) {
 			return e.describeUnfinished(ctx, unfinished.Unfinished, admissionConsequence)
 		}
+		if errors.Is(err, store.ErrUndecodable) {
+			return &UnfinishedTransactionError{msg: fmt.Sprintf("could not check the host for unfinished transactions, so %s: %v%s", admissionConsequence, err, readFault(err)), cause: err}
+		}
 		return err
 	}
 	if js, ok := e.store.(JournalStore); ok {

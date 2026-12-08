@@ -50,6 +50,9 @@ type RecoveryFinding struct {
 	StepIndex int
 	Mechanism string
 	Detail    string
+	// Undecodable says a stored value the finding read cannot be decoded,
+	// so running recovery again meets the same finding.
+	Undecodable bool
 }
 
 // RecoveryRefusal is an open journal entry that recovery declined to

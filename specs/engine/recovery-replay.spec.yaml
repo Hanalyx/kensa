@@ -639,8 +639,9 @@ spec:
               cannot restore refuses before any change. Before any change the pending steps
               pass recovery's identity check against the controller's registry, against the
               recorded steps and the journal's intent: the step the run recorded is the intent
-              (the journal's intent step only where none was recorded), and a journal step must
-              agree with the recorded step in mechanism and capturability; a finding or a
+              (the journal's intent step only where none was recorded), a journal step must name
+              the recorded step's mechanism, and the recorded capturable flag must match that
+              mechanism's handler; a finding or a
               disagreement refuses. A failed read of the journal entry refuses as retryable; a
               journal entry that cannot be decoded refuses as permanent, with the by-hand
               route. The run's other applied steps are not checked.
@@ -659,8 +660,9 @@ spec:
                   pre-states for one step (library callers only); a capturable flag its
                   handler disagrees with; a pending pre-state with no step; a journal step
                   whose mechanism differs from the recorded step's; a journal entry that
-                  cannot be decoded; a safety record that cannot be decoded. A pending step with no recorded step whose journal read
-                  fails, then succeeds.
+                  cannot be decoded; a safety record that cannot be decoded. A pending step
+                  with no recorded step whose journal read fails, then succeeds. A finished
+                  transaction whose safety record cannot be converted.
           expected_output:
               assertions: |
                   The committed transaction's rollback is refused with its file unchanged,
@@ -681,7 +683,9 @@ spec:
                   by-hand route, never "run it again".
                   The failed journal read is refused as retryable, naming no identity
                   finding, with no command sent; once the read succeeds the same rollback
-                  restores the step and resolves the record.
+                  restores the step and resolves the record. The finished transaction's
+                  rollback is refused before any change with a by-hand route that does not
+                  say it holds the host, and new work on the host is admitted.
           references_constraints: [C-01, C-06, C-07]
           priority: critical
 
@@ -743,7 +747,11 @@ spec:
                   refuses it. New work and a plan beside a run's own pending outcome whose
                   safety record cannot be read: an injected read error, a malformed
                   pending_json row, a malformed deadman_legs_json row and a malformed
-                  pre-state row.
+                  pre-state row. The command a refusal names, followed for an open entry
+                  whose intent or pre-state cannot be decoded (its recovery), a record with
+                  an unknown completion whose pending steps cannot be decoded (its
+                  acknowledgment), and a transaction whose pre-state or record cannot be
+                  decoded or converted (its rollback --txn).
           expected_output:
               assertions: |
                   Each refusal leaves the host unchanged and names, in order, the
@@ -759,6 +767,9 @@ spec:
                   unreadable safety record never crashes the route and never advises a plain
                   recover: a failed read is named as retryable with nothing decided, and a
                   value that cannot be decoded is named as permanent with the by-hand route.
+                  Each named command, followed, reports the value as undecodable and ends at
+                  the by-hand route, which warns that a recorded timer may still be armed,
+                  with no command sent and the store and the target unchanged.
           references_constraints: [C-01, C-06, C-07]
           priority: critical
 

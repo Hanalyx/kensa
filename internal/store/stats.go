@@ -82,10 +82,10 @@ func (s *SQLite) ComputeStats(ctx context.Context, filter StatsFilter) (*Stats, 
 
 	// Total transactions + time bounds in one round-trip.
 	var earliest, latest *string
-	if err := s.db.QueryRowContext(ctx,
+	if err := markScan(s.db.QueryRowContext(ctx,
 		"SELECT COUNT(*), MIN(started_at), MAX(finished_at) FROM transactions "+where,
 		args...,
-	).Scan(&out.TransactionsTotal, &earliest, &latest); err != nil {
+	).Scan(&out.TransactionsTotal, &earliest, &latest)); err != nil {
 		return nil, fmt.Errorf("stats: total: %w", err)
 	}
 	if earliest != nil {
@@ -114,10 +114,10 @@ func (s *SQLite) ComputeStats(ctx context.Context, filter StatsFilter) (*Stats, 
 		sessWhere += " AND started_at >= ?"
 		sessArgs = append(sessArgs, filter.Since.UTC().Format(time.RFC3339Nano))
 	}
-	if err := s.db.QueryRowContext(ctx,
+	if err := markScan(s.db.QueryRowContext(ctx,
 		"SELECT COUNT(*) FROM sessions "+sessWhere,
 		sessArgs...,
-	).Scan(&out.SessionsTotal); err != nil {
+	).Scan(&out.SessionsTotal)); err != nil {
 		return nil, fmt.Errorf("stats: sessions: %w", err)
 	}
 
@@ -166,7 +166,7 @@ func scanGroupCounts(ctx context.Context, s *SQLite, groupCol, where string, arg
 	for rows.Next() {
 		var key string
 		var count int
-		if err := rows.Scan(&key, &count); err != nil {
+		if err := markScan(rows.Scan(&key, &count)); err != nil {
 			return fmt.Errorf("stats: scan group %s: %w", groupCol, err)
 		}
 		dst[key] = count

@@ -310,12 +310,24 @@ func renderRecoverBody(out, errOut io.Writer, report *engine.RecoveryReport, hos
 		}
 		return nil
 	}
+	retryable := false
 	for _, rf := range report.Refusals {
 		fmt.Fprintf(errOut, "  refused %s  rule=%s  (nothing was restored; the entry stays open)\n",
 			rf.TransactionID, rf.RuleID)
+		undecodable := false
 		for _, f := range rf.Findings {
 			fmt.Fprintf(errOut, "    %s  step=%d  mechanism=%q  %s\n", f.Code, f.StepIndex, f.Mechanism, f.Detail)
+			undecodable = undecodable || f.Undecodable
 		}
+		if undecodable {
+			fmt.Fprintf(errOut, "    transaction %s%s\n", rf.TransactionID, engine.UndecodableRoute)
+		} else {
+			retryable = true
+		}
+	}
+	if !retryable {
+		return fmt.Errorf("refused %d interrupted transaction(s) on %s: a stored record of each cannot be decoded; restore by hand as printed above",
+			len(report.Refusals), host)
 	}
 	fmt.Fprintln(errOut, "  Before running recovery again for a refused transaction, check whether the host")
 	fmt.Fprintln(errOut, "  changed since the interruption: recovery restores the state captured before it,")

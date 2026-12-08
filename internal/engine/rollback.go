@@ -128,7 +128,7 @@ func (e *Engine) RollbackTransaction(ctx context.Context, transport api.Transpor
 	if rs, ok := e.store.(resolutionStore); ok {
 		marker, err := rs.LoadResolution(ctx, record.ID)
 		if err != nil {
-			return nil, fmt.Errorf("manual rollback refused before any change: load rollback safety: %w%s", err, readFault(err))
+			return nil, fmt.Errorf("manual rollback refused before any change: load rollback safety: %w%s", err, rollbackFault(err))
 		}
 		resolution = marker
 		if marker != nil && marker.QuiescenceUnknown {
@@ -159,7 +159,7 @@ func (e *Engine) RollbackTransaction(ctx context.Context, transport api.Transpor
 	if ownPending(record, resolution) {
 		problem, err := e.pendingProblem(ctx, record, resolution)
 		if err != nil {
-			return nil, fmt.Errorf("manual rollback refused before any change: the pending steps could not be checked: %w; nothing was changed; run it again", err)
+			return nil, fmt.Errorf("manual rollback refused before any change: the pending steps could not be checked: %w; nothing was changed; run it again, and if the read keeps failing, check the store", err)
 		}
 		if problem != "" {
 			return nil, fmt.Errorf("manual rollback refused before any change: %s", problem)
@@ -382,6 +382,16 @@ func (e *Engine) pendingProblem(ctx context.Context, record *api.TransactionReco
 		}
 	}
 	return "", nil
+}
+
+// rollbackFault is the route after a manual rollback refused because a
+// record of the transaction could not be read: the transaction may be
+// finished, so the permanent route does not say it holds its host.
+func rollbackFault(err error) string {
+	if errors.Is(err, store.ErrUndecodable) {
+		return UndecodableRoute
+	}
+	return "; run it again; if the read keeps failing, check the store"
 }
 
 // pendingIntentSource names, in identity findings, where a manual

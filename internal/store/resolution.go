@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -138,9 +139,9 @@ func (s *SQLite) LoadResolution(ctx context.Context, id uuid.UUID) (*Resolution,
 	var pending sql.NullString
 	var firesAt sql.NullInt64
 	var legs sql.NullString
-	err := s.db.QueryRowContext(ctx, `SELECT resolved,quiescence_unknown,work_quiescence_unknown,pending_json,unrestorable,residual_status,deadman_fires_at,deadman_legs_json
+	err := markScan(s.db.QueryRowContext(ctx, `SELECT resolved,quiescence_unknown,work_quiescence_unknown,pending_json,unrestorable,residual_status,deadman_fires_at,deadman_legs_json
         FROM transaction_resolution WHERE txn_id=?`, id.String()).
-		Scan(&r.Resolved, &r.QuiescenceUnknown, &r.WorkQuiescenceUnknown, &pending, &r.Unrestorable, &r.Residual, &firesAt, &legs)
+		Scan(&r.Resolved, &r.QuiescenceUnknown, &r.WorkQuiescenceUnknown, &pending, &r.Unrestorable, &r.Residual, &firesAt, &legs))
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -391,7 +392,7 @@ func (s *SQLite) RetainedDeadmen(ctx context.Context, host string, exclude uuid.
 		var raw sql.NullString
 		var unknown bool
 		var seq sql.NullInt64
-		if err := rows.Scan(&idText, &hostID, &firesAt, &raw, &unknown, &seq); err != nil {
+		if err := markScan(rows.Scan(&idText, &hostID, &firesAt, &raw, &unknown, &seq)); err != nil {
 			return nil, err
 		}
 		id, err := uuid.Parse(idText)
@@ -423,4 +424,15 @@ func clearTerminalJournal(ctx context.Context, tx *sql.Tx, id uuid.UUID, r Resol
 		return err
 	}
 	return nil
+}
+
+// markScan marks a Scan error that database/sql raised converting a stored
+// column into its Go value (a stored value of the wrong type) as
+// ErrUndecodable. Any other error, from the query, the connection or the
+// context, is returned as it is: reading again may succeed.
+func markScan(err error) error {
+	if err != nil && strings.HasPrefix(err.Error(), "sql: Scan error on column index ") {
+		return fmt.Errorf("%w: %w", ErrUndecodable, err)
+	}
+	return err
 }

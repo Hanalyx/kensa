@@ -232,6 +232,10 @@ func runCLI(argv []string) int {
 	}
 
 	if err != nil {
+		// A stored record that cannot be decoded is permanent: the route
+		// ends at restoring by hand, never at a command that fails the same
+		// way.
+		err = engine.RouteStoreFault(err)
 		fmt.Fprintf(os.Stderr, "kensa %s: %v\n", cmd, err)
 		// UsageError → exit 2 (GNU/POSIX: invocation was wrong).
 		// Anything else → exit 1 (something went wrong doing what

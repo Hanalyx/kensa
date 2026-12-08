@@ -151,7 +151,7 @@ func (e *Engine) recoverReport(ctx context.Context, transport api.Transport, hos
 		if err != nil {
 			// The bundle cannot be read, so nothing can be compensated
 			// safely. Leave the entry open for a later attempt.
-			refuse([]RecoveryFinding{{Code: FindingPreStatesUnloadable, StepIndex: -1, Detail: err.Error()}})
+			refuse([]RecoveryFinding{{Code: FindingPreStatesUnloadable, StepIndex: -1, Detail: err.Error(), Undecodable: errors.Is(err, store.ErrUndecodable)}})
 			continue
 		}
 		if findings := e.validateRecoveryIdentity(entry.Intent, preStates); len(findings) > 0 {
@@ -162,7 +162,7 @@ func (e *Engine) recoverReport(ctx context.Context, transport api.Transport, hos
 		if rs, ok := e.store.(resolutionStore); ok {
 			marker, err = rs.LoadResolution(ctx, entry.TxnID)
 			if err != nil {
-				refuse([]RecoveryFinding{{Code: FindingResolutionInvalid, StepIndex: -1, Detail: err.Error()}})
+				refuse([]RecoveryFinding{{Code: FindingResolutionInvalid, StepIndex: -1, Detail: err.Error(), Undecodable: errors.Is(err, store.ErrUndecodable)}})
 				continue
 			}
 		}
@@ -176,7 +176,7 @@ func (e *Engine) recoverReport(ctx context.Context, transport api.Transport, hos
 			if readErr == nil {
 				terminal = true
 			} else if !errors.Is(readErr, sql.ErrNoRows) {
-				refuse([]RecoveryFinding{{Code: FindingResolutionInvalid, StepIndex: -1, Detail: readErr.Error()}})
+				refuse([]RecoveryFinding{{Code: FindingResolutionInvalid, StepIndex: -1, Detail: readErr.Error(), Undecodable: errors.Is(readErr, store.ErrUndecodable)}})
 				continue
 			}
 		}

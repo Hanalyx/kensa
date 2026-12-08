@@ -78,7 +78,7 @@ func (s *SQLite) BackfillSessions(ctx context.Context) (BackfillReport, error) {
 	var hosts []hostRow
 	for rows.Next() {
 		var h hostRow
-		if err := rows.Scan(&h.hostID, &h.minStartedAt, &h.maxFinishedAt, &h.count); err != nil {
+		if err := markScan(rows.Scan(&h.hostID, &h.minStartedAt, &h.maxFinishedAt, &h.count)); err != nil {
 			rows.Close()
 			return report, fmt.Errorf("scan host row: %w", err)
 		}
@@ -95,11 +95,11 @@ func (s *SQLite) BackfillSessions(ctx context.Context) (BackfillReport, error) {
 	for _, h := range hosts {
 		started, err := time.Parse(time.RFC3339Nano, h.minStartedAt)
 		if err != nil {
-			return report, fmt.Errorf("parse min started_at for %s: %w", h.hostID, err)
+			return report, fmt.Errorf("parse min started_at for %s: %w: %w", h.hostID, ErrUndecodable, err)
 		}
 		finished, err := time.Parse(time.RFC3339Nano, h.maxFinishedAt)
 		if err != nil {
-			return report, fmt.Errorf("parse max finished_at for %s: %w", h.hostID, err)
+			return report, fmt.Errorf("parse max finished_at for %s: %w: %w", h.hostID, ErrUndecodable, err)
 		}
 		sessID := uuid.New()
 		// Insert synthesized session. Counts are filled in

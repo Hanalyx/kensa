@@ -94,7 +94,7 @@ func (s *SQLite) PruneSessions(ctx context.Context, cutoff time.Time) (PruneRepo
 			id       string
 			isOrphan int
 		)
-		if err := rows.Scan(&id, &isOrphan); err != nil {
+		if err := markScan(rows.Scan(&id, &isOrphan)); err != nil {
 			rows.Close()
 			return report, fmt.Errorf("scan prune candidate: %w", err)
 		}
@@ -109,29 +109,29 @@ func (s *SQLite) PruneSessions(ctx context.Context, cutoff time.Time) (PruneRepo
 	// session header too. Count aged retained work without double-counting
 	// the terminal candidates above. No journal is pruned independently.
 	var preparedRetained int
-	err = tx.QueryRowContext(ctx, `SELECT count(*) FROM recover_journal j
+	err = markScan(tx.QueryRowContext(ctx, `SELECT count(*) FROM recover_journal j
         LEFT JOIN transaction_resolution m ON m.txn_id=j.txn_id
         LEFT JOIN transactions t ON t.id=j.txn_id
         LEFT JOIN sessions s ON s.id=j.session_id
         WHERE t.id IS NULL AND COALESCE(m.resolved,0)=0 AND ((j.session_id IS NOT NULL AND s.started_at < ?)
-           OR (j.session_id IS NULL AND j.created_at < ?))`, cutoffStr, cutoffStr).Scan(&preparedRetained)
+           OR (j.session_id IS NULL AND j.created_at < ?))`, cutoffStr, cutoffStr).Scan(&preparedRetained))
 	if err != nil {
 		return report, fmt.Errorf("count retained prepare entries: %w", err)
 	}
 	report.UnresolvedTransactionsRetained += preparedRetained
-	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM transactions t
+	if err := markScan(tx.QueryRowContext(ctx, `SELECT count(*) FROM transactions t
 	        JOIN transaction_resolution m ON m.txn_id=t.id
 	        LEFT JOIN sessions s ON s.id=t.session_id
 	        WHERE m.deadman_legs_json IS NOT NULL AND ((t.session_id IS NOT NULL AND s.started_at < ?)
-	          OR (t.session_id IS NULL AND t.started_at < ?))`, cutoffStr, cutoffStr).Scan(&report.DeadmanTransactionsRetained); err != nil {
+	          OR (t.session_id IS NULL AND t.started_at < ?))`, cutoffStr, cutoffStr).Scan(&report.DeadmanTransactionsRetained)); err != nil {
 		return report, fmt.Errorf("count retained deadman entries: %w", err)
 	}
 
-	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM transactions t
+	if err := markScan(tx.QueryRowContext(ctx, `SELECT count(*) FROM transactions t
 	        LEFT JOIN transaction_resolution m ON m.txn_id=t.id
 	        LEFT JOIN sessions s ON s.id=t.session_id
 	        WHERE m.deadman_legs_json IS NULL AND `+heldBy("t.id")+` AND ((t.session_id IS NOT NULL AND s.started_at < ?)
-	          OR (t.session_id IS NULL AND t.started_at < ?))`, cutoffStr, cutoffStr).Scan(&report.UnfinishedRestorationsRetained); err != nil {
+	          OR (t.session_id IS NULL AND t.started_at < ?))`, cutoffStr, cutoffStr).Scan(&report.UnfinishedRestorationsRetained)); err != nil {
 		return report, fmt.Errorf("count retained unfinished transactions: %w", err)
 	}
 

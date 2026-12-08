@@ -162,19 +162,25 @@ func TestAManualRollbackRefusesAJournalItCannotAgreeWith(t *testing.T) {
 		name     string
 		recorded bool
 		edit     func([]api.Step) string
+		update   string
 		want     []string
 	}{
 		{"a journal step whose mechanism differs from the recorded step's", true, func(steps []api.Step) string {
 			steps[0].Mechanism = "qualified_fixture"
 			b, _ := json.Marshal(steps)
 			return string(b)
-		}, []string{"journal", "qualified_fixture", "by hand"}},
-		{"a journal entry that cannot be decoded", false, func([]api.Step) string { return "{bad" }, []string{"cannot be decoded", "by hand"}},
+		}, "", []string{"journal", "qualified_fixture", "by hand"}},
+		{"a journal entry that cannot be decoded", false, func([]api.Step) string { return "{bad" }, "", []string{"cannot be decoded", "by hand"}},
+		{"a journal entry whose cursor cannot be converted", true, nil, `UPDATE recover_journal SET cursor='x' WHERE txn_id=?`, []string{"cannot be decoded", "by hand"}},
 	} {
 		t.Run(arm.name, func(t *testing.T) {
 			f := newCancellationFixture(t, engine.WithRegistry(registry))
 			id := pendingOutcome(t, f, arm.recorded)
-			setIntent(t, f, id, arm.edit)
+			if arm.edit != nil {
+				setIntent(t, f, id, arm.edit)
+			} else {
+				execSQL(t, f, arm.update, id.String())
+			}
 			record, err := f.store.Get(ctx, id)
 			if err != nil {
 				t.Fatal(err)
@@ -230,4 +236,80 @@ func TestAManualRollbackRefusesARecordItCannotDecode(t *testing.T) {
 		t.Fatalf("the refused rollback sent commands to the host: %q", got)
 	}
 	fileIs(t, f, 0, "by run\n")
+}
+
+// The plain recover new work names for an interrupted entry whose stored
+// record cannot be decoded reports the fault as undecodable (an error for an
+// intent, a finding for a pre-state), which the CLI prints with the by-hand
+// route (TestARouteForACorruptedRecordEndsAtRestoringByHand and
+// TestARecoveryRefusalThatCannotBeDecodedPrintsTheByHandRoute), and sends
+// nothing to the host.
+//
+// @spec recovery-replay
+// @ac AC-32
+func TestTheRecoveryARouteNamesForACorruptedEntryReportsItUndecodable(t *testing.T) {
+	t.Log("// @spec recovery-replay\n// @ac AC-32")
+	ctx := context.Background()
+	for _, arm := range []struct {
+		name, update string
+	}{
+		{"an open entry whose intent cannot be decoded", `UPDATE recover_journal SET intent_json='{bad' WHERE txn_id=?`},
+		{"an open entry whose pre-state cannot be decoded", `UPDATE pre_states SET state_json='{bad' WHERE transaction_id=?`},
+	} {
+		t.Run(arm.name, func(t *testing.T) {
+			f := newCancellationFixture(t)
+			id := entryOn(t, f, 0, "by entry\n", nil, false)
+			execSQL(t, f, arm.update, id.String())
+			r := workOn(t, f.engine, f)
+			if r.Status != api.StatusErrored || r.Error == nil || !strings.Contains(r.Error.Error(), "plain kensa recover") {
+				t.Fatalf("new work did not name the recovery: %+v %v", r, r.Error)
+			}
+			sent := len(f.transport.runs)
+			report, err := f.engine.RecoverReport(ctx, f.transport, f.txn.HostID)
+			switch {
+			case err != nil:
+				if !errors.Is(err, store.ErrUndecodable) {
+					t.Fatalf("the recovery failed, but not as undecodable: %v", err)
+				}
+			case len(report.Refusals) == 1 && len(report.Refusals[0].Findings) > 0 && strings.Contains(report.Refusals[0].Findings[0].Detail, "cannot be decoded"):
+			default:
+				t.Fatalf("the recovery did not report the record as undecodable: %+v %v", report, err)
+			}
+			if got := f.transport.runs[sent:]; len(got) != 0 {
+				t.Fatalf("the recovery sent commands to the host: %q", got)
+			}
+			fileIs(t, f, 0, "by entry\n")
+		})
+	}
+}
+
+// The rollback of a finished transaction whose safety record cannot be
+// decoded is refused with a route that does not claim the transaction holds
+// its host, and new work on the host is admitted.
+//
+// @spec recovery-replay
+// @ac AC-29
+func TestTheRollbackOfAFinishedTransactionWithAnUndecodableRecordDoesNotClaimItHoldsTheHost(t *testing.T) {
+	t.Log("// @spec recovery-replay\n// @ac AC-29")
+	ctx := context.Background()
+	f := newCancellationFixture(t)
+	id := entryOn(t, f, 0, "by run\n", nil, false)
+	runOutcome(t, f, id, api.StatusRollbackFailed, store.Resolution{Resolved: true, Residual: api.StatusRollbackFailed}, nil)
+	record, err := f.store.Get(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	execSQL(t, f, `UPDATE transaction_resolution SET deadman_fires_at='abc' WHERE txn_id=?`, id.String())
+	sent := len(f.transport.runs)
+	_, err = f.engine.RollbackTransaction(ctx, f.transport, record)
+	if err == nil || !strings.Contains(err.Error(), "refused before any change") || !strings.Contains(err.Error(), "if it is unfinished") ||
+		strings.Contains(err.Error(), "so this store keeps refusing new work on the host") {
+		t.Fatalf("the refusal does not give the finished-transaction route: %v", err)
+	}
+	if got := f.transport.runs[sent:]; len(got) != 0 {
+		t.Fatalf("the refused rollback sent commands to the host: %q", got)
+	}
+	if r := workOn(t, f.engine, f); r.Status != api.StatusCommitted {
+		t.Fatalf("new work beside a finished transaction was not admitted: %+v %v", r, r.Error)
+	}
 }

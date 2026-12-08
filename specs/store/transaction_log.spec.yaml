@@ -119,6 +119,15 @@ spec:
 
           type: security
           enforcement: error
+        - id: C-10
+          description: |
+              A read of a stored value that cannot be decoded or converted (malformed JSON,
+              an id or time that does not parse, a column whose stored type does not convert,
+              a missing start order) returns an error that is store.ErrUndecodable, because
+              reading again cannot succeed; a read that fails for any other reason does not.
+
+          type: technical
+          enforcement: error
 
     acceptance_criteria:
         - id: AC-01
@@ -454,6 +463,29 @@ spec:
                   holds one PREPARE.
           references_constraints: [C-06]
           priority: critical
+        - id: AC-23
+          description: |
+              Every reader a gate, a route or recovery uses reports a stored value that
+              cannot be decoded or converted as ErrUndecodable, and a failed read as
+              something else.
+          inputs:
+              fixture: |
+                  One open journal entry with an intent step and its pre-state, and one
+                  rollback_failed outcome with a step pending and a recorded leg. Each column
+                  those readers decode or convert is corrupted in turn with a value SQLite
+                  accepts: the transaction's transactional flag and envelope; each pre-state
+                  column; the safety record's pending steps, legs and fire time; the
+                  journal's cursor, transactional flag, intent, start order (not a number,
+                  and missing) and transaction id. Then a store whose connection is closed.
+          expected_output:
+              assertions: |
+                  Each reader of the corrupted column (Get, LoadPreStates, LoadResolution,
+                  RetainedDeadmen, LoadJournalEntry, LoadRecoverableJournalEntries,
+                  NewerJournalEntries, UnfinishedOn) returns an error that is
+                  ErrUndecodable, and succeeds on the intact record. The failed reads are
+                  not ErrUndecodable.
+          references_constraints: [C-10]
+          priority: high
 
     depends_on:
         - spec_id: evidence-envelope

@@ -163,10 +163,13 @@ host only while no other transaction there is unfinished:
 A committed, staged, partially applied, rolled-back or recovered
 transaction with nothing left on its record, a failed one with nothing
 left on its record, and a scan do not hold the host. A record Kensa cannot
-read never decides what finishes a transaction: if a read fails, the
-command is refused with nothing decided, and you run it again; if a stored
-record cannot be decoded, the refusal is permanent and says to restore the
-host by hand. The check and the new transaction's first durable write are
+read is never taken as an answer: the command is refused with nothing
+changed. If the read failed, run the command again (when the check of a
+run's own pending steps could not read its records, the refusal still names
+that run's rollback, which checks again). If a stored value cannot be
+decoded or converted, as in an edited or damaged store, the refusal is
+permanent, and every command that meets it, including the recover or
+rollback a refusal names, says to restore the host by hand. The check and the new transaction's first durable write are
 one step under the store's write lock, so two `kensa` processes sharing a
 store are never both admitted. `remediate` also checks before it
 captures anything, so a refused rule sends no capture or change command to
@@ -228,14 +231,15 @@ its deadman covered them or their completion was lost and then
 acknowledged, including a step whose apply failed. Each pending step is
 checked first with the identity check recovery uses, against the steps the
 run recorded and the journal's intent: the intent is the step the run
-recorded (the journal's intent step where the run recorded none), and the
-journal's step must agree with a recorded step in mechanism and
-capturability. It is restored from its captured pre-state with the
+recorded (the journal's intent step where the run recorded none); the
+journal's step must name the recorded step's mechanism, and the recorded
+capturable flag must match that mechanism's handler. It is restored from its captured pre-state with the
 mechanism's own rollback, as the deadman or recovery would have. The
 run's other applied steps are rolled back as in any manual rollback,
 without that check. If a read the check needs fails, the rollback is
 refused with nothing changed; run it again. If a stored value it needs
-cannot be decoded, the refusal is permanent: restore by hand (below).
+cannot be decoded or converted, the refusal is permanent: restore by hand
+(below).
 The write is the same whether or not the deadman already ran. A lost
 completion is refused until you acknowledge it. When every step the run
 recorded is restored, the transaction becomes `rolled_back` and the host
@@ -247,7 +251,12 @@ When a pending step cannot be restored by Kensa, restore it by hand.
 captured pre-state of each step. No command in this release clears that
 transaction's record, and editing the store by hand is not supported, so
 after you restore the host, this store keeps refusing new work on that
-host. Other hosts in the store are not affected.
+host. Other hosts in the store are not affected. If the transaction
+recorded a deadman or restoration-gate timer (a systemd timer or an at
+job), it may still be armed on the host and write the captured pre-states
+when it fires; check the host for it before you restore by hand. When a
+stored value of the record cannot be decoded, `kensa history --txn` may
+not be able to print the pre-states either.
 
 A manual rollback records nothing durable while it runs, and it does not
 hold the host: new work started in another `kensa` process while it runs,

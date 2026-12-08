@@ -293,7 +293,7 @@ func (e *Engine) newerRestorationRefusal(ctx context.Context, keys []string, id 
 	}
 	newer, err := ns.NewerJournalEntries(ctx, id, keys)
 	if err != nil {
-		return refuse("the entries prepared after this one could not be read, so nothing was restored: " + err.Error())
+		return refuse("the entries prepared after this one could not be read, so nothing was restored: " + err.Error() + readFault(err))
 	}
 	if len(newer) == 0 {
 		return nil
@@ -483,19 +483,44 @@ func (e *Engine) finishRoute(ctx context.Context, u store.Unfinished) string {
 // transaction. Any other failed read may pass, so the command is run again.
 func unreadableRoute(u store.Unfinished, err error) string {
 	if errors.Is(err, store.ErrUndecodable) {
-		return fmt.Sprintf("transaction %s is unfinished on the host, but its stored record cannot be decoded (%v), so Kensa cannot tell what finishes it: restore the host by hand to its state before that transaction (kensa history --txn shows its captured pre-states if they can be read); no command in this release clears the record, so this store keeps refusing new work on the host", u.TransactionID, err)
+		return fmt.Sprintf("transaction %s is unfinished on the host, but its stored record cannot be decoded (%v), so Kensa cannot tell what finishes it%s", u.TransactionID, err, heldRoute)
 	}
-	return fmt.Sprintf("transaction %s is unfinished on the host (%s), but its record could not be read (%v), so nothing was decided: run the command again; if the read keeps failing, check the store", u.TransactionID, u.Kind, err)
+	return fmt.Sprintf("transaction %s is unfinished on the host (%s), but its record could not be read (%v), so nothing was decided%s", u.TransactionID, u.Kind, err, retryRoute)
 }
 
-// readFault is the route after a refusal caused by err: a stored value that
-// cannot be decoded is permanent and is restored by hand; any other failed
-// read may pass, so the command is run again.
+// The routes after a refusal caused by a failed store read. A stored value
+// that cannot be decoded never decodes on a later read, so the command is
+// not run again: the host is restored by hand.
+const (
+	permanentLead = "; a stored record cannot be decoded, so running the command again does not help"
+	timerClause   = "; a deadman or restoration-gate timer the transaction recorded (a systemd timer or at job) may still be armed on the host and write those pre-states when it fires"
+	// heldRoute is for a transaction known to hold its host, or a check
+	// that cannot finish for any transaction on the host.
+	heldRoute = permanentLead + ": restore the host by hand to its state before the unfinished transaction (kensa history --txn shows its captured pre-states if they can be read)" + timerClause + "; no command in this release clears the record, so this store keeps refusing new work on the host"
+	// UndecodableRoute is for one transaction that may be finished.
+	UndecodableRoute = permanentLead + ": if the transaction changed the host, restore the host by hand to its state before it (kensa history --txn shows its captured pre-states if they can be read)" + timerClause + "; if it is unfinished, no command in this release clears its record, so this store keeps refusing new work on its host"
+	retryRoute       = ": run the command again; if the read keeps failing, check the store"
+)
+
+// readFault is the route after a refusal on the host's admission or
+// restoration order caused by err.
 func readFault(err error) string {
 	if errors.Is(err, store.ErrUndecodable) {
-		return "; a stored record cannot be decoded, so running the command again does not help: restore the host by hand to its state before the unfinished transaction (kensa history --txn shows its captured pre-states if they can be read); no command in this release clears the record, so this store keeps refusing new work on the host"
+		return heldRoute
 	}
 	return "; run the command again; if the read keeps failing, check the store"
+}
+
+// RouteStoreFault adds UndecodableRoute to an error whose cause is a stored
+// value that cannot be decoded, unless it already names the permanent
+// route; any other error is returned as it is. A command's caller applies
+// it once, so a route printed for a corrupted record ends at restoring by
+// hand, never at a command that fails the same way.
+func RouteStoreFault(err error) error {
+	if err == nil || !errors.Is(err, store.ErrUndecodable) || strings.Contains(err.Error(), permanentLead[2:]) {
+		return err
+	}
+	return fmt.Errorf("%w%s", err, UndecodableRoute)
 }
 
 // retainedWorkRefusal refuses while a host key has retained deadman work

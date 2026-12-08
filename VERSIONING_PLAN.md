@@ -307,7 +307,7 @@ Current phase. Indicates:
      steps left pending, whether its deadman covered them or their
      completion was lost and then acknowledged, including a step whose
      Apply failed. A lost completion is restored only after the operator's
-     quiescence acknowledgment. Each step's captured pre-state must pass
+     quiescence acknowledgment. Each pending step's captured pre-state must pass
      recovery's validator (its identity check, against the recorded steps
      and the journal's intent), and the restore runs through the handler's own
      Rollback. Any other pending step refuses before any change. Closing

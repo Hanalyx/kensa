@@ -115,7 +115,7 @@ func unfinishedOn(ctx context.Context, q querier, keys []string, exclude uuid.UU
 		}
 		for rows.Next() {
 			var raw, host, kind string
-			if err := rows.Scan(&raw, &host, &kind); err != nil {
+			if err := markScan(rows.Scan(&raw, &host, &kind)); err != nil {
 				_ = rows.Close()
 				return nil, err
 			}

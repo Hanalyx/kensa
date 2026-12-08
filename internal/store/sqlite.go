@@ -255,7 +255,7 @@ func refuseInterruptedLegacy(ctx context.Context, conn *sql.Conn, path string) e
 	count := 0
 	for rows.Next() {
 		var id, host string
-		if err := rows.Scan(&id, &host); err != nil {
+		if err := markScan(rows.Scan(&id, &host)); err != nil {
 			return err
 		}
 		count++
@@ -302,7 +302,7 @@ func readSchemaVersionSnapshot(ctx context.Context, db *sql.DB) (int, error) {
 	}
 	defer func() { _ = tx.Rollback() }()
 	var objects int
-	if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_master").Scan(&objects); err != nil {
+	if err := markScan(tx.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_master").Scan(&objects)); err != nil {
 		return 0, err
 	}
 	return readSchemaVersion(ctx, tx)
@@ -314,8 +314,8 @@ var betweenSchemaProbes func()
 
 func readSchemaVersion(ctx context.Context, q schemaQuerier) (int, error) {
 	var v int
-	err := q.QueryRowContext(ctx,
-		"SELECT COALESCE(MAX(version), 0) FROM schema_migration_history").Scan(&v)
+	err := markScan(q.QueryRowContext(ctx,
+		"SELECT COALESCE(MAX(version), 0) FROM schema_migration_history").Scan(&v))
 	if err == nil {
 		if v > schemaVersion {
 			return 0, fmt.Errorf("store: schema %d requires a newer Kensa (this build supports %d); use a compatible binary or restore the pre-upgrade backup", v, schemaVersion)
@@ -328,8 +328,8 @@ func readSchemaVersion(ctx context.Context, q schemaQuerier) (int, error) {
 	if betweenSchemaProbes != nil {
 		betweenSchemaProbes()
 	}
-	err = q.QueryRowContext(ctx,
-		`SELECT COALESCE(MAX(version), 0) FROM schema_version`).Scan(&v)
+	err = markScan(q.QueryRowContext(ctx,
+		`SELECT COALESCE(MAX(version), 0) FROM schema_version`).Scan(&v))
 	if err != nil {
 		// modernc/sqlite returns the missing-table condition as a
 		// string error; pattern-match is the portable check.
@@ -548,7 +548,7 @@ func (s *SQLite) persistRollback(ctx context.Context, txnID uuid.UUID, results [
 	var marker Resolution
 	var pending sql.NullString
 	var deadman sql.NullString
-	markerErr := tx.QueryRowContext(ctx, `SELECT resolved,quiescence_unknown,work_quiescence_unknown,pending_json,unrestorable,residual_status,deadman_legs_json FROM transaction_resolution WHERE txn_id=?`, txnID.String()).Scan(&marker.Resolved, &marker.QuiescenceUnknown, &marker.WorkQuiescenceUnknown, &pending, &marker.Unrestorable, &marker.Residual, &deadman)
+	markerErr := markScan(tx.QueryRowContext(ctx, `SELECT resolved,quiescence_unknown,work_quiescence_unknown,pending_json,unrestorable,residual_status,deadman_legs_json FROM transaction_resolution WHERE txn_id=?`, txnID.String()).Scan(&marker.Resolved, &marker.QuiescenceUnknown, &marker.WorkQuiescenceUnknown, &pending, &marker.Unrestorable, &marker.Residual, &deadman))
 	if markerErr != nil && markerErr != sql.ErrNoRows {
 		return markerErr
 	}
@@ -560,7 +560,7 @@ func (s *SQLite) persistRollback(ctx context.Context, txnID uuid.UUID, results [
 	}
 	if pending.Valid {
 		if err := json.Unmarshal([]byte(pending.String), &marker.Pending); err != nil {
-			return err
+			return fmt.Errorf("store: invalid pending recovery indices: %w: %w", ErrUndecodable, err)
 		}
 	}
 	if markerErr == nil {
@@ -651,9 +651,9 @@ func (s *SQLite) persistRollback(ctx context.Context, txnID uuid.UUID, results [
 	// counters internally inconsistent. No-op when the transaction has no
 	// session (legacy / --txn without a session).
 	var sessID sql.NullString
-	if err := tx.QueryRowContext(ctx,
+	if err := markScan(tx.QueryRowContext(ctx,
 		`SELECT session_id FROM transactions WHERE id = ?`, txnID.String(),
-	).Scan(&sessID); err != nil {
+	).Scan(&sessID)); err != nil {
 		return fmt.Errorf("store: read session for rolled-back txn: %w", err)
 	}
 	if sessID.Valid && sessID.String != "" {
@@ -695,7 +695,7 @@ func (s *SQLite) LoadPreStates(ctx context.Context, txnID uuid.UUID) ([]api.PreS
 			stateJSON  string
 			capturedAt string
 		)
-		if err := rows.Scan(&idx, &mech, &capturable, &stateJSON, &capturedAt); err != nil {
+		if err := markScan(rows.Scan(&idx, &mech, &capturable, &stateJSON, &capturedAt)); err != nil {
 			return nil, err
 		}
 		var data map[string]interface{}
