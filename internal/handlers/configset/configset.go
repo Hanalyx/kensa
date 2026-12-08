@@ -310,10 +310,12 @@ func (h *Handler) Capture(ctx context.Context, transport api.Transport, params a
 	}
 
 	// Check file existence first; fail early on absent config files.
-	// -a: in a UTF-8 locale grep treats a file holding bytes that are not
-	// valid UTF-8 as binary and prints no line, which would record the wrong
-	// prior line. With -a the line's bytes are captured as they are, and the
-	// engine refuses them before any change (engine-transaction spec C-24).
+	// -a: without it, in a UTF-8 locale grep treats a line holding bytes that
+	// are not valid UTF-8 as binary and, depending on its version, prints a
+	// "Binary file ... matches" message or nothing in its place, so Capture
+	// recorded a wrong prior line. With -a the line's bytes are captured as
+	// they are, and the engine refuses them before any change
+	// (engine-transaction spec C-24).
 	cmd := fmt.Sprintf(
 		`if [ ! -e %[1]s ]; then printf '__KENSA_NOFILE__\n'; `+
 			`elif grep -aqE %[2]s %[1]s 2>/dev/null; then `+

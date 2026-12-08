@@ -322,7 +322,7 @@ func dispatchCapture(ctx context.Context, req *wirev1.CaptureRequest, resp *wire
 	if path, deep, bad := prestatecheck.Data(pre.Data); bad {
 		reason := "holds text that is not valid UTF-8"
 		if deep {
-			reason = "is nested too deeply"
+			reason = "is nested deeper than the check walks"
 		}
 		setError(resp, "handler_error", fmt.Sprintf("Capture(%s): pre-state %s at %s, so it cannot be stored byte for byte and rollback could not restore it", mechanism, reason, path))
 		return nil

@@ -7,10 +7,13 @@
 // log would write the altered bytes back while reporting success. The agent
 // wire format (protobuf) cannot carry such a string at all.
 //
-// A pre-state is therefore refused, whole, when any string anywhere in its
-// Data (a value, a map key, or an element of a nested map or list) is not
-// valid UTF-8. The refusal names the step, the mechanism and the Data key
-// path. It never includes the offending bytes.
+// A pre-state is therefore refused, whole, when a string it reaches in Data
+// is not valid UTF-8. The walk follows map values and string map keys,
+// slices, arrays, pointers, interfaces and exported struct fields. It does
+// not see the fields encoding/json promotes from an embedded unexported
+// struct, nor what a json.Marshaler emits; no handler stores either. Data
+// deeper than maxDepth walk steps is refused too. The refusal names the step,
+// the mechanism and the Data key path. It never includes the offending bytes.
 package prestatecheck
 
 import (
@@ -27,9 +30,12 @@ import (
 // ErrNotUTF8 is the sentinel every refusal from this package wraps.
 var ErrNotUTF8 = errors.New("captured pre-state holds text that is not valid UTF-8")
 
-// maxDepth bounds the walk. Handler pre-states are a few levels deep;
-// encoding/json fails a cyclic value at a similar depth, so a value this
-// deep could not be stored either.
+// maxDepth bounds the walk, so a cyclic value cannot recurse without end.
+// It counts walk steps: each map value, element, struct field, pointer and
+// interface is one, so a tree of map[string]interface{} reaches it at about
+// 500 map levels. encoding/json could store a deep value that is not cyclic,
+// but no handler nests Data more than a few levels, so such a value is
+// refused rather than walked.
 const maxDepth = 1000
 
 // NotUTF8Error names where a pre-state holds text that is not valid UTF-8.
@@ -47,7 +53,7 @@ type NotUTF8Error struct {
 
 func (e *NotUTF8Error) Error() string {
 	if e.TooDeep {
-		return fmt.Sprintf("pre-state of step %d (%s) is nested deeper than %d levels at %s, so it cannot be stored byte for byte", e.StepIndex, e.Mechanism, maxDepth, e.Path)
+		return fmt.Sprintf("pre-state of step %d (%s) is nested deeper than the check walks (%d steps, each map value, element, field, pointer and interface counting as one) at %s, so it was not checked and is refused", e.StepIndex, e.Mechanism, maxDepth, e.Path)
 	}
 	return fmt.Sprintf("pre-state of step %d (%s) holds text that is not valid UTF-8 at %s, so it cannot be stored byte for byte and rollback could not restore it", e.StepIndex, e.Mechanism, e.Path)
 }

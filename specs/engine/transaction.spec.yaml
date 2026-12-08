@@ -306,14 +306,21 @@ spec:
           description: |
               Store captured pre-state only when the transaction log keeps it byte for byte.
               The log stores pre-state Data as JSON, which cannot hold text that is not valid
-              UTF-8. When any string in a pre-state's Data, at any depth and including map
-              keys, is not valid UTF-8, Run and ExecutePlan refuse the transaction before
+              UTF-8. The check walks every string reachable in Data through map values and
+              string map keys, slices, arrays, pointers, interfaces and exported struct
+              fields, and refuses Data nested deeper than 1000 walk steps, where each map
+              value, element, field, pointer and interface counts as one step. When such a
+              string is not valid UTF-8, Run and ExecutePlan refuse the transaction before
               PREPARE, before any deadman arm and before any Apply. ExecutePlan checks its
               live capture as well as the plan. The store refuses such a bundle at every
               pre-state write and writes nothing. The agent refuses such a capture with an
-              error and keeps serving. Every refusal names the step or mechanism and the
-              Data key path, never the bytes. Capture never records a different value for
-              such text than the bytes on the host.
+              error and keeps serving. These refusals name the step or mechanism and the
+              Data key path, never the bytes. The find-based file_permissions capture
+              refuses a member name that is not valid UTF-8 itself, before the check,
+              naming the member path in Go-escaped form. The capture greps of config_set,
+              apt_present and apt_absent read lines with -a, and mount_option_set's run in
+              the C locale with -a, so a captured line holding such text is kept as its
+              bytes, including a byte before the mount point.
           type: security
           enforcement: error
 
@@ -1141,21 +1148,25 @@ spec:
 
         - id: AC-53
           description: |
-              A target whose captured text is not valid UTF-8 is refused before any change,
-              for each handler whose pre-state holds a file body, a file line or a file name,
-              and for authselect's captured output.
+              A target whose captured pre-state holds text that is not valid UTF-8 is refused
+              before any change, for each handler whose pre-state holds a file body, a file
+              line or a file name, and for authselect's captured output.
           inputs:
               fixture: |
                   Each such handler's real Capture of a file holding bytes that are not valid
                   UTF-8, through a real shell in a UTF-8 locale on the test's own files (with
                   config_set also in the C locale, and mount_option_set's own fstab command run
-                  on a copy) or, for other fixed host paths, a fake shell returning those
-                  bytes; the engine with the SQLite store.
+                  on a copy, with the byte in the options and before the mount point, alone
+                  and before a valid duplicate entry) or, for other fixed host paths, a fake
+                  shell returning those bytes; the engine with the SQLite store.
           expected_output:
               assertions: |
                   Run returns Errored with HostUnchanged, no Apply runs, no pre-state is
                   stored and the file is byte-identical. The error names the step, the
-                  mechanism and the Data key path and does not contain the bytes.
+                  mechanism and the Data key path and does not contain the bytes. For the
+                  find-based file_permissions capture the error is the handler's: it names
+                  the step, the mechanism and the member path with the byte Go-escaped
+                  (\xe0), and does not contain the raw byte.
           references_constraints: [C-24, C-02]
           priority: critical
 
