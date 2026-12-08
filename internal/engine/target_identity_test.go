@@ -1159,6 +1159,41 @@ func TestTargetIdentity_NoClearanceForAMachineThatCannotBeToldApart(t *testing.T
 	f.assertOpen(t, id)
 }
 
+// A clearance is recorded only by an acknowledgment without a token. An
+// acknowledgment that also carries --accept-target, on a machine refused
+// with no override, records none and writes no marker.
+//
+// @spec target-identity
+// @ac AC-22
+func TestTargetIdentity_NoClearanceWhenATokenIsGiven(t *testing.T) {
+	t.Log("// @spec target-identity\n// @ac AC-22")
+	ctx := context.Background()
+	f := newIdentityFixture(t)
+	a := newMachine(t, "a-before\n")
+	id := f.remediateInterrupted(t, a, "shared")
+	replacement := newReplacement(t, "b-state\n")
+	report, err := f.engine.RecoverSelected(ctx, replacement, "shared", id, engine.RecoverOptions{AcknowledgeQuiescence: true, AcceptTarget: "kt1-00000000000000000000000000000000"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tie := targetRefusal(t, report, id)
+	if len(report.ClearedWithoutRestore) != 0 || !strings.Contains(tie.Reason, "no gate clearance was recorded: --accept-target was given") {
+		t.Fatalf("a clearance was recorded with a token, or the refusal does not say why none was: %q %+v", tie.Reason, report)
+	}
+	if m, _ := f.sqlite.LoadResolution(ctx, id); m == nil || m.GateClearance != nil {
+		t.Fatalf("clearance recorded: %+v", m)
+	}
+	if replacement.hasMarker() || replacement.read(t, fixtureFile) != "b-state\n" {
+		t.Fatal("a machine that was not cleared was written")
+	}
+	f.assertOpen(t, id)
+	// The same acknowledgment without the token clears it.
+	report, err = f.engine.RecoverSelected(ctx, replacement, "shared", id, engine.RecoverOptions{AcknowledgeQuiescence: true})
+	if err != nil || len(report.ClearedWithoutRestore) != 1 {
+		t.Fatalf("acknowledgment without a token: %+v %v", report, err)
+	}
+}
+
 // replacementFake is a fake target that replaced the recorded one: its
 // marker, machine-id and host keys all differ.
 func replacementFake() *engine.FakeTransport {

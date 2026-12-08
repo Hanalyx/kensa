@@ -267,7 +267,12 @@ func (e *Engine) recoverReport(ctx context.Context, transport api.Transport, hos
 				// A different machine, told apart from the recorded one: no
 				// override applies, and the entry cannot be restored here.
 				clearable := tie.Class == api.TargetMismatch && tie.Token == "" && !targetid.CannotTellApart(entry.TargetIdentity, tie.Observed)
-				if clearable && acknowledging && selected == entry.TxnID {
+				switch {
+				case clearable && acknowledging && selected == entry.TxnID && opts.AcceptTarget != "":
+					// A token accepts an observation; it never asks for a
+					// clearance, and this refusal offers none to accept.
+					tie.Reason += "; no gate clearance was recorded: --accept-target was given, and a clearance is recorded only by an acknowledgment without it" + identityRefusalTail
+				case clearable && acknowledging && selected == entry.TxnID:
 					// The operator's explicit acknowledgment of this one
 					// entry on that machine records a gate clearance for it,
 					// and nothing else.
@@ -279,7 +284,7 @@ func (e *Engine) recoverReport(ctx context.Context, transport api.Transport, hos
 						report.ClearedWithoutRestore = append(report.ClearedWithoutRestore, entry.TxnID)
 					}
 					tie.Reason += tail
-				} else {
+				default:
 					tie.Reason += identityRefusalTail
 				}
 				if tie.Class == api.TargetMismatch && tie.Token == "" && !terminal {
