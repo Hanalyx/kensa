@@ -111,7 +111,7 @@ jobs:
           persist-credentials: false
       - name: Assert no Git credential persisted
         run: ./scripts/assert-no-git-credentials.sh
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
       - name: Install Specter
@@ -245,7 +245,7 @@ jobs:
           persist-credentials: false
       - name: Assert no Git credential persisted
         run: ./scripts/assert-no-git-credentials.sh
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
       - name: Install Specter
@@ -342,7 +342,7 @@ jobs:
           persist-credentials: false
       - name: Assert no Git credential persisted
         run: ./scripts/assert-no-git-credentials.sh
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
       # protoc + protoc-gen-go installed BEFORE `make test` so
@@ -392,7 +392,7 @@ jobs:
           persist-credentials: false
       - name: Assert no Git credential persisted
         run: ./scripts/assert-no-git-credentials.sh
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
       - run: make test-root
@@ -409,7 +409,7 @@ jobs:
           persist-credentials: false
       - name: Assert no Git credential persisted
         run: ./scripts/assert-no-git-credentials.sh
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
       - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
@@ -457,7 +457,7 @@ jobs:
           fetch-depth: 0
       - name: Assert no Git credential persisted
         run: ./scripts/assert-no-git-credentials.sh
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
       - name: Ensure base ref is present
@@ -570,7 +570,7 @@ jobs:
           persist-credentials: false
       - name: Assert no Git credential persisted
         run: ./scripts/assert-no-git-credentials.sh
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
       - name: Build all binaries
@@ -627,7 +627,7 @@ jobs:
           persist-credentials: false
       - name: Assert no Git credential persisted
         run: ./scripts/assert-no-git-credentials.sh
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
       - name: Build static binary
@@ -671,7 +671,7 @@ jobs:
           persist-credentials: false
       - name: Assert no Git credential persisted
         run: ./scripts/assert-no-git-credentials.sh
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
       - name: Build all binaries
@@ -701,7 +701,7 @@ jobs:
           persist-credentials: false
       - name: Assert no Git credential persisted
         run: ./scripts/assert-no-git-credentials.sh
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
       - name: Build static binary
@@ -740,7 +740,7 @@ jobs:
           fetch-depth: 0  # goreleaser needs full history for version templating
       - name: Assert no Git credential persisted
         run: ./scripts/assert-no-git-credentials.sh
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
       - name: Install goreleaser
@@ -831,7 +831,7 @@ jobs:
           persist-credentials: false
       - name: Assert no Git credential persisted
         run: ./scripts/assert-no-git-credentials.sh
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
       - name: govulncheck
@@ -860,7 +860,7 @@ jobs:
           persist-credentials: false
       - name: Assert no Git credential persisted
         run: ./scripts/assert-no-git-credentials.sh
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
       - name: go mod tidy + diff
@@ -887,7 +887,7 @@ jobs:
           persist-credentials: false
       - name: Assert no Git credential persisted
         run: ./scripts/assert-no-git-credentials.sh
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
       - name: make catalog-check
