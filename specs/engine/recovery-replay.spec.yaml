@@ -603,8 +603,7 @@ spec:
                   file, an older open entry and a newer run whose own rollback failed with
                   its step pending. Separately, beside such a newer run, an older entry that
                   waits on its idle restoration gate: acknowledged with no legs, or parked by
-                  a plain recovery after its timers were confirmed gone; and an older entry
-                  whose restoration gate is running, or whose timers are recorded.
+                  a plain recovery after its timers were confirmed gone.
           expected_output:
               assertions: |
                   The older entry's acknowledgment is refused with the newer transaction named
@@ -620,13 +619,75 @@ spec:
                   refused with the file at the newer run's change; kensa rollback --txn of the
                   newer run puts it at the older entry's change, and a plain recovery then
                   restores the older one, leaving the file at its bytes from before both.
-                  Beside an idle gate, following only the printed advice converges: the
-                  manual rollback it names is not refused by that gate, the next recovery
-                  restores the older entry, the file ends at its bytes from before both, and
+                  Beside an older entry's idle gate, following only the printed advice
+                  converges: the manual rollback it names is not refused by that gate, the
+                  next recovery restores the older entry, the file ends at its bytes from
+                  before both, and new work is admitted.
+          references_constraints: [C-01, C-06, C-07]
+          priority: critical
+
+        - id: AC-29
+          description: |
+              A manual rollback passes only the idle restoration gates of entries prepared
+              before the transaction it rolls back. Any other gate refuses it before any
+              change, and an idle one names a plain kensa recover.
+          inputs:
+              fixture: |
+                  On one file: an older run outcome whose own rollback failed with its step
+                  pending, beside a newer entry whose recovery failed cleanly and waits on its
+                  own idle gate; a committed transaction, which keeps no journal entry, beside
+                  such an idle gate; and an entry whose recovery failed cleanly, rolled back
+                  manually on its own idle gate. Separately, a newer run outcome beside an
+                  older entry whose restoration gate is running, or whose timers are recorded.
+          expected_output:
+              assertions: |
+                  In each idle-gate case the manual rollback is refused, every file is
+                  unchanged, and the refusal names the gate's transaction and a plain kensa
+                  recover. A plain recovery then resumes that transaction; the manual rollback
+                  then runs; the files end at their bytes from before every transaction, and
                   new work is admitted. Beside a running gate or recorded timers the manual
                   rollback is refused and the file is unchanged.
           references_constraints: [C-01, C-06, C-07]
           priority: critical
+
+        - id: AC-30
+          description: |
+              A restoration that does not finish says why: recovery names each step it
+              could not restore with its mechanism and cause, and an unfinished manual or
+              resumed restoration names what keeps its record unresolved, never an empty
+              pending list.
+          inputs:
+              fixture: |
+                  An entry whose recovery fails cleanly, recovered twice. A manual rollback
+                  that leaves only an unrestorable residual. Records left with pending steps,
+                  an unrestorable residual, recorded legs, an unknown completion, all of these,
+                  or none. A recovery result with one restored step and one failed step,
+                  rendered by kensa recover.
+          expected_output:
+              assertions: |
+                  Both recoveries report the failed step, its mechanism and a cause, and the
+                  resumed one names the pending step and the gate left. kensa recover prints
+                  "step N (mechanism) was not restored: cause" for the failed step only, and
+                  exits 1. The manual rollback names the unrestorable residual. Each record
+                  names every part that is left, and none prints "[]".
+          references_constraints: [C-01, C-06]
+          priority: high
+
+        - id: AC-31
+          description: |
+              The refusal of new work behind an idle restoration gate, whose completion is
+              known, names a plain kensa recover first and says no acknowledgment is needed.
+          inputs:
+              fixture: |
+                  An entry whose recovery failed cleanly and waits on its own idle gate, then
+                  new work on the host.
+          expected_output:
+              assertions: |
+                  New work is refused with the host unchanged. The refusal names the gate's
+                  transaction and "resume it with a plain kensa recover --host" before the
+                  acknowledgment command, and says the acknowledgment is not needed for it.
+          references_constraints: [C-01, C-06]
+          priority: high
 
         - id: AC-28
           description: |

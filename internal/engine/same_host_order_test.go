@@ -323,12 +323,13 @@ func TestThePrintedAdviceConvergesBesideAnIdleGate(t *testing.T) {
 }
 
 // A manual rollback still waits for another entry's running restoration
-// gate and for its recorded timers: only an idle gate is skipped.
+// gate and for its recorded timers: only an older entry's idle gate is
+// skipped.
 //
 // @spec recovery-replay
-// @ac AC-27
+// @ac AC-29
 func TestAManualRollbackStillWaitsForRunningGatesAndTimers(t *testing.T) {
-	t.Log("// @spec recovery-replay\n// @ac AC-27")
+	t.Log("// @spec recovery-replay\n// @ac AC-29")
 	ctx := context.Background()
 	for _, arm := range []string{"a running gate", "recorded timers"} {
 		t.Run(arm, func(t *testing.T) {
@@ -357,9 +358,9 @@ func TestAManualRollbackStillWaitsForRunningGatesAndTimers(t *testing.T) {
 // restoration can undo names that residual, never an empty pending list.
 //
 // @spec recovery-replay
-// @ac AC-27
+// @ac AC-30
 func TestAnIncompleteManualRollbackNamesWhatIsLeft(t *testing.T) {
-	t.Log("// @spec recovery-replay\n// @ac AC-27")
+	t.Log("// @spec recovery-replay\n// @ac AC-30")
 	ctx := context.Background()
 	f := newCancellationFixture(t, engine.WithDeadman(&legsGone{}))
 	id := entryOn(t, f, 0, "by run\n", nil, false)
@@ -468,5 +469,60 @@ func TestAManualRollbackPassesOnlyOlderIdleGates(t *testing.T) {
 				t.Fatalf("new work was not admitted: %+v %v", r, r.Error)
 			}
 		})
+	}
+}
+
+// A recovery whose restoration fails cleanly reports the failed step with
+// its cause, for the CLI to print; a resumed one that fails again does too.
+//
+// @spec recovery-replay
+// @ac AC-30
+func TestARecoveryReportsWhyARestorationFailed(t *testing.T) {
+	t.Log("// @spec recovery-replay\n// @ac AC-30")
+	ctx := context.Background()
+	f := newCancellationFixture(t, engine.WithDeadman(&legsGone{}))
+	id := entryOn(t, f, 0, "by entry\n", nil, false)
+	for _, pass := range []string{"first", "resumed"} {
+		f.rearm("partial")
+		report, err := f.engine.RecoverReport(ctx, f.transport, f.txn.HostID)
+		f.rearm("")
+		if err != nil || len(report.Results) != 1 || report.Results[0].TransactionID != id {
+			t.Fatalf("%s recovery: %+v %v", pass, report, err)
+		}
+		named := false
+		for _, rr := range report.Results[0].RollbackResults {
+			named = named || (!rr.Success && rr.StepIndex == 0 && rr.Mechanism == "file_content" && rr.Detail != "")
+		}
+		if !named {
+			t.Fatalf("the %s recovery does not report the failed step with a cause: %+v", pass, report.Results[0].RollbackResults)
+		}
+		if pass == "resumed" {
+			e := report.Results[0].Error
+			if e == nil || !strings.Contains(e.Error(), "pending step indices [0] remain unrestored; 1 recorded deadman or restoration-gate legs remain") {
+				t.Fatalf("the resumed restoration does not name what is left: %v", e)
+			}
+		}
+	}
+}
+
+// The refusal of new work behind an idle restoration gate, whose
+// completion is known, names a plain kensa recover first and says the
+// acknowledgment is not needed.
+//
+// @spec recovery-replay
+// @ac AC-31
+func TestAnIdleGateRefusalNamesAPlainRecoverFirst(t *testing.T) {
+	t.Log("// @spec recovery-replay\n// @ac AC-31")
+	f := newCancellationFixture(t, engine.WithDeadman(&legsGone{}))
+	id := entryOn(t, f, 0, "by entry\n", nil, false)
+	parkOnOwnGate(t, f, id)
+	r := workOn(t, f.engine, f)
+	if r.Status != api.StatusErrored || !r.HostUnchanged || r.Error == nil {
+		t.Fatalf("new work was admitted beside an idle gate: %+v %v", r, r.Error)
+	}
+	msg := r.Error.Error()
+	plain, ack := strings.Index(msg, "resume it with a plain kensa recover --host"), strings.Index(msg, "--acknowledge-quiescence")
+	if plain < 0 || ack < plain || !strings.Contains(msg, "is not needed for it") || !strings.Contains(msg, id.String()) {
+		t.Fatalf("the refusal does not name a plain recover first for %s: %s", id, msg)
 	}
 }
