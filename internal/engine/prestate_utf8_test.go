@@ -66,7 +66,7 @@ type guardedShell struct {
 // file holding bytes that are not valid UTF-8 as binary.
 const utf8Locale = "C.UTF-8"
 
-var deniedWords = []string{"systemctl", "systemd-run", "sysctl -w", "sysctl -p", "sysctl --system", "auditctl", "augenrules", "dconf ", "authselect", "modprobe", "rmmod", "mount ", "crontab", "atrm", "atq", "restorecon", "chcon", "setsebool", "update-crypto-policies"}
+var deniedWords = []string{"systemctl", "systemd-run", "sysctl -w", "sysctl -p", "sysctl --system", "auditctl", "augenrules", "dconf ", "authselect", "modprobe", "rmmod", "mount ", "crontab", "atrm", "atq", "restorecon", "chcon", "setsebool", "update-crypto-policies", "/var/lib/kensa"}
 
 // atCommand matches an at(1) invocation, not the word "at" in a comment.
 var atCommand = regexp.MustCompile(`(^|[;&|(\s])at\s+(-[a-zA-Z]|now\b|[0-9])`)
@@ -508,4 +508,86 @@ func TestAptCaptureKeepsALineThatIsNotUTF8(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A pre-state the log cannot keep is refused before the target-identity
+// probe, so the refusal sends no probe, writes no instance marker and does
+// not say that one may have been written. A refusal inside PREPARE, after
+// the probe, says that the marker may have been created.
+//
+// @spec target-identity
+// @ac AC-02
+func TestAnUnstorablePreStateIsRefusedBeforeTheIdentityProbe(t *testing.T) {
+	t.Log("// @spec target-identity\n// @ac AC-02")
+	ctx := context.Background()
+	newEngine := func(t *testing.T, st engine.Store, content string) (*engine.Engine, *engine.FakeHandler) {
+		h := &engine.FakeHandler{HandlerName: "fake_cap", IsCapturable: true,
+			CapturePreState: &api.PreState{Data: map[string]interface{}{"content": content}}}
+		reg := handler.NewRegistry()
+		reg.Register(h)
+		return engine.New(engine.WithStore(st), engine.WithRegistry(reg)), h
+	}
+	openStore := func(t *testing.T) *store.SQLite {
+		st, err := store.OpenSQLite(ctx, filepath.Join(t.TempDir(), "store.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = st.Close() })
+		return st
+	}
+	txn := func() *api.Transaction {
+		return &api.Transaction{ID: uuid.New(), RuleID: "order", HostID: "fixture", Transactional: true, StartedAt: time.Now().UTC(),
+			Steps: []api.Step{{Index: 0, Mechanism: "fake_cap"}}}
+	}
+
+	t.Run("Run", func(t *testing.T) {
+		e, h := newEngine(t, openStore(t), latin1)
+		tr := engine.NewFakeTransport()
+		result, err := e.Run(ctx, tr, txn(), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result.Status != api.StatusErrored || h.ApplyCalls != 0 || !errors.Is(result.Error, prestatecheck.ErrNotUTF8) {
+			t.Fatalf("not refused: %+v", result)
+		}
+		if len(tr.ProbeRuns) != 0 || strings.Contains(result.Error.Error(), "instance marker") {
+			t.Fatalf("the identity probe ran before the refusal (%d probes): %v", len(tr.ProbeRuns), result.Error)
+		}
+	})
+	t.Run("ExecutePlan", func(t *testing.T) {
+		st := openStore(t)
+		e, h := newEngine(t, st, "valid")
+		tr := engine.NewFakeTransport()
+		rule := &api.Rule{ID: "order", Transactional: true, Implementations: []api.Implementation{{Default: true,
+			Remediation: api.Remediation{Mechanism: "fake_cap"}}}}
+		plan, err := e.PlanTransaction(ctx, tr, rule)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plan.HostID = "fixture"
+		h.CapturePreState = &api.PreState{Data: map[string]interface{}{"content": latin1}}
+		result, err := e.ExecutePlan(ctx, tr, plan)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result.Status != api.StatusErrored || h.ApplyCalls != 0 || !errors.Is(result.Error, prestatecheck.ErrNotUTF8) {
+			t.Fatalf("not refused: %+v", result)
+		}
+		if len(tr.ProbeRuns) != 0 || strings.Contains(result.Error.Error(), "instance marker") {
+			t.Fatalf("the identity probe ran before the refusal (%d probes): %v", len(tr.ProbeRuns), result.Error)
+		}
+	})
+	t.Run("store refusal after the probe", func(t *testing.T) {
+		e, h := newEngine(t, struct{ engine.Store }{refusingPreStateStore{openStore(t)}}, "valid")
+		tr := engine.NewFakeTransport()
+		result, err := e.Run(ctx, tr, txn(), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result.Status != api.StatusErrored || h.ApplyCalls != 0 || len(tr.ProbeRuns) != 1 ||
+			!strings.Contains(result.Error.Error(), "injected") ||
+			!strings.Contains(result.Error.Error(), "only Kensa's instance marker (/var/lib/kensa/instance-id) may have been created") {
+			t.Fatalf("a refusal after the probe does not name the marker (%d probes): %v", len(tr.ProbeRuns), result.Error)
+		}
+	})
 }

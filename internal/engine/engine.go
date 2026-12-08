@@ -369,7 +369,12 @@ func (e *Engine) Run(ctx context.Context, transport api.Transport, txn *api.Tran
 	// PREPARE: make the intent + pre-state durable BEFORE any mutation. When
 	// the store supports crash-recovery journaling, the journal entry and the
 	// pre-states are written in one atomic commit (the write-ahead barrier);
-	// otherwise we fall back to a plain pre-state write.
+	// otherwise we fall back to a plain pre-state write. A pre-state the log
+	// cannot keep is refused before the identity probe, so that refusal
+	// sends nothing more to the host and writes nothing there.
+	if err := refuseUnstorable(preStates); err != nil {
+		return e.errored(ctx, txn, startedAt, api.PhaseCapture, err), nil
+	}
 	identity, err := e.prepareTargetIdentity(ctx, transport)
 	if err != nil {
 		return e.errored(ctx, txn, startedAt, api.PhaseCapture, err), nil

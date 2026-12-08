@@ -17,15 +17,17 @@ import (
 // admission gate it is refused, writing nothing, while another transaction
 // is unfinished on any of keys; the check and the write are one step under
 // the store's write lock, so two processes on one store cannot both be
-// admitted. The probe has already run by then, so that refusal says the
-// instance marker may have been written.
+// admitted. The probe has already run by then, so every refusal from here
+// says the instance marker may have been written.
 //
-// A pre-state holding text that is not valid UTF-8 is refused first, before
-// anything is written or armed: the store would keep it altered and a
-// rollback from the log would write the altered bytes (C-24).
+// A pre-state holding text that is not valid UTF-8 is refused before
+// anything else is written or armed: the store would keep it altered and a
+// rollback from the log would write the altered bytes (C-24). Run and
+// ExecutePlan refuse it before the probe; this check and the store's own
+// stay as a second barrier.
 func (e *Engine) prepare(ctx context.Context, txn *api.Transaction, pre []api.PreState, keys []string, identity *api.TargetIdentity) error {
-	if err := refuseUnstorable(pre); err != nil {
-		return err
+	if err := prestatecheck.PreStates(pre); err != nil {
+		return fmt.Errorf("refused: %w; %s", err, afterProbe)
 	}
 	entry := api.JournalEntry{TxnID: txn.ID, HostID: txn.HostID, RuleID: txn.RuleID, Transactional: txn.Transactional, Phase: "prepared", Cursor: -1, Intent: txn.Steps, CreatedAt: time.Now().UTC(), TargetIdentity: identity}
 	if as, ok := e.store.(interface {
@@ -39,12 +41,12 @@ func (e *Engine) prepare(ctx context.Context, txn *api.Transaction, pre []api.Pr
 		if errors.Is(err, store.ErrUndecodable) {
 			return &UnfinishedTransactionError{msg: fmt.Sprintf("could not check the host for unfinished transactions, so %s: %v%s", admissionAfterProbe, err, readFault(err)), cause: err}
 		}
-		return err
+		return afterProbeErr(err)
 	}
 	if js, ok := e.store.(JournalStore); ok {
-		return js.PrepareTransaction(ctx, entry, pre)
+		return afterProbeErr(js.PrepareTransaction(ctx, entry, pre))
 	}
-	return e.store.PersistPreStates(ctx, txn.ID, pre)
+	return afterProbeErr(e.store.PersistPreStates(ctx, txn.ID, pre))
 }
 
 // refuseUnstorable refuses a pre-state bundle the transaction log cannot keep
@@ -60,6 +62,18 @@ func refuseUnstorable(pre []api.PreState) error {
 // admissionConsequence is what an unfinished transaction refuses for new
 // work on its host, found by the read that runs before any command is sent.
 const admissionConsequence = "no new work starts on the host until it is finished; nothing was changed"
+
+// afterProbe is what a refusal inside PREPARE leaves on the host: the
+// identity probe has run, and nothing else.
+const afterProbe = "no change was applied, and only Kensa's instance marker (" + targetid.MarkerPath + ") may have been created"
+
+// afterProbeErr adds afterProbe to a PREPARE write that failed.
+func afterProbeErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("%w; %s", err, afterProbe)
+}
 
 // admissionAfterProbe is the same refusal from the check inside PREPARE,
 // which runs after the PREPARE identity probe: by then the probe may have
