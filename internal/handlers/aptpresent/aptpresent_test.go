@@ -30,7 +30,7 @@ func TestApply_InstallsPackage(t *testing.T) {
 
 func TestCapture_PackageInstalled(t *testing.T) {
 	tp := engine.NewFakeTransport()
-	tp.Results["dpkg -l 'aide' 2>/dev/null | grep '^ii' || true"] = &api.CommandResult{
+	tp.Results["dpkg -l 'aide' 2>/dev/null | grep -a '^ii' || true"] = &api.CommandResult{
 		Stdout: "ii  aide  0.17.4-1  amd64  Advanced Intrusion Detection Environment\n",
 	}
 	h := aptpresent.New()
@@ -48,7 +48,7 @@ func TestCapture_PackageInstalled(t *testing.T) {
 
 func TestCapture_PackageAbsent(t *testing.T) {
 	tp := engine.NewFakeTransport()
-	tp.Results["dpkg -l 'aide' 2>/dev/null | grep '^ii' || true"] = &api.CommandResult{Stdout: ""}
+	tp.Results["dpkg -l 'aide' 2>/dev/null | grep -a '^ii' || true"] = &api.CommandResult{Stdout: ""}
 	h := aptpresent.New()
 	pre, err := h.Capture(context.Background(), tp, api.Params{"name": "aide"})
 	if err != nil {

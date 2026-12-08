@@ -493,7 +493,9 @@ any pair).
   before any change.** The transaction log cannot store such text byte for
   byte, so a later `kensa rollback` wrote altered bytes and reported success.
   The refusal names the step, the mechanism and the captured field. In agent
-  mode the agent reports the refusal and keeps running.
+  mode the agent reports the refusal and keeps running. `apt_present` and
+  `apt_absent` no longer record an installed package as not installed when
+  its `dpkg -l` line holds such text.
 
 - **`Kensa.Remediate` transactions now carry their host and fleet, so
   `kensa recover --host` finds an interrupted one; `Service.RemediateWithProgress`

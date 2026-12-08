@@ -30,7 +30,7 @@ func TestApply_RemovesPackage(t *testing.T) {
 
 func TestCapture_PackageInstalled(t *testing.T) {
 	tp := engine.NewFakeTransport()
-	tp.Results["dpkg -l 'telnet' 2>/dev/null | grep '^ii' || true"] = &api.CommandResult{
+	tp.Results["dpkg -l 'telnet' 2>/dev/null | grep -a '^ii' || true"] = &api.CommandResult{
 		Stdout: "ii  telnet  0.17-42  amd64  basic telnet client\n",
 	}
 	h := aptabsent.New()
@@ -45,7 +45,7 @@ func TestCapture_PackageInstalled(t *testing.T) {
 
 func TestCapture_PackageAbsent(t *testing.T) {
 	tp := engine.NewFakeTransport()
-	tp.Results["dpkg -l 'telnet' 2>/dev/null | grep '^ii' || true"] = &api.CommandResult{Stdout: ""}
+	tp.Results["dpkg -l 'telnet' 2>/dev/null | grep -a '^ii' || true"] = &api.CommandResult{Stdout: ""}
 	h := aptabsent.New()
 	pre, err := h.Capture(context.Background(), tp, api.Params{"name": "telnet"})
 	if err != nil {

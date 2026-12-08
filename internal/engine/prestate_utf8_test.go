@@ -21,6 +21,8 @@ import (
 	"github.com/Hanalyx/kensa/internal/agent/transport/local"
 	"github.com/Hanalyx/kensa/internal/engine"
 	"github.com/Hanalyx/kensa/internal/handler"
+	"github.com/Hanalyx/kensa/internal/handlers/aptabsent"
+	"github.com/Hanalyx/kensa/internal/handlers/aptpresent"
 	"github.com/Hanalyx/kensa/internal/handlers/auditruleset"
 	"github.com/Hanalyx/kensa/internal/handlers/authselectfeatureenable"
 	"github.com/Hanalyx/kensa/internal/handlers/configappend"
@@ -47,12 +49,20 @@ const latin1 = "caf\xe0"
 // guardedShell is a real local shell restricted to the test's own files. It
 // exposes only api.Transport, so every handler takes its shell path, and it
 // refuses, without running, any command that could reach the workstation's
-// services, kernel or schedulers.
+// services, kernel or schedulers. It runs each command under locale (LC_ALL),
+// and rewrite replaces a fixed host path or a host query in the command with
+// the test's own file, so the handler's real command text runs on it.
 type guardedShell struct {
-	tr     *local.Transport
-	mu     sync.Mutex
-	denied []string
+	tr      *local.Transport
+	locale  string
+	rewrite map[string]string
+	mu      sync.Mutex
+	denied  []string
 }
+
+// utf8Locale is a UTF-8 locale every glibc provides; in it, grep treats a
+// file holding bytes that are not valid UTF-8 as binary.
+const utf8Locale = "C.UTF-8"
 
 var deniedWords = []string{"systemctl", "systemd-run", "sysctl -w", "sysctl -p", "sysctl --system", "auditctl", "augenrules", "dconf ", "authselect", "modprobe", "rmmod", "mount ", "crontab", " at ", "atrm", "restorecon", "chcon", "setsebool", "update-crypto-policies"}
 
@@ -64,6 +74,12 @@ func (g *guardedShell) Run(ctx context.Context, cmd string) (*api.CommandResult,
 			g.mu.Unlock()
 			return &api.CommandResult{ExitCode: 1, Stderr: "denied by test guard"}, nil
 		}
+	}
+	for from, to := range g.rewrite {
+		cmd = strings.ReplaceAll(cmd, from, to)
+	}
+	if g.locale != "" {
+		cmd = "LC_ALL=" + g.locale + "; export LC_ALL; " + cmd
 	}
 	return g.tr.Run(ctx, cmd)
 }
@@ -126,6 +142,11 @@ type utf8Case struct {
 	real bool
 	// fixture uses fixtureShell instead of a real shell.
 	fixture bool
+	// locale is the real shell's LC_ALL; empty means utf8Locale.
+	locale string
+	// rewrite maps a fixed host path in the handler's commands to a file
+	// under dir.
+	rewrite func(dir string) map[string]string
 	// setup writes the target and returns the params, the file whose bytes
 	// must not change (empty for fixture cases) and the expected Data path.
 	setup func(t *testing.T, dir string) (api.Params, string, string)
@@ -165,7 +186,14 @@ func utf8Cases() []utf8Case {
 			writeTarget(t, p, latin1+"\n")
 			return api.Params{"path": p, "line": "added"}, p, "prior_content"
 		}},
-		{name: "config_set", h: configset.New(), real: true, setup: func(t *testing.T, dir string) (api.Params, string, string) {
+		// In a UTF-8 locale grep without -a treats the file as binary and
+		// prints no line; in the C locale it prints the bytes.
+		{name: "config_set UTF-8 locale", h: configset.New(), real: true, setup: func(t *testing.T, dir string) (api.Params, string, string) {
+			p := filepath.Join(dir, "conf")
+			writeTarget(t, p, "Key "+latin1+"\n")
+			return api.Params{"path": p, "key": "Key", "value": "v", "separator": " "}, p, "prior_line"
+		}},
+		{name: "config_set C locale", h: configset.New(), real: true, locale: "C", setup: func(t *testing.T, dir string) (api.Params, string, string) {
 			p := filepath.Join(dir, "conf")
 			writeTarget(t, p, "Key "+latin1+"\n")
 			return api.Params{"path": p, "key": "Key", "value": "v", "separator": " "}, p, "prior_line"
@@ -203,9 +231,16 @@ func utf8Cases() []utf8Case {
 		{name: "kernel_module_disable", h: kernelmoduledisable.New(), fixture: true, setup: func(*testing.T, string) (api.Params, string, string) {
 			return api.Params{"name": "usb-storage"}, "", "prior_content"
 		}},
-		{name: "mount_option_set", h: mountoptionset.New(), fixture: true, setup: func(*testing.T, string) (api.Params, string, string) {
-			return api.Params{"mount_point": "/tmp", "options": []string{"nodev"}}, "", "prior_line"
-		}},
+		// The handler's own fstab grep runs on a copy under dir.
+		{name: "mount_option_set", h: mountoptionset.New(),
+			rewrite: func(dir string) map[string]string {
+				return map[string]string{"/etc/fstab": filepath.Join(dir, "fstab")}
+			},
+			setup: func(t *testing.T, dir string) (api.Params, string, string) {
+				p := filepath.Join(dir, "fstab")
+				writeTarget(t, p, "# table\n/dev/sda2 /tmp xfs defaults,"+latin1+" 0 0\n")
+				return api.Params{"mount_point": "/tmp", "options": []string{"nodev"}}, p, "prior_line"
+			}},
 		{name: "authselect_feature_enable", h: authselectfeatureenable.New(), fixture: true, setup: func(*testing.T, string) (api.Params, string, string) {
 			return api.Params{"feature": "with-faillock"}, "", "prior_output"
 		}},
@@ -245,7 +280,13 @@ func TestATargetThatIsNotUTF8IsRefusedBeforeAnyChange(t *testing.T) {
 			reg.Register(p)
 			e := engine.New(engine.WithStore(st), engine.WithRegistry(reg))
 			var tr api.Transport
-			shell := &guardedShell{tr: local.New()}
+			shell := &guardedShell{tr: local.New(), locale: c.locale}
+			if shell.locale == "" {
+				shell.locale = utf8Locale
+			}
+			if c.rewrite != nil {
+				shell.rewrite = c.rewrite(dir)
+			}
 			if c.fixture {
 				tr = &fixtureShell{}
 			} else {
@@ -392,5 +433,33 @@ func TestAStoreThatRefusesThePreStateStopsTheTransactionBeforeApply(t *testing.T
 	}
 	if result.Status != api.StatusErrored || h.ApplyCalls != 0 || !result.HostUnchanged || !strings.Contains(result.Error.Error(), "injected") {
 		t.Fatalf("a refused pre-state write did not stop the transaction: %+v applies=%d", result, h.ApplyCalls)
+	}
+}
+
+// Capture's text tools keep a line holding bytes that are not valid UTF-8.
+// In a UTF-8 locale grep without -a treats such output as binary and prints
+// nothing, so apt_present and apt_absent recorded an installed package as
+// not installed. The handler's own dpkg pipeline runs on a dpkg -l listing
+// whose description holds such bytes.
+//
+// @spec engine-transaction
+// @ac AC-57
+func TestAptCaptureKeepsALineThatIsNotUTF8(t *testing.T) {
+	t.Log("// @spec engine-transaction\n// @ac AC-57")
+	for _, h := range []api.CaptureHandler{aptpresent.New(), aptabsent.New()} {
+		t.Run(h.(api.Handler).Name(), func(t *testing.T) {
+			dir := t.TempDir()
+			listing := filepath.Join(dir, "dpkg-l")
+			writeTarget(t, listing, "ii  kensa-pkg  1.0-1  amd64  caf"+"\xe0"+" description\n")
+			shell := &guardedShell{tr: local.New(), locale: utf8Locale,
+				rewrite: map[string]string{"dpkg -l 'kensa-pkg'": "cat '" + listing + "'"}}
+			pre, err := h.Capture(context.Background(), shell, api.Params{"name": "kensa-pkg"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if pre.Data["pkg_installed"] != true || pre.Data["prior_version"] != "1.0-1" {
+				t.Fatalf("installed package captured as %+v", pre.Data)
+			}
+		})
 	}
 }

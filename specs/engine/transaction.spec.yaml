@@ -1147,8 +1147,10 @@ spec:
           inputs:
               fixture: |
                   Each such handler's real Capture of a file holding bytes that are not valid
-                  UTF-8, through a real shell on the test's own files or, for fixed host
-                  paths, a fake shell returning those bytes; the engine with the SQLite store.
+                  UTF-8, through a real shell in a UTF-8 locale on the test's own files (with
+                  config_set also in the C locale, and mount_option_set's own fstab command run
+                  on a copy) or, for other fixed host paths, a fake shell returning those
+                  bytes; the engine with the SQLite store.
           expected_output:
               assertions: |
                   Run returns Errored with HostUnchanged, no Apply runs, no pre-state is
@@ -1201,6 +1203,21 @@ spec:
               assertions: |
                   The client's Capture returns an error naming the Data key path without the
                   bytes, and a later request on the same agent succeeds.
+          references_constraints: [C-24]
+          priority: critical
+
+        - id: AC-57
+          description: |
+              Capture's text tools keep a line holding bytes that are not valid UTF-8 in a
+              UTF-8 locale, so apt_present and apt_absent record an installed package as
+              installed.
+          inputs:
+              fixture: |
+                  Each handler's own dpkg pipeline through a real shell in a UTF-8 locale, on a
+                  dpkg -l listing whose description holds such bytes.
+          expected_output:
+              assertions: |
+                  The pre-state records the package installed, with its version.
           references_constraints: [C-24]
           priority: critical
 
