@@ -250,7 +250,7 @@ func TestRollbackStart_StopsAtAnIncompleteRollbackAndExitsNonZero(t *testing.T) 
 			var asked []string
 			prev := openTxnRollbacker
 			defer func() { openTxnRollbacker = prev }()
-			openTxnRollbacker = func(context.Context, string, api.HostConfig, []uuid.UUID) (hostRollback, func(), error) {
+			openTxnRollbacker = func(context.Context, string, uuid.UUID, api.HostConfig, []uuid.UUID) (hostRollback, func(), error) {
 				return hostRollback{
 					rollback: func(_ context.Context, txnID uuid.UUID) (*api.RollbackResult, error) {
 						asked = append(asked, ruleOf[txnID])
@@ -433,7 +433,7 @@ func TestRollbackStart_RefusesUnderANewerSessionWithoutConnecting(t *testing.T) 
 	s2 := remediateSession(t, dbPath, host, writeRule("write-b", path, "B"))
 	prev := openTxnRollbacker
 	defer func() { openTxnRollbacker = prev }()
-	openTxnRollbacker = func(context.Context, string, api.HostConfig, []uuid.UUID) (hostRollback, func(), error) {
+	openTxnRollbacker = func(context.Context, string, uuid.UUID, api.HostConfig, []uuid.UUID) (hostRollback, func(), error) {
 		t.Fatal("--start connected to the host before refusing")
 		return hostRollback{}, nil, nil
 	}

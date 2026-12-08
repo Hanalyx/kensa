@@ -1726,6 +1726,12 @@ func writeOSCALFile(path string, result *api.RemediationResult) error {
 // are the target identity the caller read before it; the agent starts only
 // when its bootstrap connection reaches that same machine.
 func openAgentOptions(ctx context.Context, hostCfg api.HostConfig, outcome targetid.Outcome, observed *api.TargetIdentity) ([]engine.Option, func(), error) {
+	return openAgentBound(ctx, hostCfg, acceptedTarget{outcome: outcome, observed: observed}.bindAgent)
+}
+
+// openAgentBound is openAgentOptions with the check that binds the agent
+// bootstrap connection to the machine the caller accepted.
+func openAgentBound(ctx context.Context, hostCfg api.HostConfig, bind func(context.Context, api.Transport) error) ([]engine.Option, func(), error) {
 	noop := func() {}
 	if os.Getenv("KENSA_NO_AGENT") == "1" {
 		return nil, noop, nil
@@ -1736,11 +1742,11 @@ func openAgentOptions(ctx context.Context, hostCfg api.HostConfig, outcome targe
 	if err != nil {
 		return nil, noop, fmt.Errorf("agent mode: connect to host for bootstrap: %w", err)
 	}
-	if err := checkAgentChannel(ctx, bootstrapTransport, outcome, observed); err != nil {
+	if err := bind(ctx, bootstrapTransport); err != nil {
 		_ = bootstrapTransport.Close()
 		return nil, noop, err
 	}
-	agentClient, cleanup, err := dispatcher.OpenAgent(ctx, bootstrapTransport, hostCfg.Hostname, dispatcher.Options{
+	agentClient, cleanup, err := openAgent(ctx, bootstrapTransport, hostCfg.Hostname, dispatcher.Options{
 		User:         hostCfg.User,
 		Sudo:         hostCfg.Sudo,
 		SudoPassword: hostCfg.SudoPassword,
@@ -1885,33 +1891,66 @@ func runRollback(ctx context.Context, dbPath string, args []string) error {
 	}
 	// Identity first, read-only: a different machine gets no agent
 	// bootstrap and no inverse.
-	outcome, observed, err := precheckRollbackTargets(ctx, dbPath, hostCfg, []uuid.UUID{txnID}, acceptTarget)
+	pc, err := precheckRollbackConn(ctx, dbPath, hostCfg, []uuid.UUID{txnID}, acceptTarget, uuid.Nil)
+	if err != nil {
+		if pc.tr != nil {
+			_ = pc.tr.Close()
+		}
+		return engine.RouteStoreFault(namedFault(txnID, err))
+	}
+	// In agent mode a token that accepted a machine without an instance
+	// marker gives it one, over the precheck's connection, before the
+	// agent binds to it; the rollback's own connection must then present
+	// that marker.
+	accepted := acceptedTarget{outcome: pc.outcome, observed: pc.observed, accept: acceptTarget}
+	if os.Getenv("KENSA_NO_AGENT") != "1" {
+		accepted, err = markAcceptedTarget(ctx, pc.tr, txnID, pc.records[0].TargetIdentity, pc.outcome, pc.observed, acceptTarget, func(wouldBe *api.TargetIdentity) error {
+			return rollbackPreWriteRefusal(ctx, dbPath, pc.tr, txnID, wouldBe)
+		})
+	}
+	_ = pc.tr.Close()
 	if err != nil {
 		return engine.RouteStoreFault(namedFault(txnID, err))
 	}
-	engineOpts, agentCleanup, err := openAgentOptions(ctx, hostCfg, outcome, observed)
+	engineOpts, agentCleanup, err := openAgentBound(ctx, hostCfg, accepted.bindAgent)
 	if err != nil {
-		return err
+		return accepted.note(err)
 	}
 	defer agentCleanup()
 
 	svc, err := kensa.DefaultWithEngineOptions(ctx, dbPath, engineOpts...)
 	if err != nil {
-		return fmt.Errorf("open store: %w", err)
+		return accepted.note(fmt.Errorf("open store: %w", err))
 	}
 	defer func() { _ = svc.Close() }()
-	result, err := svc.RollbackCheckedTarget(ctx, hostCfg, txnID, api.RollbackTargetOptions{AcceptTarget: acceptTarget})
+	result, err := svc.RollbackCheckedTarget(ctx, hostCfg, txnID, api.RollbackTargetOptions{AcceptTarget: accepted.accept})
 	if err != nil {
-		return engine.RouteStoreFault(namedFault(txnID, err))
+		return accepted.note(engine.RouteStoreFault(namedFault(txnID, err)))
 	}
 	jw, _ := output.JSONValueWriterFor("json")
 	if err := jw.WriteJSONValue(bodyOut(quiet), result); err != nil {
 		return err
 	}
 	if result != nil && (!result.Success || result.PartialRestore) {
-		return fmt.Errorf("rollback incomplete: %s", result.Detail)
+		return accepted.note(fmt.Errorf("rollback incomplete: %s", result.Detail))
 	}
 	return nil
+}
+
+// rollbackPreWriteRefusal is the manual rollback's store-decided refusal
+// of txnID, with wouldBe standing for the identity its target check will
+// establish, read from the store at dbPath; it writes nothing.
+func rollbackPreWriteRefusal(ctx context.Context, dbPath string, tr api.Transport, txnID uuid.UUID, wouldBe *api.TargetIdentity) error {
+	s, err := store.OpenSQLite(ctx, dbPath)
+	if err != nil {
+		return fmt.Errorf("open store: %w", err)
+	}
+	defer func() { _ = s.Close() }()
+	record, err := s.Get(ctx, txnID)
+	if err != nil {
+		return err
+	}
+	return engine.New(engine.WithStore(s)).RollbackPreWriteRefusal(ctx, tr, record, wouldBe)
 }
 
 // buildRollbackHostCfg validates --host / strict-host-keys

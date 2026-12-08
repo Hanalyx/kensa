@@ -164,34 +164,11 @@ func (e *Engine) rollbackTransaction(ctx context.Context, transport api.Transpor
 			return nil, err
 		}
 	}
-	// A manual rollback is refused while its host has another unfinished
-	// transaction, naming the command that finishes that one; while the
-	// transaction waits on its own idle restoration gate, naming the plain
-	// recover that finishes it; and beside running gates or recorded
-	// timers. The unfinished transaction itself passes. The newer-transaction
-	// check comes later, after the refusals about this transaction's own
-	// state, so a transaction already restored is told so rather than sent
-	// to undo a newer change.
+	resolution, pending, err := e.rollbackStoreChecks(ctx, transport, record, observed)
+	if err != nil {
+		return nil, err
+	}
 	keys := hostKeys(transport, record.HostID)
-	if err := e.manualRollbackRefusal(ctx, keys, record.ID, observed); err != nil {
-		return nil, fmt.Errorf("manual rollback refused: %w", err)
-	}
-
-	var resolution *store.Resolution
-	if rs, ok := e.store.(resolutionStore); ok {
-		marker, err := rs.LoadResolution(ctx, record.ID)
-		if err != nil {
-			return nil, fmt.Errorf("manual rollback refused before any change: load rollback safety: %w%s", err, rollbackFault(err))
-		}
-		resolution = marker
-		if marker != nil && marker.QuiescenceUnknown {
-			command := fmt.Sprintf("kensa recover --txn %s --acknowledge-quiescence", record.ID)
-			if record.HostID != "" {
-				command = fmt.Sprintf("kensa recover --host %s --txn %s --acknowledge-quiescence", record.HostID, record.ID)
-			}
-			return nil, fmt.Errorf("manual rollback refused: remote quiescence unknown; %s, then use %s", store.QuiescenceAcknowledgmentPrecondition, command)
-		}
-	}
 
 	// A transaction already rolled back or recovered, with nothing left on
 	// its safety record, has had its pre-state written back. Rollbacks of
@@ -217,28 +194,8 @@ func (e *Engine) rollbackTransaction(ctx context.Context, transport api.Transpor
 	// Build a slice of StepResult from the record's step outcomes.
 	applyResults := make([]api.StepResult, len(record.Steps))
 	copy(applyResults, record.Steps)
-
 	preStates := record.PreStates
-
-	// A run's own outcome whose safety record still lists pending steps
-	// also restores those steps, from their captured pre-states, with the
-	// handler's own Rollback: the restoration its deadman, or recovery,
-	// would have run. A step the run reported failed is one of them when
-	// its deadman covered it or its completion was lost and then
-	// acknowledged. Every pending step must pass recovery's identity check,
-	// with the step the run recorded as its intent, and be restorable, or
-	// nothing runs. The run's other applied steps are dispatched as in any
-	// manual rollback, without that check.
-	var pending map[int]bool
-	if ownPending(record, resolution) {
-		problem, err := e.pendingProblem(ctx, record, resolution)
-		if err != nil {
-			return nil, fmt.Errorf("manual rollback refused before any change: the pending steps could not be checked: %w; nothing was changed; run it again, and if the read keeps failing, check the store", err)
-		}
-		if problem != "" {
-			return nil, fmt.Errorf("manual rollback refused before any change: %s", problem)
-		}
-		pending, _ = pendingSet(resolution.Pending, preStates)
+	if pending != nil {
 		applyResults = withPending(applyResults, preStates, pending)
 	}
 
@@ -392,6 +349,79 @@ func (e *Engine) rollbackTransaction(ctx context.Context, transport api.Transpor
 		Source:     "manual",
 		ExecutedAt: rolledBackAt,
 	}, nil
+}
+
+// rollbackStoreChecks makes a manual rollback's refusals of record that
+// the store decides, after its target check, with observed the identity
+// that check established: another transaction's unfinished work or gates
+// on the host, a safety record that cannot be read, unknown quiescence,
+// and pending steps that cannot be checked or restored. It returns the
+// safety record and, when the rollback also restores the record's pending
+// steps, their set. The rollback and its pre-write check
+// ([Engine.RollbackPreWriteRefusal]) both call it, so they refuse alike.
+func (e *Engine) rollbackStoreChecks(ctx context.Context, transport api.Transport, record *api.TransactionRecord, observed *api.TargetIdentity) (*store.Resolution, map[int]bool, error) {
+	// A manual rollback is refused while its host has another unfinished
+	// transaction, naming the command that finishes that one; while the
+	// transaction waits on its own idle restoration gate, naming the plain
+	// recover that finishes it; and beside running gates or recorded
+	// timers. The unfinished transaction itself passes.
+	if err := e.manualRollbackRefusal(ctx, hostKeys(transport, record.HostID), record.ID, observed); err != nil {
+		return nil, nil, fmt.Errorf("manual rollback refused: %w", err)
+	}
+
+	var resolution *store.Resolution
+	if rs, ok := e.store.(resolutionStore); ok {
+		marker, err := rs.LoadResolution(ctx, record.ID)
+		if err != nil {
+			return nil, nil, fmt.Errorf("manual rollback refused before any change: load rollback safety: %w%s", err, rollbackFault(err))
+		}
+		resolution = marker
+		if marker != nil && marker.QuiescenceUnknown {
+			command := fmt.Sprintf("kensa recover --txn %s --acknowledge-quiescence", record.ID)
+			if record.HostID != "" {
+				command = fmt.Sprintf("kensa recover --host %s --txn %s --acknowledge-quiescence", record.HostID, record.ID)
+			}
+			return nil, nil, fmt.Errorf("manual rollback refused: remote quiescence unknown; %s, then use %s", store.QuiescenceAcknowledgmentPrecondition, command)
+		}
+	}
+
+	// A run's own outcome whose safety record still lists pending steps
+	// also restores those steps, from their captured pre-states, with the
+	// handler's own Rollback: the restoration its deadman, or recovery,
+	// would have run. A step the run reported failed is one of them when
+	// its deadman covered it or its completion was lost and then
+	// acknowledged. Every pending step must pass recovery's identity check,
+	// with the step the run recorded as its intent, and be restorable, or
+	// nothing runs. The run's other applied steps are dispatched as in any
+	// manual rollback, without that check.
+	var pending map[int]bool
+	if ownPending(record, resolution) {
+		problem, err := e.pendingProblem(ctx, record, resolution)
+		if err != nil {
+			return nil, nil, fmt.Errorf("manual rollback refused before any change: the pending steps could not be checked: %w; nothing was changed; run it again, and if the read keeps failing, check the store", err)
+		}
+		if problem != "" {
+			return nil, nil, fmt.Errorf("manual rollback refused before any change: %s", problem)
+		}
+		pending, _ = pendingSet(resolution.Pending, record.PreStates)
+	}
+	return resolution, pending, nil
+}
+
+// RollbackPreWriteRefusal makes, writing nothing, every refusal of
+// [Engine.RollbackTransactionChecked] for record that the store decides
+// ([Engine.rollbackStoreChecks]), with observed standing for the identity
+// its target check will establish. It returns that refusal, or nil. The
+// target check itself, the host lock, the recover fence and races with
+// another process are not covered. A caller about to write the instance
+// marker runs it first. record must be read with its pre-states, as the
+// rollback reads it.
+func (e *Engine) RollbackPreWriteRefusal(ctx context.Context, transport api.Transport, record *api.TransactionRecord, observed *api.TargetIdentity) error {
+	if record == nil || observed == nil {
+		return fmt.Errorf("manual rollback pre-write check: no record or no observation")
+	}
+	_, _, err := e.rollbackStoreChecks(ctx, transport, record, observed)
+	return err
 }
 
 // compensable reports whether a step is restored by compensation: not of

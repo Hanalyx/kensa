@@ -13,6 +13,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -144,6 +145,56 @@ fi
 // come only from their own probe.
 func Probe(ctx context.Context, t api.Transport, create bool) (Outcome, *api.TargetIdentity, error) {
 	return probe(ctx, t, create, uuid.New())
+}
+
+// ProbeMarking is the PREPARE probe with newID as the marker it writes when
+// none exists, so the caller knows the identity the write will produce
+// before it runs.
+func ProbeMarking(ctx context.Context, t api.Transport, newID uuid.UUID) (Outcome, *api.TargetIdentity, error) {
+	return probe(ctx, t, true, newID)
+}
+
+// ErrCannotHoldMarker reports that the target answered the marker write
+// without an identity: it cannot create or read the instance marker.
+var ErrCannotHoldMarker = errors.New("the target cannot hold Kensa's instance marker")
+
+// markWriteTail ends every failure of [MarkAccepted].
+const markWriteTail = "; the write may have created " + MarkerPath + ", and nothing was restored"
+
+// MarkAccepted writes newID as the instance marker of a target whose
+// read-only observation before showed no marker, and returns the identity
+// the write's own read observed: before's parts with the marker newID. The
+// write never replaces a marker. It fails when the read after the write is
+// not newID on the same machine-id and host keys as before, including a
+// marker another writer created first. A target that answers without an
+// identity fails with an error wrapping [ErrCannotHoldMarker].
+func MarkAccepted(ctx context.Context, t api.Transport, before *api.TargetIdentity, newID uuid.UUID) (*api.TargetIdentity, error) {
+	if before == nil || before.InstanceID != "" || newID == uuid.Nil {
+		return nil, fmt.Errorf("instance marker write refused: the observation before it is missing or already has a marker; nothing was written or restored")
+	}
+	outcome, marked, err := ProbeMarking(ctx, t, newID)
+	switch {
+	case outcome == CannotHold:
+		why := "no identity"
+		if err != nil {
+			why = err.Error()
+		}
+		return nil, fmt.Errorf("%w (%s)%s", ErrCannotHoldMarker, why, markWriteTail)
+	case outcome != Observed || marked == nil:
+		return nil, fmt.Errorf("the instance marker write could not be confirmed (%s%s)%s", outcome, errSuffix(err), markWriteTail)
+	case marked.InstanceID != newID.String():
+		return nil, fmt.Errorf("the instance marker write found another marker (%s), which Kensa did not write in this run%s", marked.InstanceID, markWriteTail)
+	case marked.MachineID != before.MachineID || marked.HostKeysSHA256 != before.HostKeysSHA256 || marked.HostKeysUnreadable != before.HostKeysUnreadable:
+		return nil, fmt.Errorf("the target's machine-id or SSH host keys changed between the identity read and the instance marker write (before: %s; after: %s)%s", Describe(before), Describe(marked), markWriteTail)
+	}
+	return marked, nil
+}
+
+func errSuffix(err error) string {
+	if err == nil {
+		return ""
+	}
+	return ": " + err.Error()
 }
 
 func probe(ctx context.Context, t api.Transport, create bool, newID uuid.UUID) (Outcome, *api.TargetIdentity, error) {

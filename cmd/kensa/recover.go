@@ -102,6 +102,7 @@ func runRecover(ctx context.Context, dbPath string, args []string) error {
 	}
 	defer func() { _ = s.Close() }()
 
+	var recorded *api.TargetIdentity
 	if selecting {
 		entry, readErr := s.LoadJournalEntry(ctx, selected)
 		if readErr != nil {
@@ -110,6 +111,7 @@ func runRecover(ctx context.Context, dbPath string, args []string) error {
 		if host != "" && entry.HostID != "" && entry.HostID != host {
 			return errors.New("selected transaction belongs to another host")
 		}
+		recorded = entry.TargetIdentity
 		record, readErr := s.Get(ctx, selected)
 		if readErr != nil && !errors.Is(readErr, sql.ErrNoRows) {
 			return namedFault(selected, fmt.Errorf("read selected transaction: %w", readErr))
@@ -180,7 +182,15 @@ func runRecover(ctx context.Context, dbPath string, args []string) error {
 	// Agent mode (default): recovery rolls back kernel-IO handlers, which need
 	// the on-host agent — mirror the remediate spawn. KENSA_NO_AGENT=1 opts out.
 	cc := commandContext{Host: hostCfg, DBPath: dbPath}
+	opts := engine.RecoverOptions{AcknowledgeQuiescence: acknowledge, AcceptTarget: acceptTarget}
+	render := func(report *engine.RecoveryReport) error {
+		if acknowledge {
+			return renderAcknowledgedReportFor(bodyOut(quiet), os.Stderr, report, selected, cc)
+		}
+		return renderRecoverReportFor(bodyOut(quiet), os.Stderr, report, cc)
+	}
 	engineOpts := []engine.Option{engine.WithStore(s), engine.WithDeadman(deadman.New(0, nil))}
+	var accepted acceptedTarget
 	if os.Getenv("KENSA_NO_AGENT") != "1" {
 		// One read-only observation of the restoration connection's target
 		// decides both whether the agent starts and whether the agent's
@@ -191,20 +201,37 @@ func runRecover(ctx context.Context, dbPath string, args []string) error {
 			return err
 		}
 		if start {
+			accepted = acceptedTarget{outcome: outcome, observed: observed, accept: acceptTarget}
+			if selecting {
+				// A token that accepted a machine without an instance marker
+				// gives it one, over the restoration connection the engine
+				// checks, before the agent binds to it.
+				accepted, err = markAcceptedTarget(ctx, transport, selected, recorded, outcome, observed, acceptTarget, func(wouldBe *api.TargetIdentity) error {
+					report, err := engine.New(engine.WithStore(s)).RecoverPreWriteCheck(ctx, transport, host, selected, opts, wouldBe)
+					if err != nil || report == nil {
+						return err
+					}
+					return render(report)
+				})
+				if err != nil {
+					return err
+				}
+				opts.AcceptTarget = accepted.accept
+			}
 			// Private ControlMaster; see the remediate path for why the tag matters.
 			bootstrap, err := ssh.Factory{SocketTag: "agent"}.Connect(ctx, hostCfg)
 			if err != nil {
-				return fmt.Errorf("connect for agent bootstrap: %w; %s", err, unreachableRecovery)
+				return accepted.note(fmt.Errorf("connect for agent bootstrap: %w; %s", err, unreachableRecovery))
 			}
 			defer func() { _ = bootstrap.Close() }()
-			if err := checkAgentChannel(ctx, bootstrap, outcome, observed); err != nil {
-				return err
+			if err := accepted.bindAgent(ctx, bootstrap); err != nil {
+				return accepted.note(err)
 			}
-			agentClient, cleanup, err := dispatcher.OpenAgent(ctx, bootstrap, host, dispatcher.Options{
+			agentClient, cleanup, err := openAgent(ctx, bootstrap, host, dispatcher.Options{
 				User: user, Sudo: hostCfg.Sudo, SudoPassword: hostCfg.SudoPassword, Stderr: os.Stderr,
 			})
 			if err != nil {
-				return fmt.Errorf("agent mode: %w", err)
+				return accepted.note(fmt.Errorf("agent mode: %w", err))
 			}
 			defer cleanup()
 			engineOpts = append(engineOpts, engine.WithAgentClient(agentClient))
@@ -214,17 +241,14 @@ func runRecover(ctx context.Context, dbPath string, args []string) error {
 	e := engine.New(engineOpts...)
 	var report *engine.RecoveryReport
 	if selecting {
-		report, err = e.RecoverSelected(ctx, transport, host, selected, engine.RecoverOptions{AcknowledgeQuiescence: acknowledge, AcceptTarget: acceptTarget})
+		report, err = e.RecoverSelected(ctx, transport, host, selected, opts)
 	} else {
 		report, err = e.RecoverReport(ctx, transport, host)
 	}
 	if err != nil {
-		return err
+		return accepted.note(err)
 	}
-	if acknowledge {
-		return renderAcknowledgedReportFor(bodyOut(quiet), os.Stderr, report, selected, cc)
-	}
-	return renderRecoverReportFor(bodyOut(quiet), os.Stderr, report, cc)
+	return accepted.note(render(report))
 }
 
 // agentWorthStarting reports whether any entry this run would restore

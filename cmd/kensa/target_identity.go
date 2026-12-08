@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -11,6 +12,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/agent/dispatcher"
+	"github.com/Hanalyx/kensa/internal/engine"
 	"github.com/Hanalyx/kensa/internal/store"
 	"github.com/Hanalyx/kensa/internal/targetid"
 	"github.com/Hanalyx/kensa/internal/transport/ssh"
@@ -39,6 +42,108 @@ func checkAgentChannel(ctx context.Context, bootstrap api.Transport, outcome tar
 		return fmt.Errorf("agent mode: the agent connection reached a different machine from the one whose identity was checked (checked: %s; agent connection: %s); nothing was restored and the agent was not started", targetid.Describe(observed), targetid.Describe(viaBootstrap))
 	}
 	return nil
+}
+
+// checkAgentChannelByMachine binds the agent bootstrap connection, for a
+// target that cannot hold Kensa's instance marker, to the observation read
+// before it by the machine-id and a complete host-key digest: both must be
+// present in that observation, and the bootstrap connection must read the
+// same machine-id, the same complete digest and the same instance marker
+// state. Machines from one image share these parts, so this binding cannot
+// tell such machines apart.
+func checkAgentChannelByMachine(ctx context.Context, bootstrap api.Transport, observed *api.TargetIdentity) error {
+	if observed == nil || observed.MachineID == "" || observed.HostKeysSHA256 == "" || observed.HostKeysUnreadable {
+		return fmt.Errorf("agent mode: this target cannot hold Kensa's instance marker, and its identity read before the agent starts (%s) lacks a machine-id or a complete SSH host-key digest, so the agent connection cannot be shown to reach the same machine; nothing was restored and the agent was not started; KENSA_NO_AGENT=1 runs without the agent, over the shell handlers", targetid.Describe(observed))
+	}
+	bootOutcome, viaBootstrap, err := targetid.Probe(ctx, bootstrap, false)
+	if bootOutcome != targetid.Observed || viaBootstrap == nil {
+		return fmt.Errorf("agent mode: the agent connection's target identity is %s (checked machine: %s); nothing was restored and the agent was not started%s", bootOutcome, targetid.Describe(observed), errSuffix(err))
+	}
+	if viaBootstrap.InstanceID != observed.InstanceID || viaBootstrap.MachineID != observed.MachineID ||
+		viaBootstrap.HostKeysSHA256 != observed.HostKeysSHA256 || viaBootstrap.HostKeysUnreadable {
+		return fmt.Errorf("agent mode: the agent connection reached a different machine from the one whose identity was checked (checked: %s; agent connection: %s); nothing was restored and the agent was not started", targetid.Describe(observed), targetid.Describe(viaBootstrap))
+	}
+	return nil
+}
+
+// openAgent starts the on-host agent over the bootstrap connection.
+var openAgent = func(ctx context.Context, bootstrap api.Transport, host string, opts dispatcher.Options) (engine.AgentClient, func(), error) {
+	c, cleanup, err := dispatcher.OpenAgent(ctx, bootstrap, host, opts)
+	if err != nil {
+		return nil, nil, err
+	}
+	return c, cleanup, nil
+}
+
+// acceptedTarget is what an agent-mode run binds after a token accepted
+// the target: the observation the agent connection must match, the token
+// the engine is given, and whether Kensa wrote, or tried to write, its
+// instance marker first.
+type acceptedTarget struct {
+	outcome  targetid.Outcome
+	observed *api.TargetIdentity
+	accept   string
+	// written: the marker was written, and observed carries it.
+	written bool
+	// byMachine: the target cannot hold the marker; the agent connection
+	// is bound by machine-id and host-key digest, and the token is kept.
+	byMachine bool
+}
+
+// markAcceptedTarget gives an unmarked target whose observation a token
+// accepted an identity of its own before the agent binds to it. When
+// accept is the token of txnID's refusal for that observation (Observed,
+// no instance marker), it runs preWrite with the observation the write
+// will produce, which refuses before anything is written; then it writes
+// a new marker over tr, the connection whose observation the engine
+// checks, and returns the marked observation with the token for it. A
+// target that cannot hold the marker keeps the observation and the token,
+// and is bound by machine. Any other case returns the input unchanged.
+func markAcceptedTarget(ctx context.Context, tr api.Transport, txnID uuid.UUID, recorded *api.TargetIdentity, outcome targetid.Outcome, observed *api.TargetIdentity, accept string, preWrite func(wouldBe *api.TargetIdentity) error) (acceptedTarget, error) {
+	in := acceptedTarget{outcome: outcome, observed: observed, accept: accept}
+	if accept == "" || outcome != targetid.Observed || observed == nil || observed.InstanceID != "" {
+		return in, nil
+	}
+	if refusal := targetid.Compare(txnID, recorded, outcome, observed); refusal == nil || refusal.Token == "" || refusal.Token != accept {
+		return in, nil
+	}
+	newID := uuid.New()
+	wouldBe := *observed
+	wouldBe.InstanceID = newID.String()
+	if err := preWrite(&wouldBe); err != nil {
+		return in, err
+	}
+	marked, err := targetid.MarkAccepted(ctx, tr, observed, newID)
+	if errors.Is(err, targetid.ErrCannotHoldMarker) {
+		in.byMachine = true
+		return in, nil
+	}
+	if err != nil {
+		return in, fmt.Errorf("target identity: %w", err)
+	}
+	return acceptedTarget{outcome: targetid.Observed, observed: marked, accept: targetid.Token(txnID, recorded, marked), written: true}, nil
+}
+
+// bindAgent checks the agent bootstrap connection against the accepted
+// target.
+func (a acceptedTarget) bindAgent(ctx context.Context, bootstrap api.Transport) error {
+	if a.byMachine {
+		return checkAgentChannelByMachine(ctx, bootstrap, a.observed)
+	}
+	return checkAgentChannel(ctx, bootstrap, a.outcome, a.observed)
+}
+
+// note adds to an error after the marker write what that write left.
+func (a acceptedTarget) note(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case a.written:
+		return fmt.Errorf("%w; Kensa's instance marker %s was written to this machine before this failure", err, targetid.MarkerPath)
+	case a.byMachine:
+		return fmt.Errorf("%w; the attempt to write Kensa's instance marker %s before this failure may have created it", err, targetid.MarkerPath)
+	}
+	return err
 }
 
 func identityState(outcome targetid.Outcome, observed *api.TargetIdentity) string {
@@ -159,39 +264,63 @@ func orNone(s string) string {
 	return s
 }
 
+// rollbackPrecheck is the precheck's observation and its connection,
+// which the caller closes.
+type rollbackPrecheck struct {
+	outcome  targetid.Outcome
+	observed *api.TargetIdentity
+	records  []*api.TransactionRecord
+	tr       api.Transport
+}
+
 // precheckRollbackTargets reads each transaction's record and the target's
 // identity, read-only, over one fresh connection, before any agent bootstrap
 // or inverse. It refuses when any transaction fails the comparison; accept
 // applies only when one transaction is checked. Refusals are printed with
 // their single-transaction command. It returns the observation, which the
-// agent connection must match before the agent starts.
-func precheckRollbackTargets(ctx context.Context, dbPath string, hostCfg api.HostConfig, ids []uuid.UUID, accept string) (targetid.Outcome, *api.TargetIdentity, error) {
+// agent connection must match before the agent starts. sessID names the
+// session being rolled back, or is uuid.Nil.
+func precheckRollbackTargets(ctx context.Context, dbPath string, hostCfg api.HostConfig, ids []uuid.UUID, accept string, sessID uuid.UUID) (targetid.Outcome, *api.TargetIdentity, error) {
+	pc, err := precheckRollbackConn(ctx, dbPath, hostCfg, ids, accept, sessID)
+	if pc.tr != nil {
+		_ = pc.tr.Close()
+	}
+	return pc.outcome, pc.observed, err
+}
+
+// precheckRollbackConn is precheckRollbackTargets that also returns its
+// records and its connection, open, for the caller to close; the
+// connection is nil when it could not be set up.
+func precheckRollbackConn(ctx context.Context, dbPath string, hostCfg api.HostConfig, ids []uuid.UUID, accept string, sessID uuid.UUID) (rollbackPrecheck, error) {
+	pc := rollbackPrecheck{outcome: targetid.Unknown}
 	s, err := store.OpenSQLite(ctx, dbPath)
 	if err != nil {
-		return targetid.Unknown, nil, fmt.Errorf("open store: %w", err)
+		return pc, fmt.Errorf("open store: %w", err)
 	}
 	records := make([]*api.TransactionRecord, 0, len(ids))
 	for _, id := range ids {
 		rec, err := s.Get(ctx, id, api.WithoutEnvelope(), api.WithoutPreStates())
 		if err != nil {
 			_ = s.Close()
-			return targetid.Unknown, nil, err
+			return pc, err
 		}
 		records = append(records, rec)
 	}
 	if err := s.Close(); err != nil {
-		return targetid.Unknown, nil, err
+		return pc, err
 	}
+	pc.records = records
 	tr, err := ssh.Factory{}.Connect(ctx, hostCfg)
 	if err != nil {
 		// The identity was never read: the connection could not be set up,
 		// for a reason Connect names (sudo needing a password, a refused
 		// key, an unreachable host). Report that reason, not a read that
 		// failed on an unhealthy connection.
-		return targetid.Unknown, nil, fmt.Errorf("rollback refused: could not connect to read the target identity, so nothing was rolled back: %w", err)
+		return pc, fmt.Errorf("rollback refused: could not connect to read the target identity, so nothing was rolled back: %w", err)
 	}
-	defer func() { _ = tr.Close() }()
+	pc.tr = tr
 	outcome, observed, probeErr := targetid.Probe(ctx, tr, false)
+	pc.outcome, pc.observed = outcome, observed
 	cc := commandContext{Host: hostCfg, DBPath: dbPath}
 	refusals := make([]*api.TargetIdentityError, len(records))
 	refused, tokenless := 0, 0
@@ -211,7 +340,7 @@ func precheckRollbackTargets(ctx context.Context, dbPath string, hostCfg api.Hos
 		}
 		if len(ids) == 1 {
 			printTargetRefusal(os.Stderr, refusal, "rollback", cc)
-			return outcome, observed, refusal
+			return pc, refusal
 		}
 		refusals[i] = refusal
 		refused++
@@ -220,30 +349,34 @@ func precheckRollbackTargets(ctx context.Context, dbPath string, hostCfg api.Hos
 		}
 	}
 	if refused == 0 {
-		return outcome, observed, nil
+		return pc, nil
 	}
 	// A session: each refusal is explained without its own command, and
 	// the commands that roll the session back one transaction at a time
-	// are listed together, newest first, because a newer transaction's
-	// inverse runs before an older one's. They are listed only when every
-	// refusal offers a token: a transaction that offers none cannot be
-	// rolled back on this machine, so neither can the session.
+	// are listed, newest first. They are listed only when every refusal
+	// offers a token: a transaction that offers none cannot be rolled
+	// back on this machine, so neither can the session. On a machine
+	// without an instance marker only the first is listed: running it in
+	// agent mode writes the marker, which changes the observation the
+	// other tokens accept, so the session is listed again after it.
 	for _, refusal := range refusals {
 		if refusal != nil {
 			printTargetRefusalWithoutCommand(os.Stderr, refusal)
 		}
 	}
 	if tokenless > 0 {
-		return outcome, observed, fmt.Errorf("rollback refused: %d of %d transaction(s) in the session failed the target-identity check, so nothing was rolled back; %d of them offer no override, so the session cannot be rolled back on this machine", refused, len(ids), tokenless)
+		return pc, fmt.Errorf("rollback refused: %d of %d transaction(s) in the session failed the target-identity check, so nothing was rolled back; %d of them offer no override, so the session cannot be rolled back on this machine", refused, len(ids), tokenless)
+	}
+	if observed == nil || observed.InstanceID == "" {
+		printSessionFirstCommand(os.Stderr, records, refusals, cc, sessID)
+		return pc, fmt.Errorf("rollback refused: %d of %d transaction(s) in the session failed the target-identity check, so nothing was rolled back; once you have confirmed this is the machine they changed, run the command listed above, then the kensa rollback --start command after it again", refused, len(ids))
 	}
 	printSessionTxnCommands(os.Stderr, records, refusals, cc)
-	return outcome, observed, fmt.Errorf("rollback refused: %d of %d transaction(s) in the session failed the target-identity check, so nothing was rolled back; once you have confirmed this is the machine they changed, run the commands listed above one at a time, in the order shown", refused, len(ids))
+	return pc, fmt.Errorf("rollback refused: %d of %d transaction(s) in the session failed the target-identity check, so nothing was rolled back; once you have confirmed this is the machine they changed, run the commands listed above one at a time, in the order shown", refused, len(ids))
 }
 
-// printSessionTxnCommands lists one rollback --txn command per transaction
-// of a refused session, newest first, carrying the token of each
-// transaction that was refused.
-func printSessionTxnCommands(w io.Writer, records []*api.TransactionRecord, refusals []*api.TargetIdentityError, cc commandContext) {
+// newestFirst orders records by start time, newest first.
+func newestFirst(records []*api.TransactionRecord) []int {
 	order := make([]int, len(records))
 	for i := range order {
 		order[i] = len(records) - 1 - i
@@ -251,14 +384,39 @@ func printSessionTxnCommands(w io.Writer, records []*api.TransactionRecord, refu
 	sort.SliceStable(order, func(a, b int) bool {
 		return records[order[a]].StartedAt.After(records[order[b]].StartedAt)
 	})
-	fmt.Fprintln(w, "  to roll back this session one transaction at a time, newest first; each token accepts this observation for its one transaction only:")
-	for _, i := range order {
-		if refusals[i] != nil {
-			fmt.Fprintf(w, "      %s\n", targetCommand("rollback", cc, records[i].ID, refusals[i].Token))
-		} else {
-			fmt.Fprintf(w, "      %s --txn %s\n", connectionCommand("rollback", cc), records[i].ID)
-		}
+	return order
+}
+
+// sessionTxnCommand is the rollback --txn command of records[i], with the
+// token of its refusal when it was refused.
+func sessionTxnCommand(records []*api.TransactionRecord, refusals []*api.TargetIdentityError, cc commandContext, i int) string {
+	if refusals[i] != nil {
+		return targetCommand("rollback", cc, records[i].ID, refusals[i].Token)
 	}
+	return fmt.Sprintf("%s --txn %s", connectionCommand("rollback", cc), records[i].ID)
+}
+
+// printSessionTxnCommands lists one rollback --txn command per transaction
+// of a refused session, newest first, carrying the token of each
+// transaction that was refused.
+func printSessionTxnCommands(w io.Writer, records []*api.TransactionRecord, refusals []*api.TargetIdentityError, cc commandContext) {
+	fmt.Fprintln(w, "  to roll back this session one transaction at a time, newest first; each token accepts this observation for its one transaction only:")
+	for _, i := range newestFirst(records) {
+		fmt.Fprintf(w, "      %s\n", sessionTxnCommand(records, refusals, cc, i))
+	}
+	if cc.Host.Password != "" || cc.Host.SudoPassword != "" {
+		fmt.Fprintln(w, "    (passwords are not printed; supply them again as you did for this command)")
+	}
+}
+
+// printSessionFirstCommand is printSessionTxnCommands for a machine without
+// an instance marker: only the newest transaction's command, then the
+// --start command that lists the rest again.
+func printSessionFirstCommand(w io.Writer, records []*api.TransactionRecord, refusals []*api.TargetIdentityError, cc commandContext, sessID uuid.UUID) {
+	fmt.Fprintln(w, "  to roll back this session one transaction at a time, newest first, run the newest transaction's command; its token accepts this observation for that one transaction only:")
+	fmt.Fprintf(w, "      %s\n", sessionTxnCommand(records, refusals, cc, newestFirst(records)[0]))
+	fmt.Fprintln(w, "  this machine has no Kensa instance marker, and that command can write one, which changes the tokens of the others; after it, list the rest of the session again with:")
+	fmt.Fprintf(w, "      %s\n", connectionCommand("rollback --start "+sessID.String(), cc))
 	if cc.Host.Password != "" || cc.Host.SudoPassword != "" {
 		fmt.Fprintln(w, "    (passwords are not printed; supply them again as you did for this command)")
 	}

@@ -389,10 +389,10 @@ type hostRollback struct {
 // work worth connecting for. Without the agent the transport fails the
 // handlers' type assertions and they take their shell fallbacks, so the
 // rollback stops being the inverse of the apply. See openAgentOptions.
-var openTxnRollbacker = func(ctx context.Context, dbPath string, hostCfg api.HostConfig, ids []uuid.UUID) (hostRollback, func(), error) {
+var openTxnRollbacker = func(ctx context.Context, dbPath string, sessID uuid.UUID, hostCfg api.HostConfig, ids []uuid.UUID) (hostRollback, func(), error) {
 	// Every transaction passes the target-identity check before the first
 	// inverse, or the whole session is refused with no host work.
-	outcome, observed, err := precheckRollbackTargets(ctx, dbPath, hostCfg, ids, "")
+	outcome, observed, err := precheckRollbackTargets(ctx, dbPath, hostCfg, ids, "", sessID)
 	if err != nil {
 		return hostRollback{}, nil, err
 	}
@@ -488,7 +488,7 @@ func runRollbackStart(ctx context.Context, dbPath string, sessID uuid.UUID, host
 		for _, ref := range plan.Refs {
 			ids = append(ids, ref.TxnID)
 		}
-		h, release, err := openTxnRollbacker(ctx, dbPath, hostCfg, ids)
+		h, release, err := openTxnRollbacker(ctx, dbPath, sessID, hostCfg, ids)
 		if err != nil {
 			return err
 		}
