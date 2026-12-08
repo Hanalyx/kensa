@@ -376,7 +376,7 @@ func TestCLIAcceptedTokenRefusesBeforeTheMarkerWrite(t *testing.T) {
 		{name: "recover: pending indices do not match the bundle", verb: "recover", entries: 1,
 			edit: quiescenceUnknown([]int{7}), want: "pending restoration indices do not match the captured bundle"},
 		{name: "recover: newer entry with steps to restore", verb: "recover", entries: 2,
-			edit: func(t *testing.T, dbPath string, ids []uuid.UUID) {}, want: "restore newest first"},
+			edit: func(t *testing.T, dbPath string, ids []uuid.UUID) {}, want: "recover it first, on the machine it recorded, then this one"},
 		{name: "recover: another transaction's retained deadman work", verb: "recover", entries: 2,
 			edit: withStore(func(t *testing.T, s *store.SQLite, ids []uuid.UUID) {
 				// The other entry is the older one, so no newer entry refuses.
