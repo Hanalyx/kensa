@@ -93,15 +93,17 @@ func TestGateClearanceAdmitsOnlyTheClearedMachine(t *testing.T) {
 			t.Fatalf("%s was admitted beside the cleared transaction: %v", name, err)
 		}
 	}
-	if err := prepare(clearOther); err != nil {
-		t.Fatalf("the cleared machine was refused: %v", err)
-	}
 	// The marker is part of the match: the cleared machine-id and host keys
-	// with another marker are not the cleared machine.
+	// with another marker are not the cleared machine. Checked before the
+	// cleared machine's own PREPARE, which leaves an entry of its own.
 	remarked := *clearOther
 	remarked.InstanceID = "44444444-4444-4444-8444-444444444444"
-	if err := prepare(&remarked); err == nil {
-		t.Fatal("a target with the cleared machine-id and host keys but another marker was admitted")
+	var ue *UnfinishedError
+	if err := prepare(&remarked); !errors.As(err, &ue) || len(ue.Unfinished) != 1 || ue.Unfinished[0].TransactionID != id {
+		t.Fatalf("a target with the cleared machine-id and host keys but another marker was not refused by the cleared transaction: %v", err)
+	}
+	if err := prepare(clearOther); err != nil {
+		t.Fatalf("the cleared machine was refused: %v", err)
 	}
 
 	// A clearance never admits a machine that cannot be told apart from the

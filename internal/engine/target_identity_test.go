@@ -1107,7 +1107,7 @@ func TestTargetIdentity_ClearanceAdmitsOnlyTheClearedMachine(t *testing.T) {
 	}
 	// A third machine without a marker is refused before any write.
 	c := newReplacement(t, "c-state\n")
-	c.write(t, "/etc/machine-id", "fedcba9876543210fedcba9876543210\n")
+	c.write(t, "/etc/machine-id", "ffffffffffffffff0000000000000000\n")
 	if res, err := f.engine.Run(ctx, c, identityTxn(host), false); err != nil || res.Status == api.StatusCommitted || res.Error == nil ||
 		!strings.Contains(res.Error.Error(), "only on the machine with "+targetid.Describe(bID)) {
 		t.Fatalf("a third machine was not refused: %+v %v", res, err)
@@ -1275,9 +1275,14 @@ func TestTargetIdentity_WorkOnTheClearedMachineRollsBackAndRecovers(t *testing.T
 			t.Fatalf("a command for the cleared transaction reached B: %q", r)
 		}
 	}
-	// The recorded machine is still refused new work.
-	if res, err := e.Run(ctx, engine.NewFakeTransport(), fakeTxn(), false); err != nil || res.Status == api.StatusCommitted {
-		t.Fatalf("the recorded machine was admitted: %+v %v", res, err)
+	// The recorded machine is still refused new work, by the cleared
+	// transaction's retained leg, naming both machines.
+	res, err := e.Run(ctx, engine.NewFakeTransport(), fakeTxn(), false)
+	if err != nil || res.Status == api.StatusCommitted || res.Error == nil ||
+		!strings.Contains(res.Error.Error(), "retained deadman work") ||
+		!strings.Contains(res.Error.Error(), "admits work beside it only on the machine with "+targetid.Describe(engine.FakeObservedIdentity(*b.Identity))) ||
+		!strings.Contains(res.Error.Error(), "this target has "+targetid.Describe(engine.FakeObservedIdentity(engine.FakeTargetIdentity))) {
+		t.Fatalf("the recorded machine was not refused with both machines named: %+v %v", res, err)
 	}
 }
 
@@ -1392,4 +1397,51 @@ func TestTargetIdentity_PendingRunOutcomeKeepsTheNameRefusedOnAReplacement(t *te
 		t.Fatalf("the held name was admitted after work under another name: %+v %v", res, err)
 	}
 	pendingKept("at the end")
+}
+
+// switchingProbe answers the read-only identity probe as one machine and
+// the marker-writing probe as another, as a connection that reaches a
+// different machine between the two would.
+type switchingProbe struct {
+	*machine
+	read, prepare *api.TargetIdentity
+}
+
+func (s *switchingProbe) Run(ctx context.Context, cmd string) (*api.CommandResult, error) {
+	switch {
+	case strings.Contains(cmd, targetid.ProbeTag+" read"):
+		return engine.FakeProbeResult(cmd, s.read), nil
+	case strings.Contains(cmd, targetid.ProbeTag+" prepare"):
+		return engine.FakeProbeResult(cmd, s.prepare), nil
+	}
+	return s.machine.Run(ctx, cmd)
+}
+
+// When the replacement has no marker, the acknowledgment writes one and
+// reads the machine again. A machine that no longer has the machine-id and
+// host keys first observed is not the one the operator cleared, so no
+// clearance is recorded.
+//
+// @spec target-identity
+// @ac AC-22
+func TestTargetIdentity_ClearanceRefusesAMachineThatChangedWhileMarked(t *testing.T) {
+	t.Log("// @spec target-identity\n// @ac AC-22")
+	ctx := context.Background()
+	f := newIdentityFixture(t)
+	id := f.remediateInterrupted(t, newMachine(t, "a-before\n"), "shared")
+	unmarked := &api.TargetIdentity{MachineID: "0123456789abcdef0123456789abcdef", HostKeysSHA256: "replacement-keys"}                      // pragma: allowlist secret (a test machine-id)
+	other := &api.TargetIdentity{InstanceID: uuid.NewString(), MachineID: "ffffffffffffffff0000000000000000", HostKeysSHA256: "third-keys"} // pragma: allowlist secret (a test machine-id)
+	tr := &switchingProbe{machine: newReplacement(t, "b-state\n"), read: unmarked, prepare: other}
+	report, err := f.engine.RecoverSelected(ctx, tr, "shared", id, engine.RecoverOptions{AcknowledgeQuiescence: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tie := targetRefusal(t, report, id)
+	if len(report.ClearedWithoutRestore) != 0 || !strings.Contains(tie.Reason, "no gate clearance was recorded") {
+		t.Fatalf("a machine that changed while marked was cleared: %q %+v", tie.Reason, report)
+	}
+	if m, _ := f.sqlite.LoadResolution(ctx, id); m == nil || m.GateClearance != nil {
+		t.Fatalf("clearance recorded: %+v", m)
+	}
+	f.assertOpen(t, id)
 }
