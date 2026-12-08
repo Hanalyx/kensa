@@ -137,17 +137,20 @@ func (a *Armer) CancelRecorded(ctx context.Context, transport api.Transport, txn
 }
 
 // cancelRecordedUnit stops a recorded systemd-run timer and confirms both
-// of its units are gone. A host without systemctl, or whose PID 1 is not
-// systemd (no /run/systemd/system), has no such unit: a transient unit
-// lives only in a running systemd.
+// of its units are gone. A host whose PID 1 is not systemd (no
+// /run/systemd/system) has no such unit: a transient unit lives only in a
+// running systemd. A host running systemd whose session finds no systemctl
+// gives no answer: the unit may be armed.
 func cancelRecordedUnit(ctx context.Context, transport api.Transport, unit string) error {
-	res, err := transport.Run(ctx, "if ! command -v systemctl >/dev/null 2>&1; then echo __NO_SYSTEMCTL__; "+
-		"elif [ -d /run/systemd/system ]; then echo __SYSTEMCTL__; else echo __SYSTEMD_NOT_PID1__; fi")
+	res, err := transport.Run(ctx, "if [ ! -d /run/systemd/system ]; then echo __SYSTEMD_NOT_PID1__; "+
+		"elif command -v systemctl >/dev/null 2>&1; then echo __SYSTEMCTL__; else echo __SYSTEMCTL_MISSING__; fi")
 	if err != nil {
 		return fmt.Errorf("systemctl probe: %w", err)
 	}
 	switch {
-	case strings.Contains(res.Stdout, "__NO_SYSTEMCTL__"), strings.Contains(res.Stdout, "__SYSTEMD_NOT_PID1__"):
+	case strings.Contains(res.Stdout, "__SYSTEMCTL_MISSING__"):
+		return fmt.Errorf("systemctl is not on the session's PATH but systemd is running (/run/systemd/system exists), so whether unit %s is armed is unknown; put systemctl on the PATH", unit)
+	case strings.Contains(res.Stdout, "__SYSTEMD_NOT_PID1__"):
 		return nil
 	case !strings.Contains(res.Stdout, "__SYSTEMCTL__"):
 		return fmt.Errorf("systemctl probe gave no usable answer")
@@ -195,7 +198,7 @@ func atJobsCarrying(ctx context.Context, transport api.Transport, token string) 
 	if err != nil {
 		return nil, fmt.Errorf("at job search: %w", err)
 	}
-	var jobs, unread []string
+	var jobs, unread, unsearched []string
 	for _, line := range strings.Split(res.Stdout, "\n") {
 		line = strings.TrimSpace(line)
 		if id, ok := strings.CutPrefix(line, "job:"); ok && id != "" {
@@ -205,7 +208,7 @@ func atJobsCarrying(ctx context.Context, transport api.Transport, token string) 
 			unread = append(unread, id)
 		}
 		if id, ok := strings.CutPrefix(line, "__GREP_FAILED__:"); ok {
-			unread = append(unread, id)
+			unsearched = append(unsearched, id)
 		}
 	}
 	switch {
@@ -216,7 +219,9 @@ func atJobsCarrying(ctx context.Context, transport api.Transport, token string) 
 	case strings.Contains(res.Stdout, "__CUT_FAILED__"):
 		return nil, fmt.Errorf("the at queue's job numbers could not be read, so the at queue is unknown")
 	case len(unread) > 0:
-		return nil, fmt.Errorf("at -c could not read, or printed nothing for, or grep could not search, the bodies of at jobs %s, so whether they run this transaction's rollback is unknown", strings.Join(unread, ", "))
+		return nil, fmt.Errorf("at -c could not read, or printed nothing for, the bodies of at jobs %s, so whether they run this transaction's rollback is unknown", strings.Join(unread, ", "))
+	case len(unsearched) > 0:
+		return nil, fmt.Errorf("grep could not search the bodies of at jobs %s (it failed, or did not find their own first line), so whether they run this transaction's rollback is unknown", strings.Join(unsearched, ", "))
 	case !strings.Contains(res.Stdout, "__ATQ_DONE__") && !strings.Contains(res.Stdout, "__NO_AT__"):
 		return nil, fmt.Errorf("at job search gave no usable answer")
 	}

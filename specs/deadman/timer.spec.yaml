@@ -567,7 +567,8 @@ spec:
           description: |
               A root session reads a missing fired-marker directory as not fired when the
               nearest existing ancestor is a real directory it can search, using only the
-              shell to walk up. A host tool that fails is no answer.
+              shell to walk up. A host tool that fails, or is missing where its subject
+              exists, is no answer.
           inputs:
               fixture: |
                   The AC-23 stand-in with id -u answered as 0 and an at leg: without
@@ -575,7 +576,8 @@ spec:
                   exits 127 first on PATH; with this transaction's at job queued and a grep,
                   or a cut, that exits 127, a grep that exits 1 without searching, an at -c
                   that prints nothing, or no atq on PATH beside an at spool; with no atq and
-                  no at spool; with a fired rollback whose live holder's pid a
+                  no at spool; with a systemd-run leg and no systemctl on PATH, with and
+                  without /run/systemd/system; with a fired rollback whose live holder's pid a
                   cat that exits 127 cannot print; with a fired marker and no /run/kensa, as
                   after a reboot; with /var/lib a symlink; and with /var/lib not searchable.
           expected_output:
@@ -583,8 +585,10 @@ spec:
                   Without /var/lib/kensa or without /var, the leg is gone and not fired, with
                   or without dirname. A failing grep or cut, a grep that misses the job body's
                   own first line, an empty at -c body, and an atq missing beside an at spool
-                  each keep the leg and leave the job queued; with no atq and no at spool the
-                  at leg is gone. A failing cat keeps it as possibly running. With no /run/kensa
+                  each keep the leg and leave the job queued, and a grep that misses the first
+                  line is named as a grep that could not search; with no atq and no at spool
+                  the at leg is gone. A missing systemctl keeps the systemd-run leg while
+                  /run/systemd/system exists, and the leg is gone without it. A failing cat keeps it as possibly running. With no /run/kensa
                   under a searchable ancestor a fired rollback is finished: the leg is gone and
                   reported fired. When the nearest existing ancestor is a symlink or cannot be
                   searched, the leg is kept and the refusal names the fired marker.

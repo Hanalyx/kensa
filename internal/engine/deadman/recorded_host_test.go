@@ -37,6 +37,8 @@ type shellHost struct {
 	// policy. Commands that ask id -u inside a script still get the real
 	// answer.
 	rootID bool
+	// sysPath, when set, replaces /usr/bin:/bin on the host's PATH.
+	sysPath string
 }
 
 const fakeAtq = `#!/bin/sh
@@ -132,6 +134,39 @@ func (h *shellHost) withoutSystemd() *shellHost {
 	return h
 }
 
+// withoutSystemctl takes systemctl off the host's PATH: the fake is
+// removed, and /usr/bin and /bin are replaced by a directory linking every
+// tool they hold except systemctl.
+func (h *shellHost) withoutSystemctl() *shellHost {
+	h.t.Helper()
+	if err := os.Remove(filepath.Join(h.bin, "systemctl")); err != nil {
+		h.t.Fatal(err)
+	}
+	sys := filepath.Join(h.root, "sysbin")
+	if err := os.MkdirAll(sys, 0o700); err != nil {
+		h.t.Fatal(err)
+	}
+	for _, dir := range []string{"/usr/bin", "/bin"} {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			h.t.Fatal(err)
+		}
+		for _, e := range entries {
+			if e.Name() == "systemctl" {
+				continue
+			}
+			if err := os.Symlink(filepath.Join(dir, e.Name()), filepath.Join(sys, e.Name())); err != nil && !os.IsExist(err) {
+				h.t.Fatal(err)
+			}
+		}
+	}
+	h.sysPath = sys
+	if res, _ := h.Run(context.Background(), "command -v systemctl || echo none"); strings.TrimSpace(res.Stdout) != "none" {
+		h.t.Fatalf("systemctl is still on the host's PATH: %q", res.Stdout)
+	}
+	return h
+}
+
 // path maps a host path to its place in the temporary tree.
 func (h *shellHost) path(p string) string { return filepath.Join(h.root, "host", p) }
 
@@ -146,7 +181,11 @@ func (h *shellHost) Run(ctx context.Context, cmd string) (*api.CommandResult, er
 		cmd = strings.ReplaceAll(cmd, p, h.path(p))
 	}
 	c := exec.CommandContext(ctx, "/bin/sh", "-c", cmd)
-	c.Env = append(os.Environ(), "PATH="+h.bin+":/usr/bin:/bin", "KQ="+h.queue, "LC_ALL=C")
+	sys := "/usr/bin:/bin"
+	if h.sysPath != "" {
+		sys = h.sysPath
+	}
+	c.Env = append(os.Environ(), "PATH="+h.bin+":"+sys, "KQ="+h.queue, "LC_ALL=C")
 	var out, errOut bytes.Buffer
 	c.Stdout, c.Stderr = &out, &errOut
 	err := c.Run()
@@ -533,7 +572,7 @@ func TestAMissingMarkerDirectoryIsNotFiredUnderASearchableAncestor(t *testing.T)
 			t.Fatal(err)
 		}
 		got, err := deadman.New(0, nil).CancelRecorded(ctx, h, txn, legs)
-		keptAll(t, got, err, legs, "at")
+		keptAll(t, got, err, legs, "grep could not search the bodies of at jobs 7 (it failed, or did not find their own first line)")
 		if !h.queued("7") || h.removed() != "" {
 			t.Fatalf("the queued job was touched: removed %q", h.removed())
 		}
@@ -568,6 +607,21 @@ func TestAMissingMarkerDirectoryIsNotFiredUnderASearchableAncestor(t *testing.T)
 		systemd := []store.DeadmanLeg{{Scheduler: "systemd-run", JobID: "kensa-rollback-" + txn.String()}}
 		got, err := deadman.New(0, nil).CancelRecorded(ctx, h, txn, systemd)
 		keptAll(t, got, err, systemd, "may still be running")
+	})
+	t.Run("systemctl missing from PATH on a host running systemd", func(t *testing.T) {
+		h := newShellHost(t).rootShell().withoutSystemctl()
+		systemd := []store.DeadmanLeg{{Scheduler: "systemd-run", JobID: "kensa-rollback-" + txn.String()}}
+		got, err := deadman.New(0, nil).CancelRecorded(ctx, h, txn, systemd)
+		keptAll(t, got, err, systemd, "systemctl is not on the session's PATH")
+	})
+	t.Run("systemctl missing on a host not running systemd", func(t *testing.T) {
+		h := newShellHost(t).rootShell().withoutSystemctl()
+		removeAll(t, h.path("/run/systemd/system"))
+		systemd := []store.DeadmanLeg{{Scheduler: "systemd-run", JobID: "kensa-rollback-" + txn.String()}}
+		got, err := deadman.New(0, nil).CancelRecorded(ctx, h, txn, systemd)
+		if err != nil || len(got.Remaining) != 0 {
+			t.Fatalf("a host with no systemctl and no running systemd kept the unit leg: %+v %v", got, err)
+		}
 	})
 	t.Run("a rollback that fired before a reboot: no /run/kensa", func(t *testing.T) {
 		h := newShellHost(t).rootShell()
