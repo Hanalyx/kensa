@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/pathguard"
 	"github.com/Hanalyx/kensa/internal/prestate"
 	"github.com/Hanalyx/kensa/internal/shellcapture"
 	"github.com/Hanalyx/kensa/internal/valueguard"
@@ -139,6 +140,9 @@ func (h *Handler) Apply(ctx context.Context, transport api.Transport, params api
 		shellEscape(pamLine),
 		shellEscape(path),
 	)
+	// sed -i replaces a symbolic link (authselect-managed files on RHEL 8, 9 and 10)
+	// with a regular file and leaves the file it pointed to unedited.
+	cmd = pathguard.Wrap(cmd, pathguard.Leaf(path), pathguard.IdentityKept(path))
 	res, err := transport.Run(ctx, cmd)
 	if err != nil {
 		return nil, fmt.Errorf("pam_module_configure: apply transport error: %w", err)
@@ -176,7 +180,7 @@ func (h *Handler) Capture(ctx context.Context, transport api.Transport, params a
 	// base64 (not cat): the transport trims stdout's trailing newline, which
 	// dropped the PAM file's final \n and rewrote a security-critical
 	// /etc/pam.d/* auth file one byte short on rollback (#247).
-	res, err := transport.Run(ctx, fmt.Sprintf("base64 %s", shellEscape(path)))
+	res, err := transport.Run(ctx, pathguard.Wrap(fmt.Sprintf("base64 %s", shellEscape(path)), pathguard.Leaf(path), pathguard.IdentityKept(path)))
 	if err != nil {
 		return nil, fmt.Errorf("pam_module_configure: capture transport error: %w", err)
 	}
@@ -223,7 +227,7 @@ func (h *Handler) Rollback(ctx context.Context, transport api.Transport, pre *ap
 		return nil, errors.New("pam_module_configure: pre-state missing 'path'")
 	}
 
-	cmd := fmt.Sprintf("printf '%%s' %s > %s", shellEscape(priorContent), shellEscape(path))
+	cmd := pathguard.Wrap(fmt.Sprintf("printf '%%s' %s > %s", shellEscape(priorContent), shellEscape(path)), pathguard.Leaf(path))
 	res, err := transport.Run(ctx, cmd)
 	if err != nil {
 		return nil, fmt.Errorf("pam_module_configure: rollback transport error: %w", err)

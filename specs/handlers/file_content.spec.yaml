@@ -1,6 +1,6 @@
 spec:
     id: handler-file-content
-    version: 0.1.0
+    version: 0.4.3
     status: draft
     tier: 1
 
@@ -65,6 +65,46 @@ spec:
           type: security
           enforcement: error
 
+        - id: C-05
+          description: |
+              Capture (on every transport) and the direct-SSH Apply and Rollback
+              MUST refuse a target that is a symbolic link at the leaf, or a symbolic link among its parents that fails the parent rule
+              (file_permissions C-09; merged-usr parents such as /lib -> usr/lib pass). Capture returns
+              ErrCaptureIncomplete; Apply and Rollback return Success=false and
+              change nothing. stat -c records a link's own mode while the shell
+              tools follow it, so capture and restore would otherwise act on two
+              objects. Rollback checks when it runs, so a pre-state an earlier
+              release recorded through a link is refused, not applied through it.
+              In agent mode, every shell command that sets the owner, mode or
+              label after the atomic write checks the path for a link in the same
+              command, so a path swapped for a link after the write is refused
+              there and nothing is changed through it.
+              A direct-SSH Capture MUST also refuse an existing target that carries
+              a file capability, because writing the file clears it, and MUST
+              refuse when getcap, getfattr, python3 and /usr/libexec/platform-python are all
+              missing.
+          type: security
+          enforcement: error
+        - id: C-06
+          description: |
+              Rollback, and Apply when the rule declares a mode, MUST set the owner and
+              group before the mode, on every transport: chown clears setuid, and setgid
+              on a group-executable file, even when it changes nothing, so a chmod before
+              it leaves such a file without those bits. In agent mode, where the content
+              is written with the captured mode first, Rollback MUST set the mode again
+              after the chown, and so MUST Apply when the rule declares a mode. An Apply
+              that declares an owner or group but no mode does not set the mode again. When the owner, mode or label cannot be
+              restored after the content was written, the result MUST be Success=false
+              with PartialRestore=false: the file is not back. Capture MUST record the
+              numeric uid and gid, and rollback MUST chown by them when present
+              (stat prints UNKNOWN for an id with no name, and chown UNKNOWN fails);
+              a pre-state with only the name UNKNOWN MUST be refused before any
+              change. A name recorded without its id MUST be checked to resolve on the
+              host (getent, read-only) before any write, and the rollback refused when
+              it does not.
+          type: security
+          enforcement: error
+
     acceptance_criteria:
         - id: AC-01
           description: |
@@ -108,6 +148,50 @@ spec:
               restored state succeeds without error.
           references_constraints: [C-03]
           priority: high
+        - id: AC-08
+          description: |
+              Over a real shell on the direct-SSH path: Capture of a symlinked
+              target returns ErrCaptureIncomplete; Apply through a symlink writes
+              nothing; Rollback of a pre-state recorded through a link (mode 777)
+              leaves the real file's mode unchanged and reports failure naming the
+              link; a file capability refuses Capture; a regular file still
+              captures, applies and rolls back with its mode restored.
+          references_constraints: [C-05]
+          priority: critical
+        - id: AC-09
+          description: |
+              A 2755 or 4755 file rolls back with its setgid or setuid bit through a real chown to the test user's own
+              owner and group, in agent mode and over the shell. In agent mode a failing
+              chown gives Success=false and PartialRestore=false.
+          references_constraints: [C-06]
+          priority: critical
+        - id: AC-10
+          description: |
+              Capture records the numeric uid and gid in agent mode and over the shell;
+              a file recorded with the names UNKNOWN and real ids rolls back to 2755 with
+              its group through a real chown; a pre-state with only the name UNKNOWN is
+              refused before any change, its content untouched.
+              A names-only pre-state whose name no longer resolves is refused before
+              any write, its content and mode untouched, on both transports.
+              Over the shell the write command checks the names itself, so it
+              writes nothing even when it runs after a failed check that did not
+              stop the run.
+          references_constraints: [C-06]
+          priority: critical
+        - id: AC-11
+          description: |
+              In agent mode, a path replaced by a link to another file right after
+              the atomic write is refused by the owner, mode and label command of
+              Rollback, and by the owner command of Apply: each reports a failure
+              naming the link, and the file the link points to keeps its mode.
+          references_constraints: [C-05]
+          priority: critical
+        - id: AC-12
+          description: |
+              Apply with mode 4755 and an owner leaves the file at 4755, in agent mode
+              and over a real shell.
+          references_constraints: [C-06]
+          priority: critical
 
     depends_on:
         - spec_id: handler-interface

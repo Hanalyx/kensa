@@ -165,14 +165,16 @@ func TestACutRecoveryDoesNotReportAnUnconfirmedStepAsUnrestored(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The ssh stand-in runs the restoration write, then reports the
-	// connection lost (exit 255), once.
+	// connection lost (exit 255), once. The write may follow the path
+	// guard's shell prelude, so its printf may start any line; a printf
+	// inside the prelude's own functions does not start a line.
 	cut := filepath.Join(dir, "cut")
 	if err := os.WriteFile(cut, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	shim := filepath.Join(dir, "ssh")
 	body := "#!/bin/sh\nfor arg do last=$arg; done\ncase \"$*\" in *ControlMaster*|*' -O '*) exit 0;; esac\n" +
-		"case \"$last\" in \"printf \"*'" + path + "'*) if [ -e '" + cut + "' ]; then rm -f '" + cut + "'; sh -c \"$last\"; exit 255; fi;; esac\n" +
+		"case \"$last\" in \"printf \"*'" + path + "'*|*\"\nprintf '%s' \"*'" + path + "'*) if [ -e '" + cut + "' ]; then rm -f '" + cut + "'; sh -c \"$last\"; exit 255; fi;; esac\n" +
 		"exec sh -c \"$last\"\n"
 	if err := os.WriteFile(shim, []byte(body), 0o700); err != nil {
 		t.Fatal(err)

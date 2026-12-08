@@ -1,6 +1,6 @@
 spec:
     id: handler-config-set-dropin
-    version: 0.2.0
+    version: 0.3.2
     status: draft
     tier: 1
 
@@ -65,9 +65,24 @@ spec:
               directly, so the agent-mode footprint recorder observes them.
               Rollback MUST remove the created directories (deepest first,
               best-effort: an empty directory only, so a level now shared with
-              another drop-in is left as found). CapturedFootprint MUST declare
+              another drop-in is left as found). Each removal MUST check the
+              drop-in's path in the same command, as Rollback's write does
+              (C-05), so a directory on the path that has become a link is not
+              followed, also in the agent deadman. CapturedFootprint MUST declare
               the drop-in file plus the created directories so the apply's
               observed footprint is a subset (the pre-commit gate).
+          type: security
+          enforcement: error
+
+        - id: C-05
+          description: |
+              Over direct SSH, Apply and Rollback write through the leaf name with printf > path
+              and roll back with printf > path or rm -f path. Capture, Apply and Rollback
+              MUST refuse, before any change, a symbolic link at the file (dangling or
+              not) or a symbolic link among its parents that fails the parent rule
+              (file_permissions C-09). [ -e ] is false for a
+              dangling link, so without this a link was captured as absent, written
+              through, and "restored" by removing only the link.
           type: security
           enforcement: error
 
@@ -115,6 +130,13 @@ spec:
               CapturedFootprint declares the file plus those directories for
               the pre-commit gate.
           references_constraints: [C-04]
+          priority: critical
+        - id: AC-08
+          description: |
+              Over a real shell: with a dangling link at the drop-in, Capture and Apply
+              refuse and nothing is written at the link's target; Rollback of a pre-state
+              recorded as absent refuses and leaves the link in place.
+          references_constraints: [C-05]
           priority: critical
 
     depends_on:

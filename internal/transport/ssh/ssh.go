@@ -589,6 +589,18 @@ func sudoWrap(command string, sudo bool, sudoPassword string) (wrapped, stdin st
 	return "sudo -n sh -c " + shellQuote(command), ""
 }
 
+// SudoArgument returns the single argument the remote shell receives for
+// command under --sudo: command quoted into `sudo -n sh -c '…'`. Each single
+// quote in command grows by three bytes. The kernel's single-argument limit
+// applies to this, not to the bare command. No handler calls it: the
+// find-based file_permissions handler charges the same growth itself
+// (sudoCost), and one of its tests measures its commands through this
+// function.
+func SudoArgument(command string) string {
+	wrapped, _ := sudoWrap(command, true, "")
+	return wrapped
+}
+
 // shellQuote wraps s in single quotes for safe inclusion in a
 // `sudo … sh -c` argument or chmod path. Embedded single quotes are
 // escaped via the standard '\” idiom.

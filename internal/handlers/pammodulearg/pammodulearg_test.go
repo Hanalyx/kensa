@@ -9,6 +9,7 @@ import (
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/engine"
 	"github.com/Hanalyx/kensa/internal/handlers/pammodulearg"
+	"github.com/Hanalyx/kensa/internal/pathguard"
 )
 
 // anyRunContains reports whether any recorded command contains all subs.
@@ -112,7 +113,7 @@ func TestCapture_RecordsAffectedLines(t *testing.T) {
 	t.Run("handler-interface/AC-02", func(t *testing.T) {})
 	tp := engine.NewFakeTransport()
 	const prior = "auth required pam_unix.so\naccount required pam_unix.so\n"
-	captureCmd := `if [ -e '/etc/pam.d/system-auth' ]; then base64 '/etc/pam.d/system-auth'; else printf '%s' '__KENSA_ABSENT__'; fi`
+	captureCmd := pathguard.Wrap(`if [ -e '/etc/pam.d/system-auth' ]; then base64 '/etc/pam.d/system-auth'; else printf '%s' '__KENSA_ABSENT__'; fi`, pathguard.Leaf("/etc/pam.d/system-auth"), pathguard.IdentityKept("/etc/pam.d/system-auth"))
 	tp.Results[captureCmd] = &api.CommandResult{Stdout: base64.StdEncoding.EncodeToString([]byte(prior))}
 	h := pammodulearg.New()
 	pre, err := h.Capture(context.Background(), tp, api.Params{

@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/pathguard"
 )
 
 // mechanism is the canonical handler name. Referenced by rule YAML's
@@ -60,7 +61,7 @@ func (h *Handler) Apply(ctx context.Context, transport api.Transport, params api
 
 	// Chain with `&&` so a failing command aborts the rest. This
 	// satisfies the C-03 atomicity-as-unit requirement.
-	pipeline := strings.Join(cmds, " && ")
+	pipeline := pathguard.Wrap(strings.Join(cmds, " && "), pathguard.Leaf(p.Path))
 	res, err := transport.Run(ctx, pipeline)
 	if err != nil {
 		return nil, fmt.Errorf("file_permissions: apply transport error: %w", err)

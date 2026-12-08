@@ -9,7 +9,30 @@ keys imported, and `kensa --version` printing the installed version. From
 there, [the quickstart](02-quickstart.md) is the next step.
 
 Target hosts (the machines you'll scan) need no kensa installation:
-only OpenSSH and, for non-root remediation, sudo.
+only OpenSSH and, for non-root remediation, sudo. Remediation also needs
+a way to read extended attributes on the target, because Kensa refuses a
+change it could not roll back, such as one that would drop an ACL or a
+file capability:
+
+- Without the agent (plain SSH), config_set, file_absent,
+  mount_option_set and pam_module_arg read a file's extended attributes
+  with `getfattr`, or with `python3` or `/usr/libexec/platform-python`
+  when `getfattr` is not installed. file_content checks for a file
+  capability with `getcap`, or with one of those readers.
+- In either mode, pam_module_configure reads extended attributes the
+  same way, and a file_permissions rule that declares an owner or group
+  checks for a file capability with `getcap` or one of those readers,
+  even when the file already has that owner, since the change runs
+  chown, which clears a capability.
+
+When none of these tools is installed, those steps are refused before
+anything changes, and the refusal says why. Scans are unaffected.
+`getfattr` comes from the `attr` package and `getcap` from `libcap`
+(`libcap2-bin` on Debian and Ubuntu).
+
+Rollback restores a file's recorded owner and group by number, as
+`chown +UID:+GID`, which GNU coreutils and uutils accept. BusyBox
+`chown` does not, so rolling back such a step on a BusyBox target fails.
 
 ## Step 1: import the verification keys
 

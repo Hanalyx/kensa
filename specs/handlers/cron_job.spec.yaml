@@ -1,6 +1,6 @@
 spec:
     id: handler-cron-job
-    version: 0.2.0
+    version: 0.4.4
     status: draft
     tier: 1
     context:
@@ -47,6 +47,31 @@ spec:
               preserved.
           type: security
           enforcement: error
+
+        - id: C-05
+          description: |
+              Over direct SSH, Apply (printf then chmod 0644) and Rollback write through the leaf name with printf > path
+              and roll back with printf > path or rm -f path. Capture, Apply and Rollback
+              MUST refuse, before any change, a symbolic link at the file (dangling or
+              not) or a symbolic link among its parents that fails the parent rule
+              (file_permissions C-09). [ -e ] is false for a
+              dangling link, so without this a link was captured as absent, written
+              through, and "restored" by removing only the link.
+              Capture MUST record an existing file's mode on every transport, as four
+              octal digits, and MUST refuse when the recorded mode is not one. Over
+              direct SSH, stat prints the mode without leading zeros (44 for 0044);
+              capture MUST accept one to four octal digits from it, record them as
+              four, and refuse anything else, naming it. In agent mode, Capture MUST
+              read the mode on the host and refuse when it cannot, rather than record
+              a default. Rollback MUST restore the
+              recorded mode on either transport. A pre-state without a recorded mode
+              (from an earlier release) restores the content and then reports
+              Success=false with PartialRestore=false, saying the mode is unknown, on
+              both transports: the pre-state does not say which transport applied it,
+              and a direct-SSH Apply sets 0644.
+          type: security
+          enforcement: error
+
     acceptance_criteria:
         - id: AC-01
           description: Apply writes cron file with schedule/user/command.
@@ -68,6 +93,38 @@ spec:
               declares the single cron file.
           references_constraints: [C-04]
           priority: critical
+        - id: AC-05
+          description: |
+              Over a real shell: a dangling and a live link at the cron file refuse
+              Capture, Apply and Rollback, the link's target keeps its mode, and the link
+              stays.
+          references_constraints: [C-05]
+          priority: critical
+        - id: AC-06
+          description: |
+              Over a real shell: a 0600 cron file is 0644 after Apply and 0600 with its
+              old content after Rollback. A mode stat prints as 44 or 644 is recorded as
+              0044 or 0644 and restored by Rollback; one that is not octal is refused at
+              capture. In agent mode, Rollback puts back a recorded 0600 on a file at
+              0644.
+          references_constraints: [C-05]
+          priority: critical
+        - id: AC-07
+          description: |
+              A legacy pre-state without prior_mode rolls back over the shell with
+              the content restored and a failed result that says the mode is unknown;
+              an agent-mode Capture of a 0600 file records prior_mode 0600.
+          references_constraints: [C-05]
+          priority: critical
+        - id: AC-08
+          description: |
+              In agent mode, a file whose content can be read but whose mode cannot is
+              refused at Capture, and Rollback sets the recorded mode rather than
+              assume the file already has it. On either transport, Rollback refuses a
+              recorded mode that is not four octal digits before any change.
+          references_constraints: [C-05]
+          priority: critical
+
     depends_on:
         - spec_id: handler-interface
           relationship: requires

@@ -71,7 +71,7 @@ type crashTransport struct {
 
 func (tr crashTransport) Run(ctx context.Context, command string) (*api.CommandResult, error) {
 	r, err := tr.cancellationTransport.Run(ctx, command)
-	if err == nil && strings.HasPrefix(command, "printf '%s' ") && strings.Contains(command, tr.target) {
+	if err == nil && isContentWrite(command, tr.target) {
 		if (tr.cut == "after-partial-apply" && strings.Contains(command, "changed-1")) || (tr.cut == "during-compensation" && strings.Contains(command, "before-beta")) {
 			os.Exit(77)
 		}

@@ -1,6 +1,6 @@
 spec:
     id: handler-pam-module-configure
-    version: 0.1.0
+    version: 0.2.1
     status: draft
     tier: 1
     context:
@@ -46,6 +46,27 @@ spec:
               running against production hosts.
           type: security
           enforcement: warning
+        - id: C-05
+          description: |
+              The handler edits /etc/pam.d/<service> with sed -i on every transport.
+              On an authselect-managed host that file is a symbolic link, which sed
+              -i replaces with a regular file. Capture, Apply and Rollback MUST
+              refuse a target that is a symbolic link, and a symbolic link among
+              its parents that fails the parent rule (file_permissions C-09), before any change.
+          type: security
+          enforcement: error
+
+        - id: C-06
+          description: |
+              sed -i gives the file a new inode, which splits a hard link and drops
+              extended attributes other than security.selinux. Capture and Apply MUST
+              refuse an existing regular file with more than one hard link or any
+              other extended attribute, and MUST refuse when getfattr, python3 and
+              /usr/libexec/platform-python are all missing. Rollback does not check,
+              so it can still restore a file the change itself replaced.
+          type: security
+          enforcement: error
+
     acceptance_criteria:
         - id: AC-01
           description: Apply adds or replaces the PAM module line.
@@ -61,6 +82,20 @@ spec:
           description: Rollback restores prior file content verbatim.
           references_constraints: [C-03]
           priority: critical
+        - id: AC-04
+          description: |
+              Over a real shell, an /etc/pam.d service file that is a symbolic link
+              refuses Capture, Apply and Rollback, and is left a link to an
+              unchanged file.
+          references_constraints: [C-05]
+          priority: critical
+        - id: AC-05
+          description: |
+              Over a real shell, a hard-linked service file refuses Capture and Apply
+              and keeps its inode and link.
+          references_constraints: [C-06]
+          priority: critical
+
     depends_on:
         - spec_id: handler-interface
           relationship: requires

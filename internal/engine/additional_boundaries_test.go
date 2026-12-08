@@ -74,7 +74,7 @@ type cancelOnRollbackTransport struct {
 
 func (tr *cancelOnRollbackTransport) Run(ctx context.Context, command string) (*api.CommandResult, error) {
 	r, err := tr.cancellationTransport.Run(ctx, command)
-	if err == nil && !tr.called && strings.HasPrefix(command, "printf '%s' ") && strings.Contains(command, "before-gamma") {
+	if err == nil && !tr.called && isContentWrite(command, "before-gamma") {
 		tr.called = true
 		tr.cancel()
 	}

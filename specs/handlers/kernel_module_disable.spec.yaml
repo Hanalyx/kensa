@@ -1,6 +1,6 @@
 spec:
     id: handler-kernel-module-disable
-    version: 0.2.0
+    version: 0.4.2
     status: draft
     tier: 1
     context:
@@ -49,6 +49,30 @@ spec:
               with a remedy. A module not loaded at capture needs no re-load.
           type: security
           enforcement: error
+        - id: C-05
+          description: |
+              On the kernel-IO path the blacklist drop-in is replaced with a
+              new inode. Apply MUST refuse, before writing the drop-in and
+              before unloading the module, when an existing drop-in has more
+              than one hard link or any extended attribute other than
+              security.selinux, or when that cannot be read.
+          type: security
+          enforcement: error
+
+        - id: C-06
+          description: |
+              Over direct SSH, Apply and Rollback write through the leaf name with printf > path
+              and roll back with printf > path or rm -f path. Capture, Apply and Rollback
+              MUST refuse, before any change, a symbolic link at the file (dangling or
+              not) or a symbolic link among its parents that fails the parent rule
+              (file_permissions C-09). [ -e ] is false for a
+              dangling link, so without this a link was captured as absent, written
+              through, and "restored" by removing only the link. Rollback's module
+              reload MUST carry the drop-in's guard, so a refused drop-in is not
+              followed by a reload, also when the recorded commands run one at a time.
+          type: security
+          enforcement: error
+
     acceptance_criteria:
         - id: AC-01
           description: Apply writes blacklist file and runs modprobe -r.
@@ -70,6 +94,21 @@ spec:
               verified-partial restore with a remedy.
           references_constraints: [C-04]
           priority: critical
+        - id: AC-05
+          description: |
+              With the identity probe reporting an ACL, or failing, Apply on
+              the kernel-IO path returns Success=false with the drop-in
+              unchanged and no module unloaded.
+          references_constraints: [C-05]
+          priority: critical
+        - id: AC-06
+          description: |
+              Over a real shell: a dangling link at the modprobe.d drop-in refuses
+              Capture, Apply and Rollback, nothing is written at the target, and the link
+              stays.
+          references_constraints: [C-06]
+          priority: critical
+
     depends_on:
         - spec_id: handler-interface
           relationship: requires

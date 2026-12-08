@@ -9,6 +9,7 @@ import (
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/engine"
 	"github.com/Hanalyx/kensa/internal/handlers/filepermissions"
+	"github.com/Hanalyx/kensa/internal/pathguard"
 )
 
 // fakeStat is the canonical stat output for a 0644 root:root file
@@ -25,7 +26,7 @@ func programCapture(t *testing.T, path string) *engine.FakeTransport {
 	// generated with shell quoting), so we install a wildcard match
 	// by overriding the transport's Results map with the canonical
 	// command shape that the handler will produce.
-	cmd := "stat -c '%a|%U|%u|%G|%g' '" + path + "' && ls -Zd '" + path + "' 2>/dev/null | awk '{print $1}'"
+	cmd := pathguard.Wrap("stat -c '%a|%U|%u|%G|%g' '"+path+"' && ls -Zd '"+path+"' 2>/dev/null | awk '{print $1}'", pathguard.Leaf(path))
 	tp.Results[cmd] = &api.CommandResult{ExitCode: 0, Stdout: fakeStatLine}
 	return tp
 }
@@ -159,7 +160,7 @@ func TestCapture_AC04_NonExistentPathReturnsErrCaptureIncomplete(t *testing.T) {
 	t.Log("// @ac AC-04")
 	tp := engine.NewFakeTransport()
 	// Program a stat failure (non-zero exit).
-	cmd := "stat -c '%a|%U|%u|%G|%g' '/no/such/file' && ls -Zd '/no/such/file' 2>/dev/null | awk '{print $1}'"
+	cmd := pathguard.Wrap("stat -c '%a|%U|%u|%G|%g' '/no/such/file' && ls -Zd '/no/such/file' 2>/dev/null | awk '{print $1}'", pathguard.Leaf("/no/such/file"))
 	tp.Results[cmd] = &api.CommandResult{ExitCode: 1, Stderr: "stat: cannot statx '/no/such/file': No such file or directory"}
 
 	h := filepermissions.New()
@@ -198,10 +199,12 @@ func TestRollback_AC05_RestoresAllAttributes(t *testing.T) {
 	if !res.Success {
 		t.Errorf("Rollback Success=%v, want true", res.Success)
 	}
-	if len(tp.Runs) != 1 {
-		t.Fatalf("got %d Run calls, want 1", len(tp.Runs))
+	// A names-only pre-state first checks, read-only, that the names
+	// still resolve; then one restore command.
+	if len(tp.Runs) != 2 || !strings.HasPrefix(tp.Runs[0], "getent passwd 'root'") {
+		t.Fatalf("got Run calls %q, want the name check then the restore", tp.Runs)
 	}
-	cmd := tp.Runs[0]
+	cmd := tp.Runs[1]
 	for _, want := range []string{"chown 'root:root'", "chmod '0640'", "chcon --no-dereference"} {
 		if !strings.Contains(cmd, want) {
 			t.Errorf("rollback pipeline missing %q\nfull cmd: %s", want, cmd)
@@ -243,7 +246,7 @@ func TestApply_AC07_FailsCleanlyOnPermissionError(t *testing.T) {
 	// Override default to return permission-denied for any chmod cmd.
 	// Our FakeTransport doesn't pattern-match; instead we set the
 	// programmed result via the exact command we know will be issued.
-	cmd := "chown 'root:root' '/etc/secret' && chmod '0600' '/etc/secret'"
+	cmd := pathguard.Wrap("chown 'root:root' '/etc/secret' && chmod '0600' '/etc/secret'", pathguard.Leaf("/etc/secret"))
 	tp.Results[cmd] = &api.CommandResult{ExitCode: 1, Stderr: "chown: changing ownership of '/etc/secret': Operation not permitted"}
 
 	h := filepermissions.New()

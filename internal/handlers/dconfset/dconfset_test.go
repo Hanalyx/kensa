@@ -9,6 +9,7 @@ import (
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/engine"
 	"github.com/Hanalyx/kensa/internal/handlers/dconfset"
+	"github.com/Hanalyx/kensa/internal/pathguard"
 )
 
 // anyRunContains reports whether any recorded command contains all subs.
@@ -123,7 +124,7 @@ func TestCapture_RecordsPriorContent(t *testing.T) {
 	t.Run("handler-interface/AC-02", func(t *testing.T) {})
 	tp := engine.NewFakeTransport()
 	checkCmd := `if [ -f '/etc/dconf/db/local.d/00-security' ]; then base64 '/etc/dconf/db/local.d/00-security'; else printf '%s' '__KENSA_ABSENT__'; fi`
-	tp.Results[checkCmd] = &api.CommandResult{Stdout: base64.StdEncoding.EncodeToString([]byte("[org/gnome/desktop/screensaver]\nlock-enabled=false\n"))}
+	tp.Results[pathguard.Wrap(checkCmd, pathguard.Leaf("/etc/dconf/db/local.d/00-security"))] = &api.CommandResult{Stdout: base64.StdEncoding.EncodeToString([]byte("[org/gnome/desktop/screensaver]\nlock-enabled=false\n"))}
 	h := dconfset.New()
 	pre, err := h.Capture(context.Background(), tp, api.Params{
 		"schema": "org/gnome/desktop/screensaver",
@@ -151,7 +152,7 @@ func TestCapture_RecordsAbsent(t *testing.T) {
 	t.Run("handler-dconf-set/AC-05", func(t *testing.T) {})
 	tp := engine.NewFakeTransport()
 	checkCmd := `if [ -f '/etc/dconf/db/local.d/00-security' ]; then base64 '/etc/dconf/db/local.d/00-security'; else printf '%s' '__KENSA_ABSENT__'; fi`
-	tp.Results[checkCmd] = &api.CommandResult{Stdout: "__KENSA_ABSENT__"}
+	tp.Results[pathguard.Wrap(checkCmd, pathguard.Leaf("/etc/dconf/db/local.d/00-security"))] = &api.CommandResult{Stdout: "__KENSA_ABSENT__"}
 	h := dconfset.New()
 	pre, err := h.Capture(context.Background(), tp, api.Params{
 		"schema": "org/gnome/desktop/screensaver",

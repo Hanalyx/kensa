@@ -1,6 +1,6 @@
 spec:
     id: footprint-funnel
-    version: 0.5.0
+    version: 0.8.3
     status: draft
     tier: 1
 
@@ -109,13 +109,16 @@ spec:
               kernelio.IsImmutable MUST report whether a path has the
               immutable inode flag (FS_IOC_GETFLAGS / FS_IMMUTABLE_FL), with an
               absent path or a filesystem lacking the ioctl treated as not
-              immutable. Unrestorable MUST return the captured paths an
-              injected check flags immutable (sorted), and MUST NOT treat a
-              probe error as unrestorable. In agent mode dispatchApply MUST run
+              immutable. Unrestorable MUST return each captured path an
+              injected check flags immutable, as "<path>: <reason>" (sorted),
+              and MUST treat a probe error as unrestorable: not knowing whether
+              rollback can restore a resource is not evidence that it can. In agent mode dispatchApply MUST run
               this probe over an opted-in handler's captured footprint BEFORE
               Apply and, when any resource is immutable, refuse the step
               (Success=false) WITHOUT mutating — a transaction whose rollback
-              is impossible is refused, not committed unrollbackable.
+              is impossible is refused, not committed unrollbackable. It MUST
+              likewise refuse before Apply when the handler's captured
+              footprint cannot be built.
           type: security
           enforcement: error
 
@@ -133,6 +136,57 @@ spec:
               fails to expose silently routes its handler to the shell fallback
               — so this transparency is a code-enforced invariant, not a
               convenience.
+          type: security
+          enforcement: error
+
+        - id: C-07
+          description: |
+              Every handler that reaches the pre-apply gate writes file content
+              through the recorder, which only creates, replaces or removes
+              inodes; file_content's agent path then runs chown on the new file
+              through the shell, which changes only the inode the recorder just
+              wrote. Two agent-path shell writes go outside the recorder and outside
+              the captured footprint, so this gate does not check them: dconf_set's
+              dconf update, which rewrites the compiled database, and audit_rule_set's
+              augenrules fallback where netlink is unavailable, which rewrites the
+              loaded rules file. Unrestorable
+              MUST also report an existing regular file in the captured footprint
+              that has more than one hard link, or any extended attribute other than
+              security.selinux (POSIX ACLs, file capabilities, IMA/EVM, user or
+              trusted attributes), since a new inode carries none of these; and MUST
+              report one whose attributes cannot be read. Directories and absent
+              paths are not reported, except as C-08 states. The fsatomic primitives themselves MUST NOT
+              make this check: they also serve rollback. Rollback does not touch only
+              files Kensa wrote: recovery rolls back every capturable pre-state,
+              including one whose step was never applied, so a rollback can meet the file as it was before
+              the transaction, and an agent-mode rollback then replaces it without this
+              check.
+          type: security
+          enforcement: error
+
+        - id: C-08
+          description: |
+              The fsatomic primitives refuse a symbolic link at any component of a path,
+              but only when they reach that write, which in a step of several writes
+              follows the earlier ones. Unrestorable MUST therefore report a captured
+              path with a symbolic link at any component, the leaf included and dangling
+              or not, so the gate refuses the step before its first write.
+          type: security
+          enforcement: error
+        - id: C-09
+          description: |
+              fsatomic's AtomicReplace publishes a new inode, which would take the
+              writer's uid and gid and the label the kernel assigns at creation. When it
+              replaces an existing file it MUST give the new inode that file's uid and
+              gid (fchown), then the requested mode (fchmod, after the chown, which
+              clears setuid, and setgid on a group-executable file), then its
+              security.selinux label, before the
+              rename; a missing label (ENODATA, ENOTSUP) copies nothing, and any other
+              failure MUST remove the temporary file and leave the target unchanged.
+              kernelio.WriteFile and mount_option_set's agent path MUST keep an existing
+              file's mode when they replace it; a handler's fixed mode applies only to a
+              file it creates. file_content and file_absent pass the mode they mean to
+              set and keep their own chown and chcon.
           type: security
           enforcement: error
 
@@ -174,9 +228,10 @@ spec:
           description: |
               kernelio.IsImmutable returns false for an absent/ordinary path;
               Unrestorable returns the injected-immutable captured paths
-              sorted and treats a probe error as not-unrestorable; the agent
-              refuses to apply (without mutating) when a captured resource is
-              immutable.
+              sorted, each naming its reason, and refuses on a probe error;
+              the agent refuses to apply (without mutating) when a captured
+              resource is immutable or when the captured footprint cannot be
+              built.
           references_constraints: [C-05]
           priority: critical
         - id: AC-06
@@ -188,6 +243,33 @@ spec:
               assertion still selects the agent path when wrapped by the
               Recorder.
           references_constraints: [C-06]
+          priority: critical
+        - id: AC-07
+          description: |
+              On real files: a hard-linked file, a file with a user xattr and a file
+              with a POSIX ACL are each reported with the reason named; a plain
+              file, an absent path and a directory are not; a probe error is
+              reported. A Kensa-created file that inherited a default ACL is still
+              replaced and removed by AtomicReplace and AtomicRemove.
+          references_constraints: [C-07]
+          priority: critical
+        - id: AC-08
+          description: |
+              On real files: a link at the leaf, a dangling link at the leaf and a link
+              among the parents are each reported; a step with a regular file and a
+              link reports exactly the link.
+          references_constraints: [C-08]
+          priority: critical
+        - id: AC-09
+          description: |
+              AtomicReplace on a file at group 100 (the writer's own is 1000) with
+              mode 2755 and a label keeps the group, setgid and the label (the label
+              attribute is user.* in the test, as the workstation has no SELinux); with
+              the chown after the chmod the test fails. An injected label-copy failure
+              leaves the target's bytes and inode and no temporary file. WriteFile keeps
+              a replaced file's 0600 mode and group and gives a created file the fixed
+              0644. Agent config_set keeps the group through Apply and Rollback.
+          references_constraints: [C-09]
           priority: critical
 
     tags: [agent, footprint, atomicity, tier-1]

@@ -61,7 +61,7 @@ func (tr *cancellationTransport) Run(ctx context.Context, command string) (*api.
 	tr.mu.Lock()
 	tr.runs = append(tr.runs, command)
 	inject := !tr.consumed && tr.target != "" &&
-		strings.HasPrefix(command, "printf '%s' ") && strings.Contains(command, tr.target)
+		isContentWrite(command, tr.target)
 	if inject {
 		tr.consumed = true
 	}

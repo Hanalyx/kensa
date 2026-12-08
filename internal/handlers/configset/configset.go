@@ -15,6 +15,7 @@ import (
 
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/agent/fsatomic"
+	"github.com/Hanalyx/kensa/internal/pathguard"
 	"github.com/Hanalyx/kensa/internal/prestate"
 	"github.com/Hanalyx/kensa/internal/valueguard"
 )
@@ -221,6 +222,7 @@ func (h *Handler) Apply(ctx context.Context, transport api.Transport, params api
 		shellEscape(targetLine),
 		shellEscape(p.File),
 	)
+	cmd = pathguard.Wrap(cmd, pathguard.Leaf(p.File), pathguard.IdentityKept(p.File))
 
 	res, err := transport.Run(ctx, cmd)
 	if err != nil {
@@ -316,6 +318,11 @@ func (h *Handler) Capture(ctx context.Context, transport api.Transport, params a
 		shellEscape(p.File),
 		shellEscape(fmt.Sprintf("^[[:space:]]*%s[[:space:]=]", sedEscape(p.Key))),
 	)
+	if _, agent := transport.(fsatomic.Transport); !agent {
+		// sed -i replaces a symbolic link with a regular file and leaves the
+		// file it pointed to unedited; refuse a linked target before any step.
+		cmd = pathguard.Wrap(cmd, pathguard.Leaf(p.File), pathguard.IdentityKept(p.File))
+	}
 	res, err := transport.Run(ctx, cmd)
 	if err != nil {
 		return nil, fmt.Errorf("config_set: capture transport error: %w", err)
@@ -494,6 +501,7 @@ func (h *Handler) Rollback(ctx context.Context, transport api.Transport, pre *ap
 			shellEscape(file),
 		)
 	}
+	cmd = pathguard.Wrap(cmd, pathguard.Leaf(file))
 
 	res, err := transport.Run(ctx, cmd)
 	if err != nil {

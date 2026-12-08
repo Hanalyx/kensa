@@ -18,8 +18,8 @@ func TestUnrestorable(t *testing.T) {
 	check := func(p string) (bool, error) { return immutable[p], nil }
 
 	bad := Unrestorable(captured, check)
-	if len(bad) != 2 || bad[0] != "/etc/also-locked" || bad[1] != "/etc/locked" {
-		t.Errorf("Unrestorable = %v, want [/etc/also-locked /etc/locked] sorted", bad)
+	if len(bad) != 2 || bad[0] != "/etc/also-locked: immutable (chattr +i)" || bad[1] != "/etc/locked: immutable (chattr +i)" {
+		t.Errorf("Unrestorable = %v, want the two locked paths, sorted, each naming the flag", bad)
 	}
 
 	// None immutable → empty.
@@ -27,23 +27,3 @@ func TestUnrestorable(t *testing.T) {
 		t.Errorf("expected none unrestorable, got %v", got)
 	}
 }
-
-// A check that errors does not turn a transient probe failure into a refusal.
-//
-// @spec footprint-funnel
-// @ac AC-05
-func TestUnrestorable_ProbeErrorIsNotARefusal(t *testing.T) {
-	t.Run("footprint-funnel/AC-05", func(t *testing.T) {})
-	captured := New()
-	captured.Add(Entry{Path: "/etc/x", Op: OpModify})
-	check := func(string) (bool, error) { return false, errProbe }
-	if got := Unrestorable(captured, check); len(got) != 0 {
-		t.Errorf("a probe error must not be a refusal; got %v", got)
-	}
-}
-
-var errProbe = &probeErr{}
-
-type probeErr struct{}
-
-func (*probeErr) Error() string { return "probe failed" }
