@@ -117,6 +117,9 @@ func TestAnOlderEntryWaitsForTheNewerOne(t *testing.T) {
 	}
 	if r := workOn(t, f.engine, f); r.Status != api.StatusErrored || !r.HostUnchanged {
 		t.Fatalf("new work was admitted while both entries are pending: %+v %v", r, r.Error)
+	} else if msg := r.Error.Error(); !strings.Contains(msg, "resume it with a plain kensa recover") ||
+		strings.Index(msg, "plain kensa recover") > strings.Index(msg, "--acknowledge-quiescence") {
+		t.Fatalf("the refusal of new work does not name a plain recover first for an idle gate: %s", msg)
 	}
 
 	report, err = f.engine.RecoverReport(ctx, f.transport, f.txn.HostID)
@@ -228,6 +231,11 @@ func TestANewerRunOutcomeRestoresBeforeAnOlderEntry(t *testing.T) {
 // envelope and the step pending.
 func runRollbackFailed(t *testing.T, f *cancellationFixture, id uuid.UUID) {
 	t.Helper()
+	runRollbackFailedWith(t, f, id, store.Resolution{Pending: []int{0}})
+}
+
+func runRollbackFailedWith(t *testing.T, f *cancellationFixture, id uuid.UUID, marker store.Resolution) {
+	t.Helper()
 	ctx := context.Background()
 	pres, err := f.store.LoadPreStates(ctx, id)
 	if err != nil {
@@ -240,7 +248,7 @@ func runRollbackFailed(t *testing.T, f *cancellationFixture, id uuid.UUID) {
 		RollbackResults: []api.RollbackResult{{StepIndex: 0, Mechanism: "file_content", Detail: "restore failed", Source: "auto", ExecutedAt: now}},
 		Envelope: &api.EvidenceEnvelope{SchemaVersion: "v2", TransactionID: id, RuleID: "run", HostID: f.txn.HostID,
 			Decision: api.StatusRollbackFailed, ApplySteps: applied, StartedAt: now, FinishedAt: now, Signature: []byte{}}}
-	if err := f.store.PersistOutcome(ctx, result, store.Resolution{Pending: []int{0}}); err != nil {
+	if err := f.store.PersistOutcome(ctx, result, marker); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -342,4 +350,29 @@ func TestAManualRollbackStillWaitsForRunningGatesAndTimers(t *testing.T) {
 			fileIs(t, f, 0, "by newer\n")
 		})
 	}
+}
+
+// A manual rollback that leaves no step pending but a residual status no
+// restoration can undo names that residual, never an empty pending list.
+//
+// @spec recovery-replay
+// @ac AC-27
+func TestAnIncompleteManualRollbackNamesWhatIsLeft(t *testing.T) {
+	t.Log("// @spec recovery-replay\n// @ac AC-27")
+	ctx := context.Background()
+	f := newCancellationFixture(t, engine.WithDeadman(&legsGone{}))
+	id := entryOn(t, f, 0, "by run\n", nil, false)
+	runRollbackFailedWith(t, f, id, store.Resolution{Pending: []int{0}, Unrestorable: true, Residual: api.StatusRollbackFailed})
+	record, err := f.store.Get(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rb, err := f.engine.RollbackTransaction(ctx, f.transport, record)
+	if err != nil || rb.Success {
+		t.Fatalf("the manual rollback was not reported incomplete: %+v %v", rb, err)
+	}
+	if strings.Contains(rb.Detail, "[]") || !strings.Contains(rb.Detail, "residual status rollback_failed is unrestorable") {
+		t.Fatalf("the incomplete rollback does not name what is left: %s", rb.Detail)
+	}
+	fileIs(t, f, 0, f.before[0])
 }

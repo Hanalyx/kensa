@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -234,10 +235,7 @@ func incompleteManualRollback(marker *store.Resolution, at time.Time, recordingE
 	if marker == nil || (len(marker.Pending) == 0 && !marker.Unrestorable) {
 		return nil
 	}
-	detail := fmt.Sprintf("manual rollback incomplete; pending step indices %v remain unrestored; original transaction status retained", marker.Pending)
-	if marker.Unrestorable {
-		detail += fmt.Sprintf("; residual status %s is unrestorable", marker.Residual)
-	}
+	detail := "manual rollback incomplete; " + unresolvedReason(marker) + "; original transaction status retained"
 	if recordingErr != nil {
 		detail += fmt.Sprintf("; recording warning: %v", recordingErr)
 	}
@@ -248,4 +246,27 @@ func incompleteManualRollback(marker *store.Resolution, at time.Time, recordingE
 		Source:     "manual",
 		ExecutedAt: at,
 	}
+}
+
+// unresolvedReason names what keeps a restoration's record unresolved:
+// pending steps, a residual status no restoration can undo, recorded legs,
+// or an unknown completion. It never prints an empty pending list.
+func unresolvedReason(marker *store.Resolution) string {
+	var parts []string
+	if len(marker.Pending) > 0 {
+		parts = append(parts, fmt.Sprintf("pending step indices %v remain unrestored", marker.Pending))
+	}
+	if marker.Unrestorable {
+		parts = append(parts, fmt.Sprintf("residual status %s is unrestorable", marker.Residual))
+	}
+	if len(marker.DeadmanLegs) > 0 {
+		parts = append(parts, fmt.Sprintf("%d recorded deadman or restoration-gate legs remain", len(marker.DeadmanLegs)))
+	}
+	if marker.QuiescenceUnknown {
+		parts = append(parts, "its completion is unknown")
+	}
+	if len(parts) == 0 {
+		return "its safety record is unresolved"
+	}
+	return strings.Join(parts, "; ")
 }

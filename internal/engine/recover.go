@@ -447,7 +447,7 @@ func (e *Engine) resumeOutcome(ctx context.Context, entry api.JournalEntry, reco
 		result.RolledBackAt = &now
 		result.Envelope.Decision = api.StatusRolledBack
 	default:
-		result.Error = errors.Join(result.Error, fmt.Errorf("restoration resumed but steps %v remain pending", marker.Pending))
+		result.Error = errors.Join(result.Error, fmt.Errorf("restoration resumed but is not finished: %s", unresolvedReason(marker)))
 	}
 	return result
 }

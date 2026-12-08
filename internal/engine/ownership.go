@@ -124,6 +124,12 @@ func describeRetained(record store.RetainedDeadman) string {
 		command += ", where HOST is the machine the transaction ran on"
 	}
 	command += ", with the --user, --key and --sudo flags you use to reach it"
+	if record.RestorationIdle {
+		// Only the gate is left and the restoration's completion is known:
+		// a plain recover resumes it, with no acknowledgment.
+		return fmt.Sprintf("transaction %s (recorded host %q%s): %s; resume it with a plain kensa recover --host %s, with the same connection flags; the acknowledgment, %s, is not needed for it",
+			record.TransactionID, record.HostID, fire, strings.Join(legs, ", "), host, command)
+	}
 	return fmt.Sprintf("transaction %s (recorded host %q%s): %s; acknowledge with %s",
 		record.TransactionID, record.HostID, fire, strings.Join(legs, ", "), command)
 }
