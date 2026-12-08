@@ -637,10 +637,13 @@ spec:
               Apply failed, and resolves the record once every recorded step is restored; a
               lost completion is refused until it is acknowledged, and a pending step Kensa
               cannot restore refuses before any change. Before any change the pending steps
-              pass recovery's identity check against the controller's registry, with the step
-              the run recorded as intent and the journal's intent step only where none was
-              recorded; a finding refuses. A failed read of the journal entry that check
-              needs refuses as retryable. The run's other applied steps are not checked.
+              pass recovery's identity check against the controller's registry, against the
+              recorded steps and the journal's intent: the step the run recorded is the intent
+              (the journal's intent step only where none was recorded), and a journal step must
+              agree with the recorded step in mechanism and capturability; a finding or a
+              disagreement refuses. A failed read of the journal entry refuses as retryable; a
+              journal entry that cannot be decoded refuses as permanent, with the by-hand
+              route. The run's other applied steps are not checked.
           inputs:
               fixture: |
                   A committed transaction on one file beside a later interrupted entry on
@@ -654,8 +657,10 @@ spec:
                   Pending-step bundles: a pre-state whose mechanism differs from its step's;
                   a recorded step that disagrees with its pre-state and its journal step; two
                   pre-states for one step (library callers only); a capturable flag its
-                  handler disagrees with; a pending pre-state with no step. A pending step
-                  with no recorded step whose journal read fails, then succeeds.
+                  handler disagrees with; a pending pre-state with no step; a journal step
+                  whose mechanism differs from the recorded step's; a journal entry that
+                  cannot be decoded; a safety record that cannot be decoded. A pending step with no recorded step whose journal read
+                  fails, then succeeds.
           expected_output:
               assertions: |
                   The committed transaction's rollback is refused with its file unchanged,
@@ -671,7 +676,9 @@ spec:
                   file at its bytes from before, resolves the record and admits new work.
                   Beside a running gate or recorded timers the manual rollback is refused
                   and the file is unchanged. Each pending-step bundle is refused naming its
-                  finding, with no command sent, the file unchanged and the record unchanged.
+                  finding or disagreement, with no command sent, the file unchanged and the
+                  record unchanged; the undecodable journal is refused as permanent with the
+                  by-hand route, never "run it again".
                   The failed journal read is refused as retryable, naming no identity
                   finding, with no command sent; once the read succeeds the same rollback
                   restores the step and resolves the record.
@@ -733,7 +740,10 @@ spec:
                   nothing pending, a partially applied run, and an errored run with nothing
                   pending. Separately, new work refused by the read before capture, and new
                   work whose read misses the unfinished entry (a lost race) so that PREPARE
-                  refuses it.
+                  refuses it. New work and a plan beside a run's own pending outcome whose
+                  safety record cannot be read: an injected read error, a malformed
+                  pending_json row, a malformed deadman_legs_json row and a malformed
+                  pre-state row.
           expected_output:
               assertions: |
                   Each refusal leaves the host unchanged and names, in order, the
@@ -744,8 +754,11 @@ spec:
                   bytes from before, the transaction settled, and the new work committed. The
                   plan is refused, then committed after a plain recover. Every finished
                   transaction admits new work. Work and a plan refused by the read before
-                  capture send no command that touches their target; work refused at PREPARE sends only its
-                  capture's reads, never a write, and leaves no PREPARE.
+                  capture send no command that touches their target; work refused at PREPARE
+                  sends only its capture's reads, never a write, and leaves no PREPARE. An
+                  unreadable safety record never crashes the route and never advises a plain
+                  recover: a failed read is named as retryable with nothing decided, and a
+                  value that cannot be decoded is named as permanent with the by-hand route.
           references_constraints: [C-01, C-06, C-07]
           priority: critical
 

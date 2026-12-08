@@ -162,7 +162,11 @@ host only while no other transaction there is unfinished:
 
 A committed, staged, partially applied, rolled-back or recovered
 transaction with nothing left on its record, a failed one with nothing
-left to restore, and a scan do not hold the host. The check and the new transaction's first durable write are
+left on its record, and a scan do not hold the host. A record Kensa cannot
+read never decides what finishes a transaction: if a read fails, the
+command is refused with nothing decided, and you run it again; if a stored
+record cannot be decoded, the refusal is permanent and says to restore the
+host by hand. The check and the new transaction's first durable write are
 one step under the store's write lock, so two `kensa` processes sharing a
 store are never both admitted. `remediate` also checks before it
 captures anything, so a refused rule sends no capture or change command to
@@ -222,13 +226,16 @@ When the transaction you roll back is a run whose own rollback left steps
 to restore, the rollback also restores the steps left pending, whether
 its deadman covered them or their completion was lost and then
 acknowledged, including a step whose apply failed. Each pending step is
-checked first with the identity check recovery uses, against the step the
-run recorded (the journal's intent step only where the run recorded
-none), and is restored from its captured pre-state with the mechanism's
-own rollback, as the deadman or recovery would have. The run's other
-applied steps are rolled back as in any manual rollback, without that
-check. If the check cannot read what it needs, the rollback is refused
-with nothing changed; run it again.
+checked first with the identity check recovery uses, against the steps the
+run recorded and the journal's intent: the intent is the step the run
+recorded (the journal's intent step where the run recorded none), and the
+journal's step must agree with a recorded step in mechanism and
+capturability. It is restored from its captured pre-state with the
+mechanism's own rollback, as the deadman or recovery would have. The
+run's other applied steps are rolled back as in any manual rollback,
+without that check. If a read the check needs fails, the rollback is
+refused with nothing changed; run it again. If a stored value it needs
+cannot be decoded, the refusal is permanent: restore by hand (below).
 The write is the same whether or not the deadman already ran. A lost
 completion is refused until you acknowledge it. When every step the run
 recorded is restored, the transaction becomes `rolled_back` and the host

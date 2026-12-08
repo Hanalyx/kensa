@@ -193,8 +193,10 @@ any pair).
   rollback --txn for a run whose own rollback left a step to restore,
   which recovery does not resume. A committed, staged, partially applied,
   rolled-back or recovered transaction with nothing left on its record, a
-  failed one with nothing left to restore, and a scan do not hold the
-  host. The cost: after an
+  failed one with nothing left on its record, and a scan do not hold the
+  host. A record Kensa cannot read never decides the route: a failed read
+  refuses with nothing decided and can be run again, and a stored record
+  that cannot be decoded refuses permanently, with the by-hand route. The cost: after an
   interruption, or a run or recovery whose own rollback left a step to
   restore, nothing new runs on that host until that transaction is
   finished. The rule holds per host name: another name or address for the
@@ -218,14 +220,17 @@ any pair).
   now also restores the steps left pending, whether its deadman covered
   them or their completion was lost and then acknowledged, including a
   step whose Apply failed. Each pending step is checked first with
-  recovery's identity check, against the step the run recorded (the
-  journal's intent step only where the run recorded none), and restored
-  only from a captured pre-state that passes it, with the handler's own
-  rollback, as the deadman or recovery would have. The run's other applied
-  steps are dispatched as any manual rollback dispatches them, without that
-  check. If the check cannot read what it needs, the rollback is refused
-  with nothing changed and can be run again; the write is the same whether or not the
-  deadman already ran, and a lost completion is refused until it is
+  recovery's identity check, against the steps the run recorded and the
+  journal's intent: the intent is the step the run recorded (the journal's
+  intent step where the run recorded none), and the journal's step must
+  agree with a recorded step in mechanism and capturability. Each is
+  restored only from a captured pre-state that passes, with the handler's
+  own rollback, as the deadman or recovery would have. The run's other
+  applied steps are dispatched as any manual rollback dispatches them,
+  without that check. If a read the check needs fails, the rollback is
+  refused with nothing changed and can be run again; if a stored value it
+  needs cannot be decoded, the refusal is permanent and names the by-hand
+  route. The write is the same whether or not the deadman already ran, and a lost completion is refused until it is
   acknowledged. When every step the run recorded is
   restored, the transaction becomes rolled_back and its record resolves.
   A pending step Kensa cannot restore refuses the rollback before any

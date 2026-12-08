@@ -308,7 +308,8 @@ Current phase. Indicates:
      completion was lost and then acknowledged, including a step whose
      Apply failed. A lost completion is restored only after the operator's
      quiescence acknowledgment. Each step's captured pre-state must pass
-     recovery's validator, and the restore runs through the handler's own
+     recovery's validator (its identity check, against the recorded steps
+     and the journal's intent), and the restore runs through the handler's own
      Rollback. Any other pending step refuses before any change. Closing
      such a record as applied without restoring it is not authorized.
   2. Allow TransactionResult.Error on rollback_failed and partially_applied,

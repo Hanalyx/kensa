@@ -700,11 +700,11 @@ func (s *SQLite) LoadPreStates(ctx context.Context, txnID uuid.UUID) ([]api.PreS
 		}
 		var data map[string]interface{}
 		if err := json.Unmarshal([]byte(stateJSON), &data); err != nil {
-			return nil, fmt.Errorf("store: unmarshal pre-state %d: %w", idx, err)
+			return nil, fmt.Errorf("store: unmarshal pre-state %d: %w: %w", idx, ErrUndecodable, err)
 		}
 		ts, err := time.Parse(time.RFC3339Nano, capturedAt)
 		if err != nil {
-			return nil, fmt.Errorf("store: parse captured_at: %w", err)
+			return nil, fmt.Errorf("store: parse captured_at: %w: %w", ErrUndecodable, err)
 		}
 		out = append(out, api.PreState{
 			StepIndex:  idx,

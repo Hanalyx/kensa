@@ -299,7 +299,9 @@ spec:
                   eligible solely due to leftover journal. A journal row with no terminal
                   row, a transaction interrupted under the earlier release, refuses the
                   migration: the error names it and the earlier release's kensa recover, and
-                  the store file is byte-identical afterwards.
+                  the store's contents are unchanged afterwards: its file is byte-identical
+                  when the store was closed cleanly, and a WAL that was never checkpointed is
+                  folded into the main file, with the logical contents unchanged.
           references_constraints: [C-06, C-07]
           priority: critical
         - id: AC-15

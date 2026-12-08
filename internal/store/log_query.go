@@ -92,11 +92,11 @@ func (s *SQLite) Get(ctx context.Context, txnID uuid.UUID, opts ...api.GetOption
 		decoder := json.NewDecoder(strings.NewReader(envJSON))
 		decoder.UseNumber()
 		if err := decoder.Decode(&env); err != nil {
-			return nil, fmt.Errorf("store: unmarshal envelope for %s: %w", txnID, err)
+			return nil, fmt.Errorf("store: unmarshal envelope for %s: %w: %w", txnID, ErrUndecodable, err)
 		}
 		var trailing any
 		if err := decoder.Decode(&trailing); err != io.EOF {
-			return nil, fmt.Errorf("store: unmarshal envelope for %s: expected exactly one envelope", txnID)
+			return nil, fmt.Errorf("store: unmarshal envelope for %s: %w: expected exactly one envelope", txnID, ErrUndecodable)
 		}
 		if env.SchemaVersion == "v1" {
 			// Match the released audit reader's float64 decoding, including
@@ -104,7 +104,7 @@ func (s *SQLite) Get(ctx context.Context, txnID uuid.UUID, opts ...api.GetOption
 			// signature form; v2 retains exact numeric tokens above.
 			env = api.EvidenceEnvelope{}
 			if err := json.Unmarshal([]byte(envJSON), &env); err != nil {
-				return nil, fmt.Errorf("store: unmarshal envelope for %s: %w", txnID, err)
+				return nil, fmt.Errorf("store: unmarshal envelope for %s: %w: %w", txnID, ErrUndecodable, err)
 			}
 		}
 		rec.Envelope = &env

@@ -309,11 +309,11 @@ func (e *Engine) newerRestorationRefusal(ctx context.Context, keys []string, id 
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
 		case err != nil:
-			return refuse(fmt.Sprintf("transaction %s, prepared after this one, could not be read: %v", other, err))
+			return refuse(fmt.Sprintf("transaction %s, prepared after this one, could not be read: %v%s", other, err, readFault(err)))
 		case rs != nil:
 			marker, err := rs.LoadResolution(ctx, other)
 			if err != nil {
-				return refuse(fmt.Sprintf("transaction %s, prepared after this one, could not be read: %v", other, err))
+				return refuse(fmt.Sprintf("transaction %s, prepared after this one, could not be read: %v%s", other, err, readFault(err)))
 			}
 			if !ResumableRestoration(record, marker) {
 				// Its manual rollback is refused beside this unfinished
@@ -354,7 +354,7 @@ func (e *Engine) manualRollbackRefusal(ctx context.Context, keys []string, targe
 	for _, key := range keys {
 		found, err := rs.RetainedDeadmen(ctx, key, uuid.Nil)
 		if err != nil {
-			return &RetainedDeadmanError{msg: fmt.Sprintf("could not check host %q for restoration gates, so transaction %s is not rolled back: %v", key, target, err), cause: err}
+			return &RetainedDeadmanError{msg: fmt.Sprintf("could not check host %q for restoration gates, so transaction %s is not rolled back: %v%s", key, target, err, readFault(err)), cause: err}
 		}
 		for _, r := range found {
 			if r.RestorationIdle && r.TransactionID == target {
@@ -398,7 +398,7 @@ func (e *Engine) unfinishedRefusal(ctx context.Context, keys []string, exclude u
 		if ctx.Err() != nil {
 			return fmt.Errorf("check unfinished transactions: %w", err)
 		}
-		return &UnfinishedTransactionError{msg: fmt.Sprintf("could not check the host for unfinished transactions, so %s: %v", consequence, err), cause: err}
+		return &UnfinishedTransactionError{msg: fmt.Sprintf("could not check the host for unfinished transactions, so %s: %v%s", consequence, err, readFault(err)), cause: err}
 	}
 	return e.describeUnfinished(ctx, found, consequence)
 }
@@ -432,9 +432,11 @@ func (e *Engine) finishRoute(ctx context.Context, u store.Unfinished) string {
 	recover := fmt.Sprintf("run a plain kensa recover --host %s%s, %s", host, where, flags)
 	var marker *store.Resolution
 	if rs, ok := e.store.(resolutionStore); ok {
-		if m, err := rs.LoadResolution(ctx, u.TransactionID); err == nil {
-			marker = m
+		m, err := rs.LoadResolution(ctx, u.TransactionID)
+		if err != nil {
+			return unreadableRoute(u, err)
 		}
+		marker = m
 	}
 	// An unknown completion comes first, whatever else is left: every
 	// restoring command refuses until it is acknowledged.
@@ -453,7 +455,14 @@ func (e *Engine) finishRoute(ctx context.Context, u store.Unfinished) string {
 			Get(context.Context, uuid.UUID, ...api.GetOption) (*api.TransactionRecord, error)
 		})
 		if reader != nil {
-			if record, err := reader.Get(ctx, u.TransactionID); err == nil && !ResumableRestoration(record, marker) {
+			record, err := reader.Get(ctx, u.TransactionID)
+			if err != nil {
+				return unreadableRoute(u, err)
+			}
+			if marker == nil {
+				return unreadableRoute(u, errors.New("its safety record was not found"))
+			}
+			if !ResumableRestoration(record, marker) {
 				// A read that failed while checking leaves nothing decided: name
 				// the rollback, which checks again and refuses as retryable.
 				if problem, err := e.pendingProblem(ctx, record, marker); err == nil && problem != "" {
@@ -466,6 +475,27 @@ func (e *Engine) finishRoute(ctx context.Context, u store.Unfinished) string {
 	default:
 		return fmt.Sprintf("transaction %s still records deadman or restoration-gate timers: %s", u.TransactionID, ack)
 	}
+}
+
+// unreadableRoute names an unfinished transaction whose records could not
+// be read, without deciding what finishes it. A stored value that cannot be
+// decoded is permanent: no command in this release can finish the
+// transaction. Any other failed read may pass, so the command is run again.
+func unreadableRoute(u store.Unfinished, err error) string {
+	if errors.Is(err, store.ErrUndecodable) {
+		return fmt.Sprintf("transaction %s is unfinished on the host, but its stored record cannot be decoded (%v), so Kensa cannot tell what finishes it: restore the host by hand to its state before that transaction (kensa history --txn shows its captured pre-states if they can be read); no command in this release clears the record, so this store keeps refusing new work on the host", u.TransactionID, err)
+	}
+	return fmt.Sprintf("transaction %s is unfinished on the host (%s), but its record could not be read (%v), so nothing was decided: run the command again; if the read keeps failing, check the store", u.TransactionID, u.Kind, err)
+}
+
+// readFault is the route after a refusal caused by err: a stored value that
+// cannot be decoded is permanent and is restored by hand; any other failed
+// read may pass, so the command is run again.
+func readFault(err error) string {
+	if errors.Is(err, store.ErrUndecodable) {
+		return "; a stored record cannot be decoded, so running the command again does not help: restore the host by hand to its state before the unfinished transaction (kensa history --txn shows its captured pre-states if they can be read); no command in this release clears the record, so this store keeps refusing new work on the host"
+	}
+	return "; run the command again; if the read keeps failing, check the store"
 }
 
 // retainedWorkRefusal refuses while a host key has retained deadman work
@@ -486,7 +516,7 @@ func (e *Engine) retainedWorkRefusal(ctx context.Context, keys []string, exclude
 			}
 			// Fail closed, as a gate refusal: the host may have retained
 			// work that could not be read.
-			return &RetainedDeadmanError{msg: fmt.Sprintf("could not check host %q for retained deadman work, so no new work starts on it: %v", host, err), cause: err}
+			return &RetainedDeadmanError{msg: fmt.Sprintf("could not check host %q for retained deadman work, so no new work starts on it: %v%s", host, err, readFault(err)), cause: err}
 		}
 		for _, record := range found {
 			if pass != nil && pass(record) {

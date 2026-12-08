@@ -227,8 +227,8 @@ func fileSum(t *testing.T, path string) string {
 	return fmt.Sprintf("%x", sha256.Sum256(b))
 }
 
-// logicalDump is every row of every table, sorted, read through a fresh
-// connection.
+// logicalDump is the schema (every sqlite_master row) and every row of
+// every table, sorted, read through a fresh connection.
 func logicalDump(t *testing.T, path string) string {
 	t.Helper()
 	db, err := sql.Open("sqlite", dsn(path))
@@ -236,20 +236,22 @@ func logicalDump(t *testing.T, path string) string {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	var tables []string
-	rows, err := db.Query(`SELECT name FROM sqlite_master WHERE type='table' ORDER BY name`)
+	var tables, out []string
+	rows, err := db.Query(`SELECT type, name, tbl_name, COALESCE(sql,'') FROM sqlite_master ORDER BY type, name`)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
+		var kind, name, table, ddl string
+		if err := rows.Scan(&kind, &name, &table, &ddl); err != nil {
 			t.Fatal(err)
 		}
-		tables = append(tables, name)
+		out = append(out, fmt.Sprintf("sqlite_master %s %s %s %s", kind, name, table, ddl))
+		if kind == "table" {
+			tables = append(tables, name)
+		}
 	}
 	rows.Close()
-	var out []string
 	for _, table := range tables {
 		r, err := db.Query(`SELECT * FROM "` + table + `"`)
 		if err != nil {
@@ -288,9 +290,6 @@ func TestTheMigrationRefusalFoldsAnUncheckpointedWALWithoutChangingContents(t *t
 	dir := t.TempDir()
 	source, image := filepath.Join(dir, "source.db"), filepath.Join(dir, "image.db")
 	raw := legacySchema(t, source)
-	if _, err := raw.Exec(`PRAGMA wal_autocheckpoint=0`); err != nil {
-		t.Fatal(err)
-	}
 	open := uuid.New()
 	if _, err := raw.Exec(`INSERT INTO recover_journal(txn_id,host_id,rule_id,transactional,phase,cursor,intent_json,created_at)
  VALUES(?,'h','legacy',1,'applying',0,'[]','2026-11-01T00:00:00Z')`, open.String()); err != nil {

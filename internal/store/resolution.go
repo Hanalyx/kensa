@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -91,7 +92,7 @@ func decodeDeadman(raw sql.NullString) ([]DeadmanLeg, error) {
 	}
 	var legs []DeadmanLeg
 	if err := json.Unmarshal([]byte(raw.String), &legs); err != nil {
-		return nil, fmt.Errorf("store: invalid retained deadman legs: %w", err)
+		return nil, fmt.Errorf("store: invalid retained deadman legs: %w: %w", ErrUndecodable, err)
 	}
 	return legs, nil
 }
@@ -125,6 +126,11 @@ func writeResolution(ctx context.Context, tx *sql.Tx, id uuid.UUID, r Resolution
 	return nil
 }
 
+// ErrUndecodable marks a stored value that was read but cannot be decoded:
+// a permanent fault of the stored row, which reading again does not change,
+// unlike a failed read.
+var ErrUndecodable = errors.New("the stored value cannot be decoded")
+
 // LoadResolution reads the internal marker. Nil means legacy history.
 // A nil Pending on an open prepared row keeps the base crash-replay path.
 func (s *SQLite) LoadResolution(ctx context.Context, id uuid.UUID) (*Resolution, error) {
@@ -143,7 +149,7 @@ func (s *SQLite) LoadResolution(ctx context.Context, id uuid.UUID) (*Resolution,
 	}
 	if pending.Valid {
 		if err := json.Unmarshal([]byte(pending.String), &r.Pending); err != nil {
-			return nil, fmt.Errorf("store: invalid pending recovery indices: %w", err)
+			return nil, fmt.Errorf("store: invalid pending recovery indices: %w: %w", ErrUndecodable, err)
 		}
 		if r.Pending == nil {
 			r.Pending = []int{}
@@ -390,7 +396,7 @@ func (s *SQLite) RetainedDeadmen(ctx context.Context, host string, exclude uuid.
 		}
 		id, err := uuid.Parse(idText)
 		if err != nil {
-			return nil, fmt.Errorf("store: invalid retained deadman transaction %q: %w", idText, err)
+			return nil, fmt.Errorf("store: invalid retained deadman transaction %q: %w: %w", idText, ErrUndecodable, err)
 		}
 		legs, err := decodeDeadman(raw)
 		if err != nil {

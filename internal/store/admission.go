@@ -122,7 +122,7 @@ func unfinishedOn(ctx context.Context, q querier, keys []string, exclude uuid.UU
 			id, err := uuid.Parse(raw)
 			if err != nil {
 				_ = rows.Close()
-				return nil, fmt.Errorf("store: parse transaction id %q: %w", raw, err)
+				return nil, fmt.Errorf("store: parse transaction id %q: %w: %w", raw, ErrUndecodable, err)
 			}
 			if !seen[id] {
 				seen[id] = true

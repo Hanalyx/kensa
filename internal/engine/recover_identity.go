@@ -99,6 +99,12 @@ type RecoveryReport struct {
 // writer was correct, or that the registry matches the version that wrote
 // them, so a disagreement is refused rather than explained.
 func (e *Engine) validateRecoveryIdentity(intent []api.Step, preStates []api.PreState) []RecoveryFinding {
+	return e.validateIdentity(intent, preStates, "the journal's intent")
+}
+
+// validateIdentity is validateRecoveryIdentity with source naming, in its
+// findings, where intent came from.
+func (e *Engine) validateIdentity(intent []api.Step, preStates []api.PreState, source string) []RecoveryFinding {
 	var findings []RecoveryFinding
 
 	intentCount := map[int]int{}
@@ -117,7 +123,7 @@ func (e *Engine) validateRecoveryIdentity(intent []api.Step, preStates []api.Pre
 	for idx, n := range intentCount {
 		if n > 1 {
 			findings = append(findings, RecoveryFinding{Code: FindingDuplicateIntentIndex, StepIndex: idx,
-				Detail: fmt.Sprintf("the journal's intent names step %d %d times", idx, n)})
+				Detail: fmt.Sprintf("%s names step %d %d times", source, idx, n)})
 		}
 	}
 	for idx, n := range preCount {

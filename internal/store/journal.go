@@ -246,11 +246,11 @@ func (s *SQLite) loadJournalEntries(ctx context.Context, query string, args ...a
 		}
 		id, err := uuid.Parse(idStr)
 		if err != nil {
-			return nil, fmt.Errorf("store: parse journal txn_id %q: %w", idStr, err)
+			return nil, fmt.Errorf("store: parse journal txn_id %q: %w: %w", idStr, ErrUndecodable, err)
 		}
 		var intent []api.Step
 		if err := json.Unmarshal([]byte(intentJSON), &intent); err != nil {
-			return nil, fmt.Errorf("store: unmarshal journal intent for %s: %w", idStr, err)
+			return nil, fmt.Errorf("store: unmarshal journal intent for %s: %w: %w", idStr, ErrUndecodable, err)
 		}
 		created, _ := time.Parse(time.RFC3339Nano, createdAt)
 		out = append(out, api.JournalEntry{

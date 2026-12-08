@@ -429,7 +429,8 @@ func (*uncapturedFile) Capturable() bool { return false }
 // any change, with recovery's identity check against the controller's
 // registry. The intent checked is the step the run recorded at each pending
 // index (what the rollback dispatches), and the journal's intent step only
-// where the run recorded none. Refused, with no command sent to the host
+// where the run recorded none; the journal's step must also agree with the
+// recorded step (TestAManualRollbackRefusesAJournalItCannotAgreeWith). Refused, with no command sent to the host
 // and the record unchanged: a pre-state whose mechanism differs from its
 // step's; a recorded step that disagrees with both its pre-state and its
 // journal step; two pre-states for one step (only a library caller can pass
