@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -216,6 +217,11 @@ func utf8Cases() []utf8Case {
 			return api.Params{"persist_file": p, "rule": "-w /etc/passwd -p wa -k identity"}, p, "prior_content"
 		}},
 		{name: "sysctl_set", h: sysctlset.New(), setup: func(t *testing.T, dir string) (api.Params, string, string) {
+			// The real Capture reads the runtime value with sysctl, which a
+			// minimal image (the root-test container) does not install.
+			if _, err := exec.LookPath("sysctl"); err != nil {
+				t.Skip("sysctl is not installed")
+			}
 			p := filepath.Join(dir, "99-kensa.conf")
 			writeTarget(t, p, "# "+latin1+"\n")
 			return api.Params{"key": "kernel.ostype", "value": "Linux", "persist_file": p}, p, "persist_file_content"
@@ -346,9 +352,14 @@ func TestATargetThatIsNotUTF8IsRefusedBeforeAnyChange(t *testing.T) {
 			text := result.Error.Error()
 			wants := []string{"refused before any change", "step 0", "(" + c.h.Name() + ")", "at " + path, "not valid UTF-8"}
 			if c.handlerRefuses {
-				// The handler's own refusal names the member path in Go-escaped
-				// form, not a Data key path.
-				wants = []string{"step 0", "(" + c.h.Name() + ")", `member "`, `/tree/caf\xe0"`, "is not valid UTF-8"}
+				// The handler's own refusal names the member path, not a Data
+				// key path: Go-escaped as stat printed it, or holding U+FFFD
+				// where the host's stat (uutils coreutils) already replaced the
+				// byte. No other form is accepted.
+				wants = []string{"step 0", "(" + c.h.Name() + ")", `member "`, "is not valid UTF-8"}
+				if !strings.Contains(text, `/tree/caf\xe0"`) && !strings.Contains(text, "/tree/caf\uFFFD\"") {
+					t.Fatalf("refusal %q names the member neither Go-escaped (%q) nor with U+FFFD", text, `/tree/caf\xe0"`)
+				}
 			}
 			for _, want := range wants {
 				if !strings.Contains(text, want) {

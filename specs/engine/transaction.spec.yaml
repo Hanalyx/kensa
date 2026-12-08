@@ -317,7 +317,8 @@ spec:
               error and keeps serving. These refusals name the step or mechanism and the
               Data key path, never the bytes. The find-based file_permissions capture
               refuses a member name that is not valid UTF-8 itself, before the check,
-              naming the member path in Go-escaped form. The capture greps of config_set,
+              naming the member path in Go-escaped form, or with U+FFFD where the host's
+              stat (uutils coreutils) already replaced the byte. The capture greps of config_set,
               apt_present and apt_absent read lines with -a, and mount_option_set's run in
               the C locale with -a, so a captured line holding such text is kept as its
               bytes, including a byte before the mount point.
@@ -1166,7 +1167,9 @@ spec:
                   mechanism and the Data key path and does not contain the bytes. For the
                   find-based file_permissions capture the error is the handler's: it names
                   the step, the mechanism and the member path with the byte Go-escaped
-                  (\xe0), and does not contain the raw byte.
+                  (\xe0), or as U+FFFD where the host's stat (uutils coreutils 0.10.0 as
+                  shipped in ubuntu:26.04) already replaced the byte, and does not contain
+                  the raw byte.
           references_constraints: [C-24, C-02]
           priority: critical
 
