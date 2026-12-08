@@ -16,7 +16,10 @@ import (
 // different machine on another port, behind NAT or after reassignment.
 // Host keys and machine-id alone do not either, because images and clones
 // often bake both in. InstanceID is the strong part: a UUID Kensa writes
-// once to /var/lib/kensa/instance-id on the target.
+// once to /var/lib/kensa/instance-id on the target. An image or clone taken
+// after Kensa wrote the marker carries it too, so remove
+// /var/lib/kensa/instance-id, with the machine-id and SSH host keys, before
+// imaging a machine Kensa changed.
 type TargetIdentity struct {
 	// InstanceID is the content of /var/lib/kensa/instance-id.
 	InstanceID string `json:"instance_id"`

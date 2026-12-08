@@ -608,16 +608,17 @@ any pair).
     identity is read over the transaction's connection, while the agent's
     own connection, which captures and applies, is not checked against it.
   - **What is checked.** `kensa recover`, `kensa rollback --txn` and
-    `--start`, and engine recovery read the identity again, without writing,
-    before any restoration. A different marker or machine-id, or a recorded
+    `--start`, and engine recovery read the identity again before any
+    restoration; the read writes nothing. A different marker or machine-id, or a recorded
     marker that is now missing, is refused with no override. A transaction
     recorded without an identity, rotated host keys, or a recorded
     machine-id or host-key digest that cannot be read now is refused with a
     token. An instance marker this account cannot read, and a target that
     answers without an identity for a transaction that recorded one, are
-    refused with no token. A refusal restores nothing
-    and records nothing, apart from the gate clearance described below. An
-    interrupted entry stays open.
+    refused with no token. A refusal restores nothing and records nothing,
+    apart from the gate clearance described below; a refusal after an
+    accepted token wrote the marker leaves that marker. An interrupted entry
+    stays open.
   - **Accepting a refusal.** `--accept-target TOKEN`, on `kensa recover
     --txn` and `kensa rollback --txn`, accepts that one observation for that
     one transaction. The refusal prints the exact command with the
@@ -627,16 +628,19 @@ any pair).
     machines that answer identically, such as unmarked clones of one image.
     Confirm the machine before you accept.
   - **Accepting in agent mode on a machine without the marker.** `kensa
-    recover --txn` and `kensa rollback --txn` first check every refusal the
-    store can decide for that transaction, against the machine as it will
-    read once marked, and refuse before writing if any applies. They then
-    write Kensa's instance marker over the connection whose identity is
-    checked, read it back, and bind the agent to the marked machine. A
-    failure after the marker is written leaves the marker, and the error says
-    so. A machine that
-    cannot hold the marker is bound by machine-id and a complete SSH host-key
-    digest instead, which cannot tell apart clones that share both. With
-    `KENSA_NO_AGENT=1` no marker is written.
+    recover --txn` and `kensa rollback --txn` first check the refusals the
+    store decides for that transaction, against the machine as it will read
+    once marked, and refuse before writing if any applies; a few rollback
+    refusals are decided after the write. They then write Kensa's instance
+    marker, read it back, and bind the agent to the marked machine. `kensa
+    recover` writes it over the connection it restores over. `kensa
+    rollback` writes it over the connection that ran the first identity
+    check; the rollback's own connection must then show that marker, or the
+    token computed over the marked machine refuses it. A failure after the
+    write leaves the marker, and the error names the machine that was
+    marked. A machine that cannot hold the marker is bound by machine-id and
+    a complete SSH host-key digest instead, which cannot tell apart clones
+    that share both. With `KENSA_NO_AGENT=1` no marker is written.
   - **Agent mode.** `kensa recover` and `kensa rollback` open a second SSH
     connection for the agent. Before the agent is copied or started, they
     read the identity over that connection and refuse unless it reaches the

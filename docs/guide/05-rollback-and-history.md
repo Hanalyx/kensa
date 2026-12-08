@@ -553,9 +553,10 @@ marker may exist. When the host cannot keep a marker, for example when
 identity.
 
 **When commands refuse.** `kensa recover`, `kensa rollback --txn` and
-`kensa rollback --start` read the identity again, without writing
-anything, before they restore anything. Recovery also reads it before it
-cancels a recorded timer. A refusal names the recorded and the observed
+`kensa rollback --start` read the identity again before they restore
+anything, and the read writes nothing. Recovery also reads it before it
+cancels a recorded timer. The one write before a restore is the marker
+that an accepted token gives a machine without one (see below). A refusal names the recorded and the observed
 identity:
 
 | Class | Cause | Override |
@@ -570,7 +571,8 @@ identity:
 
 A refused transaction is left as it was: no inverse runs, no timer is
 canceled, nothing is recorded, and an interrupted entry stays open. The
-only exception is the gate clearance below. `kensa recover --host`
+exceptions are the gate clearance below, and the marker an accepted token
+wrote before a later refusal. `kensa recover --host`
 refuses only the affected entry, recovers the others and exits nonzero.
 `kensa rollback --start` refuses the whole session (see
 [Executing a rollback](#executing-a-rollback-host-required)).
@@ -602,18 +604,21 @@ machines apart when they answer the same way:
 connection for the agent. Before the agent is copied or started, they read
 the identity over that connection, without writing, and refuse unless it
 reaches the same machine as the first read, with the marker present on
-both. The refusal names both identities and says that nothing was
+both. A machine that cannot hold the marker is bound instead by an equal
+machine-id and an equal complete SSH host-key digest, with no marker on
+either connection. The refusal names both identities and says that nothing was
 restored and the agent was not started. Recovery starts no agent when no
 transaction it would act on matches the host or is accepted by a token. With `KENSA_NO_AGENT=1` no
 agent starts and this check does not run.
 
 When a token accepts a machine that has no marker, as for a transaction
 recorded by an earlier release, `kensa recover --txn` and `kensa rollback
---txn` give it one before the agent starts. They first check everything the
-store can refuse for that transaction and refuse, writing nothing, if any
-of it applies. They then write the marker, read it back, and bind the agent
-to the marked machine. If the run fails after that, the marker stays and
-the error says so. A machine that cannot hold the marker is bound by its
+--txn` give it one before the agent starts. They first check the refusals
+the store decides for that transaction and refuse, writing nothing, if any
+applies; a few rollback refusals are decided after the write. They then
+write the marker, read it back, and bind the agent to the marked machine.
+If the run fails after that, the marker stays, and the error names the
+machine that was marked. A machine that cannot hold the marker is bound by its
 machine-id and SSH host keys instead, which cannot tell apart clones that
 share both. With `KENSA_NO_AGENT=1` no marker is written.
 

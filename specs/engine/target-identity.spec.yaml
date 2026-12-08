@@ -284,10 +284,12 @@ spec:
               observation without a marker also names KENSA_NO_AGENT=1, unless
               the read was unknown.
               One exception: recover --txn and rollback --txn with a token that
-              accepts a first observation without a marker. They check every
-              refusal the store can decide for that transaction, against the
-              observation the marker write will produce, and refuse before writing
-              if any applies. They then write the marker over the connection whose
+              accepts a first observation without a marker. They check the
+              refusals the store decides for that transaction (rollback: the
+              checks RollbackTransactionChecked makes before it restores),
+              against the observation the marker write will produce, and refuse
+              before writing if any applies. The outcome of a rollback with no
+              step to restore is decided after the write. They then write the marker over the connection whose
               identity the engine checks (recover: the restoration connection;
               rollback: the precheck connection, while the engine checks its own
               connection with a token computed over the marked observation), read

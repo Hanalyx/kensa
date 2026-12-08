@@ -408,12 +408,13 @@ func (e *Engine) rollbackStoreChecks(ctx context.Context, transport api.Transpor
 	return resolution, pending, nil
 }
 
-// RollbackPreWriteRefusal makes, writing nothing, every refusal of
-// [Engine.RollbackTransactionChecked] for record that the store decides
-// ([Engine.rollbackStoreChecks]), with observed standing for the identity
-// its target check will establish. It returns that refusal, or nil. The
-// target check itself, the host lock, the recover fence and races with
-// another process are not covered. A caller about to write the instance
+// RollbackPreWriteRefusal makes, writing nothing, the refusals of
+// [Engine.RollbackTransactionChecked] for record that
+// [Engine.rollbackStoreChecks] decides, with observed standing for the
+// identity its target check will establish. It returns that refusal, or
+// nil. The target check itself, the host lock, the recover fence, races
+// with another process, and the outcome of a rollback with no step to
+// restore (incompleteManualRollback) are not covered. A caller about to write the instance
 // marker runs it first. record must be read with its pre-states, as the
 // rollback reads it.
 func (e *Engine) RollbackPreWriteRefusal(ctx context.Context, transport api.Transport, record *api.TransactionRecord, observed *api.TargetIdentity) error {

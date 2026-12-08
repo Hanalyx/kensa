@@ -281,9 +281,11 @@ func (e *Engine) retainedDeadmanRefusal(ctx context.Context, keys []string, excl
 // the newer entry and how it is restored: by recovery when it has no
 // terminal record or a recovery wrote its outcome. A run's own outcome
 // would need its manual rollback, which this unfinished entry refuses, so
-// the refusal says neither is restored. The admission gate keeps a host to
-// one unfinished transaction, so this ordering matters only for a store
-// written without it; it is kept as a defense. An error reading the newer entries refuses, and
+// the refusal says neither is restored. The admission gate keeps a host
+// name to one unfinished transaction except beside a gate clearance, which
+// admits new work on a replacement machine while the cleared entry stays
+// unfinished; this ordering matters there and for a store written without
+// the gate. An error reading the newer entries refuses, and
 // so does an entry with no journal row or no recorded order; a store
 // without NewerJournalEntries does not order entries.
 func (e *Engine) newerRestorationRefusal(ctx context.Context, keys []string, id uuid.UUID) error {
@@ -341,8 +343,9 @@ func (e *Engine) restorationRefusal(ctx context.Context, keys []string, exclude 
 // manualRollbackRefusal refuses a manual rollback of target while its host
 // has another unfinished transaction, a running restoration gate or
 // recorded timers, or while target waits on its own idle restoration gate.
-// A host holds at most one unfinished transaction: rolling back any other
-// one underneath it could write that one's pre-state over a change it
+// A host name holds one unfinished transaction, except where a gate
+// clearance admitted another on a replacement machine: rolling back any
+// other one underneath it could write that one's pre-state over a change it
 // still has to restore, or the reverse. The unfinished transaction itself
 // passes, so a run's own outcome with steps pending is rolled back here.
 // Another transaction whose gate clearance admits observed, the identity

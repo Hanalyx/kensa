@@ -49,7 +49,11 @@ machine. Before the agent is copied or started, they read the target's identity
 over the agent's connection, without writing anything, and compare it with the
 identity read over the other connection. Unless both name the same machine, with
 Kensa's instance marker present on both, the command refuses, names both
-identities, and starts no agent. With `KENSA_NO_AGENT=1` no agent starts and
+identities, and starts no agent. A machine that cannot hold the marker is
+bound instead by an equal machine-id and an equal complete SSH host-key digest.
+When a token accepts a machine without the marker, `kensa recover --txn` and
+`kensa rollback --txn` write the marker before this check; a later refusal
+leaves it. With `KENSA_NO_AGENT=1` no agent starts and
 this check does not run. See
 [05 · Target identity](05-rollback-and-history.md#target-identity).
 
