@@ -283,10 +283,17 @@ func renderRecoverBody(out, errOut io.Writer, report *engine.RecoveryReport, hos
 			failed++
 		}
 		fmt.Fprintf(out, "  %s %s  rule=%s  status=%s  host_unchanged=%v\n", label, r.TransactionID, ruleID, r.Status, r.HostUnchanged)
-		// A step whose restoration failed is named with its cause, so the
-		// operator can fix the host before the plain recover that resumes it.
+		// A step whose restoration ran and failed is named with its cause,
+		// so the operator can fix the host before resuming it. A step whose
+		// restoration completion was lost is not: whether it restored is
+		// not known, and the cut text below names it and the acknowledgment
+		// that resumes it.
+		unconfirmed := map[int]bool{}
+		for _, index := range report.Unconfirmed[r.TransactionID] {
+			unconfirmed[index] = true
+		}
 		for _, rr := range r.RollbackResults {
-			if !rr.Success || rr.PartialRestore {
+			if (!rr.Success || rr.PartialRestore) && !unconfirmed[rr.StepIndex] {
 				fmt.Fprintf(errOut, "  transaction %s: step %d (%s) was not restored: %s\n", r.TransactionID, rr.StepIndex, rr.Mechanism, rr.Detail)
 			}
 		}

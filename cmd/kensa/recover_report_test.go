@@ -2,8 +2,17 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/Hanalyx/kensa/internal/agent/transport/local"
+	"github.com/Hanalyx/kensa/internal/handlers/filecontent"
+	"github.com/Hanalyx/kensa/internal/store"
 
 	"github.com/google/uuid"
 
@@ -117,5 +126,82 @@ func TestRecoverPrintsWhyARestorationFailed(t *testing.T) {
 	}
 	if strings.Contains(e, "step 1") {
 		t.Fatalf("a restored step was reported as failed: %q", e)
+	}
+}
+
+// A recovery whose connection is lost after a restoration write ran does
+// not report that step as not restored: whether it restored is not known,
+// and here it did. The cut text names it as unconfirmed, with the
+// acknowledgment that resumes it.
+//
+// @spec recovery-replay
+// @ac AC-30
+func TestACutRecoveryDoesNotReportAnUnconfirmedStepAsUnrestored(t *testing.T) {
+	t.Log("// @spec recovery-replay\n// @ac AC-30")
+	dir := t.TempDir()
+	path := filepath.Join(dir, "target")
+	if err := os.WriteFile(path, []byte("before\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	pre, err := filecontent.New().Capture(ctx, local.New(), api.Params{"path": path, "content": "changed\n"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(dir, "store.db")
+	s, err := store.OpenSQLite(ctx, dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := uuid.New()
+	if err := s.PrepareTransaction(ctx, api.JournalEntry{TxnID: id, HostID: "fixture.invalid", RuleID: "fixture", Transactional: true, Phase: "applying", Cursor: 0, CreatedAt: time.Now().UTC(),
+		Intent: []api.Step{{Index: 0, Mechanism: "file_content", Params: api.Params{"path": path, "content": "changed\n"}}}}, []api.PreState{*pre}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("changed\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// The ssh stand-in runs the restoration write, then reports the
+	// connection lost (exit 255), once.
+	cut := filepath.Join(dir, "cut")
+	if err := os.WriteFile(cut, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	shim := filepath.Join(dir, "ssh")
+	body := "#!/bin/sh\nfor arg do last=$arg; done\ncase \"$*\" in *ControlMaster*|*' -O '*) exit 0;; esac\n" +
+		"case \"$last\" in \"printf \"*'" + path + "'*) if [ -e '" + cut + "' ]; then rm -f '" + cut + "'; sh -c \"$last\"; exit 255; fi;; esac\n" +
+		"exec sh -c \"$last\"\n"
+	if err := os.WriteFile(shim, []byte(body), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	t.Setenv("KENSA_NO_AGENT", "1")
+	t.Setenv("KENSA_SIGNING_KEY", "")
+	oldErr := os.Stderr
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stderr = w
+	errC := make(chan string)
+	go func() { b, _ := io.ReadAll(r); errC <- string(b) }()
+	rerr := runRecover(ctx, dbPath, []string{"--host=fixture.invalid"})
+	_ = w.Close()
+	os.Stderr = oldErr
+	stderr := <-errC
+	if _, err := os.Stat(cut); !os.IsNotExist(err) {
+		t.Fatalf("the connection was not cut: %v", err)
+	}
+	if b, err := os.ReadFile(path); err != nil || string(b) != "before\n" {
+		t.Fatalf("the restoration write did not run before the cut: %q %v", b, err)
+	}
+	if rerr == nil || !strings.Contains(stderr, "the restoration of steps [0] may or may not have run") {
+		t.Fatalf("the cut is not reported: err=%v stderr=%q", rerr, stderr)
+	}
+	if strings.Contains(stderr, "was not restored") {
+		t.Fatalf("a step whose restoration completion was lost is reported as not restored: %q", stderr)
 	}
 }

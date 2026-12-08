@@ -355,6 +355,7 @@ func (e *Engine) recoverReport(ctx context.Context, transport api.Transport, hos
 		rb := e.rollback(rc, transport, attempted, preStates, "recovery")
 		if terminal {
 			report.Results = append(report.Results, e.resumeOutcome(rc, entry, record, rb))
+			report.unconfirmed(entry.TxnID, x.unknownSteps())
 			continue
 		}
 		status := api.StatusRecovered
@@ -366,6 +367,7 @@ func (e *Engine) recoverReport(ctx context.Context, transport api.Transport, hos
 			result.Error = errors.Join(result.Error, errors.New(x.cutText(entry)))
 		}
 		report.Results = append(report.Results, result)
+		report.unconfirmed(entry.TxnID, x.unknownSteps())
 	}
 	if selected != uuid.Nil && !found {
 		return nil, fmt.Errorf("no unknown unresolved transaction %s for host %q", selected, hostID)

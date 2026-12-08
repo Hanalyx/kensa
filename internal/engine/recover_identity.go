@@ -78,6 +78,10 @@ type RecoveryReport struct {
 	// the kensa agent process, which recovery cannot check: they rest on
 	// the operator's confirmation.
 	AgentLegsUnchecked []uuid.UUID
+	// Unconfirmed names, per transaction, the steps whose restoration
+	// completion was lost: whether they restored is not known, so they are
+	// not reported as unrestored. The cut text names them.
+	Unconfirmed map[uuid.UUID][]int
 }
 
 // validateRecoveryIdentity decides whether recovery can establish, one to
@@ -225,4 +229,15 @@ func sortFindings(f []RecoveryFinding) {
 		}
 		return f[i].Mechanism < f[j].Mechanism
 	})
+}
+
+// unconfirmed records steps of id whose restoration completion was lost.
+func (r *RecoveryReport) unconfirmed(id uuid.UUID, steps []int) {
+	if len(steps) == 0 {
+		return
+	}
+	if r.Unconfirmed == nil {
+		r.Unconfirmed = map[uuid.UUID][]int{}
+	}
+	r.Unconfirmed[id] = steps
 }

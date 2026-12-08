@@ -70,6 +70,21 @@ func (x *execution) resolution() store.Resolution {
 	return r
 }
 
+// unknownSteps returns, in order, the steps whose restoration completion
+// was lost: whether they restored is not known.
+func (x *execution) unknownSteps() []int {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	var out []int
+	for index, step := range x.steps {
+		if step.unknown {
+			out = append(out, index)
+		}
+	}
+	sort.Ints(out)
+	return out
+}
+
 func (x *execution) unknown() bool {
 	x.mu.Lock()
 	defer x.mu.Unlock()
