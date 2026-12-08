@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -64,11 +65,14 @@ type guardedShell struct {
 // file holding bytes that are not valid UTF-8 as binary.
 const utf8Locale = "C.UTF-8"
 
-var deniedWords = []string{"systemctl", "systemd-run", "sysctl -w", "sysctl -p", "sysctl --system", "auditctl", "augenrules", "dconf ", "authselect", "modprobe", "rmmod", "mount ", "crontab", " at ", "atrm", "restorecon", "chcon", "setsebool", "update-crypto-policies"}
+var deniedWords = []string{"systemctl", "systemd-run", "sysctl -w", "sysctl -p", "sysctl --system", "auditctl", "augenrules", "dconf ", "authselect", "modprobe", "rmmod", "mount ", "crontab", "atrm", "atq", "restorecon", "chcon", "setsebool", "update-crypto-policies"}
+
+// atCommand matches an at(1) invocation, not the word "at" in a comment.
+var atCommand = regexp.MustCompile(`(^|[;&|(\s])at\s+(-[a-zA-Z]|now\b|[0-9])`)
 
 func (g *guardedShell) Run(ctx context.Context, cmd string) (*api.CommandResult, error) {
 	for _, w := range deniedWords {
-		if strings.Contains(cmd, w) {
+		if strings.Contains(cmd, w) || atCommand.MatchString(cmd) {
 			g.mu.Lock()
 			g.denied = append(g.denied, cmd)
 			g.mu.Unlock()
@@ -147,6 +151,9 @@ type utf8Case struct {
 	// rewrite maps a fixed host path in the handler's commands to a file
 	// under dir.
 	rewrite func(dir string) map[string]string
+	// handlerRefuses marks a handler whose own Capture refuses such text
+	// first; the engine check is then a second barrier.
+	handlerRefuses bool
 	// setup writes the target and returns the params, the file whose bytes
 	// must not change (empty for fixture cases) and the expected Data path.
 	setup func(t *testing.T, dir string) (api.Params, string, string)
@@ -213,7 +220,8 @@ func utf8Cases() []utf8Case {
 			writeTarget(t, p, "# "+latin1+"\n")
 			return api.Params{"key": "kernel.ostype", "value": "Linux", "persist_file": p}, p, "persist_file_content"
 		}},
-		{name: "file_permissions_find", h: filepermissions.New(), setup: func(t *testing.T, dir string) (api.Params, string, string) {
+		// The handler's find-based capture refuses such a name itself.
+		{name: "file_permissions_find", h: filepermissions.New(), handlerRefuses: true, setup: func(t *testing.T, dir string) (api.Params, string, string) {
 			sub := filepath.Join(dir, "tree")
 			if err := os.Mkdir(sub, 0o700); err != nil {
 				t.Fatal(err)
@@ -315,7 +323,11 @@ func TestATargetThatIsNotUTF8IsRefusedBeforeAnyChange(t *testing.T) {
 				t.Fatalf("refusal not reported as an unchanged host: %+v", result)
 			}
 			text := result.Error.Error()
-			for _, want := range []string{"refused before any change", "step 0", "(" + c.h.Name() + ")", "at " + path, "not valid UTF-8"} {
+			wants := []string{"refused before any change", "step 0", "(" + c.h.Name() + ")", "at " + path, "not valid UTF-8"}
+			if c.handlerRefuses {
+				wants = []string{"step 0", "(" + c.h.Name() + ")", "not valid UTF-8"}
+			}
+			for _, want := range wants {
 				if !strings.Contains(text, want) {
 					t.Fatalf("refusal %q does not name %q", text, want)
 				}
@@ -323,7 +335,7 @@ func TestATargetThatIsNotUTF8IsRefusedBeforeAnyChange(t *testing.T) {
 			if strings.ContainsRune(text, 0xe0) || strings.Contains(text, "\xe0") || strings.Contains(text, latin1) {
 				t.Fatalf("refusal carries the target's bytes: %q", text)
 			}
-			if !errors.Is(result.Error, prestatecheck.ErrNotUTF8) {
+			if !c.handlerRefuses && !errors.Is(result.Error, prestatecheck.ErrNotUTF8) {
 				t.Fatalf("refusal does not wrap ErrNotUTF8: %v", result.Error)
 			}
 			if pre, err := st.LoadPreStates(ctx, txn.ID); err != nil || len(pre) != 0 {
