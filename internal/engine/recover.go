@@ -96,7 +96,8 @@ func (e *Engine) recoverReport(ctx context.Context, transport api.Transport, hos
 		return report, nil
 	}
 	// Entries on one host restore newest first, so a file two entries
-	// changed ends at its bytes from before both.
+	// changed ends at its bytes from before both; an entry is refused while
+	// a newer transaction on its host still carries its change.
 	var entries []api.JournalEntry
 	var err error
 	if rs, ok := e.store.(interface {

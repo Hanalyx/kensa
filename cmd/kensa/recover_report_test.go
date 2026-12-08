@@ -205,3 +205,69 @@ func TestACutRecoveryDoesNotReportAnUnconfirmedStepAsUnrestored(t *testing.T) {
 		t.Fatalf("a step whose restoration completion was lost is reported as not restored: %q", stderr)
 	}
 }
+
+// A manual rollback refused because its order against a waiting
+// transaction is unknown says so, says that releasing the gate does not
+// establish the order and that recovering the waiting transaction first can
+// leave its change, asks for the host to be checked, names each transaction
+// once in each role, and prescribes no plain recover.
+//
+// @spec recovery-replay
+// @ac AC-29
+func TestAnUnorderedManualRollbackRefusalTellsTheOperatorToCheckTheHost(t *testing.T) {
+	t.Log("// @spec recovery-replay\n// @ac AC-29")
+	dir := t.TempDir()
+	ctx := context.Background()
+	dbPath := filepath.Join(dir, "store.db")
+	s, err := store.OpenSQLite(ctx, dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	result := func(id uuid.UUID, status api.TransactionStatus) *api.TransactionResult {
+		return &api.TransactionResult{TransactionID: id, Status: status, StartedAt: now, FinishedAt: now,
+			Envelope: &api.EvidenceEnvelope{SchemaVersion: "v2", TransactionID: id, HostID: "fixture.invalid", RuleID: "fixture", Decision: status, StartedAt: now, FinishedAt: now, Signature: []byte{}}}
+	}
+	holder := uuid.New()
+	if err := s.PrepareTransaction(ctx, api.JournalEntry{TxnID: holder, HostID: "fixture.invalid", RuleID: "fixture", Transactional: true, Phase: "applying", CreatedAt: now}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PersistOutcome(ctx, result(holder, api.StatusRollbackFailed), store.Resolution{Pending: []int{0}, DeadmanLegs: []store.DeadmanLeg{store.RestorationGate(holder)}}); err != nil {
+		t.Fatal(err)
+	}
+	// A committed target that never prepared has no recorded order.
+	target := uuid.New()
+	if err := s.PersistResult(ctx, result(target, api.StatusCommitted)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	shim := filepath.Join(dir, "ssh")
+	body := "#!/bin/sh\nfor arg do last=$arg; done\ncase \"$*\" in *ControlMaster*|*' -O '*) exit 0;; esac\nexec sh -c \"$last\"\n"
+	if err := os.WriteFile(shim, []byte(body), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	t.Setenv("KENSA_NO_AGENT", "1")
+	t.Setenv("KENSA_SIGNING_KEY", "")
+	code, _, stderr := runCLIAll(t, "--db="+dbPath, "rollback", "--host=fixture.invalid", "--txn="+target.String())
+	if code == 0 {
+		t.Fatalf("the rollback was not refused: %q", stderr)
+	}
+	for _, want := range []string{
+		"transaction " + holder.String() + " waits on its restoration gate",
+		"which of it and " + target.String() + " changed the host last is unknown",
+		target.String() + " has no recorded start order (it never prepared, or the store was edited)",
+		"releasing the gate does not establish the order",
+		"recovering " + holder.String() + " and then rolling back " + target.String() + " leaves " + holder.String() + "'s change on the host",
+		"Check the host's state",
+	} {
+		if !strings.Contains(stderr, want) {
+			t.Fatalf("the refusal does not say %q: %q", want, stderr)
+		}
+	}
+	if strings.Contains(stderr, "plain kensa recover") || strings.Contains(stderr, "which of it and "+holder.String()) {
+		t.Fatalf("the refusal prescribes a plain recover or names the waiting transaction twice: %q", stderr)
+	}
+}

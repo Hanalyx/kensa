@@ -167,8 +167,12 @@ CREATE INDEX IF NOT EXISTS idx_recover_journal_host ON recover_journal(host_id);
 	// take their insertion order. transactions gains the same start_seq,
 	// copied from its journal entry when its outcome is recorded, so the
 	// order outlives the journal entry; an existing row takes its journal
-	// entry's, and a row whose journal entry is already gone has none. Both
-	// come from one counter, set at PREPARE. The numeric
+	// entry's, and a row whose journal entry is already gone takes 0, which
+	// means "recorded before this order existed". start_order_mark keeps the
+	// largest order an existing journal entry took: a transaction with order
+	// 0 was prepared before every entry above it, and its order against an
+	// entry at or below it is unknown. Both columns come from one counter,
+	// set at PREPARE and always above the mark. The numeric
 	// migration history moves to schema_migration_history, and
 	// schema_version becomes a view whose text value old integer-reading
 	// openers cannot parse, so they refuse the store at open.
@@ -190,8 +194,10 @@ ALTER TABLE recover_journal ADD COLUMN start_seq INTEGER;
 UPDATE recover_journal SET start_seq = rowid;
 CREATE INDEX idx_recover_journal_host_seq ON recover_journal(host_id, start_seq);
 ALTER TABLE transactions ADD COLUMN start_seq INTEGER;
-UPDATE transactions SET start_seq = (SELECT j.start_seq FROM recover_journal j WHERE j.txn_id = transactions.id);
+UPDATE transactions SET start_seq = COALESCE((SELECT j.start_seq FROM recover_journal j WHERE j.txn_id = transactions.id), 0);
 CREATE INDEX idx_transactions_start_seq ON transactions(start_seq);
+CREATE TABLE start_order_mark (legacy_max INTEGER NOT NULL);
+INSERT INTO start_order_mark(legacy_max) SELECT COALESCE(MAX(start_seq), 0) FROM recover_journal;
 ALTER TABLE schema_version RENAME TO schema_migration_history;
 CREATE VIEW schema_version AS SELECT 'kensa-store:4' AS version;
 `,

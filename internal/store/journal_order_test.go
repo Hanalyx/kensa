@@ -110,4 +110,15 @@ func TestJournalEntriesKeepTheirStartOrder(t *testing.T) {
 	if _, err := s.NewerJournalEntries(ctx, uuid.New(), []string{"h"}); err == nil {
 		t.Fatal("an entry with no journal row was given an order")
 	}
+	// An entry with no recorded order, which only an edited store has, may
+	// be newer: it is named, and its own reads fail.
+	if _, err := s.db.Exec(`UPDATE recover_journal SET start_seq=NULL WHERE txn_id=?`, other.String()); err != nil {
+		t.Fatal(err)
+	}
+	if newer, err := s.NewerJournalEntries(ctx, a, []string{"h", "elsewhere"}); err != nil || len(newer) != 1 || newer[0] != other {
+		t.Fatalf("an entry with no recorded order was not named as possibly newer: %v %v", newer, err)
+	}
+	if _, err := s.NewerJournalEntries(ctx, other, []string{"h", "elsewhere"}); err == nil {
+		t.Fatal("an entry with no recorded order was given one")
+	}
 }

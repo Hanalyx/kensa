@@ -84,15 +84,23 @@ func TestResolutionMigrationPreservesLegacyBytesAndGuardsOldReaders(t *testing.T
 		}
 	}
 	// Each legacy transaction with a journal entry takes that entry's start
-	// order; the one without has none.
+	// order; the one without takes 0, recorded before the order existed,
+	// and the mark is the largest order a journal entry took.
 	for id := range original {
 		var tseq, jseq sql.NullInt64
 		if err := s.db.QueryRow("SELECT t.start_seq, j.start_seq FROM transactions t JOIN recover_journal j ON j.txn_id=t.id WHERE t.id=?", id).Scan(&tseq, &jseq); err != nil || !tseq.Valid || tseq != jseq {
 			t.Fatalf("the legacy transaction did not take its journal entry's start order: %v %v %v", tseq, jseq, err)
 		}
 	}
-	if _, known, err := s.StartOrder(ctx, uuid.MustParse(orphan)); err != nil || known {
-		t.Fatalf("a legacy transaction without a journal entry has a start order: %v %v", known, err)
+	if seq, known, err := s.StartOrder(ctx, uuid.MustParse(orphan)); err != nil || !known || seq != 0 {
+		t.Fatalf("a legacy transaction without a journal entry is not ordered before the upgrade: %d %v %v", seq, known, err)
+	}
+	var top int64
+	if err := s.db.QueryRow("SELECT MAX(start_seq) FROM recover_journal").Scan(&top); err != nil {
+		t.Fatal(err)
+	}
+	if mark, err := s.StartMark(ctx); err != nil || mark != top {
+		t.Fatalf("the mark is not the largest migrated journal order: %d, want %d, %v", mark, top, err)
 	}
 	var count int
 	if err := s.db.QueryRow("SELECT count(*) FROM transaction_resolution").Scan(&count); err != nil || count != 0 {

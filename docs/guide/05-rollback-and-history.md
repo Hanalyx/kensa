@@ -152,20 +152,32 @@ no command that clears the gate without restoring the step.
 
 Interrupted transactions on one host are restored newest first, by the
 order in which they were prepared, so a file two of them changed ends at
-its bytes from before both. This holds for transactions this release
-recorded; see [Transactions left by older releases](#transactions-left-by-older-releases). A transaction is refused while one prepared
-after it on the same host still has steps to restore, and the refusal
-(`newer_restoration_pending`) names that transaction and how to restore
-it first: recover it, or, when it is a run whose own rollback failed,
-`kensa rollback --txn` it. Then recover this one.
+its bytes from before both. Each transaction keeps that order on its
+record, so a committed transaction has one too. Recovery refuses a
+transaction, before it sends any restoring command, while one prepared
+after it on the same host still has steps to restore or still carries
+its change: an interrupted or failed transaction, or a committed, staged
+or partially applied one. The refusal (`newer_restoration_pending`) names
+that transaction and how to restore it first: recover it, or roll it back
+with `kensa rollback --txn`. Then recover this one.
+
+This refuses more than it must when the two transactions changed
+different files. An interrupted transaction followed by later committed
+work on the same host is recovered only once that work is rolled back,
+newest first. Transactions recorded by an older release are ordered
+before every transaction this release prepares; see
+[Transactions left by older releases](#transactions-left-by-older-releases).
+When the order is not known, recovery refuses, says so, and asks you to
+check the host's state before you choose what to restore.
 
 `kensa rollback --txn` checks this order only against restoration gates.
-Each transaction keeps the order it was prepared in on its record, so a
-committed transaction has an order too. The rollback passes the idle gate
-of a transaction prepared before the one it rolls back, so the rollback a
-refusal names goes ahead while the older transaction waits, and a newer
-transaction is rolled back before an older one is recovered. It is
-refused, before anything changes, by:
+The rollback passes the idle gate of a transaction prepared before the
+one it rolls back. That transaction has sent no restoring command since
+the later change: recovery does not restore it while that change is on
+the host, and new work is refused from its first restoring command until
+nothing is pending. So the rollback a refusal names goes ahead while the
+older transaction waits, and a newer transaction is rolled back before an
+older one is recovered. It is refused, before anything changes, by:
 
 - the idle gate of a transaction prepared after the one you roll back: the
   refusal names a plain `kensa recover`, which restores that transaction
@@ -173,17 +185,21 @@ refused, before anything changes, by:
 - the idle gate of the transaction you roll back, when it has a recorded
   outcome: the refusal names the plain `kensa recover` that finishes its
   restoration, and the rollback is not needed;
-- any idle gate, when the order of the two transactions is not recorded
-  (the transaction you roll back was recorded by an older release): the
-  refusal says the order is unknown;
+- an idle gate whose order against the transaction you roll back is not
+  known (that transaction never prepared, it was recorded by an older
+  release beside a gate left from before the upgrade, or the store was
+  edited): the refusal says the order is unknown and that releasing the
+  gate does not establish it. Recovering the waiting transaction and then
+  rolling back the other can leave the waiting one's change on the host,
+  so check the host's state before you choose what to restore;
 - a running gate, or recorded timers.
 
 A transaction still waiting in recovery, with no recorded outcome yet, is
 not found by `kensa rollback --txn` at all; `kensa recover` restores it.
-Against a newer
-transaction that holds no gate, `kensa rollback --txn` does not check the
-order: when a newer transaction on the host holds steps a run could not
-restore, roll it back before you recover or roll back an older one.
+Against a newer transaction that holds no gate, `kensa rollback --txn`
+does not check the order: when a newer transaction on the host holds
+steps a run could not restore, roll it back before you recover or roll
+back an older one.
 
 ### Transactions left by older releases
 

@@ -588,8 +588,9 @@ spec:
                   each keep the leg and leave the job queued, and a grep that misses the first
                   line is named as a grep that could not search; with no atq and no at spool
                   the at leg is gone. A missing systemctl keeps the systemd-run leg while
-                  /run/systemd/system exists, and the leg is gone without it. A failing cat keeps it as possibly running. With no /run/kensa
-                  under a searchable ancestor a fired rollback is finished: the leg is gone and
+                  /run/systemd/system exists, and the leg is gone without it. A failing cat
+                  keeps it as possibly running. With no /run/kensa under a searchable
+                  ancestor a fired rollback is finished: the leg is gone and
                   reported fired. When the nearest existing ancestor is a symlink or cannot be
                   searched, the leg is kept and the refusal names the fired marker.
           references_constraints: [C-11, C-13]

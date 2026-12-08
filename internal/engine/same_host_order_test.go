@@ -12,13 +12,14 @@ import (
 
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/engine"
+	"github.com/Hanalyx/kensa/internal/handlers/filecontent"
 	"github.com/Hanalyx/kensa/internal/store"
 )
 
 // Entries on one host restore newest first, by the order they started, so
 // two entries that changed one file leave it at its bytes from before
 // both. Acknowledgments land even while another entry is pending, and the
-// pair converges.
+// pair ends at the bytes from before both.
 //
 // @spec recovery-replay
 // @ac AC-26
@@ -412,12 +413,15 @@ func commitOn(t *testing.T, f *cancellationFixture, file int, content string) uu
 // A manual rollback passes only the idle gates of transactions prepared
 // before its target, by the start order the target's journal entry or, once
 // that is gone, its transactions row records. On one shared file: a
-// committed or run target newer than the gated transaction rolls back first
-// and the recovery then finishes the older one; an older target is refused
-// before any change, naming a plain recover and this rollback again, and
-// following that converges. The target's own gate names the plain recover
-// that finishes it. A target with no recorded order is refused and the
-// refusal says the order is unknown, naming no order.
+// committed target newer than an acknowledged holder, or a run target newer
+// than a gated one, rolls back first and the recovery then finishes the
+// older one; an older target, or one recorded by an earlier release beside
+// a gate prepared since, is refused before any change, naming a plain
+// recover and this rollback again, and following that ends at the bytes
+// from before both. The target's own gate names the plain recover that
+// finishes it. A target whose order is unknown is refused and the refusal
+// says so, says releasing the gate does not establish it, and names no
+// plain recover.
 //
 // @spec recovery-replay
 // @ac AC-29
@@ -446,11 +450,19 @@ func TestAManualRollbackPassesOnlyOlderIdleGates(t *testing.T) {
 			t.Fatalf("new work was not admitted: %+v %v", r, r.Error)
 		}
 	}
-	t.Run("a committed target newer than the gated transaction on one file", func(t *testing.T) {
+	t.Run("a committed target newer than a holder that was acknowledged, on one file", func(t *testing.T) {
+		// The holder's completion is unknown and it records no timers, so
+		// the target is admitted beside it. Its acknowledgment lands, sends
+		// no restoring command, and parks it on its idle gate behind the
+		// newer committed target.
 		f := newCancellationFixture(t, engine.WithDeadman(&legsGone{}))
-		holder := entryOn(t, f, 0, "by holder\n", nil, false)
+		holder := entryOn(t, f, 0, "by holder\n", nil, true)
 		target := commitOn(t, f, 0, "by target\n")
-		parkOnOwnGate(t, f, holder)
+		ack, err := f.engine.RecoverAcknowledged(ctx, f.transport, f.txn.HostID, holder)
+		if err != nil || len(ack.Refusals) != 1 || !strings.Contains(ack.Refusals[0].Findings[0].Detail, "kensa rollback --txn "+target.String()) {
+			t.Fatalf("the acknowledged holder was not refused behind the newer committed target: %+v %v", ack, err)
+		}
+		fileIs(t, f, 0, "by target\n")
 		if rb, err := rollback(t, f, target); err != nil || !rb.Success {
 			t.Fatalf("the newer committed target was not rolled back first: %+v %v", rb, err)
 		}
@@ -535,8 +547,44 @@ func TestAManualRollbackPassesOnlyOlderIdleGates(t *testing.T) {
 		before, _ := os.ReadFile(f.files[0])
 		_, err = rollback(t, f, target)
 		if err == nil || !strings.Contains(err.Error(), target.String()+" has no recorded start order") || !strings.Contains(err.Error(), "is unknown") ||
+			!strings.Contains(err.Error(), "releasing the gate does not establish the order") || !strings.Contains(err.Error(), "Check the host's state") ||
 			strings.Contains(err.Error(), "plain kensa recover") {
 			t.Fatalf("the rollback with no recorded order was not refused as unordered: %v", err)
+		}
+		fileIs(t, f, 0, string(before))
+	})
+	t.Run("a target recorded by an earlier release beside a holder prepared since", func(t *testing.T) {
+		// Order 0 is what migration gives a transaction whose journal entry
+		// was already gone; every order since is above the mark.
+		f := newCancellationFixture(t, engine.WithDeadman(&legsGone{}))
+		target := commitOn(t, f, 0, "by target\n")
+		holder := entryOn(t, f, 0, "by holder\n", nil, false)
+		parkOnOwnGate(t, f, holder)
+		setOrder(t, f, "UPDATE transactions SET start_seq=0 WHERE id=?", target.String())
+		before, _ := os.ReadFile(f.files[0])
+		_, err := rollback(t, f, target)
+		if err == nil || !strings.Contains(err.Error(), holder.String()+" on this host was prepared after "+target.String()) || !strings.Contains(err.Error(), "then run this rollback again") {
+			t.Fatalf("the legacy target was not ordered before the holder: %v", err)
+		}
+		fileIs(t, f, 0, string(before))
+		recoverResumes(t, f, holder)
+		if rb, err := rollback(t, f, target); err != nil || rb == nil {
+			t.Fatalf("the rerun rollback did not run: %+v %v", rb, err)
+		}
+		end(t, f)
+	})
+	t.Run("a target recorded by an earlier release beside a holder from before the upgrade", func(t *testing.T) {
+		f := newCancellationFixture(t, engine.WithDeadman(&legsGone{}))
+		target := commitOn(t, f, 0, "by target\n")
+		holder := entryOn(t, f, 0, "by holder\n", nil, false)
+		parkOnOwnGate(t, f, holder)
+		setOrder(t, f, "UPDATE transactions SET start_seq=0 WHERE id=?", target.String())
+		setOrder(t, f, "UPDATE start_order_mark SET legacy_max=(SELECT start_seq FROM recover_journal WHERE txn_id=?)", holder.String())
+		before, _ := os.ReadFile(f.files[0])
+		_, err := rollback(t, f, target)
+		if err == nil || !strings.Contains(err.Error(), "was recorded by an earlier release and "+holder.String()+" was prepared before the upgrade") ||
+			!strings.Contains(err.Error(), "releasing the gate does not establish the order") || strings.Contains(err.Error(), "plain kensa recover") {
+			t.Fatalf("the rollback with an unknown legacy order was not refused as unordered: %v", err)
 		}
 		fileIs(t, f, 0, string(before))
 	})
@@ -555,10 +603,179 @@ func TestAManualRollbackPassesOnlyOlderIdleGates(t *testing.T) {
 		_ = db.Close()
 		before, _ := os.ReadFile(f.files[1])
 		_, err = rollback(t, f, target)
-		if err == nil || !strings.Contains(err.Error(), holder.String()+" has no recorded start order, which only an edited store leaves") || !strings.Contains(err.Error(), "is unknown") {
+		if err == nil || !strings.Contains(err.Error(), holder.String()+" has no recorded start order, which only an edited store leaves") || !strings.Contains(err.Error(), "is unknown") ||
+			strings.Contains(err.Error(), "plain kensa recover") {
 			t.Fatalf("the rollback beside a gate with no recorded order was not refused as unordered: %v", err)
 		}
 		fileIs(t, f, 1, string(before))
+	})
+}
+
+// setOrder runs one statement on the fixture's store, as an edited or
+// migrated store would have it.
+func setOrder(t *testing.T, f *cancellationFixture, stmt string, args ...any) {
+	t.Helper()
+	db, err := sql.Open("sqlite", f.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(stmt, args...); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// entryOnFiles is entryOn for a transaction with one file_content step per
+// file, each writing content, left open with no timers.
+func entryOnFiles(t *testing.T, f *cancellationFixture, files []int, content string) uuid.UUID {
+	t.Helper()
+	ctx := context.Background()
+	var steps []api.Step
+	var pres []api.PreState
+	for i, file := range files {
+		step := api.Step{Index: i, Mechanism: "file_content", Params: api.Params{"path": f.files[file], "content": content, "mode": "0600"}}
+		pre, err := filecontent.New().Capture(ctx, f.transport, step.Params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pre.StepIndex = i
+		steps = append(steps, step)
+		pres = append(pres, *pre)
+	}
+	id := uuid.New()
+	if err := f.store.PrepareTransaction(ctx, api.JournalEntry{TxnID: id, HostID: f.txn.HostID, RuleID: "entry-" + content, Transactional: true,
+		Phase: "applying", Cursor: len(steps) - 1, Intent: steps, CreatedAt: time.Now().UTC()}, pres); err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range files {
+		if err := os.WriteFile(f.files[file], []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return id
+}
+
+// Recovery does not restore an entry while a transaction prepared after it
+// on the host still carries its change, a committed one above all, whose
+// journal entry is gone. It refuses before any restoring command and names
+// kensa rollback --txn for the newer transaction. A two-step holder whose
+// recovery would restore one step and fail the other is therefore never
+// partly restored under the newer change, and the newer target's rollback,
+// which passes the holder's older gate, cannot overwrite a restored step.
+// Following the printed text ends with every file at its bytes from before
+// both.
+//
+// @spec recovery-replay
+// @ac AC-29
+// @ac AC-32
+func TestRecoveryWaitsForANewerCommittedChange(t *testing.T) {
+	t.Log("// @spec recovery-replay\n// @ac AC-29\n// @ac AC-32")
+	ctx := context.Background()
+	rollback := func(t *testing.T, f *cancellationFixture, id uuid.UUID) (*api.RollbackResult, error) {
+		t.Helper()
+		record, err := f.store.Get(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f.engine.RollbackTransaction(ctx, f.transport, record)
+	}
+	t.Run("a two-step holder beside a newer committed target on one of its files", func(t *testing.T) {
+		f := newCancellationFixture(t, engine.WithDeadman(&legsGone{}))
+		holder := entryOnFiles(t, f, []int{0, 1}, "by holder\n")
+		target := commitOn(t, f, 1, "by target\n")
+		// The holder's restoration of file 0 would fail; recovery must not
+		// reach it, nor restore file 1 under the target.
+		f.rearm("partial")
+		report, err := f.engine.RecoverReport(ctx, f.transport, f.txn.HostID)
+		f.rearm("")
+		if err != nil || len(report.Results) != 0 || len(report.Refusals) != 1 || report.Refusals[0].TransactionID != holder ||
+			!strings.Contains(report.Refusals[0].Findings[0].Detail, "kensa rollback --txn "+target.String()) {
+			t.Fatalf("the holder's recovery was not refused behind the newer committed target: %+v %v", report, err)
+		}
+		fileIs(t, f, 0, "by holder\n")
+		fileIs(t, f, 1, "by target\n")
+		if rb, err := rollback(t, f, target); err != nil || !rb.Success {
+			t.Fatalf("the named rollback did not run: %+v %v", rb, err)
+		}
+		fileIs(t, f, 1, "by holder\n")
+		report, err = f.engine.RecoverReport(ctx, f.transport, f.txn.HostID)
+		if err != nil || len(report.Results) != 1 || report.Results[0].TransactionID != holder || len(report.Refusals) != 0 {
+			t.Fatalf("the holder was not recovered after the rollback: %+v %v", report, err)
+		}
+		fileIs(t, f, 0, f.before[0])
+		fileIs(t, f, 1, f.before[1])
+		if r := workOn(t, f.engine, f); r.Status != api.StatusCommitted {
+			t.Fatalf("new work was not admitted: %+v %v", r, r.Error)
+		}
+	})
+	t.Run("an older entry, a committed target and a newer entry on its idle gate", func(t *testing.T) {
+		// O and T change file 1; N changes file 0 and its restoration
+		// fails cleanly once, so it waits on its idle gate.
+		f := newCancellationFixture(t, engine.WithDeadman(&legsGone{}))
+		older := entryOn(t, f, 1, "by older\n", nil, false)
+		target := commitOn(t, f, 1, "by target\n")
+		newer := entryOn(t, f, 0, "by newer\n", nil, false)
+		f.rearm("partial")
+		report, err := f.engine.RecoverReport(ctx, f.transport, f.txn.HostID)
+		f.rearm("")
+		if err != nil || len(report.Results) != 1 || report.Results[0].TransactionID != newer || len(report.Refusals) != 1 || report.Refusals[0].TransactionID != older {
+			t.Fatalf("the first recovery did not park the newer entry and refuse the older one: %+v %v", report, err)
+		}
+		fileIs(t, f, 1, "by target\n")
+		// The operator rolls back the target; the newer entry's gate
+		// refuses it, naming a plain recover and then the rollback again.
+		_, err = rollback(t, f, target)
+		if err == nil || !strings.Contains(err.Error(), newer.String()+" on this host was prepared after "+target.String()) || !strings.Contains(err.Error(), "then run this rollback again") {
+			t.Fatalf("the rollback of the target was not refused behind the newer gate: %v", err)
+		}
+		// The plain recover finishes the newer entry and refuses the older
+		// one, naming the target's rollback.
+		report, err = f.engine.RecoverReport(ctx, f.transport, f.txn.HostID)
+		if err != nil || len(report.Results) != 1 || report.Results[0].TransactionID != newer || len(report.Refusals) != 1 ||
+			report.Refusals[0].TransactionID != older || !strings.Contains(report.Refusals[0].Findings[0].Detail, "kensa rollback --txn "+target.String()) {
+			t.Fatalf("the plain recover restored the older entry under the committed target: %+v %v", report, err)
+		}
+		fileIs(t, f, 1, "by target\n")
+		if rb, err := rollback(t, f, target); err != nil || !rb.Success {
+			t.Fatalf("the rerun rollback did not run: %+v %v", rb, err)
+		}
+		report, err = f.engine.RecoverReport(ctx, f.transport, f.txn.HostID)
+		if err != nil || len(report.Results) != 1 || report.Results[0].TransactionID != older || len(report.Refusals) != 0 {
+			t.Fatalf("the older entry was not recovered last: %+v %v", report, err)
+		}
+		fileIs(t, f, 0, f.before[0])
+		fileIs(t, f, 1, f.before[1])
+		if r := workOn(t, f.engine, f); r.Status != api.StatusCommitted {
+			t.Fatalf("new work was not admitted: %+v %v", r, r.Error)
+		}
+	})
+	t.Run("a committed target that was rolled back carries no change", func(t *testing.T) {
+		// A committed target that was rolled back carries no change: the
+		// older entry recovers.
+		f := newCancellationFixture(t, engine.WithDeadman(&legsGone{}))
+		older := entryOn(t, f, 1, "by older\n", nil, false)
+		target := commitOn(t, f, 1, "by target\n")
+		if rb, err := rollback(t, f, target); err != nil || !rb.Success {
+			t.Fatalf("the target was not rolled back: %+v %v", rb, err)
+		}
+		report, err := f.engine.RecoverReport(ctx, f.transport, f.txn.HostID)
+		if err != nil || len(report.Results) != 1 || report.Results[0].TransactionID != older || len(report.Refusals) != 0 {
+			t.Fatalf("the older entry was refused behind a rolled-back transaction: %+v %v", report, err)
+		}
+		fileIs(t, f, 1, f.before[1])
+	})
+	t.Run("a newer change with no recorded order", func(t *testing.T) {
+		f := newCancellationFixture(t, engine.WithDeadman(&legsGone{}))
+		older := entryOn(t, f, 1, "by older\n", nil, false)
+		target := commitOn(t, f, 1, "by target\n")
+		setOrder(t, f, "UPDATE transactions SET start_seq=NULL WHERE id=?", target.String())
+		report, err := f.engine.RecoverReport(ctx, f.transport, f.txn.HostID)
+		if err != nil || len(report.Results) != 0 || len(report.Refusals) != 1 || report.Refusals[0].TransactionID != older ||
+			!strings.Contains(report.Refusals[0].Findings[0].Detail, "is unknown: it has no recorded start order (it never prepared, or the store was edited)") ||
+			!strings.Contains(report.Refusals[0].Findings[0].Detail, "check the host's state") {
+			t.Fatalf("the older entry was not refused beside a change with no recorded order: %+v %v", report, err)
+		}
+		fileIs(t, f, 1, "by target\n")
 	})
 }
 

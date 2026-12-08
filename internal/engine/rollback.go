@@ -258,6 +258,11 @@ func incompleteManualRollback(marker *store.Resolution, at time.Time, recordingE
 	}
 }
 
+// CompletionUnknownReason is the part of an incomplete manual rollback's
+// detail that says a restoration's completion was lost: whether it ran is
+// not known.
+const CompletionUnknownReason = "its completion is unknown"
+
 // unresolvedReason names what keeps a restoration's record unresolved:
 // pending steps, a residual status no restoration can undo, recorded legs,
 // or an unknown completion. It never prints an empty pending list.
@@ -273,7 +278,7 @@ func unresolvedReason(marker *store.Resolution) string {
 		parts = append(parts, fmt.Sprintf("%d recorded deadman or restoration-gate legs remain", len(marker.DeadmanLegs)))
 	}
 	if marker.QuiescenceUnknown {
-		parts = append(parts, "its completion is unknown")
+		parts = append(parts, CompletionUnknownReason)
 	}
 	if len(parts) == 0 {
 		return "its safety record is unresolved"

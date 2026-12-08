@@ -619,44 +619,55 @@ spec:
                   refused with the file at the newer run's change; kensa rollback --txn of the
                   newer run puts it at the older entry's change, and a plain recovery then
                   restores the older one, leaving the file at its bytes from before both.
-                  Beside an older entry's idle gate, following only the printed advice
-                  converges: the manual rollback it names is not refused by that gate, the
-                  next recovery restores the older entry, the file ends at its bytes from
-                  before both, and new work is admitted.
+                  Beside an older entry's idle gate, following only the printed advice ends
+                  at the original bytes: the manual rollback it names is not refused by that
+                  gate, the next recovery restores the older entry, the file ends at its bytes
+                  from before both, and new work is admitted.
           references_constraints: [C-01, C-06, C-07]
           priority: critical
 
         - id: AC-29
           description: |
               A manual rollback passes only the idle restoration gates of transactions
-              prepared before the one it rolls back, by the start order the transaction's
-              journal entry or, once that is cleared, its record keeps. Any other gate
-              refuses it before any change: a newer transaction's idle gate names a plain
-              kensa recover and then the rollback again, its own names the plain recover
-              that finishes it, and an unrecorded order is named as unknown.
+              prepared before the one it rolls back, by the start order set at PREPARE and
+              read from the transaction's journal entry or, once that is cleared, its
+              record. Such a holder has sent no restoring command since the later change,
+              since recovery refuses it while that change is on the host. Any other gate
+              refuses the rollback before any change: a newer transaction's idle gate names
+              a plain kensa recover and then the rollback again, its own names the plain
+              recover that finishes it, and an unknown order is named as unknown, with
+              releasing the gate named as not establishing it and the host to be checked.
           inputs:
               fixture: |
-                  On one shared file, an entry whose recovery failed cleanly and waits on its
-                  own idle gate, beside a committed transaction or a run outcome whose own
-                  rollback failed, prepared after it in one arm and before it in another; an
-                  entry rolled back manually on its own idle gate; a committed transaction
-                  whose record has no start order; and a store in which the order survives
-                  the committed transaction's cleared journal entry. Separately, a newer run
-                  outcome beside an older entry whose restoration gate is running, or whose
-                  timers are recorded.
+                  On one shared file, an entry waiting on its own idle gate, beside a run
+                  outcome whose own rollback failed prepared after it, and beside a committed
+                  transaction or a run outcome prepared before it; an entry whose completion
+                  was unknown, acknowledged behind a newer committed transaction; an entry
+                  rolled back manually on its own idle gate; a committed transaction whose
+                  record has no start order; a committed transaction recorded by an earlier
+                  release, beside a gate prepared since the upgrade and beside one from
+                  before it; and a store in which the order survives the committed
+                  transaction's cleared journal entry. Separately, a newer run outcome
+                  beside an older entry whose restoration gate is running, or whose timers
+                  are recorded, and the CLI's refusal for an unknown order.
           expected_output:
               assertions: |
-                  A target prepared after the gated entry is rolled back first, and a plain
-                  recovery then resumes the entry. A target prepared before it is refused with
-                  the file unchanged, naming the gate's transaction, a plain kensa recover and
-                  the rollback again; following that advice runs the recovery, then the
-                  rollback. A target on its own idle gate is refused, naming the plain recover
-                  that finishes it. A target with no recorded order is refused with the file
-                  unchanged, and the refusal says the order is unknown and names no plain
-                  recover. In every arm that follows the advice the file ends at its bytes
-                  from before every transaction and new work is admitted. Beside a running
-                  gate or recorded timers the manual rollback is refused and the file is
-                  unchanged.
+                  The acknowledged entry is refused, naming kensa rollback --txn for the
+                  committed transaction, and parks; that rollback passes its gate, and a
+                  plain recovery then resumes it. A target prepared after the gated entry is
+                  rolled back first and the entry recovers after it. A target prepared
+                  before it, or recorded by an earlier release beside a gate prepared since,
+                  is refused with the file unchanged, naming the gate's transaction, a plain
+                  kensa recover and the rollback again; following that advice runs the
+                  recovery, then the rollback. A target on its own idle gate is refused,
+                  naming the plain recover that finishes it. A target with no recorded
+                  order, or recorded by an earlier release beside a gate from before the
+                  upgrade, is refused with the file unchanged; the refusal says the order is
+                  unknown, that releasing the gate does not establish it, and to check the
+                  host, names each transaction once, and names no plain recover. In every arm
+                  that follows the advice the file ends at its bytes from before every
+                  transaction and new work is admitted. Beside a running gate or recorded
+                  timers the manual rollback is refused and the file is unchanged.
           references_constraints: [C-01, C-06, C-07]
           priority: critical
 
@@ -698,6 +709,42 @@ spec:
                   acknowledgment command, and says the acknowledgment is not needed for it.
           references_constraints: [C-01, C-06]
           priority: high
+
+        - id: AC-32
+          description: |
+              Recovery does not restore an entry while a transaction prepared after it on
+              its host, or not known to be older, has no journal entry and still carries
+              its change: committed, staged, partially applied, or a run outcome with
+              steps pending. It refuses before any restoring command and names kensa
+              rollback --txn for that transaction, or says the order is unknown and asks
+              for the host to be checked. Following the printed text ends at the bytes
+              from before every transaction.
+          inputs:
+              fixture: |
+                  A two-step entry whose restoration of one step would fail, beside a newer
+                  committed transaction on its other file. An older entry and a committed
+                  transaction on one file, and a newer entry on another file whose
+                  restoration fails cleanly once. A committed transaction rolled back before
+                  the older entry's recovery. A newer committed transaction with no recorded
+                  order. In the store, transactions of each status, older and newer, on the
+                  host and elsewhere, with and without a recorded order, and order 0 against
+                  entries above and at the mark.
+          expected_output:
+              assertions: |
+                  The two-step entry is refused with no step restored, naming the committed
+                  transaction's rollback; that rollback runs, and recovery then restores both
+                  files. In the three-transaction case the newer entry parks, the older one is
+                  refused, the committed transaction's rollback is refused behind the newer
+                  gate, a plain recover finishes the newer entry and again refuses the older
+                  one naming the rollback, the rollback then runs, and the older entry
+                  recovers last; both files end at their original bytes and new work is
+                  admitted. A rolled-back committed transaction does not refuse the older
+                  entry. A newer change with no recorded order refuses, saying the order is
+                  unknown and to check the host. The store names exactly the newer carrying
+                  transactions on the host, the unordered one first, and order 0 only
+                  against an entry at or below the mark.
+          references_constraints: [C-01, C-06, C-07]
+          priority: critical
 
         - id: AC-28
           description: |

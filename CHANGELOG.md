@@ -98,9 +98,10 @@ any pair).
   with --sudo. On a host where the deadman never ran, with no
   /var/lib/kensa/deadman, no rollback has fired when the nearest directory
   that exists above it is a real directory the session can search; a symlink
-  or a directory it cannot search keeps the timers. An at(1) timer is found by the marker its queued job carries,
-  never by its job number alone, since at(1) reuses numbers; a job without the
-  marker is never removed. Timers held by the kensa agent process are not checked: the
+  or a directory it cannot search keeps the timers. An at(1) timer is found
+  by the marker its queued job carries, never by its job number alone, since
+  at(1) reuses numbers; a job without the marker is never removed. Timers
+  held by the kensa agent process are not checked: the
   acknowledgment rests on the operator's confirmation, which is safe only once
   the host has rebooted since the connection was lost. A timer whose rollback
   already ran is reported as fired, not canceled. A timer reads as gone on any
@@ -129,8 +130,8 @@ any pair).
   **Behavior change:** recovery now refuses an interrupted entry with no
   terminal row and no stored host, through both the CLI and the library.
   Before this change, library recovery called with no host filter restored
-  such an entry over the caller's connection. Supplying a host cannot establish which machine the
-  entry changed.
+  such an entry over the caller's connection. Supplying a host cannot
+  establish which machine the entry changed.
 
   **Behavior change:** `kensa rollback --txn` now exits 1 when the rollback
   is incomplete or only partly restored a step. The JSON result is still
@@ -163,41 +164,58 @@ any pair).
   cause is fixed and a plain recover restores it, and recover names each
   such step and its cause on stderr; a step whose restoration completion
   was lost with the connection is not named as unrestored, since whether
-  it restored is unknown, but as one that may or may not have run. A step
-  that can never be restored keeps the host gated. A restoration that fails with a definite
-  error keeps its journal entry while a step is pending.
+  it restored is unknown, but as one that may or may not have run; kensa
+  rollback --start counts such a rollback as unconfirmed rather than
+  failed, names the acknowledgment, and still exits 1. A step that can
+  never be restored keeps the host gated. A restoration that
+  fails with a definite error keeps its journal entry while a step is
+  pending.
 
   Interrupted transactions on one host are restored newest first, by the
   order in which they were prepared, so a file two of them changed ends at
-  its bytes from before both, for transactions this release recorded (see
-  the note on transactions left by older releases below). A transaction is refused while one prepared
-  after it on the same host still has steps to restore, whoever wrote its
-  outcome, and the refusal names that one and how to restore it first:
-  recover it, or, for a run whose own rollback failed, kensa rollback
-  --txn. Each transaction's record keeps the order it was prepared in, so
-  a committed transaction has one too. kensa rollback --txn checks this
-  order only against restoration gates: it passes the idle gate of a
-  transaction prepared before the one it rolls back, so the rollback a
-  refusal names goes ahead while the older transaction waits, and a newer
-  transaction is rolled back before an older one is recovered. It is
-  refused, before any change, by the idle gate of a transaction prepared
-  after the one it rolls back, naming a plain kensa recover and then the
-  rollback again; by the rolled-back transaction's own, naming the plain
-  recover that finishes it; and by any idle gate when the order is not
-  recorded (a transaction recorded by an older release), saying the order
-  is unknown. A running gate or recorded timers refuse it too. Against a newer transaction that holds no gate it does not check the
-  order, so roll back the newer transaction first. An acknowledgment always
-  lands once the transaction's own timers are confirmed canceled: its gate
-  replaces them, idle, and keeps new work refused while the restoration
-  waits its turn. Recovery cancels a transaction's own recorded timers
-  first, and a
-  transaction that another one's retained work refuses keeps its gate in
-  place of the timers it confirmed canceled, so two transactions on one host
-  never refuse each other forever. An idle gate, of a restoration not yet
-  started, never refuses another transaction's recovery, and refuses a
-  manual rollback only as described above; the leg of an arm that was not
-  confirmed always refuses both. Recover never resumes a run's own outcome. Other terminal outcomes remain honestly
-  recorded, and manual rollback retains its existing failed-step skip.
+  its bytes from before both. Each transaction's record keeps that order,
+  so a committed transaction has one too. A transaction is not restored,
+  and is refused before any restoring command, while one prepared after it
+  on the same host still has steps to restore or still carries its change:
+  an interrupted or failed one, whoever wrote its outcome, or a committed,
+  staged or partially applied one. The refusal names that transaction and
+  how to restore it first: recover it, or roll it back with kensa rollback
+  --txn. This refuses more than it must when the two changed different
+  files: an interrupted transaction followed by later committed work on
+  its host is recovered only once that work is rolled back, newest first.
+  Transactions recorded by an earlier release come before every
+  transaction this release prepares; against an interrupted transaction
+  left from before the upgrade their order is unknown, and recovery
+  refuses and asks for the host to be checked (see the note on
+  transactions left by older releases below).
+
+  kensa rollback --txn checks this order only against restoration gates.
+  It passes the idle gate of a transaction prepared before the one it
+  rolls back: that transaction has sent no restoring command since the
+  later change, since recovery does not restore it while that change is
+  on the host and new work is refused from its first restoring command
+  on. It is refused, before any change, by the idle gate of a transaction
+  prepared after the one it rolls back, naming a plain kensa recover and
+  then the rollback again; by the rolled-back transaction's own, naming
+  the plain recover that finishes it; and by an idle gate whose order
+  against it is unknown (a transaction that never prepared, one recorded
+  by an earlier release beside one left from before the upgrade, or an
+  edited store), saying that releasing the gate does not establish the
+  order and asking for the host to be checked. A running gate or recorded
+  timers refuse it too. Against a newer transaction that holds no gate it
+  does not check the order, so roll back the newer transaction first. An
+  acknowledgment always lands once the transaction's own timers are
+  confirmed canceled: its gate replaces them, idle, and keeps new work
+  refused while the restoration waits its turn. Recovery cancels a
+  transaction's own recorded timers first, and a transaction that another
+  one's retained work refuses keeps its gate in place of the timers it
+  confirmed canceled, so two transactions on one host never refuse each
+  other forever. An idle gate, of a restoration not yet started, never
+  refuses another transaction's recovery, and refuses a manual rollback
+  only as described above; the leg of an arm that was not confirmed always
+  refuses both. Recover never resumes a run's own outcome. Other terminal
+  outcomes remain honestly recorded, and manual rollback retains its
+  existing failed-step skip.
 
   Pruning keeps open PREPARE data and a session explicitly linked from that
   journal. Legacy open entries without such a link do not protect a session
@@ -315,10 +333,12 @@ any pair).
   **Migration:** stop all Kensa processes and close old database handles,
   take a consistent backup including outstanding WAL data, then upgrade.
   Internal migration 4 adds private resolution metadata, durable timer-leg
-  identity, a separate work-uncertainty flag, the order in which journal
-  entries were prepared (existing entries take their insertion order), and
-  an old-reader guard, without rewriting signed history. Do not mix old open handles, remove the
-  guard, or lower the version to force a downgrade. Older default
+  identity, a separate work-uncertainty flag, the order in which
+  transactions were prepared (existing journal entries take their
+  insertion order, and a recorded transaction whose entry is already gone
+  is marked as recorded before the upgrade), and an old-reader guard,
+  without rewriting signed history. Do not mix old open handles, remove
+  the guard, or lower the version to force a downgrade. Older default
   remediation binaries may first bootstrap the agent cache and handshake
   before store open, as in their ordinary run; the guard prevents database
   payload access and handler dispatch. Transient WAL/SHM may still appear.
@@ -329,7 +349,11 @@ any pair).
   host, including new work done since. A run whose own rollback failed under
   an older release keeps no journal entry, so newest-first order cannot see
   it. Before upgrading, recover interrupted transactions and roll back
-  failed runs with the old binary, or let their timers fire first.
+  failed runs with the old binary, or let their timers fire first. A
+  transaction recorded by an older release is ordered before every
+  transaction this release prepares. Against an interrupted transaction
+  left from before the upgrade its order is unknown: recovery and kensa
+  rollback --txn refuse that pair and ask for the host to be checked.
 - **Boolean flags show `[=true|false]` in help and the man page.** The flag
   library, `spf13/pflag`, moved to v1.1.0, which prints the explicit value
   syntax it accepts, for example `--sudo[=true|false]`. Parsing is unchanged.

@@ -129,16 +129,17 @@ func (s *SQLite) LoadRecoverableJournalEntries(ctx context.Context) ([]api.Journ
 // of hosts that were prepared after id and that still have steps to
 // restore: an entry with no terminal record, or a rollback_failed or errored
 // one whose safety record is unresolved with steps pending, whoever wrote
-// it. An id with no journal entry is an error.
+// it. An entry with no recorded order, which only an edited store has, is
+// returned too: it may be newer. An id with no journal entry is an error.
 func (s *SQLite) NewerJournalEntries(ctx context.Context, id uuid.UUID, hosts []string) ([]uuid.UUID, error) {
 	var seq sql.NullInt64
 	if err := s.db.QueryRowContext(ctx, `SELECT start_seq FROM recover_journal WHERE txn_id=?`, id.String()).Scan(&seq); err != nil {
 		return nil, fmt.Errorf("store: read the start order of %s: %w", id, err)
 	}
-	if !seq.Valid || len(hosts) == 0 {
+	if !seq.Valid || seq.Int64 <= 0 || len(hosts) == 0 {
 		return nil, fmt.Errorf("store: %s has no recorded start order", id)
 	}
-	args := []any{seq.Int64}
+	args := []any{seq.Int64, id.String()}
 	marks := make([]string, 0, len(hosts))
 	for _, h := range hosts {
 		marks = append(marks, "?")
@@ -147,9 +148,9 @@ func (s *SQLite) NewerJournalEntries(ctx context.Context, id uuid.UUID, hosts []
 	rows, err := s.db.QueryContext(ctx, `SELECT rj.txn_id FROM recover_journal rj
  LEFT JOIN transactions t ON t.id=rj.txn_id
  LEFT JOIN transaction_resolution m ON m.txn_id=rj.txn_id
- WHERE rj.start_seq > ? AND rj.host_id IN (`+strings.Join(marks, ",")+`) AND COALESCE(m.resolved,0)=0
+ WHERE (rj.start_seq IS NULL OR rj.start_seq > ?) AND rj.txn_id<>? AND rj.host_id IN (`+strings.Join(marks, ",")+`) AND COALESCE(m.resolved,0)=0
    AND (t.id IS NULL OR (t.status IN ('rollback_failed','errored') AND m.pending_json IS NOT NULL AND m.pending_json<>'[]'))
- ORDER BY rj.start_seq DESC`, args...)
+ ORDER BY rj.start_seq IS NULL DESC, rj.start_seq DESC`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("store: read newer entries than %s: %w", id, err)
 	}
@@ -171,14 +172,19 @@ func (s *SQLite) NewerJournalEntries(ctx context.Context, id uuid.UUID, hosts []
 
 // nextStartSeq is the next start order. One counter serves the journal and
 // the transactions rows, which keep a journal entry's order after the entry
-// is deleted, so no order is given twice while either row remains.
+// is deleted, so the new order is above every order a row now holds, and
+// above the migration's mark. An order whose rows were all deleted (the
+// largest, pruned) can be given again; no remaining row is compared with
+// the deleted one.
 const nextStartSeq = `(SELECT MAX(COALESCE((SELECT MAX(start_seq) FROM recover_journal), 0),
-        COALESCE((SELECT MAX(start_seq) FROM transactions), 0)) + 1)`
+        COALESCE((SELECT MAX(start_seq) FROM transactions), 0),
+        COALESCE((SELECT MAX(legacy_max) FROM start_order_mark), 0)) + 1)`
 
 // StartOrder returns the order id was prepared in, from its journal entry
-// or, once that is deleted, from its transactions row. known is false, with
-// no error, when neither records one: a transaction recorded before this
-// order existed, or one that never prepared.
+// or, once that is deleted, from its transactions row. A transaction
+// recorded before this order existed has order 0 (see StartAfter). known is
+// false, with no error, when neither row records one: a transaction that
+// never prepared, or an edited store.
 func (s *SQLite) StartOrder(ctx context.Context, id uuid.UUID) (seq int64, known bool, err error) {
 	var v sql.NullInt64
 	if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(
