@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sort"
 	"strings"
 
 	"github.com/google/uuid"
@@ -122,8 +123,7 @@ func shellWord(s string) string {
 // printTargetRefusal explains one target-identity refusal and, when a token
 // is offered, the exact command that accepts it.
 func printTargetRefusal(w io.Writer, tie *api.TargetIdentityError, verb string, cc commandContext) {
-	fmt.Fprintf(w, "  %s %s: %s\n", tie.Class, tie.TransactionID, tie.Reason)
-	fmt.Fprintf(w, "    recorded: %s\n    observed: %s\n", describeIdentity(tie.Recorded), describeIdentity(tie.Observed))
+	printTargetRefusalWithoutCommand(w, tie)
 	if tie.Token == "" {
 		fmt.Fprintln(w, "    no override is available for this finding")
 		return
@@ -133,6 +133,12 @@ func printTargetRefusal(w io.Writer, tie *api.TargetIdentityError, verb string, 
 	if cc.Host.Password != "" || cc.Host.SudoPassword != "" {
 		fmt.Fprintln(w, "    (passwords are not printed; supply them again as you did for this command)")
 	}
+}
+
+// printTargetRefusalWithoutCommand states one refusal and both identities.
+func printTargetRefusalWithoutCommand(w io.Writer, tie *api.TargetIdentityError) {
+	fmt.Fprintf(w, "  %s %s: %s\n", tie.Class, tie.TransactionID, tie.Reason)
+	fmt.Fprintf(w, "    recorded: %s\n    observed: %s\n", describeIdentity(tie.Recorded), describeIdentity(tie.Observed))
 }
 
 func describeIdentity(id *api.TargetIdentity) string {
@@ -187,8 +193,9 @@ func precheckRollbackTargets(ctx context.Context, dbPath string, hostCfg api.Hos
 	defer func() { _ = tr.Close() }()
 	outcome, observed, probeErr := targetid.Probe(ctx, tr, false)
 	cc := commandContext{Host: hostCfg, DBPath: dbPath}
-	refused := 0
-	for _, rec := range records {
+	refusals := make([]*api.TargetIdentityError, len(records))
+	refused, tokenless := 0, 0
+	for i, rec := range records {
 		refusal := targetid.Compare(rec.ID, rec.TargetIdentity, outcome, observed)
 		if refusal == nil {
 			continue
@@ -202,14 +209,57 @@ func precheckRollbackTargets(ctx context.Context, dbPath string, hostCfg api.Hos
 		if accept != "" {
 			refusal.Reason += targetid.SuppliedTokenNote(refusal)
 		}
-		refused++
-		printTargetRefusal(os.Stderr, refusal, "rollback", cc)
 		if len(ids) == 1 {
+			printTargetRefusal(os.Stderr, refusal, "rollback", cc)
 			return outcome, observed, refusal
 		}
+		refusals[i] = refusal
+		refused++
+		if refusal.Token == "" {
+			tokenless++
+		}
 	}
-	if refused > 0 {
-		return outcome, observed, fmt.Errorf("rollback refused: %d of %d transaction(s) in the session failed the target-identity check, so nothing was rolled back; where a refusal above prints a command, that command accepts the observation for its one transaction", refused, len(ids))
+	if refused == 0 {
+		return outcome, observed, nil
 	}
-	return outcome, observed, nil
+	// A session: each refusal is explained without its own command, and
+	// the commands that roll the session back one transaction at a time
+	// are listed together, newest first, because a newer transaction's
+	// inverse runs before an older one's. They are listed only when every
+	// refusal offers a token: a transaction that offers none cannot be
+	// rolled back on this machine, so neither can the session.
+	for _, refusal := range refusals {
+		if refusal != nil {
+			printTargetRefusalWithoutCommand(os.Stderr, refusal)
+		}
+	}
+	if tokenless > 0 {
+		return outcome, observed, fmt.Errorf("rollback refused: %d of %d transaction(s) in the session failed the target-identity check, so nothing was rolled back; %d of them offer no override, so the session cannot be rolled back on this machine", refused, len(ids), tokenless)
+	}
+	printSessionTxnCommands(os.Stderr, records, refusals, cc)
+	return outcome, observed, fmt.Errorf("rollback refused: %d of %d transaction(s) in the session failed the target-identity check, so nothing was rolled back; once you have confirmed this is the machine they changed, run the commands listed above one at a time, in the order shown", refused, len(ids))
+}
+
+// printSessionTxnCommands lists one rollback --txn command per transaction
+// of a refused session, newest first, carrying the token of each
+// transaction that was refused.
+func printSessionTxnCommands(w io.Writer, records []*api.TransactionRecord, refusals []*api.TargetIdentityError, cc commandContext) {
+	order := make([]int, len(records))
+	for i := range order {
+		order[i] = len(records) - 1 - i
+	}
+	sort.SliceStable(order, func(a, b int) bool {
+		return records[order[a]].StartedAt.After(records[order[b]].StartedAt)
+	})
+	fmt.Fprintln(w, "  to roll back this session one transaction at a time, newest first; each token accepts this observation for its one transaction only:")
+	for _, i := range order {
+		if refusals[i] != nil {
+			fmt.Fprintf(w, "      %s\n", targetCommand("rollback", cc, records[i].ID, refusals[i].Token))
+		} else {
+			fmt.Fprintf(w, "      %s --txn %s\n", connectionCommand("rollback", cc), records[i].ID)
+		}
+	}
+	if cc.Host.Password != "" || cc.Host.SudoPassword != "" {
+		fmt.Fprintln(w, "    (passwords are not printed; supply them again as you did for this command)")
+	}
 }

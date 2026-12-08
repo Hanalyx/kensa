@@ -98,12 +98,15 @@ func committedFixture(t *testing.T, identities []*api.TargetIdentity, session bo
 		}
 		pre.StepIndex = 0
 		id := uuid.New()
-		if err := s.PrepareTransaction(ctx, api.JournalEntry{TargetIdentity: identity, TxnID: id, HostID: "fixture.invalid", RuleID: fmt.Sprintf("rule-%d", i), Transactional: true, Phase: "applying", Cursor: 0, Intent: []api.Step{step}, CreatedAt: now}, []api.PreState{*pre}); err != nil {
+		// Each transaction starts a second after the one before it, so
+		// "newest first" names one order.
+		at := now.Add(time.Duration(i) * time.Second)
+		if err := s.PrepareTransaction(ctx, api.JournalEntry{TargetIdentity: identity, TxnID: id, HostID: "fixture.invalid", RuleID: fmt.Sprintf("rule-%d", i), Transactional: true, Phase: "applying", Cursor: 0, Intent: []api.Step{step}, CreatedAt: at}, []api.PreState{*pre}); err != nil {
 			t.Fatal(err)
 		}
 		results := []api.StepResult{{StepIndex: 0, Mechanism: "file_content", Capturable: true, Success: true}}
-		result := &api.TransactionResult{TransactionID: id, Status: api.StatusCommitted, Steps: results, StartedAt: now, FinishedAt: now, CommittedAt: &now,
-			Envelope: &api.EvidenceEnvelope{SchemaVersion: "v2", TransactionID: id, HostID: "fixture.invalid", RuleID: fmt.Sprintf("rule-%d", i), Decision: api.StatusCommitted, StartedAt: now, FinishedAt: now, ApplySteps: results, Signature: []byte{}}}
+		result := &api.TransactionResult{TransactionID: id, Status: api.StatusCommitted, Steps: results, StartedAt: at, FinishedAt: at, CommittedAt: &at,
+			Envelope: &api.EvidenceEnvelope{SchemaVersion: "v2", TransactionID: id, HostID: "fixture.invalid", RuleID: fmt.Sprintf("rule-%d", i), Decision: api.StatusCommitted, StartedAt: at, FinishedAt: at, ApplySteps: results, Signature: []byte{}}}
 		if err := s.PersistOutcome(ctx, result, store.Resolution{Resolved: true, Pending: []int{}}); err != nil {
 			t.Fatal(err)
 		}
