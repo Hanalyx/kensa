@@ -183,13 +183,48 @@ func (s *Service) GetSession(ctx context.Context, sessID uuid.UUID) (*store.Sess
 }
 
 // CommittedTxnIDs returns the committed transaction refs for a session,
-// earliest-first — the set `rollback --start` reverts. Shares the service's
-// store handle (see [Service.GetSession]).
+// earliest first. It is not a rollback order: undoing them in this order
+// can restore an intermediate state, and [Service.Rollback] refuses a
+// transaction while a newer one on its host may still hold a change. Use
+// [Service.SessionRollbackPlan], newest first. Shares the service's store
+// handle (see [Service.GetSession]).
 func (s *Service) CommittedTxnIDs(ctx context.Context, sessID uuid.UUID) ([]store.TxnRef, error) {
 	if s.store == nil {
 		return nil, fmt.Errorf("kensa: service has no store")
 	}
 	return s.store.CommittedTxnIDs(ctx, sessID)
+}
+
+// SessionRollbackPlan returns the transactions `rollback --start` reverts for
+// a session, newest first, and what that order was taken from, or
+// [store.ErrRollbackOrderUnknown] when no safe order can be established.
+// Shares the service's store handle (see [Service.GetSession]).
+func (s *Service) SessionRollbackPlan(ctx context.Context, sessID uuid.UUID) (store.SessionRollbackPlan, error) {
+	if s.store == nil {
+		return store.SessionRollbackPlan{}, fmt.Errorf("kensa: service has no store")
+	}
+	return s.store.SessionRollbackPlan(ctx, sessID)
+}
+
+// NewerRevertible returns the transactions on txnID's recorded host that a
+// rollback of txnID waits for: each may still hold a change and started
+// after txnID, or cannot be ordered against it. See
+// [store.SQLite.NewerRevertibleOn].
+func (s *Service) NewerRevertible(ctx context.Context, txnID uuid.UUID) ([]store.NewerRevertible, error) {
+	if s.store == nil {
+		return nil, fmt.Errorf("kensa: service has no store")
+	}
+	return s.store.NewerRevertibleForTxn(ctx, txnID)
+}
+
+// RuntimeResidueStanding reports whether txnID's latest manual rollback
+// restored its state on disk and left only runtime residue, so rollbacks of
+// older transactions on its host do not wait for it.
+func (s *Service) RuntimeResidueStanding(ctx context.Context, txnID uuid.UUID) (bool, error) {
+	if s.store == nil {
+		return false, fmt.Errorf("kensa: service has no store")
+	}
+	return s.store.RuntimeResidueStanding(ctx, txnID)
 }
 
 // Close releases owned resources. Safe to call multiple times.
