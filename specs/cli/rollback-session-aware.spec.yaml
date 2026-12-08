@@ -46,7 +46,10 @@ spec:
             Any manual rollback (--start, --txn, or the
             library) is refused while a newer transaction
             recorded under the same host name still holds
-            a change Kensa can restore. See C-12.
+            a change Kensa can restore. See C-12. Each
+            rollback is svc.RollbackCheckedTarget, after
+            every transaction passed the target-identity
+            check (C-03).
 
             **Hostname guard.** The session's
             denormalized hostname is compared against
@@ -195,7 +198,8 @@ spec:
               as restored by an earlier rollback and does
               not roll it back again. Final exit: 0 if
               every rollback attempted succeeded; 1 if any
-              failed or was partial.
+              failed or was partial. Each rollback is
+              svc.RollbackCheckedTarget (C-03).
           type: business
           enforcement: error
         - id: C-05

@@ -304,7 +304,7 @@ func (e *Engine) newerRestorationRefusal(ctx context.Context, keys []string, id 
 		return nil
 	}
 	other := newer[0]
-	first := "recover it first, then this one"
+	first := "recover it first, on the machine it recorded, then this one"
 	reader, _ := e.store.(interface {
 		Get(context.Context, uuid.UUID, ...api.GetOption) (*api.TransactionRecord, error)
 	})
@@ -323,7 +323,7 @@ func (e *Engine) newerRestorationRefusal(ctx context.Context, keys []string, id 
 			if !ResumableRestoration(record, marker) {
 				// Its manual rollback is refused beside this unfinished
 				// entry, and this entry cannot restore under its change.
-				first = "this release admits one unfinished transaction per host name and never records two under one name, so this store was written without that rule or edited. Kensa restores neither: restoring either one first could write over the other's change. Restore the host by hand to its state before both"
+				first = "its manual rollback is refused while this entry is unfinished, and this entry cannot restore under its change, so Kensa restores neither here: restoring either one first could write over the other's change. Two unfinished transactions are recorded under one host name when a gate clearance admitted new work on a replacement machine beside this entry, or when the store was written without the one-unfinished-transaction-per-host rule"
 			}
 		}
 	}

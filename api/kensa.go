@@ -420,7 +420,8 @@ func scanWithOptionalOverrides(ctx context.Context, scanner ScannerBackend, tran
 // machine which host it is, so another name or address for the same
 // machine is not matched. An empty host name is checked against the
 // retained work of every host.
-// A host holds one unfinished transaction at a time: while another
+// A host name holds one unfinished transaction at a time, except on a
+// replacement machine that a gate clearance admits beside it: while another
 // transaction on it is interrupted, has steps still to restore, or has an
 // unknown completion, new work is refused the same way, with an Error
 // naming that transaction and the command that finishes it.
@@ -537,8 +538,8 @@ func remediateWithOptionalOverrides(ctx context.Context, scanner ScannerBackend,
 // changed: a hostname or IP reused by another machine receives this
 // transaction's pre-state. Use [Kensa.RollbackCheckedTarget], which refuses
 // before any inverse when the connected target is not shown to be that
-// machine. Rollback waits for the per-host lock that a remediation by the
-// same Kensa instance holds; the wait ends with ctx.
+// machine. Rollback waits for the per-host lock that a remediation run by
+// the same engine holds; the wait ends with ctx.
 //
 // Returns [ErrNotYetImplemented] when [Config.Log] is nil or
 // [Config.Engine] is nil.
@@ -647,7 +648,8 @@ func (k *Kensa) Plan(ctx context.Context, host HostConfig, rule *Rule) (*Plan, e
 // machine which host it is, so another name or address for the same
 // machine is not matched. An empty host name is checked against the
 // retained work of every host.
-// A host holds one unfinished transaction at a time: while another
+// A host name holds one unfinished transaction at a time, except on a
+// replacement machine that a gate clearance admits beside it: while another
 // transaction on it is interrupted, has steps still to restore, or has an
 // unknown completion, new work is refused the same way, with an Error
 // naming that transaction and the command that finishes it.

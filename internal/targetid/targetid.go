@@ -3,9 +3,9 @@
 //
 // Two probes exist. The PREPARE probe may create the instance marker
 // /var/lib/kensa/instance-id once; the compensation probe only reads. Both
-// run as one POSIX sh script over the transaction's own transport and end
-// their output with a Sentinel line, so truncated output is never mistaken
-// for an identity.
+// run as one sh script over the transaction's own transport (it uses head -c
+// and mktemp, which POSIX does not define) and end their output with a
+// Sentinel line, so truncated output is never mistaken for an identity.
 package targetid
 
 import (
@@ -447,13 +447,13 @@ func Compare(txnID uuid.UUID, recorded *api.TargetIdentity, outcome Outcome, obs
 	// rewritten (CannotTellApart).
 	if observed == nil || observed.InstanceID == "" {
 		if CannotTellApart(recorded, observed) {
-			return refuse(api.TargetMismatch, false, "the recorded instance marker "+MarkerPath+" is absent on this target, and nothing else the transaction recorded tells this target apart from the recorded machine, so it may be that machine with its marker removed")
+			return refuse(api.TargetMismatch, false, "the recorded instance marker "+MarkerPath+" is absent on this target, and nothing else the transaction recorded tells this target apart from the recorded machine, so it may be that machine with its marker removed; "+CannotTellApartReason(recorded, observed))
 		}
 		return refuse(api.TargetMismatch, false, "the recorded instance marker "+MarkerPath+" is absent on this target; it is a different machine, a reinstall, or a lost /var/lib/kensa")
 	}
 	if observed.InstanceID != recorded.InstanceID {
 		if CannotTellApart(recorded, observed) {
-			return refuse(api.TargetMismatch, false, "the target's instance marker differs from the recorded one, and nothing else the transaction recorded tells this target apart from the recorded machine, so it may be that machine with its marker rewritten")
+			return refuse(api.TargetMismatch, false, "the target's instance marker differs from the recorded one, and nothing else the transaction recorded tells this target apart from the recorded machine, so it may be that machine with its marker rewritten; "+CannotTellApartReason(recorded, observed))
 		}
 		return refuse(api.TargetMismatch, false, "the target's instance marker differs from the recorded one; this is a different machine")
 	}
@@ -464,7 +464,7 @@ func Compare(txnID uuid.UUID, recorded *api.TargetIdentity, outcome Outcome, obs
 		case observed.MachineID == "":
 			unverified = append(unverified, "the recorded machine-id cannot be read now; check /etc/machine-id permissions, and whether this machine came from a template that kept "+MarkerPath)
 		case observed.MachineID != recorded.MachineID:
-			return refuse(api.TargetMismatch, false, "the target's machine-id differs from the recorded one; this is a different machine, or a clone that kept "+MarkerPath)
+			return refuse(api.TargetMismatch, false, "the target's machine-id differs from the recorded one; this is a different machine, a clone that kept "+MarkerPath+", or the recorded machine with its machine-id changed; if it is the recorded machine, put the recorded machine-id "+recorded.MachineID+" back in /etc/machine-id and rerun")
 		}
 	}
 	if recorded.HostKeysSHA256 != "" {

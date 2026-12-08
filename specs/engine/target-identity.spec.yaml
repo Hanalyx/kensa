@@ -244,10 +244,16 @@ spec:
               starts and before the first inverse. It refuses the whole session,
               with no host mutation, when any transaction fails the comparison,
               and names each refused transaction with both identities. It accepts
-              no token. When every refusal offers a token, the refusal lists one
-              rollback --txn command per transaction of the session, newest first,
-              each refused transaction's command carrying its own token, to be run
-              one at a time in that order. When any refusal offers no token, it
+              no token. When every refusal offers a token, the refusal prints
+              rollback --txn commands newest first, each refused transaction's
+              command carrying its own token. On a target with an instance marker
+              it lists one command per transaction, to be run one at a time in
+              that order. On a target without one it prints only the newest
+              transaction's command, followed by the kensa rollback --start
+              command to run after it, because in agent mode that command writes
+              the marker, which changes the other tokens. The listing writes
+              nothing. The order of the inverses of an admitted --start is set by
+              cli-rollback-session-aware, not here. When any refusal offers no token, it
               lists no command and says the session cannot be rolled back on this
               machine. Each transaction of an admitted session, and the one of
               kensa rollback --txn, is then rolled back through
@@ -277,6 +283,22 @@ spec:
               was restored and the agent was not started. The refusal of a first
               observation without a marker also names KENSA_NO_AGENT=1, unless
               the read was unknown.
+              One exception: recover --txn and rollback --txn with a token that
+              accepts a first observation without a marker. They check every
+              refusal the store can decide for that transaction, against the
+              observation the marker write will produce, and refuse before writing
+              if any applies. They then write the marker over the connection whose
+              identity the engine checks (recover: the restoration connection;
+              rollback: the precheck connection, while the engine checks its own
+              connection with a token computed over the marked observation), read
+              it back, refuse unless the read shows that marker with the same
+              machine-id and host-key digest, and bind the agent connection to the
+              marked observation as above. A failure after the write leaves the
+              marker and says so. A target that cannot hold the marker is bound by
+              an equal machine-id and an equal complete host-key digest on both
+              connections, with no marker on either; a missing machine-id or an
+              incomplete digest refuses. That binding cannot tell apart clones
+              that share both. With KENSA_NO_AGENT=1 no marker is written.
               Recovery uses the same first observation to decide whether to start
               the agent at all: it starts no agent when no entry it would act on
               matches the observation (or is accepted by the supplied token for
@@ -299,9 +321,12 @@ spec:
               target_mismatch with no token, told apart from the recorded machine.
               Nothing records a clearance implicitly. Default recovery records
               none; its refusal names the clearing command when the target is told
-              apart. An unreadable marker, a target that answered without an
-              identity, an unknown read, a token-offering refusal and a machine
-              that cannot be told apart record none.
+              apart, or says that a clearance already admits new work on it. An
+              unreadable marker, a target that answered without an identity, an
+              unknown read, a token-offering refusal, an acknowledgment given with
+              --accept-target and a machine that cannot be told apart record none.
+              A transaction holds one clearance: a clearance recorded on another
+              machine replaces the earlier one, which then admits nothing.
 
               Told apart. A target is told apart from the recorded machine only
               when its observed instance_id differs from the recorded one (absent,

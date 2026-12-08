@@ -1125,6 +1125,8 @@ func TestTargetIdentity_ClearanceAdmitsOnlyTheClearedMachine(t *testing.T) {
 	}
 	if tie := targetRefusal(t, report, id); tie.Class != api.TargetMismatch || len(report.Results) != 0 {
 		t.Fatalf("the cleared entry was not refused on B after new work: %+v", report)
+	} else if !strings.Contains(tie.Reason, "a gate clearance already admits new work on this machine beside it") || strings.Contains(tie.Reason, "to start new work on this machine beside it") {
+		t.Fatalf("the refusal on the cleared machine offers the clearing command again: %q", tie.Reason)
 	}
 	f.assertOpen(t, id)
 }
@@ -1146,6 +1148,11 @@ func TestTargetIdentity_NoClearanceForAMachineThatCannotBeToldApart(t *testing.T
 		t.Fatal(err)
 	}
 	tie := targetRefusal(t, report, id)
+	for _, want := range []string{"cannot be told apart from the recorded machine", "regenerate its machine-id", "check first, as root"} {
+		if !strings.Contains(tie.Reason, want) {
+			t.Fatalf("the refusal of a machine that cannot be told apart does not say %q: %q", want, tie.Reason)
+		}
+	}
 	if len(report.ClearedWithoutRestore) != 0 || strings.Contains(tie.Reason, "recorded a gate clearance") || strings.Contains(tie.Reason, "records a gate clearance") ||
 		!strings.Contains(tie.Reason, "nothing was canceled, restored or recorded") {
 		t.Fatalf("a machine that cannot be told apart was cleared or offered a clearance: %q %+v", tie.Reason, report)

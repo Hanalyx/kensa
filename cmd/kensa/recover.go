@@ -523,7 +523,10 @@ Where the evidence still points to the same machine (no identity was recorded,
 the SSH host keys were rotated, or a recorded part cannot be read now) the
 refusal prints a token; --txn UUID --accept-target TOKEN accepts that one
 observation for that one transaction. The token overrides the identity check
-only, never quiescence or a retained-deadman gate.
+only, never quiescence or a retained-deadman gate. In agent mode, a token that
+accepts a machine with no instance marker writes one first, once nothing the
+store can refuse applies, and binds the agent to it; the marker stays if the
+run fails after that. KENSA_NO_AGENT=1 writes none.
 An interrupted transaction whose machine is gone stays open, and recover --host
 exits 1 while it remains. When the refusal is a different machine with no
 override, --txn UUID --acknowledge-quiescence without --accept-target, run

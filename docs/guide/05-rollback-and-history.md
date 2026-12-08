@@ -138,11 +138,15 @@ Both modes check, before any inverse runs, that the host is the machine the
 transaction changed (see [Target identity](#target-identity)). A
 matching host name is not enough. `--start` checks every transaction of the
 session first and refuses the whole session, with nothing changed, if any
-one fails. It accepts no token. When every refusal offers a token, it lists
-one `kensa rollback --txn` command per transaction of the session, newest
-first, each refused one with its token. Once you have confirmed the
-machine, run them one at a time, in that order. When any refusal offers no
-token, it lists none, and the session cannot be rolled back on that
+one fails. It accepts no token. When every refusal offers a token, it prints
+`kensa rollback --txn` commands newest first, each refused one with its
+token. On a machine with Kensa's instance marker it lists one command per
+transaction; once you have confirmed the machine, run them one at a time,
+in that order. On a machine without the marker it prints only the newest
+transaction's command, then the `kensa rollback --start` command to run
+after it. That first command can write the marker, which changes the other
+tokens, so the second listing prints them again. When any refusal offers
+no token, it lists none, and the session cannot be rolled back on that
 machine.
 
 > What rollback restores depends on the mechanism. File mechanisms
@@ -603,6 +607,16 @@ restored and the agent was not started. Recovery starts no agent when no
 transaction it would act on matches the host or is accepted by a token. With `KENSA_NO_AGENT=1` no
 agent starts and this check does not run.
 
+When a token accepts a machine that has no marker, as for a transaction
+recorded by an earlier release, `kensa recover --txn` and `kensa rollback
+--txn` give it one before the agent starts. They first check everything the
+store can refuse for that transaction and refuse, writing nothing, if any
+of it applies. They then write the marker, read it back, and bind the agent
+to the marked machine. If the run fails after that, the marker stays and
+the error says so. A machine that cannot hold the marker is bound by its
+machine-id and SSH host keys instead, which cannot tell apart clones that
+share both. With `KENSA_NO_AGENT=1` no marker is written.
+
 **A replaced machine.** An unfinished transaction refuses new work under
 its host name (see
 [One unfinished transaction per host](#one-unfinished-transaction-per-host)).
@@ -628,6 +642,8 @@ and it is still refused on the new machine. After that:
   refused. The refusal names the cleared identity and the observed one.
 - An acknowledgment of the transaction on the recorded machine drops the
   clearance.
+- A transaction holds one clearance. Clearing it on another machine
+  replaces the earlier clearance, and the earlier machine is refused again.
 
 The new machine is told apart only when its marker differs from the
 recorded one, and its machine-id and host-key digest are both read and

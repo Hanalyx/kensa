@@ -168,3 +168,32 @@ func TestGateClearanceUndecodableFailsClosed(t *testing.T) {
 		}
 	}
 }
+
+// A transaction holds one clearance: recording one on another machine
+// replaces the earlier one, which then admits nothing.
+//
+// @spec target-identity
+// @ac AC-22
+func TestGateClearanceOnAnotherMachineReplacesTheEarlierOne(t *testing.T) {
+	t.Log("// @spec target-identity\n// @ac AC-22")
+	ctx := context.Background()
+	s := admissionStore(t)
+	id := openRecorded(t, s, "h")
+	prepare := func(observed *api.TargetIdentity) error {
+		entry := admissionEntry("h")
+		entry.TargetIdentity = observed
+		return s.PrepareAdmitted(ctx, entry, nil, []string{"h"})
+	}
+	for _, cleared := range []*api.TargetIdentity{clearOther, clearThird} {
+		if err := s.RecordGateClearance(ctx, id, "h", cleared); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var ue *UnfinishedError
+	if err := prepare(clearOther); !errors.As(err, &ue) {
+		t.Fatalf("the machine cleared first is still admitted after a later clearance: %v", err)
+	}
+	if err := prepare(clearThird); err != nil {
+		t.Fatalf("the machine cleared last is not admitted: %v", err)
+	}
+}

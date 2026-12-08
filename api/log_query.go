@@ -103,8 +103,9 @@ type TransactionRecord struct {
 	PreStates     []PreState        // Omitted if [WithoutPreStates] passed.
 	Envelope      *EvidenceEnvelope // Omitted if [WithoutEnvelope] passed.
 	FrameworkRefs []FrameworkRef
-	// TargetIdentity is the identity of the machine the transaction
-	// changed, or nil when none was recorded.
+	// TargetIdentity is the identity read at PREPARE, as Get returns it, or
+	// nil when none was recorded. Query does not fill it: it is nil in every
+	// record Query returns.
 	TargetIdentity *TargetIdentity
 }
 
