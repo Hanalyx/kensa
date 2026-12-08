@@ -2,11 +2,15 @@ id: selinux-policy-targeted
 title: Set SELinux policy to targeted
 description: >
   SELinux must use the targeted policy type to provide appropriate
-  mandatory access control for system services.
+  mandatory access control for system services. This rule checks the
+  policy type configured for the next boot (SELINUXTYPE in
+  /etc/selinux/config). It does not prove which policy is loaded now.
 rationale: >
   The targeted policy confines network-facing services while allowing
   most user processes to run unconfined. This provides a practical
-  balance of security and usability.
+  balance of security and usability. The SELINUXTYPE setting takes
+  effect only at boot, so after the file changes the loaded policy can
+  differ from it until the host restarts.
 severity: medium
 category: system
 tags: [selinux, policy, mandatory-access-control, stig]

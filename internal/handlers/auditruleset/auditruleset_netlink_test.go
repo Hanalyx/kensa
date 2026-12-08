@@ -201,8 +201,12 @@ func TestRollback_Netlink_PartialWhenStillLoaded(t *testing.T) {
 	}
 }
 
-// Netlink rollback reports a verified-partial restore when the kernel
-// rejects the unload (DeleteRule errors, e.g. EPERM on an immutable config).
+// Netlink rollback reports a partial restore when DeleteRule returns an
+// error. With go-libaudit v2.6.2 that is a failed send or receive: its
+// DeleteRule never parses the kernel's reply, so a kernel refusal such as
+// EPERM reaches Rollback as nil and is caught by the read-back instead
+// (TestRollback_Netlink_PartialWhenStillLoaded). The error text here
+// is only a stand-in.
 //
 // @spec auditnl-rule-set
 // @ac AC-06

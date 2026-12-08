@@ -25,7 +25,7 @@ spec:
             **Why a denominator is dangerous here, and what makes one
             honest.** A percentage invites the reading "we cover 34% of
             800-171, a competitor covers 60%". Most of 800-171 is not
-            host state at all. 142 objectives inside the covered
+            host state at all. 178 objectives inside the tiered
             families, plus 52 in families NIST writes as organizational,
             describe interviews, records, buildings and decisions. No
             configuration scanner evidences any of them, ours or
@@ -42,8 +42,9 @@ spec:
             evidenceable can depend on the fleet. On hosts whose
             accounts are local, an operator declares the authorized set
             and kensa compares it against the host; on hosts joined to a
-            directory the authority is off-box. Seven objectives move
-            between assessable and handoff on that basis alone. The
+            directory the authority is off-box. Eleven T3 objectives
+            (eight identity-conditional, three hardware-conditional)
+            leave the denominator on a joined fleet. The
             denominator is therefore computed from scan output, which
             already carries the `directory_joined` capability per host,
             and no single published percentage is emitted.
@@ -103,13 +104,15 @@ spec:
               be reported in a distinct `unclassified` bucket. They MUST
               NOT be folded into assessable or into boundary.
 
-              39 objectives are in this state today (CA 14, MA 10,
-              MP 15; see KN-KN-029), and at least one of them, 3.8.7,
-              has a shipped rule that plausibly evidences it. Absorbing
-              them into boundary would overstate what cannot be done;
-              absorbing them into assessable would overstate the
-              denominator. Either way the report would assert a
-              disposition nobody made.
+              Of the 320 objectives in the shipped catalog, 268 carry a
+              reviewed tier, the other 52 are boundary by family, and
+              none is unclassified. The bucket is empty today; it stays
+              so that an objective added
+              or reopened without a tier is visible rather than
+              absorbed. Absorbing one into boundary would overstate what
+              cannot be done; absorbing it into assessable would
+              overstate the denominator. Either way the report would
+              assert a disposition nobody made.
           type: security
           enforcement: error
         - id: C-04
@@ -118,7 +121,9 @@ spec:
               computed from that fleet's identity architecture, read
               from the `directory_joined` capability already present in
               scan output. A fleet with any joined host MUST report the
-              joined denominator for the affected objectives.
+              joined denominator, from which all eleven T3 objectives
+              (eight identity-conditional, three hardware-conditional)
+              leave.
           type: technical
           enforcement: error
         - id: C-05
@@ -168,7 +173,8 @@ spec:
               Given a scan report whose hosts are all local-accounts,
               the report uses the local-accounts denominator. Given one
               with a directory-joined host, it uses the joined
-              denominator for the seven identity-conditional objectives.
+              denominator, which excludes the eleven T3 objectives
+              (eight identity-conditional, three hardware-conditional).
           references_constraints: [C-04]
           priority: critical
         - id: AC-05

@@ -1,14 +1,15 @@
 id: usbguard-policy-configured
 title: Ensure USBGuard has a rule policy configured
 description: >
-  USBGuard must have an active rule policy loaded so that unauthorized
-  USB peripherals are blocked before they can connect. A running daemon
-  with no configured rules provides no protection.
+  USBGuard must have a rule policy configured so that unauthorized USB
+  peripherals are blocked before they can connect. The check passes when
+  "usbguard list-rules" returns at least one rule, which is the STIG's
+  test for this requirement.
 rationale: >
-  USBGuard enforces protection only when a policy is present. An enabled
-  and active service that has no rules loaded ("usbguard list-rules"
-  returns nothing) blocks nothing, leaving the system exposed to BadUSB
-  and data-exfiltration attacks via unauthorized peripherals.
+  The policy defines which USB devices are authorized. Without one, the
+  system cannot show which devices it allows and which it blocks, and the
+  STIG treats an empty or failing "usbguard list-rules" as a finding
+  unless the site shows another way unauthorized peripherals are blocked.
 severity: medium
 transactional: false
 category: services
@@ -20,11 +21,19 @@ references:
       vuln_id: "V-280964"
       stig_id: "RHEL-10-200562"
       severity: "CAT II"
+    rhel9:
+      vuln_id: "V-258038"
+      stig_id: "RHEL-09-291030"
+      severity: "CAT II"
+    rhel8:
+      vuln_id: "V-230524"
+      stig_id: "RHEL-08-040140"
+      severity: "CAT II"
   nist_800_53: ["CM-7", "SI-3"]
 
 platforms:
   - family: rhel
-    min_version: 10
+    min_version: 8
 
 implementations:
   - default: true

@@ -15,10 +15,8 @@ WHY THIS EXISTS
 WHAT IT DOES NOT DO
     It does not decide anything. Every tier here was assigned by a reviewer in
     S-1 and S-2 and lives in the corpus; this copies them. An objective with no
-    tier is emitted as unclassified rather than guessed, which is what
-    KN-KN-029 is about: 39 objectives (CA, MA, MP) are classified by nobody,
-    and at least 3.8.7 has a shipped rule, so neither "assessable" nor
-    "boundary" is a safe default.
+    tier is emitted as unclassified rather than guessed: neither "assessable"
+    nor "boundary" is a safe default for an objective nobody has read.
 
     Coverage verdicts are read from scratchpad/cmmc/mappings/ and are the
     numerator, kept separate from the tier on purpose. A tier says whether an
@@ -56,12 +54,14 @@ EXPECT_TOTAL = 320
 # reviewer tiered them individually.
 BOUNDARY_FAMILIES = {"AT", "IR", "PS", "PE", "RA"}
 
-# The seven objectives whose feasibility depends on where identity lives
+# The eight objectives whose feasibility depends on where identity lives
 # (DEC-2). Assessable on a local-accounts fleet; a partial handoff on a
-# directory-joined one.
+# directory-joined one. The coverage report drops every T3 objective on a
+# joined fleet, so eleven leave that denominator: these eight plus the three
+# hardware-conditional wireless objectives.
 IDENTITY_CONDITIONAL = {
     "3.1.1[d]", "3.5.3[c]", "3.5.3[d]", "3.5.6[b]",
-    "3.5.7[c]", "3.5.7[d]", "3.5.8[b]",
+    "3.5.7[c]", "3.5.7[d]", "3.5.8[b]", "3.7.5[a]",
 }
 
 
