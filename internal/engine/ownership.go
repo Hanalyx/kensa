@@ -264,7 +264,7 @@ func (e *RetainedDeadmanError) Unwrap() error { return e.cause }
 // retainedDeadmanRefusal refuses new work while any transaction other than
 // exclude has retained deadman work recorded under any of the host keys.
 func (e *Engine) retainedDeadmanRefusal(ctx context.Context, keys []string, exclude uuid.UUID) error {
-	return e.retainedWorkRefusal(ctx, keys, exclude, false)
+	return e.retainedWorkRefusal(ctx, keys, exclude, nil)
 }
 
 // newerRestorationRefusal refuses the restoration of id while an entry
@@ -322,12 +322,42 @@ func (e *Engine) newerRestorationRefusal(ctx context.Context, keys []string, id 
 
 // restorationRefusal is retainedDeadmanRefusal for a recovery about to
 // restore exclude. Another entry's idle restoration gate does not refuse
-// it: no restoration of that entry is running.
+// it: no restoration of that entry is running. Recovery orders entries
+// itself, by newerRestorationRefusal.
 func (e *Engine) restorationRefusal(ctx context.Context, keys []string, exclude uuid.UUID) error {
-	return e.retainedWorkRefusal(ctx, keys, exclude, true)
+	return e.retainedWorkRefusal(ctx, keys, exclude, func(r store.RetainedDeadman) bool { return r.RestorationIdle })
 }
 
-func (e *Engine) retainedWorkRefusal(ctx context.Context, keys []string, exclude uuid.UUID, restoring bool) error {
+type startOrderStore interface {
+	StartOrder(context.Context, uuid.UUID) (int64, bool, error)
+}
+
+// manualRollbackRefusal is retainedDeadmanRefusal for a manual rollback of
+// target. Only the idle restoration gates of entries prepared before target
+// let it pass: those entries wait for target, newest first. The idle gate
+// of a newer entry, the target's own, or one whose order against target is
+// not recorded (a committed target has no journal entry) refuses it, and
+// names a plain kensa recover, which resumes that entry first. Running
+// gates and recorded timers refuse it.
+func (e *Engine) manualRollbackRefusal(ctx context.Context, keys []string, target uuid.UUID) error {
+	var seq int64
+	known := false
+	if so, ok := e.store.(startOrderStore); ok {
+		s, k, err := so.StartOrder(ctx, target)
+		if err != nil {
+			return &RetainedDeadmanError{msg: fmt.Sprintf("could not read the start order of transaction %s, so it is not rolled back beside another transaction's restoration: %v", target, err), cause: err}
+		}
+		seq, known = s, k
+	}
+	return e.retainedWorkRefusal(ctx, keys, uuid.Nil, func(r store.RetainedDeadman) bool {
+		return r.RestorationIdle && r.TransactionID != target && known && r.StartKnown && r.StartSeq < seq
+	})
+}
+
+// retainedWorkRefusal refuses while a host key has retained deadman work
+// other than exclude's. A record for which pass returns true does not
+// refuse.
+func (e *Engine) retainedWorkRefusal(ctx context.Context, keys []string, exclude uuid.UUID, pass func(store.RetainedDeadman) bool) error {
 	rs, ok := e.store.(retainedDeadmanStore)
 	if !ok {
 		return nil
@@ -345,7 +375,7 @@ func (e *Engine) retainedWorkRefusal(ctx context.Context, keys []string, exclude
 			return &RetainedDeadmanError{msg: fmt.Sprintf("could not check host %q for retained deadman work, so no new work starts on it: %v", host, err), cause: err}
 		}
 		for _, record := range found {
-			if restoring && record.RestorationIdle {
+			if pass != nil && pass(record) {
 				continue
 			}
 			if !seen[record.TransactionID] {

@@ -49,6 +49,10 @@ type RetainedDeadman struct {
 	// and its completion is known, so no restoration of it is running. New
 	// work is still refused by it; another entry's restoration is not.
 	RestorationIdle bool
+	// StartSeq is the order the transaction's journal entry was prepared
+	// in; StartKnown is false when the entry has no recorded order.
+	StartSeq   int64
+	StartKnown bool
 }
 
 // QuiescenceAcknowledgmentPrecondition is the one operator-facing statement
@@ -354,7 +358,7 @@ func (s *SQLite) ParkRestoration(ctx context.Context, id uuid.UUID) error {
 // pending steps. Recovery refuses to restore an entry that has no journal
 // row, since it has no recorded start order.
 func (s *SQLite) RetainedDeadmen(ctx context.Context, host string, exclude uuid.UUID) ([]RetainedDeadman, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT m.txn_id,j.host_id,m.deadman_fires_at,m.deadman_legs_json,m.quiescence_unknown
+	rows, err := s.db.QueryContext(ctx, `SELECT m.txn_id,j.host_id,m.deadman_fires_at,m.deadman_legs_json,m.quiescence_unknown,j.start_seq
 	        FROM transaction_resolution m
 	        JOIN recover_journal j ON j.txn_id=m.txn_id
 	        WHERE m.resolved=0 AND m.deadman_legs_json IS NOT NULL
@@ -370,7 +374,8 @@ func (s *SQLite) RetainedDeadmen(ctx context.Context, host string, exclude uuid.
 		var firesAt sql.NullInt64
 		var raw sql.NullString
 		var unknown bool
-		if err := rows.Scan(&idText, &hostID, &firesAt, &raw, &unknown); err != nil {
+		var seq sql.NullInt64
+		if err := rows.Scan(&idText, &hostID, &firesAt, &raw, &unknown, &seq); err != nil {
 			return nil, err
 		}
 		id, err := uuid.Parse(idText)
@@ -382,7 +387,8 @@ func (s *SQLite) RetainedDeadmen(ctx context.Context, host string, exclude uuid.
 			return nil, err
 		}
 		r := RetainedDeadman{TransactionID: id, HostID: hostID, Legs: legs,
-			RestorationIdle: !unknown && len(legs) == 1 && IsRestorationGate(legs[0])}
+			RestorationIdle: !unknown && len(legs) == 1 && IsRestorationGate(legs[0]),
+			StartSeq:        seq.Int64, StartKnown: seq.Valid}
 		if firesAt.Valid {
 			r.FiresAt = time.Unix(0, firesAt.Int64).UTC()
 		}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -167,6 +168,20 @@ func (s *SQLite) NewerJournalEntries(ctx context.Context, id uuid.UUID, hosts []
 		out = append(out, newer)
 	}
 	return out, rows.Err()
+}
+
+// StartOrder returns the order id's journal entry was prepared in. known is
+// false, with no error, when id has no journal entry (a committed
+// transaction's is deleted) or the entry has no recorded order.
+func (s *SQLite) StartOrder(ctx context.Context, id uuid.UUID) (seq int64, known bool, err error) {
+	var v sql.NullInt64
+	switch err := s.db.QueryRowContext(ctx, `SELECT start_seq FROM recover_journal WHERE txn_id=?`, id.String()).Scan(&v); {
+	case errors.Is(err, sql.ErrNoRows):
+		return 0, false, nil
+	case err != nil:
+		return 0, false, fmt.Errorf("store: read the start order of %s: %w", id, err)
+	}
+	return v.Int64, v.Valid, nil
 }
 
 // LoadJournalEntry resolves an explicit UUID independently of host wiring.
