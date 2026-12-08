@@ -192,7 +192,11 @@ func TestLifecycleCommandTimeoutDoesNotEraseLaterFailureOrRecovery(t *testing.T)
 	t.Log("// @spec agent-stdio-subcommand")
 	t.Log("// @ac AC-11")
 	a := New()
-	a.commandTimeout = 50 * time.Millisecond
+	// The budget applies to every rollback command, the continuation
+	// included. It must cover a shell start under load, which once took
+	// longer than 50ms and left the continuation's file created but empty;
+	// exec sleep 30 still times out long before it ends.
+	a.commandTimeout = 2 * time.Second
 	file := filepath.Join(t.TempDir(), "next")
 	if _, err := a.ArmDeadman("timeout", time.Minute, []string{"exec sleep 30", fmt.Sprintf("printf recovered > %q", file)}); err != nil {
 		t.Fatal(err)
@@ -203,7 +207,7 @@ func TestLifecycleCommandTimeoutDoesNotEraseLaterFailureOrRecovery(t *testing.T)
 		t.Fatalf("timeout was lost: %v", err)
 	}
 	if data, e := os.ReadFile(file); e != nil || string(data) != "recovered" {
-		t.Fatalf("post-timeout continuation: %q %v", data, e)
+		t.Fatalf("post-timeout continuation: %q %v; drain outcome: %v", data, e, err)
 	}
 }
 
