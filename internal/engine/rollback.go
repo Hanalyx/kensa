@@ -25,12 +25,12 @@ func (e *Engine) rollback(ctx context.Context, transport api.Transport, applyRes
 		if x != nil {
 			x.mu.Lock()
 			state = x.steps[ar.StepIndex]
+			eligible := compensable(ar, state)
 			x.mu.Unlock()
-		}
-		if state != nil && state.unknown {
-			continue
-		}
-		if !ar.Success && (state == nil || !state.qualified || !state.classified || !state.ack) {
+			if !eligible {
+				continue
+			}
+		} else if !ar.Success {
 			continue
 		}
 		h := e.mustLookupHandler(ar.Mechanism)
@@ -56,15 +56,13 @@ func (e *Engine) rollback(ctx context.Context, transport api.Transport, applyRes
 			detect = func(err error) { x.detect(ar.StepIndex, err) }
 		}
 		if x != nil {
+			x.mu.Lock()
 			left := 0
 			for j := i; j >= 0; j-- {
-				s := applyResults[j]
-				state := x.steps[s.StepIndex]
-				if s.Capturable && (state == nil || !state.unknown) && (s.Success || (state != nil && state.qualified && state.classified && state.ack)) {
+				if s := applyResults[j]; s.Capturable && compensable(s, x.steps[s.StepIndex]) {
 					left++
 				}
 			}
-			x.mu.Lock()
 			x.rollbackLeft = left
 			x.mu.Unlock()
 		}
@@ -228,6 +226,17 @@ func (e *Engine) RollbackTransaction(ctx context.Context, transport api.Transpor
 		Source:     "manual",
 		ExecutedAt: rolledBackAt,
 	}, nil
+}
+
+// compensable reports whether a step is restored by compensation: not of
+// unknown completion, and either successful or a qualified failed step with
+// a classified acknowledgment. The caller holds x.mu, since a late handler
+// return marks a step unknown under it.
+func compensable(ar api.StepResult, state *attemptedStep) bool {
+	if state != nil && state.unknown {
+		return false
+	}
+	return ar.Success || (state != nil && state.qualified && state.classified && state.ack)
 }
 
 func incompleteManualRollback(marker *store.Resolution, at time.Time, recordingErr error) *api.RollbackResult {
