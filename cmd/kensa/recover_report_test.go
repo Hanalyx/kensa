@@ -93,3 +93,29 @@ func TestRenderRecoverReport(t *testing.T) {
 		}
 	})
 }
+
+// A restoration that failed names the step, its mechanism and the cause,
+// so the operator can fix the host before a plain recover resumes it.
+//
+// @spec recovery-replay
+// @ac AC-30
+func TestRecoverPrintsWhyARestorationFailed(t *testing.T) {
+	t.Log("// @spec recovery-replay\n// @ac AC-30")
+	var out, errOut bytes.Buffer
+	r := &api.TransactionResult{TransactionID: uuid.New(), Status: api.StatusRollbackFailed,
+		Envelope: &api.EvidenceEnvelope{RuleID: "rule-cf"},
+		RollbackResults: []api.RollbackResult{
+			{StepIndex: 1, Mechanism: "service_enabled", Success: true},
+			{StepIndex: 0, Mechanism: "file_content", Success: false, Detail: "write /etc/proof: is a directory"},
+		}}
+	if err := renderRecoverReport(&out, &errOut, &engine.RecoveryReport{Results: []*api.TransactionResult{r}}, "h"); err == nil {
+		t.Fatal("a failed restoration must make the command fail")
+	}
+	e := errOut.String()
+	if !strings.Contains(e, "step 0 (file_content) was not restored: write /etc/proof: is a directory") {
+		t.Fatalf("stderr does not name the failed step and its cause: %q", e)
+	}
+	if strings.Contains(e, "step 1") {
+		t.Fatalf("a restored step was reported as failed: %q", e)
+	}
+}

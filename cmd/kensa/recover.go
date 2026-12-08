@@ -283,6 +283,13 @@ func renderRecoverBody(out, errOut io.Writer, report *engine.RecoveryReport, hos
 			failed++
 		}
 		fmt.Fprintf(out, "  %s %s  rule=%s  status=%s  host_unchanged=%v\n", label, r.TransactionID, ruleID, r.Status, r.HostUnchanged)
+		// A step whose restoration failed is named with its cause, so the
+		// operator can fix the host before the plain recover that resumes it.
+		for _, rr := range r.RollbackResults {
+			if !rr.Success || rr.PartialRestore {
+				fmt.Fprintf(errOut, "  transaction %s: step %d (%s) was not restored: %s\n", r.TransactionID, rr.StepIndex, rr.Mechanism, rr.Detail)
+			}
+		}
 		if r.Error != nil {
 			fmt.Fprintf(errOut, "  transaction %s: %v\n", r.TransactionID, r.Error)
 		}
