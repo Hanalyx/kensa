@@ -15,11 +15,16 @@ func seedPruneJournal(t *testing.T, s *SQLite, id, sess uuid.UUID, when time.Tim
 	}
 }
 
+// Prune deletes a finished transaction's recovery metadata with it: a
+// resolved record, whatever it still lists, and an unrestorable residual
+// with nothing pending. (The schema rejects a resolved record whose
+// completion is unknown.)
+//
 // @spec cli-history-prune
 // @ac AC-11
 func TestPruneDeletesTerminalRecoveryMetadata(t *testing.T) {
 	t.Log("// @spec cli-history-prune\n// @ac AC-11")
-	for _, arm := range []string{"restorable", "unknown", "unrestorable"} {
+	for _, arm := range []string{"resolved with a step listed", "resolved with nothing listed", "unrestorable"} {
 		t.Run(arm, func(t *testing.T) {
 			s := openTestStore(t)
 			ctx := context.Background()
@@ -28,17 +33,14 @@ func TestPruneDeletesTerminalRecoveryMetadata(t *testing.T) {
 			sess := uuid.New()
 			id := insertPruneFixture(t, s, sess, "fixture", old)
 			seedPruneJournal(t, s, id, sess, old)
-			unknown := 0
-			pending := "[0]"
-			unrestorable := 0
-			if arm == "unknown" {
-				unknown = 1
+			resolved, unknown, pending, unrestorable := 1, 0, "[0]", 0
+			if arm == "resolved with nothing listed" {
+				pending = "[]"
 			}
 			if arm == "unrestorable" {
-				pending = "[]"
-				unrestorable = 1
+				resolved, pending, unrestorable = 0, "[]", 1
 			}
-			if _, err := s.db.Exec(`INSERT INTO transaction_resolution(txn_id,resolved,quiescence_unknown,pending_json,unrestorable) VALUES (?,0,?,?,?)`, id.String(), unknown, pending, unrestorable); err != nil {
+			if _, err := s.db.Exec(`INSERT INTO transaction_resolution(txn_id,resolved,quiescence_unknown,pending_json,unrestorable) VALUES (?,?,?,?,?)`, id.String(), resolved, unknown, pending, unrestorable); err != nil {
 				t.Fatal(err)
 			}
 			report, err := s.PruneSessions(ctx, now.Add(-7*24*time.Hour))
@@ -197,8 +199,11 @@ func TestPruneKeepsTheSessionOfADeadmanLinkedOnlyByItsTransaction(t *testing.T) 
 	}
 }
 
-// Prune keeps a terminal outcome whose restoration did not finish, with
-// its session, and deletes the near misses as ordinary history.
+// Prune keeps a terminal outcome that still holds its host, by the
+// predicate admission uses, with its session: steps pending or an unknown
+// completion, whatever its status and whether or not its journal entry is
+// left. It deletes the near misses (resolved, or nothing pending and the
+// completion known) as ordinary history.
 //
 // @spec cli-history-prune
 // @ac AC-11
@@ -207,17 +212,21 @@ func TestPruneRetainsUnfinishedRestorationAndSession(t *testing.T) {
 	now := time.Now().UTC()
 	old := now.Add(-30 * 24 * time.Hour)
 	for _, c := range []struct {
-		name    string
-		status  string
-		pending string
-		journal bool
-		kept    bool
+		name     string
+		status   string
+		pending  string
+		unknown  int
+		resolved int
+		journal  bool
+		kept     bool
 	}{
-		{"rollback_failed with pending steps", "rollback_failed", "[0]", true, true},
-		{"errored with pending steps", "errored", "[1,2]", true, true},
-		{"nothing pending", "rollback_failed", "[]", true, false},
-		{"no journal entry", "rollback_failed", "[0]", false, false},
-		{"a committed outcome", "committed", "[0]", true, false},
+		{"rollback_failed with pending steps", "rollback_failed", "[0]", 0, 0, true, true},
+		{"errored with pending steps", "errored", "[1,2]", 0, 0, true, true},
+		{"no journal entry", "rollback_failed", "[0]", 0, 0, false, true},
+		{"a committed outcome with a step pending", "committed", "[0]", 0, 0, true, true},
+		{"a completion that is unknown", "rollback_failed", "[]", 1, 0, true, true},
+		{"nothing pending and the completion known", "rollback_failed", "[]", 0, 0, true, false},
+		{"a resolved record", "rollback_failed", "[0]", 0, 1, true, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s := openTestStore(t)
@@ -231,7 +240,7 @@ func TestPruneRetainsUnfinishedRestorationAndSession(t *testing.T) {
 				// link can keep the session header.
 				seedPruneJournal(t, s, id, uuid.New(), old)
 			}
-			if _, err := s.db.Exec(`INSERT INTO transaction_resolution (txn_id,resolved,quiescence_unknown,pending_json) VALUES (?,0,1,?)`, id.String(), c.pending); err != nil {
+			if _, err := s.db.Exec(`INSERT INTO transaction_resolution (txn_id,resolved,quiescence_unknown,pending_json) VALUES (?,?,?,?)`, id.String(), c.resolved, c.unknown, c.pending); err != nil {
 				t.Fatal(err)
 			}
 			report, err := s.PruneSessions(context.Background(), now.Add(-7*24*time.Hour))
@@ -245,11 +254,15 @@ func TestPruneRetainsUnfinishedRestorationAndSession(t *testing.T) {
 				return
 			}
 			if report.UnfinishedRestorationsRetained != 1 || report.TransactionsDeleted != 0 || report.SessionsDeleted != 0 {
-				t.Fatalf("an unfinished restoration was not retained as one unit: %+v", report)
+				t.Fatalf("an unfinished transaction was not retained as one unit: %+v", report)
 			}
-			for _, table := range []string{"sessions", "transactions", "pre_states", "recover_journal", "transaction_resolution"} {
+			tables := []string{"sessions", "transactions", "pre_states", "transaction_resolution"}
+			if c.journal {
+				tables = append(tables, "recover_journal")
+			}
+			for _, table := range tables {
 				if n := countTable(t, s, table); n != 1 {
-					t.Errorf("an unfinished restoration lost %s: rows=%d", table, n)
+					t.Errorf("an unfinished transaction lost %s: rows=%d", table, n)
 				}
 			}
 		})

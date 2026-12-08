@@ -147,11 +147,13 @@ spec:
           description: |
               Retain unfinished PREPARE journal entries and their captured state. Retain their
               session header when the journal explicitly links one, including detected unknown
-              open work. Terminal rows are prunable as at base, including unknown or pending
-              metadata, unless a durable deadman leg can still gate host mutation. Retain that
-              terminal, its recovery data and its linked session until the owning path confirms
-              cancellation or the operator explicitly acknowledges; report the retained count
-              separately. Delete other terminal journal and marker metadata atomically with the
+              open work. Terminal rows are prunable as at base unless a durable deadman leg can
+              still gate host mutation, or the transaction is still unfinished on its host by the
+              predicate admission uses (an unresolved safety record with steps pending, an
+              unknown completion or unknown remote work, or recorded legs, whatever its status).
+              Retain that terminal, its recovery data and its linked session until the owning
+              path confirms cancellation, the operator explicitly acknowledges, or the record
+              resolves; report the retained counts separately. Delete other terminal journal and marker metadata atomically with the
               transaction.
               Legacy journals lacking session linkage do not establish session retention.
 
@@ -300,22 +302,25 @@ spec:
 
         - id: AC-11
           description: |
-              Prune retains open intent and unfinished restorations and atomically removes
-              other terminal recovery metadata.
+              Prune retains open intent and every transaction still unfinished on its host, by
+              the predicate admission uses, and atomically removes other terminal recovery
+              metadata.
 
           inputs:
               fixture: |
-                  Aged session-linked open PREPARE; terminal outcomes with unknown/pending
-                  markers; a terminal outcome with a durable deadman leg; and rollback_failed and
-                  errored outcomes with pending steps and an open journal entry, beside near
-                  misses (nothing pending, no journal entry, a committed status).
+                  Aged session-linked open PREPARE; a terminal outcome with a durable deadman leg;
+                  committed, partially applied, rollback_failed and errored outcomes with pending
+                  steps or an unknown completion, with and without a journal entry; beside near
+                  misses (a resolved record, an unrestorable residual with nothing pending, nothing
+                  pending with the completion known).
 
           expected_output:
               assertions: |
                   Open journal, captured state and linked session survive. The active-deadman
                   terminal, recovery data and session survive and are counted. Each unfinished
-                  restoration, its pre-states, journal, marker and session survive and are
-                  counted as unfinished restoration retained, and recovery can still resume it.
+                  transaction, its pre-states, journal, marker and session survive and are
+                  counted as unfinished transaction retained, and the store still reports it as
+                  unfinished on its host.
                   Other terminal rows, the near misses included, and their journal/marker are
                   deleted atomically.
 

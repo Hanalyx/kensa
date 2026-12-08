@@ -318,7 +318,7 @@ func (e *Engine) newerRestorationRefusal(ctx context.Context, keys []string, id 
 			if !ResumableRestoration(record, marker) {
 				// Its manual rollback is refused beside this unfinished
 				// entry, and this entry cannot restore under its change.
-				first = "this release admits one unfinished transaction per host and never records two, so this store was written without that rule or edited. Kensa restores neither: restoring either one first could write over the other's change. Restore the host by hand to its state before both"
+				first = "this release admits one unfinished transaction per host name and never records two under one name, so this store was written without that rule or edited. Kensa restores neither: restoring either one first could write over the other's change. Restore the host by hand to its state before both"
 			}
 		}
 	}
@@ -454,7 +454,9 @@ func (e *Engine) finishRoute(ctx context.Context, u store.Unfinished) string {
 		})
 		if reader != nil {
 			if record, err := reader.Get(ctx, u.TransactionID); err == nil && !ResumableRestoration(record, marker) {
-				if problem := e.pendingProblem(record, marker); problem != "" {
+				// A read that failed while checking leaves nothing decided: name
+				// the rollback, which checks again and refuses as retryable.
+				if problem, err := e.pendingProblem(ctx, record, marker); err == nil && problem != "" {
 					return fmt.Sprintf("transaction %s is a run whose own rollback left steps to restore, and %s", u.TransactionID, problem)
 				}
 				return fmt.Sprintf("transaction %s is a run whose own rollback left steps to restore, which recovery does not resume: run kensa rollback --host %s --txn %s%s, %s", u.TransactionID, host, u.TransactionID, where, flags)

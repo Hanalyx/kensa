@@ -20,8 +20,9 @@ type PruneReport struct {
 	UnresolvedTransactionsRetained int
 	DeadmanTransactionsRetained    int
 	// UnfinishedRestorationsRetained counts aged terminal transactions kept
-	// because a restoration did not finish: their pending steps can still be
-	// restored from the pre-states pruning would delete.
+	// because they still hold their host by the predicate admission uses (a
+	// step pending or a completion unknown, whatever the status): the
+	// command that finishes one needs the pre-states pruning would delete.
 	UnfinishedRestorationsRetained int
 	SessionsDeleted                int
 	TransactionsDeleted            int
@@ -43,10 +44,11 @@ type PruneReport struct {
 // Unfinished PREPARE entries retain their journal and explicitly linked session.
 // Terminal rows remain prunable with two exceptions. A durable deadman record
 // that can still gate host mutation is retained, with its journal, until it
-// is confirmed gone or explicitly acknowledged. A rollback_failed or errored
-// outcome whose restoration did not finish (unresolved, with pending steps
-// and an open journal) is retained with its pre-states, which recovery or
-// kensa rollback --txn needs to restore it.
+// is confirmed gone or explicitly acknowledged. A transaction that is still
+// unfinished on its host, by the predicate admission uses (an unresolved
+// safety record with steps pending, an unknown completion or recorded legs,
+// whatever its status), is retained with its pre-states, which the command
+// that finishes it needs.
 //
 // All work runs in a single SQLite transaction (C-02 in spec):
 // an interrupt mid-run leaves the store either fully pruned or
@@ -76,7 +78,7 @@ func (s *SQLite) PruneSessions(ctx context.Context, cutoff time.Time) (PruneRepo
 	        ((t.session_id IS NOT NULL AND s.started_at < ?)
 	         OR (t.session_id IS NULL     AND t.started_at < ?))
 	        AND m.deadman_legs_json IS NULL
-	        AND NOT (`+unfinishedRestoration+`)`,
+	        AND NOT `+heldBy("t.id"),
 		cutoffStr, cutoffStr,
 	)
 	if err != nil {
@@ -128,9 +130,9 @@ func (s *SQLite) PruneSessions(ctx context.Context, cutoff time.Time) (PruneRepo
 	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM transactions t
 	        LEFT JOIN transaction_resolution m ON m.txn_id=t.id
 	        LEFT JOIN sessions s ON s.id=t.session_id
-	        WHERE m.deadman_legs_json IS NULL AND (`+unfinishedRestoration+`) AND ((t.session_id IS NOT NULL AND s.started_at < ?)
+	        WHERE m.deadman_legs_json IS NULL AND `+heldBy("t.id")+` AND ((t.session_id IS NOT NULL AND s.started_at < ?)
 	          OR (t.session_id IS NULL AND t.started_at < ?))`, cutoffStr, cutoffStr).Scan(&report.UnfinishedRestorationsRetained); err != nil {
-		return report, fmt.Errorf("count retained unfinished restorations: %w", err)
+		return report, fmt.Errorf("count retained unfinished transactions: %w", err)
 	}
 
 	// Cascade DELETEs: per-txn rather than per-id-list to
@@ -190,10 +192,10 @@ func (s *SQLite) PruneSessions(ctx context.Context, cutoff time.Time) (PruneRepo
  WHERE j.session_id=sessions.id AND
    ((t.id IS NULL AND COALESCE(m.resolved,0)=0)
     OR m.deadman_legs_json IS NOT NULL
-    OR (`+unfinishedRestoration+`)))
+    OR `+heldBy("j.txn_id")+`))
  AND NOT EXISTS (SELECT 1 FROM transactions t
  LEFT JOIN transaction_resolution m ON m.txn_id=t.id
- WHERE t.session_id=sessions.id AND (m.deadman_legs_json IS NOT NULL OR (`+unfinishedRestoration+`)))`, cutoffStr)
+ WHERE t.session_id=sessions.id AND (m.deadman_legs_json IS NOT NULL OR `+heldBy("t.id")+`))`, cutoffStr)
 	if err != nil {
 		return report, fmt.Errorf("delete sessions: %w", err)
 	}
@@ -208,15 +210,6 @@ func (s *SQLite) PruneSessions(ctx context.Context, cutoff time.Time) (PruneRepo
 	}
 	return report, nil
 }
-
-// unfinishedRestoration matches, for a transaction row t and its resolution
-// row m, a terminal outcome whose restoration did not finish: the rows
-// LoadResumableJournalEntries selects. A run's own unresolved outcome with
-// pending steps and an open journal matches too, and is kept for the same
-// reason: its pre-states are what restores it.
-const unfinishedRestoration = `t.status IN ('rollback_failed','errored') AND m.resolved=0
-	AND m.pending_json IS NOT NULL AND m.pending_json<>'[]'
-	AND EXISTS (SELECT 1 FROM recover_journal rj WHERE rj.txn_id=t.id)`
 
 // txDelete runs a DELETE inside the given tx and returns the
 // affected-row count as int. Wrapper to keep PruneSessions's

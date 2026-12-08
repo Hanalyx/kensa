@@ -294,10 +294,11 @@ spec:
 
               A control-channel transaction MUST have a nonempty host before remote Arm. An
               empty host refuses before host work. An empty admission key fails closed when any
-              retained record exists. The cross-process before-Apply check covers contenders
-              that both arm and persist identities; two may both refuse. It does not serialize
-              an armed transaction against unarmed mutation, and the per-host lock is
-              in-process only.
+              retained record exists. Every PREPARE, armed or not, is admitted under the
+              store's write lock (transaction-log AC-22), so two processes sharing a store are
+              never both admitted, whichever arms. The before-Apply check after the arm remains
+              as a defense for a store written without that rule; two contenders there may both
+              refuse. The per-host lock is in-process only.
           type: security
           enforcement: error
 
@@ -1055,8 +1056,10 @@ spec:
           expected_output:
               assertions: |
                   The durable sentinel exists before remote Arm and concrete identities exist
-                  before the first Apply. Armed contenders cannot both reach Apply; both may
-                  refuse. No claim is made for mixed armed/unarmed cross-process work.
+                  before the first Apply. Contenders on one host, armed or not, are admitted at
+                  PREPARE under the write lock, so they cannot both reach Apply; armed
+                  contenders that both pass PREPARE in a store written without that rule may
+                  both refuse at the check after the arm.
                   An active or unknown leg refuses before mutation even after its fire time.
                   Only owning-path confirmed cancellation, recovery's confirmed cancellation
                   of the recorded legs, or explicit acknowledgment clears the gate; every

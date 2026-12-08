@@ -147,12 +147,20 @@ func (e *Engine) RollbackTransaction(ctx context.Context, transport api.Transpor
 
 	// A run's own outcome whose safety record still lists pending steps
 	// also restores those steps, from their captured pre-states, with the
-	// handler's own Rollback: the restoration its deadman would have run.
-	// A step the run reported failed is one of them when its deadman
-	// covered it. Every pending step must be restorable, or nothing runs.
+	// handler's own Rollback: the restoration its deadman, or recovery,
+	// would have run. A step the run reported failed is one of them when
+	// its deadman covered it or its completion was lost and then
+	// acknowledged. Every pending step must pass recovery's identity check,
+	// with the step the run recorded as its intent, and be restorable, or
+	// nothing runs. The run's other applied steps are dispatched as in any
+	// manual rollback, without that check.
 	var pending map[int]bool
 	if ownPending(record, resolution) {
-		if problem := e.pendingProblem(record, resolution); problem != "" {
+		problem, err := e.pendingProblem(ctx, record, resolution)
+		if err != nil {
+			return nil, fmt.Errorf("manual rollback refused before any change: the pending steps could not be checked: %w; nothing was changed; run it again", err)
+		}
+		if problem != "" {
 			return nil, fmt.Errorf("manual rollback refused before any change: %s", problem)
 		}
 		pending, _ = pendingSet(resolution.Pending, preStates)
@@ -313,34 +321,94 @@ func ownPending(record *api.TransactionRecord, marker *store.Resolution) bool {
 }
 
 // pendingProblem says why a manual rollback cannot restore every pending
-// step of record, or returns "": each must pass the validator recovery
-// uses, have a recorded step or a pre-state naming its mechanism, and a
-// registered handler that can restore it.
-func (e *Engine) pendingProblem(record *api.TransactionRecord, marker *store.Resolution) string {
+// step of record, or returns "". The pending steps and their pre-states
+// must pass the identity check recovery makes, against the controller's own
+// registry (never the agent-mode lookup, which reports any mechanism as
+// present), with the step the run recorded as intent and the journal's
+// intent step only where it recorded none; each recorded step must have
+// been captured; and each mechanism must have a registered handler that can
+// restore it. The run's other applied steps are not checked here.
+//
+// err reports a read that failed before the check could finish: nothing is
+// decided, and the caller should refuse as retryable, not as a problem.
+func (e *Engine) pendingProblem(ctx context.Context, record *api.TransactionRecord, marker *store.Resolution) (problem string, err error) {
 	cannot := fmt.Sprintf("pending step indices %v cannot all be restored by Kensa", marker.Pending)
 	tail := "; restore them by hand from the transaction's captured pre-states, which kensa history --txn shows; no command in this release clears the record, so this store keeps refusing new work on the host"
 	if _, valid := pendingSet(marker.Pending, record.PreStates); !valid {
-		return cannot + ": they do not match the captured pre-states" + tail
+		return cannot + ": they do not match the captured pre-states" + tail, nil
+	}
+	intent, pre, err := e.pendingBundle(ctx, record, marker.Pending)
+	if err != nil {
+		return "", err
+	}
+	if findings := e.validateRecoveryIdentity(intent, pre); len(findings) > 0 {
+		parts := make([]string, 0, len(findings))
+		for _, f := range findings {
+			parts = append(parts, fmt.Sprintf("%s at step %d (%q): %s", f.Code, f.StepIndex, f.Mechanism, f.Detail))
+		}
+		return fmt.Sprintf("%s: recovery's identity check refuses them: %s%s", cannot, strings.Join(parts, "; "), tail), nil
 	}
 	for _, index := range marker.Pending {
-		mechanism := findState(record.PreStates, index).Mechanism
 		for _, step := range record.Steps {
-			if step.StepIndex == index {
-				if !step.Capturable {
-					return fmt.Sprintf("%s: step %d was not captured%s", cannot, index, tail)
-				}
-				mechanism = step.Mechanism
+			if step.StepIndex == index && !step.Capturable {
+				return fmt.Sprintf("%s: step %d was not captured%s", cannot, index, tail), nil
 			}
 		}
-		h, ok := e.lookupHandler(mechanism)
+		mechanism := findState(pre, index).Mechanism
+		h, ok := e.registry.Get(mechanism)
 		if !ok {
-			return fmt.Sprintf("%s: step %d's mechanism %q has no handler%s", cannot, index, mechanism, tail)
+			return fmt.Sprintf("%s: step %d's mechanism %q has no handler%s", cannot, index, mechanism, tail), nil
 		}
 		if _, ok := h.(api.RollbackHandler); !ok {
-			return fmt.Sprintf("%s: step %d's mechanism %q cannot restore%s", cannot, index, mechanism, tail)
+			return fmt.Sprintf("%s: step %d's mechanism %q cannot restore%s", cannot, index, mechanism, tail), nil
 		}
 	}
-	return ""
+	return "", nil
+}
+
+// pendingBundle is what the pending steps are checked with: as intent, the
+// steps the run recorded at those indices (what the rollback dispatches)
+// and, only at an index the run recorded no step for, the journal entry's
+// intent step; and every pre-state the record holds at those indices,
+// duplicates included. The journal is read only when an index needs it; a
+// failed read is returned, not treated as a missing step.
+func (e *Engine) pendingBundle(ctx context.Context, record *api.TransactionRecord, pending []int) ([]api.Step, []api.PreState, error) {
+	want := map[int]bool{}
+	for _, index := range pending {
+		want[index] = true
+	}
+	var intent []api.Step
+	recorded := map[int]bool{}
+	for _, step := range record.Steps {
+		if want[step.StepIndex] {
+			intent = append(intent, api.Step{Index: step.StepIndex, Mechanism: step.Mechanism})
+			recorded[step.StepIndex] = true
+		}
+	}
+	needJournal := false
+	for _, index := range pending {
+		needJournal = needJournal || !recorded[index]
+	}
+	if js, ok := e.store.(interface {
+		LoadJournalEntry(context.Context, uuid.UUID) (api.JournalEntry, error)
+	}); ok && needJournal {
+		entry, err := js.LoadJournalEntry(ctx, record.ID)
+		if err != nil {
+			return nil, nil, fmt.Errorf("read the journal entry of %s: %w", record.ID, err)
+		}
+		for _, step := range entry.Intent {
+			if want[step.Index] && !recorded[step.Index] {
+				intent = append(intent, api.Step{Index: step.Index, Mechanism: step.Mechanism})
+			}
+		}
+	}
+	var pre []api.PreState
+	for _, ps := range record.PreStates {
+		if want[ps.StepIndex] {
+			pre = append(pre, ps)
+		}
+	}
+	return intent, pre, nil
 }
 
 // withPending returns steps with every pending step marked for

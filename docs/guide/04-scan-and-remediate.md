@@ -384,8 +384,9 @@ prints each refused rule to stderr, with the retained timers or the
 unfinished transaction and the command that finishes it, and exits `1`
 ("could not proceed"). The result document on stdout is still complete
 and valid in every output format. A host holds one unfinished transaction
-at a time: after an interruption or a failed rollback, run the command
-the refusal names, then remediate again. See
+at a time: after an interruption, or a run or recovery whose own rollback
+left a step to restore, run the command the refusal names, then
+remediate again. See
 [05 · Rollback and history](05-rollback-and-history.md#one-unfinished-transaction-per-host)
 and [retained deadman work](05-rollback-and-history.md#retained-deadman-work).
 

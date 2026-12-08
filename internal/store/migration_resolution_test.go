@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -224,4 +225,102 @@ func fileSum(t *testing.T, path string) string {
 		t.Fatal(err)
 	}
 	return fmt.Sprintf("%x", sha256.Sum256(b))
+}
+
+// logicalDump is every row of every table, sorted, read through a fresh
+// connection.
+func logicalDump(t *testing.T, path string) string {
+	t.Helper()
+	db, err := sql.Open("sqlite", dsn(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var tables []string
+	rows, err := db.Query(`SELECT name FROM sqlite_master WHERE type='table' ORDER BY name`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			t.Fatal(err)
+		}
+		tables = append(tables, name)
+	}
+	rows.Close()
+	var out []string
+	for _, table := range tables {
+		r, err := db.Query(`SELECT * FROM "` + table + `"`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cols, _ := r.Columns()
+		var lines []string
+		for r.Next() {
+			vals := make([]any, len(cols))
+			ptrs := make([]any, len(cols))
+			for i := range vals {
+				ptrs[i] = &vals[i]
+			}
+			if err := r.Scan(ptrs...); err != nil {
+				t.Fatal(err)
+			}
+			lines = append(lines, fmt.Sprintf("%s %v", table, vals))
+		}
+		r.Close()
+		sort.Strings(lines)
+		out = append(out, lines...)
+	}
+	return strings.Join(out, "\n")
+}
+
+// The migration refusal changes no store contents. A store closed cleanly
+// keeps its file bytes (above); a store left with a WAL that was never
+// checkpointed, as a killed process leaves it, has that WAL folded into the
+// main file when the refused open closes, so the file's bytes change while
+// its logical contents do not.
+//
+// @spec transaction-log
+// @ac AC-14
+func TestTheMigrationRefusalFoldsAnUncheckpointedWALWithoutChangingContents(t *testing.T) {
+	t.Log("// @spec transaction-log\n// @ac AC-14")
+	dir := t.TempDir()
+	source, image := filepath.Join(dir, "source.db"), filepath.Join(dir, "image.db")
+	raw := legacySchema(t, source)
+	if _, err := raw.Exec(`PRAGMA wal_autocheckpoint=0`); err != nil {
+		t.Fatal(err)
+	}
+	open := uuid.New()
+	if _, err := raw.Exec(`INSERT INTO recover_journal(txn_id,host_id,rule_id,transactional,phase,cursor,intent_json,created_at)
+ VALUES(?,'h','legacy',1,'applying',0,'[]','2026-11-01T00:00:00Z')`, open.String()); err != nil {
+		t.Fatal(err)
+	}
+	// The crash image: the main file and its WAL while the writer is open.
+	for _, suffix := range []string{"", "-wal"} {
+		b, err := os.ReadFile(source + suffix)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(image+suffix, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(image + "-wal"); err != nil || info.Size() == 0 {
+		t.Fatalf("the image has no WAL to fold, so it does not test the case: %v %v", info, err)
+	}
+	want := logicalDump(t, source)
+	before := fileSum(t, image)
+	if _, err := OpenSQLite(context.Background(), image); !errors.Is(err, ErrInterruptedLegacy) || !strings.Contains(err.Error(), open.String()) {
+		t.Fatalf("the crash image with an interrupted legacy entry was not refused: %v", err)
+	}
+	if fileSum(t, image) == before {
+		t.Fatal("the main file kept its bytes although a WAL was folded: the documented case did not occur")
+	}
+	if got := logicalDump(t, image); got != want {
+		t.Fatalf("the refused store's contents changed:\n got %s\nwant %s", got, want)
+	}
 }

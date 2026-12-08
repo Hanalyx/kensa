@@ -2,6 +2,8 @@ package engine_test
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -10,6 +12,8 @@ import (
 
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/engine"
+	"github.com/Hanalyx/kensa/internal/handler"
+	"github.com/Hanalyx/kensa/internal/handlers/filecontent"
 	"github.com/Hanalyx/kensa/internal/store"
 )
 
@@ -170,9 +174,18 @@ func TestNewWorkWaitsForTheHostsUnfinishedTransaction(t *testing.T) {
 			p.HostID = host
 			return p
 		}
-		r, err := f.engine.ExecutePlan(ctx, f.transport, plan())
+		refused := plan()
+		sent := len(f.transport.runs)
+		r, err := f.engine.ExecutePlan(ctx, f.transport, refused)
 		if err != nil || r.Status != api.StatusErrored || !r.HostUnchanged || r.Error == nil || !strings.Contains(r.Error.Error(), "plain kensa recover --host "+host) {
 			t.Fatalf("a plan beside an interrupted entry was not refused with its route: %+v %v", r, err)
+		}
+		// The read before the staleness capture refuses it, so it sends no
+		// capture or change command.
+		for _, command := range f.transport.runs[sent:] {
+			if strings.Contains(command, f.files[2]) {
+				t.Fatalf("the refused plan sent a command touching its target: %q", command)
+			}
 		}
 		fileIs(t, f, 2, f.before[2])
 		recoverPlain(t, f, id)
@@ -403,4 +416,252 @@ func TestAManualRollbackRestoresAnAcknowledgedLostCompletion(t *testing.T) {
 		t.Fatal("the record did not resolve after the lost step was restored")
 	}
 	admitted(t, f)
+}
+
+// uncapturedFile restores like file_content but reports itself not
+// capturable, so a pre-state that says capturable disagrees with it.
+type uncapturedFile struct{ *filecontent.Handler }
+
+func (*uncapturedFile) Name() string     { return "uncaptured_file" }
+func (*uncapturedFile) Capturable() bool { return false }
+
+// A manual rollback of a run's own outcome checks its pending steps before
+// any change, with recovery's identity check against the controller's
+// registry. The intent checked is the step the run recorded at each pending
+// index (what the rollback dispatches), and the journal's intent step only
+// where the run recorded none. Refused, with no command sent to the host
+// and the record unchanged: a pre-state whose mechanism differs from its
+// step's; a recorded step that disagrees with both its pre-state and its
+// journal step; two pre-states for one step (only a library caller can pass
+// such a record: the store keys pre-states by step); a pre-state whose
+// capturable flag disagrees with its handler; and a pending pre-state with
+// no step. The run's other applied steps are not checked here: they are
+// dispatched as any manual rollback dispatches them.
+//
+// @spec recovery-replay
+// @ac AC-29
+func TestAManualRollbackChecksItsPendingStepsAgainstTheRecordedSteps(t *testing.T) {
+	t.Log("// @spec recovery-replay\n// @ac AC-29")
+	ctx := context.Background()
+	registry := handler.NewRegistry()
+	registry.Register(filecontent.New())
+	registry.Register(&qualifiedFixture{filecontent.New()})
+	registry.Register(&uncapturedFile{filecontent.New()})
+	failed := []api.StepResult{{StepIndex: 0, Mechanism: "file_content", Capturable: true, Success: false, Detail: "write failed"}}
+	for _, arm := range []struct {
+		name    string
+		pending []int
+		tamper  func(*api.TransactionRecord)
+		finding engine.RecoveryFindingCode
+	}{
+		{"a pre-state whose mechanism differs from its step's", []int{0}, func(r *api.TransactionRecord) {
+			r.PreStates[0].Mechanism = "qualified_fixture"
+		}, engine.FindingMechanismMismatch},
+		{"a recorded step that disagrees with its pre-state and its journal step", []int{0}, func(r *api.TransactionRecord) {
+			r.Steps[0].Mechanism = "qualified_fixture"
+		}, engine.FindingMechanismMismatch},
+		{"two pre-states for one step", []int{0}, func(r *api.TransactionRecord) {
+			r.PreStates = append(r.PreStates, r.PreStates[0])
+		}, engine.FindingDuplicatePreStateIndex},
+		{"a capturable flag its handler disagrees with", []int{0}, func(r *api.TransactionRecord) {
+			r.PreStates[0].Mechanism = "uncaptured_file"
+			r.Steps[0].Mechanism = "uncaptured_file"
+		}, engine.FindingCapturabilityDisagreement},
+		{"a pending pre-state with no step", []int{1}, func(r *api.TransactionRecord) {
+			extra := r.PreStates[0]
+			extra.StepIndex = 1
+			r.PreStates = append(r.PreStates, extra)
+		}, engine.FindingUnmatchedPreState},
+	} {
+		t.Run(arm.name, func(t *testing.T) {
+			f := newCancellationFixture(t, engine.WithRegistry(registry))
+			id := entryOn(t, f, 0, "by run\n", nil, false)
+			marker := store.Resolution{Pending: arm.pending, Unrestorable: true, Residual: api.StatusRollbackFailed}
+			runOutcome(t, f, id, api.StatusRollbackFailed, marker, failed)
+			record, err := f.store.Get(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			arm.tamper(record)
+			before, err := f.store.LoadResolution(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sent := len(f.transport.runs)
+			rb, err := f.engine.RollbackTransaction(ctx, f.transport, record)
+			if err == nil || !strings.Contains(err.Error(), "refused before any change") || !strings.Contains(err.Error(), string(arm.finding)) {
+				t.Fatalf("the rollback of a bundle recovery refuses (%s) was not refused naming it: %+v %v", arm.finding, rb, err)
+			}
+			if got := f.transport.runs[sent:]; len(got) != 0 {
+				t.Fatalf("the refused rollback sent commands to the host: %q", got)
+			}
+			fileIs(t, f, 0, "by run\n")
+			after, err := f.store.LoadResolution(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if fmt.Sprintf("%+v", before) != fmt.Sprintf("%+v", after) {
+				t.Fatalf("the refused rollback changed the safety record: %+v -> %+v", before, after)
+			}
+			if stored, err := f.store.Get(ctx, id); err != nil || stored.Status != api.StatusRollbackFailed {
+				t.Fatalf("the refused rollback changed the record: %+v %v", stored, err)
+			}
+		})
+	}
+}
+
+// readMissesStore answers the pre-capture read with nothing unfinished,
+// as a read that lost a race would, while PREPARE still checks under the
+// write lock.
+type readMissesStore struct{ *store.SQLite }
+
+func (readMissesStore) UnfinishedOn(context.Context, []string, uuid.UUID) ([]store.Unfinished, error) {
+	return nil, nil
+}
+
+// New work beside an unfinished transaction sends no capture or change
+// command to the host: the read before capture refuses it, so no command
+// touches its target. When that read misses (a race), PREPARE refuses
+// under the write lock after the capture's reads and before any write, and
+// the target keeps its bytes.
+//
+// @spec recovery-replay
+// @ac AC-32
+func TestARefusedTransactionSendsNoCaptureOrChange(t *testing.T) {
+	t.Log("// @spec recovery-replay\n// @ac AC-32")
+	isWrite := func(command, target string) bool {
+		return strings.HasPrefix(command, "printf '%s' ") && strings.Contains(command, target)
+	}
+	// The matcher must recognize the write an admitted run sends, or the
+	// assertions below hold vacuously.
+	control := newCancellationFixture(t)
+	sent := len(control.transport.runs)
+	if r := workOn(t, control.engine, control); r.Status != api.StatusCommitted {
+		t.Fatalf("the control run was not admitted: %+v %v", r, r.Error)
+	}
+	// What an admitted run sends to the target before its first write is
+	// its capture's reads; the race arm may send those and nothing else.
+	recognized := false
+	var captureReads []string
+	for _, command := range control.transport.runs[sent:] {
+		if isWrite(command, control.files[2]) {
+			recognized = true
+			break
+		}
+		if strings.Contains(command, control.files[2]) {
+			captureReads = append(captureReads, command)
+		}
+	}
+	if !recognized || len(captureReads) == 0 {
+		t.Fatalf("the control run does not show a capture read and then a write: %q", control.transport.runs[sent:])
+	}
+	for _, arm := range []struct {
+		name   string
+		misses bool
+	}{{"the read before capture refuses", false}, {"the read misses and PREPARE refuses", true}} {
+		t.Run(arm.name, func(t *testing.T) {
+			f := newCancellationFixture(t)
+			id := entryOn(t, f, 0, "by A\n", nil, false)
+			if arm.misses {
+				registry := handler.NewRegistry()
+				registry.Register(filecontent.New())
+				f.engine = engine.New(engine.WithStore(readMissesStore{f.store}), engine.WithRegistry(registry))
+			}
+			sent := len(f.transport.runs)
+			refusedFor(t, f, id.String(), "plain kensa recover --host fixture")
+			var touched, writes []string
+			for _, command := range f.transport.runs[sent:] {
+				if strings.Contains(command, f.files[2]) {
+					touched = append(touched, command)
+				}
+				if isWrite(command, f.files[2]) {
+					writes = append(writes, command)
+				}
+			}
+			t.Logf("commands sent: %d; touching the target: %d; writes: %d", len(f.transport.runs[sent:]), len(touched), len(writes))
+			if len(writes) != 0 {
+				t.Fatalf("the refused transaction wrote to its target: %q", writes)
+			}
+			if !arm.misses && len(touched) != 0 {
+				t.Fatalf("the refused transaction captured or changed its target before the refusal: %q", touched)
+			}
+			if arm.misses && len(touched) == 0 {
+				t.Fatal("the race arm never reached capture, so it does not test the refusal at PREPARE")
+			}
+			if arm.misses {
+				// Every command touching the target is one of the capture's
+				// reads, in the order an admitted run sends them.
+				if len(touched) != len(captureReads) {
+					t.Fatalf("the refused transaction sent %d commands touching its target, not the %d capture reads: %q", len(touched), len(captureReads), touched)
+				}
+				for i, command := range touched {
+					if want := strings.ReplaceAll(captureReads[i], control.files[2], f.files[2]); command != want {
+						t.Fatalf("command %d touching the target is not the capture read:\n got %q\nwant %q", i, command, want)
+					}
+				}
+			}
+			if entries, err := f.store.LoadOpenJournalEntries(context.Background()); err != nil || len(entries) != 1 || entries[0].TxnID != id {
+				t.Fatalf("the refused transaction left a PREPARE: %+v %v", entries, err)
+			}
+		})
+	}
+}
+
+// journalReadFails is the store with LoadJournalEntry failing while fail
+// is set, as a busy or broken read would.
+type journalReadFails struct {
+	*store.SQLite
+	fail *bool
+}
+
+func (s journalReadFails) LoadJournalEntry(ctx context.Context, id uuid.UUID) (api.JournalEntry, error) {
+	if *s.fail {
+		return api.JournalEntry{}, errors.New("injected: journal read failed")
+	}
+	return s.SQLite.LoadJournalEntry(ctx, id)
+}
+
+// A failed read of the journal entry a pending step's check needs refuses
+// the manual rollback as retryable, changing nothing, and never as a
+// permanent identity problem; once the read succeeds, the same rollback
+// restores the step.
+//
+// @spec recovery-replay
+// @ac AC-29
+func TestAManualRollbackRetriesAFailedJournalRead(t *testing.T) {
+	t.Log("// @spec recovery-replay\n// @ac AC-29")
+	ctx := context.Background()
+	f := newCancellationFixture(t)
+	id := entryOn(t, f, 0, "by run\n", nil, false)
+	// The run recorded no step at index 0, so its check needs the journal.
+	runOutcome(t, f, id, api.StatusRollbackFailed, store.Resolution{Pending: []int{0}, Unrestorable: true, Residual: api.StatusRollbackFailed}, nil)
+	fail := true
+	registry := handler.NewRegistry()
+	registry.Register(filecontent.New())
+	e := engine.New(engine.WithStore(journalReadFails{f.store, &fail}), engine.WithRegistry(registry))
+	record, err := f.store.Get(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent := len(f.transport.runs)
+	rb, err := e.RollbackTransaction(ctx, f.transport, record)
+	if err == nil || !strings.Contains(err.Error(), "refused before any change") || !strings.Contains(err.Error(), "injected: journal read failed") ||
+		!strings.Contains(err.Error(), "run it again") || strings.Contains(err.Error(), "unmatched_prestate") || strings.Contains(err.Error(), "by hand") {
+		t.Fatalf("a failed journal read was not refused as retryable: %+v %v", rb, err)
+	}
+	if got := f.transport.runs[sent:]; len(got) != 0 {
+		t.Fatalf("the refused rollback sent commands to the host: %q", got)
+	}
+	fileIs(t, f, 0, "by run\n")
+	if !strings.Contains(workOn(t, e, f).Error.Error(), "kensa rollback --host fixture --txn "+id.String()) {
+		t.Fatal("while the read fails, new work is not refused naming the rollback")
+	}
+	fail = false
+	if rb, err := e.RollbackTransaction(ctx, f.transport, record); err != nil || !rb.Success {
+		t.Fatalf("the rollback did not restore once the read succeeded: %+v %v", rb, err)
+	}
+	fileIs(t, f, 0, f.before[0])
+	if !settled(t, f, id) {
+		t.Fatal("the restored transaction is not settled")
+	}
 }

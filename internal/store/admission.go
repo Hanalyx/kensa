@@ -51,6 +51,23 @@ func (e *UnfinishedError) Error() string {
 	return "store: the host has an unfinished transaction: " + strings.Join(ids, ", ")
 }
 
+// unfinishedResolution matches a safety record m that keeps its
+// transaction unfinished, whatever the transaction's status: unresolved,
+// with restorable steps pending, an unknown completion or unknown remote
+// work, or recorded legs. Admission and prune retention both use it, so
+// prune never deletes a record that still holds its host.
+const unfinishedResolution = `m.resolved = 0
+       AND ((m.pending_json IS NOT NULL AND m.pending_json <> '[]')
+            OR m.quiescence_unknown = 1 OR m.work_quiescence_unknown = 1
+            OR (m.deadman_legs_json IS NOT NULL AND m.deadman_legs_json <> '[]'))`
+
+// heldBy matches when the transaction whose id is the SQL expression id
+// has a safety record that keeps it unfinished. It is NULL-safe: a
+// transaction with no safety record is not held.
+func heldBy(id string) string {
+	return `EXISTS (SELECT 1 FROM transaction_resolution m WHERE m.txn_id = ` + id + ` AND ` + unfinishedResolution + `)`
+}
+
 // unfinishedQuery selects, for one host key, every transaction other than
 // the one given that is unfinished: a journal entry with no transactions
 // row; or an unresolved safety record with restorable steps pending, an
@@ -72,10 +89,7 @@ const unfinishedQuery = `SELECT id, host, kind FROM (
       FROM transaction_resolution m
       JOIN transactions t ON t.id = m.txn_id
       LEFT JOIN recover_journal j ON j.txn_id = m.txn_id
-     WHERE m.resolved = 0
-       AND ((m.pending_json IS NOT NULL AND m.pending_json <> '[]')
-            OR m.quiescence_unknown = 1 OR m.work_quiescence_unknown = 1
-            OR (m.deadman_legs_json IS NOT NULL AND m.deadman_legs_json <> '[]'))
+     WHERE ` + unfinishedResolution + `
 ) WHERE id <> ? AND (? = '' OR host = ?)
 ORDER BY seq IS NULL DESC, seq DESC, id`
 

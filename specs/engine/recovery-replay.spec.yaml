@@ -594,7 +594,11 @@ spec:
               whoever wrote its outcome, and the refusal names that entry and how to restore
               it first. Its acknowledgment still lands. Beside a newer run's own outcome with
               a step pending, a state only a store written without the admission rule holds,
-              neither is restored and the refusal says so.
+              neither is restored and the refusal says so. Note: in such a store an older
+              entry beside a newer committed change to the same target is not refused; it is
+              restored under that change, and the newer transaction stays committed. No
+              released store reaches this state: v0.13 stores with open entries are refused
+              at migration.
           inputs:
               fixture: |
                   An older entry with an at leg and its completion unknown, and a newer entry
@@ -632,7 +636,11 @@ spec:
               or their completion was lost and then acknowledged, including a step whose
               Apply failed, and resolves the record once every recorded step is restored; a
               lost completion is refused until it is acknowledged, and a pending step Kensa
-              cannot restore refuses before any change.
+              cannot restore refuses before any change. Before any change the pending steps
+              pass recovery's identity check against the controller's registry, with the step
+              the run recorded as intent and the journal's intent step only where none was
+              recorded; a finding refuses. A failed read of the journal entry that check
+              needs refuses as retryable. The run's other applied steps are not checked.
           inputs:
               fixture: |
                   A committed transaction on one file beside a later interrupted entry on
@@ -643,6 +651,11 @@ spec:
                   was not captured. A run with no deadman whose write landed and whose
                   completion was lost (SSH exit 255). A newer run outcome beside an older
                   entry whose restoration gate is running, or whose timers are recorded.
+                  Pending-step bundles: a pre-state whose mechanism differs from its step's;
+                  a recorded step that disagrees with its pre-state and its journal step; two
+                  pre-states for one step (library callers only); a capturable flag its
+                  handler disagrees with; a pending pre-state with no step. A pending step
+                  with no recorded step whose journal read fails, then succeeds.
           expected_output:
               assertions: |
                   The committed transaction's rollback is refused with its file unchanged,
@@ -657,7 +670,11 @@ spec:
                   acknowledgment, new work is refused naming the rollback, which leaves the
                   file at its bytes from before, resolves the record and admits new work.
                   Beside a running gate or recorded timers the manual rollback is refused
-                  and the file is unchanged.
+                  and the file is unchanged. Each pending-step bundle is refused naming its
+                  finding, with no command sent, the file unchanged and the record unchanged.
+                  The failed journal read is refused as retryable, naming no identity
+                  finding, with no command sent; once the read succeeds the same rollback
+                  restores the step and resolves the record.
           references_constraints: [C-01, C-06, C-07]
           priority: critical
 
@@ -714,7 +731,9 @@ spec:
                   unknown; a recovery that did not finish. A plan executed beside an
                   interrupted entry. Then a committed run, an unrestorable residual with
                   nothing pending, a partially applied run, and an errored run with nothing
-                  pending.
+                  pending. Separately, new work refused by the read before capture, and new
+                  work whose read misses the unfinished entry (a lost race) so that PREPARE
+                  refuses it.
           expected_output:
               assertions: |
                   Each refusal leaves the host unchanged and names, in order, the
@@ -724,7 +743,9 @@ spec:
                   refusal names its rollback. Following each route leaves the file at its
                   bytes from before, the transaction settled, and the new work committed. The
                   plan is refused, then committed after a plain recover. Every finished
-                  transaction admits new work.
+                  transaction admits new work. Work and a plan refused by the read before
+                  capture send no command that touches their target; work refused at PREPARE sends only its
+                  capture's reads, never a write, and leaves no PREPARE.
           references_constraints: [C-01, C-06, C-07]
           priority: critical
 

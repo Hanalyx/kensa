@@ -15,7 +15,8 @@ spec:
             query returns the unfinished restorations recovery may resume: rollback_failed or
             errored, unresolved, with pending steps and an open journal entry. Prune may delete
             terminal history and its marker/journal atomically, but retains open work, retained
-            deadman records and unfinished restorations.
+            deadman records and every transaction still unfinished on its host by the
+            predicate admission uses.
 
         related_specs:
             - engine-transaction

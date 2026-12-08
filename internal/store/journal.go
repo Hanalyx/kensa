@@ -193,7 +193,7 @@ const nextStartSeq = `(SELECT MAX(COALESCE((SELECT MAX(start_seq) FROM recover_j
 
 // StartOrder returns the order id was prepared in, from its journal entry
 // or, once that is deleted, from its transactions row. A transaction
-// recorded before this order existed has order 0 (see StartAfter). known is
+// recorded before this order existed has order 0. known is
 // false, with no error, when neither row records one: a transaction that
 // never prepared, or an edited store.
 func (s *SQLite) StartOrder(ctx context.Context, id uuid.UUID) (seq int64, known bool, err error) {

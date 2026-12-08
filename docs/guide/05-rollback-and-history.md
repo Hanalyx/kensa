@@ -161,11 +161,14 @@ host only while no other transaction there is unfinished:
 - one that holds recorded timers or a restoration gate.
 
 A committed, staged, partially applied, rolled-back or recovered
-transaction, a failed one with nothing left to restore, and a scan do not
-hold the host. The check and the new transaction's first durable write are
+transaction with nothing left on its record, a failed one with nothing
+left to restore, and a scan do not hold the host. The check and the new transaction's first durable write are
 one step under the store's write lock, so two `kensa` processes sharing a
 store are never both admitted. `remediate` also checks before it
-captures anything, so a refused rule sends no command to the host.
+captures anything, so a refused rule sends no capture or change command to
+the host; its read-only probes and its check still run. A rule that passes
+that read and then loses to another `kensa` process is refused when it
+records its capture, after the capture's reads and before any change.
 
 The refusal names the unfinished transaction and the command that
 finishes it:
@@ -181,16 +184,27 @@ finishes it:
   not resume: `kensa rollback --host HOST --txn UUID`.
 
 Run the command it names, then run the new work again. After an
-interruption or a failed rollback, nothing new runs on that host until
-that transaction is finished.
+interruption, or a run or recovery whose own rollback left a step to
+restore, nothing new runs on that host until that transaction is
+finished.
+
+The rule holds per host name. Another name or address for the same
+machine is not matched, and a transaction a library caller records with no
+host name is not seen by work on a named host; `kensa recover --host`
+cannot name it.
 
 Interrupted transactions are still restored newest first, by the order in
 which they were prepared. With one unfinished transaction per host that
-order matters only for a store written without this rule, or one edited
-by hand. There, an older
-interrupted transaction beside a newer run with a step to restore is
-refused, and Kensa restores neither; restore the host by hand to its state
-before both.
+order matters only for a store written without this rule (an unreleased
+development build of this change) or one edited by hand. There:
+
+- an older interrupted transaction beside a newer run with a step to
+  restore is refused, and Kensa restores neither; restore the host by hand
+  to its state before both;
+- an older interrupted transaction beside a newer committed change to the
+  same target is restored under that change: recovery writes the older
+  pre-state back, and the newer transaction stays recorded as committed.
+  Check the host's later changes before you recover such a store.
 
 `kensa rollback --txn` is refused, before anything changes, by:
 
@@ -207,9 +221,14 @@ not found by `kensa rollback --txn` at all; `kensa recover` restores it.
 When the transaction you roll back is a run whose own rollback left steps
 to restore, the rollback also restores the steps left pending, whether
 its deadman covered them or their completion was lost and then
-acknowledged, including a step whose apply failed. Each is restored from
-its captured pre-state, which must pass the same check recovery uses,
-with the mechanism's own rollback, as the deadman or recovery would have.
+acknowledged, including a step whose apply failed. Each pending step is
+checked first with the identity check recovery uses, against the step the
+run recorded (the journal's intent step only where the run recorded
+none), and is restored from its captured pre-state with the mechanism's
+own rollback, as the deadman or recovery would have. The run's other
+applied steps are rolled back as in any manual rollback, without that
+check. If the check cannot read what it needs, the rollback is refused
+with nothing changed; run it again.
 The write is the same whether or not the deadman already ran. A lost
 completion is refused until you acknowledge it. When every step the run
 recorded is restored, the transaction becomes `rolled_back` and the host
@@ -223,8 +242,11 @@ transaction's record, and editing the store by hand is not supported, so
 after you restore the host, this store keeps refusing new work on that
 host. Other hosts in the store are not affected.
 
-A manual rollback records nothing durable while it runs, and a committed
-transaction whose rollback fails partway stays committed. Such a host is
+A manual rollback records nothing durable while it runs, and it does not
+hold the host: new work started in another `kensa` process while it runs,
+or between its check and its first restore, is admitted. Do not start new
+work on a host you are rolling back. A committed transaction whose
+rollback fails partway stays committed. Such a host is
 not refused for new work, so after a failed manual rollback, rerun it, or
 restore the host by hand, before you run new work there.
 
@@ -237,7 +259,20 @@ upgrading, recover interrupted transactions with the old binary, or let
 their timers fire first. Opening a store that still holds one refuses the
 upgrade, changes nothing, and names each transaction; run the earlier
 release's `kensa recover` against each host, then open the store with
-this release.
+this release. (When the store holds a WAL that was never checkpointed,
+closing it folds that WAL into the main file: the file's bytes change, its
+contents do not.)
+
+That refusal covers the whole store: one such transaction on one host
+refuses every command against the store, for every host, until it is
+finished. Two cases have no route through the earlier release:
+
+- its `recover` must reach the host, so a transaction interrupted on a
+  host that no longer exists or cannot be reached cannot be finished.
+  Start a new store, and keep the old one for its history;
+- its `recover` does not check for later changes: it restores an
+  interrupted transaction's pre-state even under a later committed change
+  to the same target. Check the host's later changes before you run it.
 
 A rollback_failed or errored transaction recorded by an older release has
 no record of what is left to restore, so after the upgrade it does not
@@ -390,7 +425,7 @@ kensa history --stats                          # summary counts, then exit
 | `-a, --aggregate` | Aggregate key: `by_host`, `by_rule`, or `by_framework_control`. |
 | `--stats` | Print summary stats (sessions, transactions, by status / severity / host) and exit. |
 | `--format` | `table` (default), `json`, or `jsonl` (jsonl is transaction-list only). |
-| `--prune N` | Delete eligible history older than N days, including each deleted transaction's journal/resolution metadata; keep open PREPARE data and its explicitly linked session. **Destructive**; long-only. |
+| `--prune N` | Delete eligible history older than N days, including each deleted transaction's journal/resolution metadata. Keeps open PREPARE data and its explicitly linked session, every transaction that still holds its host, and recorded deadman timers, each with its session (see below). **Destructive**; long-only. |
 | `--force` | Skip the `--prune` confirmation prompt (required in non-interactive runs). |
 | `-q, --quiet` | Suppress default output. |
 
@@ -410,9 +445,11 @@ their sessions, however old:
 
 - a transaction whose deadman timers are still recorded, counted as
   `active deadman retained`;
-- a rollback_failed or errored transaction whose restoration did not finish
-  (unresolved, with pending steps and an open journal entry), counted as
-  `unfinished restoration retained`. Its pre-states are what restore it.
+- a transaction that still holds its host (see [One unfinished transaction
+  per host](#one-unfinished-transaction-per-host)): a step still to restore
+  or a completion that is unknown, whatever its status, counted as
+  `unfinished transaction retained`. Its pre-states are what finish it, so
+  prune never releases a host.
 
 The summary labels open journal entries as `open PREPARE retained`. None of
 the retained counts is a count of metadata that was deleted. Deleting an eligible session removes its deletable transactions,

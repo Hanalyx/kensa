@@ -259,3 +259,71 @@ func TestConcurrentProcessesAdmitOneTransactionPerHost(t *testing.T) {
 		t.Fatalf("the store holds %d PREPAREs on one host", n)
 	}
 }
+
+// Prune keeps every transaction that still holds its host, by the same
+// predicate admission uses, with its pre-states: an outcome with a step
+// pending whatever its status, and one whose completion is unknown. Once
+// pruned, a finished transaction no longer holds the host.
+//
+// @spec cli-history-prune
+// @ac AC-11
+func TestPruneKeepsEveryTransactionThatHoldsItsHost(t *testing.T) {
+	t.Log("// @spec cli-history-prune\n// @ac AC-11")
+	ctx := context.Background()
+	old := time.Now().UTC().Add(-30 * 24 * time.Hour)
+	outcome := func(t *testing.T, s *SQLite, status api.TransactionStatus, marker Resolution) uuid.UUID {
+		t.Helper()
+		entry := admissionEntry("h")
+		entry.CreatedAt = old
+		pre := []api.PreState{{StepIndex: 0, Mechanism: "file_content", Capturable: true, Data: map[string]any{"content": "before\n"}, CapturedAt: old}}
+		if err := s.PrepareTransaction(ctx, entry, pre); err != nil {
+			t.Fatal(err)
+		}
+		result := &api.TransactionResult{TransactionID: entry.TxnID, Status: status, StartedAt: old, FinishedAt: old,
+			Envelope: &api.EvidenceEnvelope{SchemaVersion: "v2", TransactionID: entry.TxnID, HostID: "h", RuleID: "r", Decision: status, StartedAt: old, FinishedAt: old, Signature: []byte{}}}
+		if err := s.PersistOutcome(ctx, result, marker); err != nil {
+			t.Fatal(err)
+		}
+		return entry.TxnID
+	}
+	for _, arm := range []struct {
+		name   string
+		status api.TransactionStatus
+		marker Resolution
+		held   bool
+	}{
+		{"a committed outcome with a step pending", api.StatusCommitted, Resolution{Pending: []int{0}}, true},
+		{"a partially applied outcome with a step pending", api.StatusPartiallyApplied, Resolution{Pending: []int{0}}, true},
+		{"an errored outcome whose completion is unknown", api.StatusErrored, Resolution{QuiescenceUnknown: true, WorkQuiescenceUnknown: true}, true},
+		{"a rollback_failed outcome whose completion is unknown", api.StatusRollbackFailed, Resolution{QuiescenceUnknown: true}, true},
+		{"a committed outcome with nothing left", api.StatusCommitted, Resolution{Resolved: true}, false},
+		{"an unrestorable residual with nothing pending", api.StatusRollbackFailed, Resolution{Unrestorable: true, Residual: api.StatusRollbackFailed}, false},
+	} {
+		t.Run(arm.name, func(t *testing.T) {
+			s := admissionStore(t)
+			id := outcome(t, s, arm.status, arm.marker)
+			if found, err := s.UnfinishedOn(ctx, []string{"h"}, uuid.Nil); err != nil || (len(found) == 1) != arm.held {
+				t.Fatalf("before prune, held=%v: %+v %v", arm.held, found, err)
+			}
+			if _, err := s.PruneSessions(ctx, time.Now().UTC().Add(-7*24*time.Hour)); err != nil {
+				t.Fatal(err)
+			}
+			found, err := s.UnfinishedOn(ctx, []string{"h"}, uuid.Nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !arm.held {
+				if len(found) != 0 {
+					t.Fatalf("a finished transaction holds the host after prune: %+v", found)
+				}
+				return
+			}
+			if len(found) != 1 || found[0].TransactionID != id {
+				t.Fatalf("prune released the host: %s is no longer unfinished: %+v", id, found)
+			}
+			if pre, err := s.LoadPreStates(ctx, id); err != nil || len(pre) != 1 {
+				t.Fatalf("prune deleted the pre-states the finishing command needs: %+v %v", pre, err)
+			}
+		})
+	}
+}
