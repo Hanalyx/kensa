@@ -178,7 +178,7 @@ func TestNearExpiryKeepsRestorerAndMarker(t *testing.T) {
 	if err := e.prepare(caller, txn, pre, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	r := e.executePrepared(e.withExecution(caller, txn), NewFakeTransport(), txn, txn.StartedAt, pre, true)
+	r := e.executePrepared(e.withExecution(caller, txn), NewFakeTransport(), txn, txn.StartedAt, pre, true, nil)
 	m, err := s.LoadResolution(context.Background(), txn.ID)
 	if timer.cancelCalls != 0 {
 		t.Errorf("last restorer canceled %d times: %+v", timer.cancelCalls, r)
@@ -215,7 +215,7 @@ func TestRetainedUnexpiredTimerBlocksLaterHostMutation(t *testing.T) {
 	if err := e.prepare(ctx, first, pre, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	failed := e.executePrepared(e.withExecution(ctx, first), NewFakeTransport(), first, first.StartedAt, pre, true)
+	failed := e.executePrepared(e.withExecution(ctx, first), NewFakeTransport(), first, first.StartedAt, pre, true, nil)
 	if failed.Status != api.StatusRollbackFailed || timer.arms != 1 || timer.cancels != 0 {
 		t.Fatalf("fixture did not retain its timer: result=%+v arms=%d cancels=%d", failed, timer.arms, timer.cancels)
 	}
@@ -294,7 +294,7 @@ func TestRetainedTimerGateDoesNotExpireByClock(t *testing.T) {
 	if err := e.prepare(ctx, first, pre, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	failed := e.executePrepared(e.withExecution(ctx, first), NewFakeTransport(), first, first.StartedAt, pre, true)
+	failed := e.executePrepared(e.withExecution(ctx, first), NewFakeTransport(), first, first.StartedAt, pre, true, nil)
 	if failed.Status != api.StatusRollbackFailed {
 		t.Fatalf("fixture did not retain the timer: %+v", failed)
 	}
@@ -331,7 +331,7 @@ func TestUnconfirmedArmBlocksSameHost(t *testing.T) {
 	if err := firstEngine.prepare(ctx, first, pre, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	unsafe := firstEngine.executePrepared(firstEngine.withExecution(ctx, first), NewFakeTransport(), first, first.StartedAt, pre, true)
+	unsafe := firstEngine.executePrepared(firstEngine.withExecution(ctx, first), NewFakeTransport(), first, first.StartedAt, pre, true, nil)
 	if unsafe.Error == nil || unsafe.HostUnchanged {
 		t.Fatalf("fixture did not record an unconfirmed arm: %+v", unsafe)
 	}
@@ -685,7 +685,7 @@ func TestTimerCancelFailureRetainsUnresolvedIntent(t *testing.T) {
 	if err := e.prepare(ctx, txn, pre, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	result := e.executePrepared(e.withExecution(ctx, txn), NewFakeTransport(), txn, txn.StartedAt, pre, true)
+	result := e.executePrepared(e.withExecution(ctx, txn), NewFakeTransport(), txn, txn.StartedAt, pre, true, nil)
 	marker, err := s.LoadResolution(ctx, txn.ID)
 	if err != nil || marker == nil || marker.Resolved || !marker.QuiescenceUnknown || len(marker.Pending) != 1 ||
 		result.HostUnchanged || result.Error == nil || !strings.Contains(result.Error.Error(), "exit 255") ||
@@ -733,7 +733,7 @@ func TestUnconfirmedArmIsNotClean(t *testing.T) {
 			if err := e.prepare(context.Background(), txn, pre, nil, nil); err != nil {
 				t.Fatal(err)
 			}
-			r := e.executePrepared(e.withExecution(context.Background(), txn), NewFakeTransport(), txn, txn.StartedAt, pre, true)
+			r := e.executePrepared(e.withExecution(context.Background(), txn), NewFakeTransport(), txn, txn.StartedAt, pre, true, nil)
 			m, err := s.LoadResolution(context.Background(), txn.ID)
 			if err != nil || m == nil {
 				t.Fatal(err)
@@ -792,7 +792,7 @@ func TestUncanceledCommitDoesNotWarnAboutClamps(t *testing.T) {
 	e := New(WithRegistry(reg), WithDeadman(panelImmediateTimer{}))
 	txn := &api.Transaction{ID: uuid.New(), HostID: "h", RuleID: "quiet-commit", StartedAt: time.Now(), Steps: []api.Step{{Index: 0, Mechanism: "fake"}}}
 	ctx := e.withExecution(context.Background(), txn)
-	r := e.executePrepared(ctx, NewFakeTransport(), txn, txn.StartedAt, []api.PreState{{StepIndex: 0, Mechanism: "fake"}}, true)
+	r := e.executePrepared(ctx, NewFakeTransport(), txn, txn.StartedAt, []api.PreState{{StepIndex: 0, Mechanism: "fake"}}, true, nil)
 	if executionOf(ctx).shortfall || r.Status != api.StatusCommitted || r.Error != nil {
 		t.Fatalf("uncanceled commit warned about an unused clamp: %+v", r)
 	}
@@ -850,7 +850,7 @@ func TestEngineArmingOwnsContext(t *testing.T) {
 	e := New(WithRegistry(reg), WithDeadman(timer))
 	txn := &api.Transaction{ID: uuid.New(), HostID: "h", RuleID: "arm", StartedAt: time.Now(), Steps: []api.Step{{Index: 0, Mechanism: h.Name()}}}
 	ctx := e.withExecution(caller, txn)
-	r := e.executePrepared(ctx, NewFakeTransport(), txn, txn.StartedAt, []api.PreState{{StepIndex: 0, Mechanism: h.Name(), Capturable: true, Data: map[string]interface{}{"fake": true}}}, true)
+	r := e.executePrepared(ctx, NewFakeTransport(), txn, txn.StartedAt, []api.PreState{{StepIndex: 0, Mechanism: h.Name(), Capturable: true, Data: map[string]interface{}{"fake": true}}}, true, nil)
 	if !timer.active || timer.cancels != 1 || h.ApplyCalls != 0 || !r.HostUnchanged {
 		t.Fatalf("arm ownership or cleanup lost: arm_active=%v cancels=%d apply=%d result=%+v", timer.active, timer.cancels, h.ApplyCalls, r)
 	}

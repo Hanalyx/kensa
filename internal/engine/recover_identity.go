@@ -96,6 +96,12 @@ type RecoveryReport struct {
 	// completion was lost: whether they restored is not known, so they are
 	// not reported as unrestored. The cut text names them.
 	Unconfirmed map[uuid.UUID][]int
+	// ClearedWithoutRestore are transactions whose explicit acknowledgment
+	// on a machine their identity check told apart recorded a gate
+	// clearance for that machine: work there is admitted beside them, and
+	// nothing of theirs was restored, canceled or resolved. Each is also
+	// in Refusals.
+	ClearedWithoutRestore []uuid.UUID
 }
 
 // validateRecoveryIdentity decides whether recovery can establish, one to

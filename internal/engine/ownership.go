@@ -15,6 +15,7 @@ import (
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/completion"
 	"github.com/Hanalyx/kensa/internal/store"
+	"github.com/Hanalyx/kensa/internal/targetid"
 )
 
 type executionKey struct{}
@@ -263,8 +264,12 @@ func (e *RetainedDeadmanError) Unwrap() error { return e.cause }
 
 // retainedDeadmanRefusal refuses new work while any transaction other than
 // exclude has retained deadman work recorded under any of the host keys.
-func (e *Engine) retainedDeadmanRefusal(ctx context.Context, keys []string, exclude uuid.UUID) error {
-	return e.retainedWorkRefusal(ctx, keys, exclude, nil)
+//
+// observed is the target identity already established for the work, or
+// nil. A transaction whose gate clearance admits it does not refuse; with
+// nil no clearance applies.
+func (e *Engine) retainedDeadmanRefusal(ctx context.Context, keys []string, exclude uuid.UUID, observed *api.TargetIdentity) error {
+	return e.retainedWorkRefusal(ctx, keys, exclude, nil, observed)
 }
 
 // newerRestorationRefusal refuses the restoration of id while an entry
@@ -329,8 +334,8 @@ func (e *Engine) newerRestorationRefusal(ctx context.Context, keys []string, id 
 // restore exclude. Another entry's idle restoration gate does not refuse
 // it: no restoration of that entry is running. Recovery orders entries
 // itself, by newerRestorationRefusal.
-func (e *Engine) restorationRefusal(ctx context.Context, keys []string, exclude uuid.UUID) error {
-	return e.retainedWorkRefusal(ctx, keys, exclude, func(r store.RetainedDeadman) bool { return r.RestorationIdle })
+func (e *Engine) restorationRefusal(ctx context.Context, keys []string, exclude uuid.UUID, observed *api.TargetIdentity) error {
+	return e.retainedWorkRefusal(ctx, keys, exclude, func(r store.RetainedDeadman) bool { return r.RestorationIdle }, observed)
 }
 
 // manualRollbackRefusal refuses a manual rollback of target while its host
@@ -340,11 +345,14 @@ func (e *Engine) restorationRefusal(ctx context.Context, keys []string, exclude 
 // one underneath it could write that one's pre-state over a change it
 // still has to restore, or the reverse. The unfinished transaction itself
 // passes, so a run's own outcome with steps pending is rolled back here.
-func (e *Engine) manualRollbackRefusal(ctx context.Context, keys []string, target uuid.UUID) error {
-	if err := e.retainedWorkRefusal(ctx, keys, uuid.Nil, func(r store.RetainedDeadman) bool { return r.RestorationIdle }); err != nil {
+// Another transaction whose gate clearance admits observed, the identity
+// the rollback's own check established, does not refuse it: that one
+// changed a different machine.
+func (e *Engine) manualRollbackRefusal(ctx context.Context, keys []string, target uuid.UUID, observed *api.TargetIdentity) error {
+	if err := e.retainedWorkRefusal(ctx, keys, uuid.Nil, func(r store.RetainedDeadman) bool { return r.RestorationIdle }, observed); err != nil {
 		return err
 	}
-	if err := e.unfinishedRefusal(ctx, keys, target, "this rollback is refused until it is finished, so it cannot restore underneath that transaction's change"); err != nil {
+	if err := e.unfinishedRefusal(ctx, keys, target, "this rollback is refused until it is finished, so it cannot restore underneath that transaction's change", observed); err != nil {
 		return err
 	}
 	rs, ok := e.store.(retainedDeadmanStore)
@@ -387,8 +395,9 @@ type unfinishedStore interface {
 
 // unfinishedRefusal refuses, with consequence, while a transaction other
 // than exclude is unfinished on any of keys. A store that cannot report
-// unfinished transactions admits.
-func (e *Engine) unfinishedRefusal(ctx context.Context, keys []string, exclude uuid.UUID, consequence string) error {
+// unfinished transactions admits. A transaction whose gate clearance
+// admits observed does not refuse; with nil no clearance applies.
+func (e *Engine) unfinishedRefusal(ctx context.Context, keys []string, exclude uuid.UUID, consequence string, observed *api.TargetIdentity) error {
 	us, ok := e.store.(unfinishedStore)
 	if !ok {
 		return nil
@@ -400,18 +409,20 @@ func (e *Engine) unfinishedRefusal(ctx context.Context, keys []string, exclude u
 		}
 		return &UnfinishedTransactionError{msg: fmt.Sprintf("could not check the host for unfinished transactions, so %s: %v%s", consequence, err, readFault(err)), cause: err}
 	}
-	return e.describeUnfinished(ctx, found, consequence)
+	return e.describeUnfinished(ctx, store.Blocking(found, observed), consequence, observed)
 }
 
 // describeUnfinished names each unfinished transaction and the command
-// that finishes it, or returns nil when there is none.
-func (e *Engine) describeUnfinished(ctx context.Context, found []store.Unfinished, consequence string) error {
+// that finishes it, or returns nil when there is none. A transaction with
+// a gate clearance that did not admit observed says so, naming both
+// machines.
+func (e *Engine) describeUnfinished(ctx context.Context, found []store.Unfinished, consequence string, observed *api.TargetIdentity) error {
 	if len(found) == 0 {
 		return nil
 	}
 	parts := make([]string, 0, len(found))
 	for _, u := range found {
-		parts = append(parts, e.finishRoute(ctx, u))
+		parts = append(parts, e.finishRoute(ctx, u)+clearanceNote(u.Clearance, observed))
 	}
 	return &UnfinishedTransactionError{msg: fmt.Sprintf("the host has an unfinished transaction, and %s: %s", consequence, strings.Join(parts, "; "))}
 }
@@ -528,7 +539,7 @@ func RouteStoreFault(err error) error {
 // retainedWorkRefusal refuses while a host key has retained deadman work
 // other than exclude's. A record for which pass returns true does not
 // refuse.
-func (e *Engine) retainedWorkRefusal(ctx context.Context, keys []string, exclude uuid.UUID, pass func(store.RetainedDeadman) bool) error {
+func (e *Engine) retainedWorkRefusal(ctx context.Context, keys []string, exclude uuid.UUID, pass func(store.RetainedDeadman) bool, observed *api.TargetIdentity) error {
 	rs, ok := e.store.(retainedDeadmanStore)
 	if !ok {
 		return nil
@@ -559,9 +570,24 @@ func (e *Engine) retainedWorkRefusal(ctx context.Context, keys []string, exclude
 	if len(keys) > 0 {
 		host = keys[0]
 	}
+	// A record's gate clearance is read only when it would refuse.
+	var cleared map[uuid.UUID]store.Unfinished
+	if len(retained) > 0 {
+		var err error
+		if cleared, err = e.clearances(ctx, keys, exclude); err != nil {
+			if ctx.Err() != nil {
+				return fmt.Errorf("check gate clearances: %w", err)
+			}
+			return &RetainedDeadmanError{msg: fmt.Sprintf("could not check host %q for gate clearances, so no new work starts on it: %v%s", host, err, readFault(err)), cause: err}
+		}
+	}
 	var records []string
 	for _, record := range retained {
-		records = append(records, describeRetained(record))
+		u, ok := cleared[record.TransactionID]
+		if ok && u.ClearedFor(observed) {
+			continue
+		}
+		records = append(records, describeRetained(record)+clearanceNote(u.Clearance, observed))
 	}
 	if len(records) > 0 {
 		label := fmt.Sprintf("host %q", host)
@@ -975,4 +1001,80 @@ func newerAdvice(subject, rerun string, found []store.NewerRevertible) string {
 			subject, strings.Join(unknown, ", ")))
 	}
 	return strings.Join(parts, "; ")
+}
+
+// clearances returns the unfinished transactions on keys, other than
+// exclude, that carry a gate clearance. A store that cannot report
+// unfinished transactions has none.
+func (e *Engine) clearances(ctx context.Context, keys []string, exclude uuid.UUID) (map[uuid.UUID]store.Unfinished, error) {
+	us, ok := e.store.(unfinishedStore)
+	if !ok {
+		return nil, nil
+	}
+	found, err := us.UnfinishedOn(ctx, keys, exclude)
+	if err != nil {
+		return nil, err
+	}
+	out := map[uuid.UUID]store.Unfinished{}
+	for _, u := range found {
+		if u.Clearance != nil {
+			out[u.TransactionID] = u
+		}
+	}
+	return out, nil
+}
+
+// clearanceNote says, for a transaction whose gate clearance did not admit
+// observed, which machine the clearance admits and which one this is.
+func clearanceNote(c *store.GateClearance, observed *api.TargetIdentity) string {
+	if c == nil {
+		return ""
+	}
+	seen := "this target's identity was not read"
+	if observed != nil {
+		seen = "this target has " + targetid.Describe(observed)
+	}
+	return fmt.Sprintf(" (a gate clearance recorded at %s admits work beside it only on the machine with %s; %s)", c.At.Format(time.RFC3339), targetid.Describe(c.Observed), seen)
+}
+
+// newWorkRefusal is the admission check new work makes before any command
+// is sent: retained deadman work, then unfinished transactions, on the
+// host keys. When every transaction that refuses carries a gate clearance,
+// it reads the target's identity, read-only, and checks again with it, so
+// new work proceeds only on a cleared machine and nothing is written on
+// any other. PREPARE checks again under the store's write lock with the
+// identity it records.
+func (e *Engine) newWorkRefusal(ctx context.Context, tr api.Transport, keys []string, exclude uuid.UUID) error {
+	check := func(observed *api.TargetIdentity) error {
+		if err := e.retainedDeadmanRefusal(ctx, keys, exclude, observed); err != nil {
+			return err
+		}
+		return e.unfinishedRefusal(ctx, keys, exclude, admissionConsequence, observed)
+	}
+	refusal := check(nil)
+	if refusal == nil || tr == nil {
+		return refusal
+	}
+	us, ok := e.store.(unfinishedStore)
+	if !ok {
+		return refusal
+	}
+	found, err := us.UnfinishedOn(ctx, keys, exclude)
+	if err != nil || len(found) == 0 {
+		return refusal
+	}
+	for _, u := range found {
+		if u.Clearance == nil {
+			return refusal
+		}
+	}
+	outcome, observed, perr := targetid.Probe(ctx, tr, false)
+	if outcome != targetid.Observed {
+		why := outcome.String()
+		if perr != nil {
+			why += ": " + perr.Error()
+		}
+		return fmt.Errorf("%w; the target's identity could not be read to check the clearance (%s)", refusal, why)
+	}
+	return check(observed)
 }

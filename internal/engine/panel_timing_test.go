@@ -101,7 +101,7 @@ func TestSuccessfulTimerCancelClearsFireWindow(t *testing.T) {
 	e := New(WithRegistry(reg), WithDeadman(panelImmediateTimer{}))
 	txn := &api.Transaction{ID: uuid.New(), HostID: "h", Transactional: false, StartedAt: time.Now().UTC(), Steps: []api.Step{{Index: 0, Mechanism: "fake"}}}
 	ctx := e.withExecution(context.Background(), txn)
-	r := e.executePrepared(ctx, NewFakeTransport(), txn, txn.StartedAt, []api.PreState{{StepIndex: 0, Mechanism: "fake", Capturable: false}}, true)
+	r := e.executePrepared(ctx, NewFakeTransport(), txn, txn.StartedAt, []api.PreState{{StepIndex: 0, Mechanism: "fake", Capturable: false}}, true, nil)
 	x := executionOf(ctx)
 	if !x.firesAt.IsZero() || r.Status != api.StatusCommitted || r.Error != nil {
 		t.Fatalf("canceled timer still constrains recording: fire=%v result=%+v", x.firesAt, r)

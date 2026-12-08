@@ -127,7 +127,8 @@ func (e *Engine) RollbackTransaction(ctx context.Context, transport api.Transpor
 // compares it with record.TargetIdentity. A refusal is a
 // [*api.TargetIdentityError] and leaves the store and the host unchanged.
 // opts.AcceptTarget overrides identity only, never the refusals of a
-// manual rollback that follow.
+// manual rollback that follow. The identity it observes is the one another
+// transaction's gate clearance may admit (manualRollbackRefusal).
 func (e *Engine) RollbackTransactionChecked(ctx context.Context, transport api.Transport, record *api.TransactionRecord, opts api.RollbackTargetOptions) (*api.RollbackResult, error) {
 	if record == nil {
 		return nil, fmt.Errorf("manual rollback: nil record")
@@ -137,16 +138,17 @@ func (e *Engine) RollbackTransactionChecked(ctx context.Context, transport api.T
 		return nil, err
 	}
 	defer release()
-	check := func() error {
-		return targetid.Check(ctx, transport, record.ID, record.TargetIdentity, opts.AcceptTarget)
+	check := func() (*api.TargetIdentity, error) {
+		return targetid.CheckObserved(ctx, transport, record.ID, record.TargetIdentity, opts.AcceptTarget)
 	}
 	return e.rollbackTransaction(ctx, transport, record, check)
 }
 
 // rollbackTransaction is the manual rollback body. The caller holds the host
 // lock. check, when non-nil, runs after the recover fence is taken and
-// before every other refusal, any store write and any host mutation.
-func (e *Engine) rollbackTransaction(ctx context.Context, transport api.Transport, record *api.TransactionRecord, check func() error) (*api.RollbackResult, error) {
+// before every other refusal, any store write and any host mutation, and
+// returns the identity it observed; without it no gate clearance applies.
+func (e *Engine) rollbackTransaction(ctx context.Context, transport api.Transport, record *api.TransactionRecord, check func() (*api.TargetIdentity, error)) (*api.RollbackResult, error) {
 	// Cross-process fence: a rollback mutates the host too, so hold the store's
 	// recover lock SHARED so a concurrent `kensa recover` can't fight it (#14).
 	// No-op on a bare engine; api.ErrRecoverActive if a recover holds exclusive.
@@ -155,8 +157,10 @@ func (e *Engine) rollbackTransaction(ctx context.Context, transport api.Transpor
 		return nil, rerr
 	}
 	defer recRelease()
+	var observed *api.TargetIdentity
 	if check != nil {
-		if err := check(); err != nil {
+		var err error
+		if observed, err = check(); err != nil {
 			return nil, err
 		}
 	}
@@ -169,7 +173,7 @@ func (e *Engine) rollbackTransaction(ctx context.Context, transport api.Transpor
 	// state, so a transaction already restored is told so rather than sent
 	// to undo a newer change.
 	keys := hostKeys(transport, record.HostID)
-	if err := e.manualRollbackRefusal(ctx, keys, record.ID); err != nil {
+	if err := e.manualRollbackRefusal(ctx, keys, record.ID, observed); err != nil {
 		return nil, fmt.Errorf("manual rollback refused: %w", err)
 	}
 

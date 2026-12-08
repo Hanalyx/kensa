@@ -29,6 +29,9 @@ type Resolution struct {
 	Residual              api.TransactionStatus
 	DeadmanFiresAt        time.Time
 	DeadmanLegs           []DeadmanLeg
+	// GateClearance, when set, admits work beside this unfinished
+	// transaction on one other machine. An acknowledgment drops it.
+	GateClearance *GateClearance
 }
 
 // DeadmanLeg is one durable scheduled-restorer identity. Marker is the
@@ -138,10 +141,10 @@ func (s *SQLite) LoadResolution(ctx context.Context, id uuid.UUID) (*Resolution,
 	var r Resolution
 	var pending sql.NullString
 	var firesAt sql.NullInt64
-	var legs sql.NullString
-	err := markScan(s.db.QueryRowContext(ctx, `SELECT resolved,quiescence_unknown,work_quiescence_unknown,pending_json,unrestorable,residual_status,deadman_fires_at,deadman_legs_json
+	var legs, clearance sql.NullString
+	err := markScan(s.db.QueryRowContext(ctx, `SELECT resolved,quiescence_unknown,work_quiescence_unknown,pending_json,unrestorable,residual_status,deadman_fires_at,deadman_legs_json,identity_clearance_json
         FROM transaction_resolution WHERE txn_id=?`, id.String()).
-		Scan(&r.Resolved, &r.QuiescenceUnknown, &r.WorkQuiescenceUnknown, &pending, &r.Unrestorable, &r.Residual, &firesAt, &legs))
+		Scan(&r.Resolved, &r.QuiescenceUnknown, &r.WorkQuiescenceUnknown, &pending, &r.Unrestorable, &r.Residual, &firesAt, &legs, &clearance))
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -161,6 +164,9 @@ func (s *SQLite) LoadResolution(ctx context.Context, id uuid.UUID) (*Resolution,
 	}
 	r.DeadmanLegs, err = decodeDeadman(legs)
 	if err != nil {
+		return nil, err
+	}
+	if r.GateClearance, err = decodeClearance(clearance); err != nil {
 		return nil, err
 	}
 	return &r, nil
@@ -223,7 +229,7 @@ func (s *SQLite) AcknowledgeQuiescenceForRestoration(ctx context.Context, id uui
 
 func (s *SQLite) acknowledge(ctx context.Context, id uuid.UUID, host string, legs any) error {
 	result, err := s.db.ExecContext(ctx, `UPDATE transaction_resolution
-	        SET quiescence_unknown=0,work_quiescence_unknown=0,clearance_at=?,deadman_fires_at=NULL,deadman_legs_json=?
+	        SET quiescence_unknown=0,work_quiescence_unknown=0,clearance_at=?,deadman_fires_at=NULL,deadman_legs_json=?,identity_clearance_json=NULL
 		WHERE txn_id=? AND resolved=0 AND (quiescence_unknown=1 OR deadman_legs_json IS NOT NULL)
         AND (EXISTS (SELECT 1 FROM recover_journal WHERE txn_id=?) OR EXISTS (SELECT 1 FROM transactions WHERE id=?))
         AND (?='' OR (NOT EXISTS(SELECT 1 FROM recover_journal WHERE txn_id=? AND host_id!='' AND host_id!=?)

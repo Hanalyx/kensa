@@ -123,10 +123,7 @@ func (e *Engine) ExecutePlan(ctx context.Context, transport api.Transport, plan 
 	if e.refusesEmptyHost(txn, arm) && txn.HostID == "" {
 		return e.errored(ctx, txn, startedAt, api.PhaseCapture, errMissingArmHost), nil
 	}
-	if err := e.retainedDeadmanRefusal(ctx, hostKeys(transport, txn.HostID), txn.ID); err != nil {
-		return e.errored(ctx, txn, startedAt, api.PhaseCapture, err), nil
-	}
-	if err := e.unfinishedRefusal(ctx, hostKeys(transport, txn.HostID), txn.ID, admissionConsequence); err != nil {
+	if err := e.newWorkRefusal(ctx, transport, hostKeys(transport, txn.HostID), txn.ID); err != nil {
 		return e.errored(ctx, txn, startedAt, api.PhaseCapture, err), nil
 	}
 	if err := ctx.Err(); err != nil {
@@ -201,7 +198,7 @@ func (e *Engine) ExecutePlan(ctx context.Context, transport api.Transport, plan 
 		return e.errored(ctx, txn, startedAt, api.PhaseCapture, err), nil
 	}
 	faultExitAfterPrepare()
-	return e.executePrepared(ctx, transport, txn, startedAt, plan.PreStates, arm), nil
+	return e.executePrepared(ctx, transport, txn, startedAt, plan.PreStates, arm, identity), nil
 }
 
 // FormatPlan renders plan for human display. The CLI calls this

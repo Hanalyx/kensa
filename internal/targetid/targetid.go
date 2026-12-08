@@ -196,6 +196,15 @@ func SameMachine(a, b *api.TargetIdentity) bool {
 		a.InstanceID == b.InstanceID && a.MachineID == b.MachineID && a.HostKeysSHA256 == b.HostKeysSHA256
 }
 
+// ClearanceAdmits reports whether a gate clearance recorded on the machine
+// cleared admits the observed target beside a transaction that recorded
+// recorded: observed is the cleared machine, all three parts and the
+// instance marker equal, and it is told apart from the recorded machine.
+// Nil or unmarked inputs admit nothing.
+func ClearanceAdmits(recorded, cleared, observed *api.TargetIdentity) bool {
+	return SameMachine(cleared, observed) && !CannotTellApart(recorded, observed)
+}
+
 // Clearable reports whether any target can ever be told apart from the
 // recorded machine: the record holds an instance marker, a machine-id and a
 // complete, non-empty host-key digest. Without all of them no gate clearance
@@ -434,21 +443,46 @@ func Compare(txnID uuid.UUID, recorded *api.TargetIdentity, outcome Outcome, obs
 // accept token equal to the refusal's own token accepts the observation.
 // A wrong token refuses with the current token named in the reason.
 func Check(ctx context.Context, t api.Transport, txnID uuid.UUID, recorded *api.TargetIdentity, accept string) error {
+	_, err := CheckObserved(ctx, t, txnID, recorded, accept)
+	return err
+}
+
+// CheckObserved is Check that also returns the observation it accepted,
+// for the gates that a clearance for that machine may pass.
+func CheckObserved(ctx context.Context, t api.Transport, txnID uuid.UUID, recorded *api.TargetIdentity, accept string) (*api.TargetIdentity, error) {
 	outcome, observed, perr := Probe(ctx, t, false)
 	refusal := Compare(txnID, recorded, outcome, observed)
 	if refusal == nil {
-		return nil
+		return observed, nil
 	}
 	if perr != nil {
 		refusal.Reason += " (" + perr.Error() + ")"
 	}
 	if accept != "" {
 		if refusal.Token != "" && accept == refusal.Token {
-			return nil
+			return observed, nil
 		}
 		refusal.Reason += SuppliedTokenNote(refusal)
 	}
-	return refusal
+	return nil, refusal
+}
+
+// Describe names an identity's parts for refusal texts.
+func Describe(id *api.TargetIdentity) string {
+	if id == nil {
+		return "no identity"
+	}
+	part := func(v, missing string) string {
+		if v == "" {
+			return missing
+		}
+		return v
+	}
+	keys := part(id.HostKeysSHA256, "none")
+	if id.HostKeysUnreadable {
+		keys = "not all readable"
+	}
+	return fmt.Sprintf("instance marker %s, machine-id %s, SSH host keys sha256 %s", part(id.InstanceID, "absent"), part(id.MachineID, "unreadable"), keys)
 }
 
 // SuppliedTokenNote explains why a supplied override token was not used.

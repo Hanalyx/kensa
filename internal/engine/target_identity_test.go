@@ -70,6 +70,29 @@ func newMachine(t *testing.T, content string) *machine {
 	return m
 }
 
+// replacementMachineID and replacementHostKey are the machine-id and host
+// key a replacement built from the same image regenerated.
+const (
+	replacementMachineID = "0123456789abcdef0123456789abcdef\n"
+	replacementHostKey   = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5cmVwbGFjZW1lbnQ root@replacement\n"
+)
+
+// newReplacement is a machine from the same image with a regenerated
+// machine-id and host keys and no instance marker yet.
+func newReplacement(t *testing.T, content string) *machine {
+	t.Helper()
+	m := newMachine(t, content)
+	m.write(t, "/etc/machine-id", replacementMachineID)
+	m.write(t, "/etc/ssh/ssh_host_ed25519_key.pub", replacementHostKey)
+	return m
+}
+
+// hasMarker reports whether m holds Kensa's instance marker.
+func (m *machine) hasMarker() bool {
+	_, err := os.Stat(m.path(targetid.MarkerPath))
+	return err == nil
+}
+
 func (m *machine) path(p string) string { return filepath.Join(m.root, p) }
 
 func (m *machine) write(t *testing.T, p, s string) {
@@ -216,6 +239,16 @@ func (f *identityFixture) remediateInterrupted(t *testing.T, m *machine, host st
 		t.Fatalf("PREPARE did not record the target's instance marker: %+v", entry.TargetIdentity)
 	}
 	return txn.ID
+}
+
+// journalIdentity is the identity id's journal entry recorded.
+func (f *identityFixture) journalIdentity(t *testing.T, id uuid.UUID) *api.TargetIdentity {
+	t.Helper()
+	entry, err := f.sqlite.LoadJournalEntry(context.Background(), id)
+	if err != nil || entry.TargetIdentity == nil {
+		t.Fatalf("journal identity of %s: %+v %v", id, entry, err)
+	}
+	return entry.TargetIdentity
 }
 
 func (f *identityFixture) assertOpen(t *testing.T, id uuid.UUID) {
@@ -818,7 +851,7 @@ func otherFakeMachine() *engine.FakeTransport {
 }
 
 // fakeIdentityEngine runs fake_ok transactions on an interruptible store.
-func fakeIdentityEngine(t *testing.T) (*engine.Engine, *interruptStore) {
+func fakeIdentityEngine(t *testing.T, options ...engine.Option) (*engine.Engine, *interruptStore) {
 	t.Helper()
 	s, err := store.OpenSQLite(context.Background(), filepath.Join(t.TempDir(), "store.db"))
 	if err != nil {
@@ -828,7 +861,7 @@ func fakeIdentityEngine(t *testing.T) (*engine.Engine, *interruptStore) {
 	r := handler.NewRegistry()
 	r.Register(&engine.FakeHandler{HandlerName: "fake_ok", IsCapturable: true})
 	is := &interruptStore{SQLite: s}
-	return engine.New(engine.WithStore(is), engine.WithRegistry(r)), is
+	return engine.New(append([]engine.Option{engine.WithStore(is), engine.WithRegistry(r)}, options...)...), is
 }
 
 func fakeTxn() *api.Transaction {
@@ -988,5 +1021,299 @@ func TestTargetIdentity_ResumedRestorationChecksTheTarget(t *testing.T) {
 	marker, err := f.store.LoadResolution(ctx, f.txn.ID)
 	if err != nil || marker == nil || marker.Resolved || len(marker.Pending) == 0 {
 		t.Fatalf("the refused resume changed the pending restoration: %+v %v", marker, err)
+	}
+}
+
+// A machine that replaced the recorded one under its host name is cleared
+// only by an explicit acknowledgment of the one entry there. The clearance
+// admits work on that machine alone: the recorded machine and any third
+// machine are still refused, with both identities named, and nothing is
+// written on a machine the clearance does not admit.
+//
+// @spec target-identity
+// @ac AC-22
+func TestTargetIdentity_ClearanceAdmitsOnlyTheClearedMachine(t *testing.T) {
+	t.Log("// @spec target-identity\n// @ac AC-22")
+	ctx := context.Background()
+	f := newIdentityFixture(t)
+	const host = "shared"
+	a, b := newMachine(t, "a-before\n"), newReplacement(t, "b-state\n")
+	id := f.remediateInterrupted(t, a, host)
+
+	// Before any clearance: refused, and no command reaches B at all.
+	if res, err := f.engine.Run(ctx, b, identityTxn(host), false); err != nil || res.Status == api.StatusCommitted || res.Error == nil ||
+		!strings.Contains(res.Error.Error(), "unfinished transaction") {
+		t.Fatalf("new work on B was not refused before a clearance: %+v %v", res, err)
+	}
+	if b.hasMarker() || len(b.runs) != 0 {
+		t.Fatalf("a refused run reached B: marker=%v runs=%q", b.hasMarker(), b.runs)
+	}
+	// Default recovery refuses and names the clearing command.
+	report, err := f.engine.RecoverReport(ctx, b, host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tie := targetRefusal(t, report, id); !strings.Contains(tie.Reason, "kensa recover --host "+host+" --txn "+id.String()+" --acknowledge-quiescence against this machine: that records a gate clearance for this machine only") ||
+		len(report.ClearedWithoutRestore) != 0 {
+		t.Fatalf("default recovery did not name the clearing command, or cleared: %q %+v", tie.Reason, report)
+	}
+	if m, _ := f.sqlite.LoadResolution(ctx, id); m == nil || m.GateClearance != nil {
+		t.Fatalf("default recovery recorded a clearance: %+v", m)
+	}
+
+	// The explicit acknowledgment of this entry on B clears it for B.
+	report, err = f.engine.RecoverSelected(ctx, b, host, id, engine.RecoverOptions{AcknowledgeQuiescence: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tie := targetRefusal(t, report, id)
+	for _, want := range []string{"created Kensa's instance marker " + targetid.MarkerPath, "recorded a gate clearance for this machine", "nothing was canceled, restored or resolved", "it is still refused here"} {
+		if !strings.Contains(tie.Reason, want) {
+			t.Fatalf("clearance text lacks %q: %q", want, tie.Reason)
+		}
+	}
+	if len(report.ClearedWithoutRestore) != 1 || report.ClearedWithoutRestore[0] != id || len(report.Results) != 0 || len(report.Acknowledged) != 0 {
+		t.Fatalf("clearance report: %+v", report)
+	}
+	if !b.hasMarker() || b.read(t, fixtureFile) != "b-state\n" || a.read(t, fixtureFile) != "changed\n" {
+		t.Fatalf("the clearance changed more than B's marker: marker=%v b=%q a=%q", b.hasMarker(), b.read(t, fixtureFile), a.read(t, fixtureFile))
+	}
+	_, bID, _ := targetid.Probe(ctx, b, false)
+	m, err := f.sqlite.LoadResolution(ctx, id)
+	if err != nil || m == nil || m.GateClearance == nil || !targetid.SameMachine(m.GateClearance.Observed, bID) {
+		t.Fatalf("the clearance does not record B: %+v %v", m, err)
+	}
+	for _, want := range []string{targetid.Describe(bID), targetid.Describe(f.journalIdentity(t, id))} {
+		if !strings.Contains(tie.Reason, want) {
+			t.Fatalf("clearance text does not name %q: %q", want, tie.Reason)
+		}
+	}
+	f.assertOpen(t, id)
+
+	// B is admitted.
+	if res, err := f.engine.Run(ctx, b, identityTxn(host), false); err != nil || res.Status != api.StatusCommitted {
+		t.Fatalf("new work on the cleared machine was refused: %+v %v", res, err)
+	}
+	// A, the recorded machine, is still refused, naming both machines.
+	_, aID, _ := targetid.Probe(ctx, a, false)
+	res, err := f.engine.Run(ctx, a, identityTxn(host), false)
+	if err != nil || res.Status == api.StatusCommitted || res.Error == nil ||
+		!strings.Contains(res.Error.Error(), "admits work beside it only on the machine with "+targetid.Describe(bID)) ||
+		!strings.Contains(res.Error.Error(), "this target has "+targetid.Describe(aID)) {
+		t.Fatalf("the recorded machine was not refused with both identities: %+v %v", res, err)
+	}
+	if a.read(t, fixtureFile) != "changed\n" {
+		t.Fatalf("the recorded machine was written: %q", a.read(t, fixtureFile))
+	}
+	// A third machine without a marker is refused before any write.
+	c := newReplacement(t, "c-state\n")
+	c.write(t, "/etc/machine-id", "fedcba9876543210fedcba9876543210\n")
+	if res, err := f.engine.Run(ctx, c, identityTxn(host), false); err != nil || res.Status == api.StatusCommitted || res.Error == nil ||
+		!strings.Contains(res.Error.Error(), "only on the machine with "+targetid.Describe(bID)) {
+		t.Fatalf("a third machine was not refused: %+v %v", res, err)
+	}
+	if c.hasMarker() || c.read(t, fixtureFile) != "c-state\n" {
+		t.Fatalf("a refused third machine was written: marker=%v", c.hasMarker())
+	}
+	for _, r := range c.hostRuns() {
+		t.Fatalf("a refused third machine ran more than the identity read: %q", r)
+	}
+	// The old entry itself is still refused on B after new work there.
+	report, err = f.engine.RecoverReport(ctx, b, host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tie := targetRefusal(t, report, id); tie.Class != api.TargetMismatch || len(report.Results) != 0 {
+		t.Fatalf("the cleared entry was not refused on B after new work: %+v", report)
+	}
+	f.assertOpen(t, id)
+}
+
+// Machines from one image share the machine-id and host keys, so a
+// different marker cannot show that a target is another machine: no
+// clearance is recorded, and no marker is written.
+//
+// @spec target-identity
+// @ac AC-22
+func TestTargetIdentity_NoClearanceForAMachineThatCannotBeToldApart(t *testing.T) {
+	t.Log("// @spec target-identity\n// @ac AC-22")
+	ctx := context.Background()
+	f := newIdentityFixture(t)
+	a, twin := newMachine(t, "a-before\n"), newMachine(t, "twin\n")
+	id := f.remediateInterrupted(t, a, "shared")
+	report, err := f.engine.RecoverSelected(ctx, twin, "shared", id, engine.RecoverOptions{AcknowledgeQuiescence: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tie := targetRefusal(t, report, id)
+	if len(report.ClearedWithoutRestore) != 0 || strings.Contains(tie.Reason, "recorded a gate clearance") || strings.Contains(tie.Reason, "records a gate clearance") ||
+		!strings.Contains(tie.Reason, "nothing was canceled, restored or recorded") {
+		t.Fatalf("a machine that cannot be told apart was cleared or offered a clearance: %q %+v", tie.Reason, report)
+	}
+	if m, _ := f.sqlite.LoadResolution(ctx, id); m == nil || m.GateClearance != nil {
+		t.Fatalf("clearance recorded: %+v", m)
+	}
+	if twin.hasMarker() {
+		t.Fatal("a marker was written on a machine that was not cleared")
+	}
+	f.assertOpen(t, id)
+}
+
+// replacementFake is a fake target that replaced the recorded one: its
+// marker, machine-id and host keys all differ.
+func replacementFake() *engine.FakeTransport {
+	tr := engine.NewFakeTransport()
+	id := api.TargetIdentity{InstanceID: uuid.NewString(), MachineID: "0123456789abcdef0123456789abcdef", HostKeysSHA256: "replacement-keys"}
+	tr.Identity = &id
+	return tr
+}
+
+// finishedWithLeg records, on the default fake machine, a finished
+// transaction whose completion is unknown and whose deadman leg is
+// retained, as a run cut after apply leaves it.
+func finishedWithLeg(t *testing.T, e *engine.Engine, is *interruptStore) *api.Transaction {
+	t.Helper()
+	ctx := context.Background()
+	is.interrupt = true
+	txn := fakeTxn()
+	if _, err := e.Run(ctx, engine.NewFakeTransport(), txn, false); err != nil {
+		t.Fatal(err)
+	}
+	pres, err := is.LoadPreStates(ctx, txn.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	result := &api.TransactionResult{TransactionID: txn.ID, Status: api.StatusErrored, StartedAt: now, FinishedAt: now, PreStates: pres,
+		Envelope: &api.EvidenceEnvelope{SchemaVersion: "v2", TransactionID: txn.ID, RuleID: txn.RuleID, HostID: txn.HostID,
+			Decision: api.StatusErrored, StartedAt: now, FinishedAt: now, Signature: []byte{}}}
+	legs := []store.DeadmanLeg{{Scheduler: "systemd-run", JobID: "kensa-rollback-" + txn.ID.String()}}
+	if err := is.SQLite.PersistOutcome(ctx, result, store.Resolution{QuiescenceUnknown: true, WorkQuiescenceUnknown: true, DeadmanLegs: legs}); err != nil {
+		t.Fatal(err)
+	}
+	return txn
+}
+
+// After a clearance, work started on the cleared machine is rolled back
+// and recovered there like any other: the cleared transaction's retained
+// leg does not refuse it. The cleared transaction itself stays refused
+// there, by recovery and by a checked rollback, with its leg and flags
+// kept and no command sent for it.
+//
+// @spec target-identity
+// @ac AC-22
+func TestTargetIdentity_WorkOnTheClearedMachineRollsBackAndRecovers(t *testing.T) {
+	t.Log("// @spec target-identity\n// @ac AC-22")
+	ctx := context.Background()
+	e, is := fakeIdentityEngine(t)
+	old := finishedWithLeg(t, e, is)
+	b := replacementFake()
+
+	if res, err := e.Run(ctx, b, fakeTxn(), false); err != nil || res.Status == api.StatusCommitted {
+		t.Fatalf("new work on B was not refused before a clearance: %+v %v", res, err)
+	}
+	report, err := e.RecoverSelected(ctx, b, "h", old.ID, engine.RecoverOptions{AcknowledgeQuiescence: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.ClearedWithoutRestore) != 1 || len(b.Runs) != 0 {
+		t.Fatalf("the acknowledgment on B did not clear without host commands: %+v runs=%q", report, b.Runs)
+	}
+
+	// New work on B commits, and its checked rollback runs on B.
+	first := fakeTxn()
+	if res, err := e.Run(ctx, b, first, false); err != nil || res.Status != api.StatusCommitted {
+		t.Fatalf("new work on the cleared machine: %+v %v", res, err)
+	}
+	rec, err := is.Get(ctx, first.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := checked(t, e).RollbackTransactionChecked(ctx, b, rec, api.RollbackTargetOptions{}); err != nil {
+		t.Fatalf("a rollback of work on the cleared machine was refused: %v", err)
+	}
+	// An interrupted run on B is restored by recovery on B.
+	is.interrupt = true
+	second := fakeTxn()
+	if _, err := e.Run(ctx, b, second, false); err != nil {
+		t.Fatal(err)
+	}
+	report, err = e.RecoverReport(ctx, b, "h")
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored := false
+	for _, r := range report.Results {
+		restored = restored || (r.TransactionID == second.ID && r.Status == api.StatusRecovered && r.Error == nil)
+	}
+	if !restored {
+		t.Fatalf("recovery on the cleared machine did not restore its own interrupted run: %+v", report)
+	}
+	// The cleared transaction is refused by recovery and by a checked
+	// rollback on B, and keeps its leg and flags. Default recovery passes
+	// over a finished transaction; its explicit acknowledgment is refused.
+	report, err = e.RecoverSelected(ctx, b, "h", old.ID, engine.RecoverOptions{AcknowledgeQuiescence: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tie := targetRefusal(t, report, old.ID); tie.Class != api.TargetMismatch || len(report.Acknowledged) != 0 {
+		t.Fatalf("the acknowledgment of the cleared transaction on B: %+v %+v", tie, report)
+	}
+	oldRec, err := is.Get(ctx, old.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := checked(t, e).RollbackTransactionChecked(ctx, b, oldRec, api.RollbackTargetOptions{}); !errors.Is(err, api.ErrTargetMismatch) {
+		t.Fatalf("a checked rollback of the cleared transaction on B: %v", err)
+	}
+	marker, err := is.LoadResolution(ctx, old.ID)
+	if err != nil || marker == nil || !marker.QuiescenceUnknown || len(marker.DeadmanLegs) != 1 || marker.GateClearance == nil {
+		t.Fatalf("the cleared transaction's record changed: %+v %v", marker, err)
+	}
+	for _, r := range b.Runs {
+		if strings.Contains(r, old.ID.String()) {
+			t.Fatalf("a command for the cleared transaction reached B: %q", r)
+		}
+	}
+	// The recorded machine is still refused new work.
+	if res, err := e.Run(ctx, engine.NewFakeTransport(), fakeTxn(), false); err != nil || res.Status == api.StatusCommitted {
+		t.Fatalf("the recorded machine was admitted: %+v %v", res, err)
+	}
+}
+
+// An armed run checks retained deadman work again after it arms. On the
+// cleared machine that check uses the identity PREPARE recorded, so the
+// cleared transaction's retained leg does not refuse it there.
+//
+// @spec target-identity
+// @ac AC-22
+func TestTargetIdentity_ArmedRunOnTheClearedMachineIsAdmitted(t *testing.T) {
+	t.Log("// @spec target-identity\n// @ac AC-22")
+	ctx := context.Background()
+	e, is := fakeIdentityEngine(t, engine.WithDeadman(&legsGone{}))
+	old := finishedWithLeg(t, e, is)
+	b := replacementFake()
+	if report, err := e.RecoverSelected(ctx, b, "h", old.ID, engine.RecoverOptions{AcknowledgeQuiescence: true}); err != nil || len(report.ClearedWithoutRestore) != 1 {
+		t.Fatalf("clearance: %+v %v", report, err)
+	}
+	plan, err := e.PlanTransaction(ctx, b, multiStepRule([]api.RemediationStep{{Mechanism: "fake_ok"}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan.ControlChannelSensitive = true
+	plan.HostID = "h"
+	res, err := e.ExecutePlan(ctx, b, plan)
+	if err != nil || res.Status != api.StatusCommitted {
+		t.Fatalf("an armed run on the cleared machine was refused: %+v %v", res, err)
+	}
+	// On the recorded machine the same plan is refused before it arms.
+	plan, err = e.PlanTransaction(ctx, engine.NewFakeTransport(), multiStepRule([]api.RemediationStep{{Mechanism: "fake_ok"}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan.ControlChannelSensitive = true
+	plan.HostID = "h"
+	if res, err := e.ExecutePlan(ctx, engine.NewFakeTransport(), plan); err != nil || res.Status == api.StatusCommitted {
+		t.Fatalf("an armed run on the recorded machine was admitted: %+v %v", res, err)
 	}
 }

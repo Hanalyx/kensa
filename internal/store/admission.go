@@ -35,6 +35,29 @@ type Unfinished struct {
 	TransactionID uuid.UUID
 	HostID        string
 	Kind          UnfinishedKind
+	// Recorded is the target identity the transaction recorded; nil when
+	// it recorded none.
+	Recorded *api.TargetIdentity
+	// Clearance, when set, admits work beside the transaction on one other
+	// machine (GateClearance.Admits).
+	Clearance *GateClearance
+}
+
+// ClearedFor reports whether u's clearance admits the observed target.
+func (u Unfinished) ClearedFor(observed *api.TargetIdentity) bool {
+	return u.Clearance.Admits(u.Recorded, observed)
+}
+
+// Blocking returns the transactions in found that observed does not clear.
+// A nil observation clears none.
+func Blocking(found []Unfinished, observed *api.TargetIdentity) []Unfinished {
+	var out []Unfinished
+	for _, u := range found {
+		if !u.ClearedFor(observed) {
+			out = append(out, u)
+		}
+	}
+	return out
 }
 
 // UnfinishedError refuses a PREPARE: another transaction on one of the
@@ -76,8 +99,10 @@ func heldBy(id string) string {
 // recovered transaction, a scan row (no journal entry and no safety
 // record), and an unrestorable residual with nothing pending are finished.
 // An empty key matches every host, as the retained-work gate does.
-const unfinishedQuery = `SELECT id, host, kind FROM (
-    SELECT j.txn_id AS id, j.host_id AS host, 'open' AS kind, j.start_seq AS seq
+const unfinishedQuery = `SELECT id, host, kind, recorded, clearance FROM (
+    SELECT j.txn_id AS id, j.host_id AS host, 'open' AS kind, j.start_seq AS seq,
+           j.target_identity_json AS recorded,
+           (SELECT c.identity_clearance_json FROM transaction_resolution c WHERE c.txn_id = j.txn_id) AS clearance
       FROM recover_journal j
      WHERE NOT EXISTS (SELECT 1 FROM transactions t WHERE t.id = j.txn_id)
     UNION ALL
@@ -85,7 +110,9 @@ const unfinishedQuery = `SELECT id, host, kind FROM (
            CASE WHEN m.pending_json IS NOT NULL AND m.pending_json <> '[]' THEN 'pending'
                 WHEN m.quiescence_unknown = 1 OR m.work_quiescence_unknown = 1 THEN 'unknown'
                 ELSE 'timers' END,
-           COALESCE(j.start_seq, t.start_seq)
+           COALESCE(j.start_seq, t.start_seq),
+           COALESCE(t.target_identity_json, j.target_identity_json),
+           m.identity_clearance_json
       FROM transaction_resolution m
       JOIN transactions t ON t.id = m.txn_id
       LEFT JOIN recover_journal j ON j.txn_id = m.txn_id
@@ -115,7 +142,8 @@ func unfinishedOn(ctx context.Context, q querier, keys []string, exclude uuid.UU
 		}
 		for rows.Next() {
 			var raw, host, kind string
-			if err := markScan(rows.Scan(&raw, &host, &kind)); err != nil {
+			var recorded, clearance sql.NullString
+			if err := markScan(rows.Scan(&raw, &host, &kind, &recorded, &clearance)); err != nil {
 				_ = rows.Close()
 				return nil, err
 			}
@@ -126,7 +154,17 @@ func unfinishedOn(ctx context.Context, q querier, keys []string, exclude uuid.UU
 			}
 			if !seen[id] {
 				seen[id] = true
-				out = append(out, Unfinished{TransactionID: id, HostID: host, Kind: UnfinishedKind(kind)})
+				u := Unfinished{TransactionID: id, HostID: host, Kind: UnfinishedKind(kind)}
+				// The recorded identity matters only beside a clearance;
+				// without one the row refuses as on a store without either.
+				if u.Clearance, err = decodeClearance(clearance); err == nil && u.Clearance != nil {
+					u.Recorded, err = unmarshalTargetIdentity(recorded)
+				}
+				if err != nil {
+					_ = rows.Close()
+					return nil, fmt.Errorf("store: transaction %s: %w", id, err)
+				}
+				out = append(out, u)
 			}
 		}
 		err = rows.Err()
@@ -150,7 +188,9 @@ func (s *SQLite) UnfinishedOn(ctx context.Context, keys []string, exclude uuid.U
 // so the check and the insert are one step for every process on the store:
 // it refuses with *UnfinishedError, writing nothing, when another
 // transaction is unfinished on any of keys, and otherwise writes the
-// PREPARE and commits.
+// PREPARE and commits. An unfinished transaction whose gate clearance
+// admits entry.TargetIdentity, the identity this PREPARE records, does not
+// refuse.
 func (s *SQLite) PrepareAdmitted(ctx context.Context, entry api.JournalEntry, preStates []api.PreState, keys []string) error {
 	conn, err := s.db.Conn(ctx)
 	if err != nil {
@@ -182,7 +222,7 @@ func (s *SQLite) PrepareAdmitted(ctx context.Context, entry api.JournalEntry, pr
 	if err != nil {
 		return err
 	}
-	if len(found) > 0 {
+	if found = Blocking(found, entry.TargetIdentity); len(found) > 0 {
 		return &UnfinishedError{Unfinished: found}
 	}
 	afterAdmissionCheck()

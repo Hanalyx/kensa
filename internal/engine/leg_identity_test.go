@@ -70,7 +70,7 @@ func TestEveryRefusalNamesEveryLegKind(t *testing.T) {
 			if err := s.RecordDeadman(ctx, txn.ID, []store.DeadmanLeg{c.leg}, time.Time{}); err != nil {
 				t.Fatal(err)
 			}
-			admission := e.retainedDeadmanRefusal(ctx, []string{"h"}, uuid.Nil)
+			admission := e.retainedDeadmanRefusal(ctx, []string{"h"}, uuid.Nil, nil)
 			report, err := e.RecoverReport(ctx, NewFakeTransport(), "h")
 			if err != nil || report == nil || len(report.Refusals) != 1 || len(report.Refusals[0].Findings) != 1 {
 				t.Fatalf("recover did not refuse once: %+v, %v", report, err)

@@ -34,7 +34,7 @@ func (e *Engine) prepare(ctx context.Context, txn *api.Transaction, pre []api.Pr
 		err := as.PrepareAdmitted(ctx, entry, pre, keys)
 		var unfinished *store.UnfinishedError
 		if errors.As(err, &unfinished) {
-			return e.describeUnfinished(ctx, unfinished.Unfinished, admissionAfterProbe)
+			return e.describeUnfinished(ctx, unfinished.Unfinished, admissionAfterProbe, identity)
 		}
 		if errors.Is(err, store.ErrUndecodable) {
 			return &UnfinishedTransactionError{msg: fmt.Sprintf("could not check the host for unfinished transactions, so %s: %v%s", admissionAfterProbe, err, readFault(err)), cause: err}
@@ -103,7 +103,7 @@ func (e *Engine) refusesEmptyHost(txn *api.Transaction, arm bool) bool {
 // executePrepared is shared by Run and ExecutePlan after their admission and
 // freshness checks and durable PREPARE. The final decision precedes recording;
 // cancellation while recording cannot turn a committed host into a rollback.
-func (e *Engine) executePrepared(ctx context.Context, tr api.Transport, txn *api.Transaction, start time.Time, pre []api.PreState, arm bool) *api.TransactionResult {
+func (e *Engine) executePrepared(ctx context.Context, tr api.Transport, txn *api.Transaction, start time.Time, pre []api.PreState, arm bool, identity *api.TargetIdentity) *api.TransactionResult {
 	x := executionOf(ctx)
 	if err := ctx.Err(); err != nil {
 		return e.errored(ctx, txn, start, api.PhaseCapture, err)
@@ -251,7 +251,7 @@ func (e *Engine) executePrepared(ctx context.Context, tr api.Transport, txn *api
 		// check after the arm remains as a defense for a store written without
 		// that rule: a contender that sees another live record refuses before
 		// its first Apply, and two such contenders may both refuse.
-		if err := e.retainedDeadmanRefusal(ctx, hostKeys(tr, txn.HostID), txn.ID); err != nil {
+		if err := e.retainedDeadmanRefusal(ctx, hostKeys(tr, txn.HostID), txn.ID, identity); err != nil {
 			_, cancelErr := cancelDeadman()
 			return e.errored(ctx, txn, start, api.PhaseCapture, errors.Join(err, cancelErr))
 		}

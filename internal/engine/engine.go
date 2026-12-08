@@ -339,12 +339,10 @@ func (e *Engine) Run(ctx context.Context, transport api.Transport, txn *api.Tran
 	if e.refusesEmptyHost(txn, arm) && txn.HostID == "" {
 		return e.errored(ctx, txn, startedAt, api.PhaseCapture, errMissingArmHost), nil
 	}
-	if err := e.retainedDeadmanRefusal(ctx, hostKeys(transport, txn.HostID), txn.ID); err != nil {
-		return e.errored(ctx, txn, startedAt, api.PhaseCapture, err), nil
-	}
-	// A read, so a refused run sends no capture command; the check that
-	// decides is the one inside PREPARE.
-	if err := e.unfinishedRefusal(ctx, hostKeys(transport, txn.HostID), txn.ID, admissionConsequence); err != nil {
+	// A read, so a refused run sends no capture command and, unless a gate
+	// clearance asks for the target's identity, no command at all; the
+	// check that decides is the one inside PREPARE.
+	if err := e.newWorkRefusal(ctx, transport, hostKeys(transport, txn.HostID), txn.ID); err != nil {
 		return e.errored(ctx, txn, startedAt, api.PhaseCapture, err), nil
 	}
 
@@ -385,7 +383,7 @@ func (e *Engine) Run(ctx context.Context, transport api.Transport, txn *api.Tran
 	e.publishPhaseCompleted(ctx, txn, api.PhaseCapture, true, time.Since(startedAt))
 	e.emitter.EmitPhase(txn.ID.String(), "capture", true)
 
-	return e.executePrepared(ctx, transport, txn, startedAt, preStates, arm), nil
+	return e.executePrepared(ctx, transport, txn, startedAt, preStates, arm, identity), nil
 }
 
 // anyStaged reports whether any apply step deferred its change to reboot
