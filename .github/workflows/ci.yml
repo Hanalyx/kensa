@@ -375,6 +375,28 @@ jobs:
         run: make proto-check
       - run: make test
 
+  root-tests:
+    # The Unit Tests job runs as the runner's normal user, so a test that
+    # needs root (a chown to another user, a file only root can read, a
+    # setuid or capability round trip) skips there. This job runs the
+    # internal packages again as root, through make test-root: inside an
+    # unprivileged container with no network, because some of those tests
+    # invoke the deadman's real commands, and as root on the runner itself
+    # they would run. Merge gate only, like Lint.
+    name: Root-only Tests
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Assert no Git credential persisted
+        run: ./scripts/assert-no-git-credentials.sh
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - run: make test-root
+
   lint:
     name: Lint
     runs-on: ubuntu-latest
