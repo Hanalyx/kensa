@@ -445,12 +445,35 @@ func renderRecoverBody(out, errOut io.Writer, report *engine.RecoveryReport, cc 
 	for _, id := range report.ClearedWithoutRestore {
 		fmt.Fprintf(errOut, "  gate clearance recorded for %s for the connected machine; nothing was restored (its refusal below says what the clearance does and keeps)\n", id)
 	}
+	// On a machine without an instance marker, a printed token command can
+	// write one in agent mode, which changes every other token printed with
+	// it. Only the first (newest) is printed with its command, then the
+	// recovery to run again.
+	first, tokens := -1, 0
+	for i, rf := range report.Refusals {
+		if rf.Target != nil && rf.Target.Token != "" {
+			tokens++
+			if first < 0 {
+				first = i
+			}
+		}
+	}
+	oneAtATime := tokens > 1 && report.Refusals[first].Target.Observed != nil && report.Refusals[first].Target.Observed.InstanceID == ""
 	retryable := false
-	for _, rf := range report.Refusals {
+	for i, rf := range report.Refusals {
 		fmt.Fprintf(errOut, "  refused %s  rule=%s  (nothing was restored; the entry stays open)\n",
 			rf.TransactionID, rf.RuleID)
 		if rf.Target != nil {
-			printTargetRefusal(errOut, rf.Target, "recover", cc)
+			// The acknowledgment is repeated only for an entry it applies
+			// to; on any other it can only be refused.
+			rcc := cc
+			rcc.Acknowledge = cc.Acknowledge && rf.Acknowledgeable
+			if oneAtATime && i != first && rf.Target.Token != "" {
+				printTargetRefusalWithoutCommand(errOut, rf.Target)
+				fmt.Fprintln(errOut, "    its command is printed by the recovery run again below, after the command above")
+			} else {
+				printTargetRefusal(errOut, rf.Target, "recover", rcc)
+			}
 			retryable = true
 			continue
 		}
@@ -468,6 +491,10 @@ func renderRecoverBody(out, errOut io.Writer, report *engine.RecoveryReport, cc 
 	if !retryable {
 		return fmt.Errorf("refused %d interrupted transaction(s) on %s: a stored record of each cannot be decoded; restore by hand as printed above",
 			len(report.Refusals), host)
+	}
+	if oneAtATime {
+		fmt.Fprintf(errOut, "  this machine has no Kensa instance marker, and the command printed for %s can write one, which changes the tokens of the others; after it, run recovery again with:\n", report.Refusals[first].TransactionID)
+		fmt.Fprintf(errOut, "      %s\n", connectionCommand("recover", cc))
 	}
 	fmt.Fprintln(errOut, "  Before running recovery again for a refused transaction, check whether the host")
 	fmt.Fprintln(errOut, "  changed since the interruption: recovery restores the state captured before it,")
@@ -524,9 +551,9 @@ the SSH host keys were rotated, or a recorded part cannot be read now) the
 refusal prints a token; --txn UUID --accept-target TOKEN accepts that one
 observation for that one transaction. The token overrides the identity check
 only, never quiescence or a retained-deadman gate. In agent mode, a token that
-accepts a machine with no instance marker writes one first, once nothing the
-store can refuse applies, and binds the agent to it; the marker stays if the
-run fails after that. KENSA_NO_AGENT=1 writes none.
+accepts a machine with no instance marker writes one first, once the store's
+refusals for that transaction are checked, and binds the agent to it; the
+marker stays if the run fails after that. KENSA_NO_AGENT=1 writes none.
 An interrupted transaction whose machine is gone stays open, and recover --host
 exits 1 while it remains. When the refusal is a different machine with no
 override, --txn UUID --acknowledge-quiescence without --accept-target, run

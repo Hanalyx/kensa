@@ -74,6 +74,10 @@ type RecoveryRefusal struct {
 	Findings      []RecoveryFinding
 	// Target is set when the refusal is a target-identity refusal.
 	Target *api.TargetIdentityError
+	// Acknowledgeable reports, for a target-identity refusal, whether the
+	// entry is flagged (unknown quiescence or recorded deadman legs), so an
+	// acknowledgment applies to it.
+	Acknowledgeable bool
 }
 
 // RecoveryReport is everything one recovery run did: the transactions it

@@ -253,7 +253,7 @@ func (e *Engine) recoverReport(ctx context.Context, transport api.Transport, hos
 				report.Refusals = append(report.Refusals, RecoveryRefusal{
 					TransactionID: entry.TxnID, HostID: entry.HostID, RuleID: entry.RuleID,
 					Findings: []RecoveryFinding{{Code: RecoveryFindingCode(tie.Class), StepIndex: -1, Detail: tie.Reason}},
-					Target:   tie,
+					Target:   tie, Acknowledgeable: recoveryFlagged(marker),
 				})
 				continue
 			}
@@ -530,7 +530,7 @@ func (e *Engine) otherWorkRefusal(ctx context.Context, transport api.Transport, 
 	return FindingQuiescenceUnknown, e.restorationRefusal(ctx, keys, entry.TxnID, observed)
 }
 
-// RecoverPreWriteCheck makes, writing nothing, every refusal of
+// RecoverPreWriteCheck makes, writing nothing, the refusals of
 // [Engine.RecoverSelected] for transaction id that the store decides,
 // with observed standing for the identity its target check will
 // establish: the store-only checks ([Engine.recoveryStoreChecks]), a
@@ -539,8 +539,12 @@ func (e *Engine) otherWorkRefusal(ctx context.Context, transport api.Transport, 
 // entry that is not flagged. It returns a report holding the refusal, or
 // the error recovery would return, or nil and nil when none applies. The
 // target check itself, the cancellation of recorded legs, store writes and
-// races with another process are not covered. A caller about to write the
-// instance marker runs it first.
+// races with another process are not covered. It shares the store-only
+// checks and otherWorkRefusal with recovery but sequences them itself:
+// with the acknowledgment it refuses other work before the acknowledgment
+// would be recorded, where recovery records the acknowledgment (or parks
+// the entry) first, so with two flagged entries on one host the two can
+// differ. A caller about to write the instance marker runs it first.
 func (e *Engine) RecoverPreWriteCheck(ctx context.Context, transport api.Transport, hostID string, id uuid.UUID, opts RecoverOptions, observed *api.TargetIdentity) (*RecoveryReport, error) {
 	if id == uuid.Nil || observed == nil {
 		return nil, fmt.Errorf("recovery pre-write check: no transaction or no observation")

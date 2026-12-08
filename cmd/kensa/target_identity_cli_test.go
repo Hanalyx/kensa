@@ -716,7 +716,14 @@ func TestRecoverReportPrintsIdentityRefusals(t *testing.T) {
 	if want := "kensa recover --host h --user ops --txn " + id.String() + " --accept-target kt1-abc"; !strings.Contains(errOut.String(), want) {
 		t.Fatalf("no %q in:\n%s", want, errOut.String())
 	}
+	// The acknowledgment is repeated only for an entry it applies to.
 	errOut.Reset()
+	_ = renderAcknowledgedReportFor(&out, &errOut, report, id, cc)
+	if want := "kensa recover --host h --user ops --txn " + id.String() + " --accept-target kt1-abc"; !strings.Contains(errOut.String(), want) || strings.Contains(errOut.String(), "--acknowledge-quiescence --accept-target") {
+		t.Fatalf("an unflagged entry's command must not repeat the acknowledgment; want %q in:\n%s", want, errOut.String())
+	}
+	errOut.Reset()
+	report.Refusals[0].Acknowledgeable = true
 	report.ClearedWithoutRestore = []uuid.UUID{cleared}
 	_ = renderAcknowledgedReportFor(&out, &errOut, report, id, cc)
 	if want := "kensa recover --host h --user ops --txn " + id.String() + " --acknowledge-quiescence --accept-target kt1-abc"; !strings.Contains(errOut.String(), want) {

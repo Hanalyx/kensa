@@ -139,9 +139,11 @@ func (a acceptedTarget) note(err error) error {
 	case err == nil:
 		return nil
 	case a.written:
-		return fmt.Errorf("%w; Kensa's instance marker %s was written to this machine before this failure", err, targetid.MarkerPath)
+		// Named by the marked observation, not "this machine": a refusal
+		// of another machine reached later would read as that one marked.
+		return fmt.Errorf("%w; before this failure, Kensa wrote its instance marker %s with the value %s to the machine its first identity read reached (%s); this run marked no other machine", err, targetid.MarkerPath, a.observed.InstanceID, targetid.Describe(a.observed))
 	case a.byMachine:
-		return fmt.Errorf("%w; the attempt to write Kensa's instance marker %s before this failure may have created it", err, targetid.MarkerPath)
+		return fmt.Errorf("%w; the attempt to write Kensa's instance marker %s before this failure, on the machine its first identity read reached (%s), may have created it or its directory", err, targetid.MarkerPath, targetid.Describe(a.observed))
 	}
 	return err
 }
@@ -367,7 +369,13 @@ func precheckRollbackConn(ctx context.Context, dbPath string, hostCfg api.HostCo
 	if tokenless > 0 {
 		return pc, fmt.Errorf("rollback refused: %d of %d transaction(s) in the session failed the target-identity check, so nothing was rolled back; %d of them offer no override, so the session cannot be rolled back on this machine", refused, len(ids), tokenless)
 	}
-	if observed == nil || observed.InstanceID == "" {
+	if outcome == targetid.NoIdentity && os.Getenv("KENSA_NO_AGENT") != "1" {
+		// No marker can be written to a host that answers without an
+		// identity, and the agent cannot be bound to it: in agent mode
+		// every printed command would be refused before anything runs.
+		return pc, fmt.Errorf("rollback refused: %d of %d transaction(s) in the session failed the target-identity check, so nothing was rolled back; this host answered the identity read without an identity, so Kensa cannot bind its on-host agent to it and lists no command for agent mode; run this command again with KENSA_NO_AGENT=1 to list the commands for direct SSH, which restores without the agent's crash-atomic file replacement", refused, len(ids))
+	}
+	if outcome == targetid.Observed && observed != nil && observed.InstanceID == "" {
 		printSessionFirstCommand(os.Stderr, records, refusals, cc, sessID)
 		return pc, fmt.Errorf("rollback refused: %d of %d transaction(s) in the session failed the target-identity check, so nothing was rolled back; once you have confirmed this is the machine they changed, run the command listed above, then the kensa rollback --start command after it again", refused, len(ids))
 	}

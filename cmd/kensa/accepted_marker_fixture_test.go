@@ -39,6 +39,9 @@ type markRoute struct {
 	id                         api.TargetIdentity
 	marker, prepares, commands string
 	cannotHold, exec           bool
+	// noIdentity answers every identity probe with exit 1 and no output,
+	// as a target that answers without an identity.
+	noIdentity bool
 }
 
 func newMarkRoute(t *testing.T, dir, name string, id api.TargetIdentity) *markRoute {
@@ -68,15 +71,21 @@ func (r *markRoute) fragment() string {
 		panic("fixture probe answer needs quoting")
 	}
 	prepare := "  printf '%s\\n' \"$last\" >> '" + r.prepares + "'\n"
-	if r.cannotHold {
+	switch {
+	case r.noIdentity:
+		prepare += "  echo 'no identity here' >&2; exit 1;;\n"
+	case r.cannotHold:
 		prepare += "  echo 'cannot write in /var/lib/kensa' >&2; exit " + strconv.Itoa(targetid.CannotHoldExit) + ";;\n"
-	} else {
+	default:
 		prepare += "  if [ ! -s '" + r.marker + "' ]; then printf '%s' \"$last\" | tr -c '0-9a-f-' '\\n' | awk 'length($0) == 36 && substr($0, 9, 1) == \"-\" && substr($0, 24, 1) == \"-\" { print; exit }' > '" + r.marker + "'; fi;;\n"
 	}
+	read := "  if [ -s '" + r.marker + "' ]; then printf 'instance_id=%s\\n' \"$(cat '" + r.marker + "')\"; fi\n" +
+		"  printf '%s\\n' '" + answer + "'; exit 0;;\n"
+	if r.noIdentity {
+		read = "  echo 'no identity here' >&2; exit 1;;\n"
+	}
 	frag := "case \"$last\" in *'" + targetid.ProbeTag + " prepare'*)\n" + prepare + "esac\n" +
-		"case \"$last\" in *'" + targetid.ProbeTag + "'*)\n" +
-		"  if [ -s '" + r.marker + "' ]; then printf 'instance_id=%s\\n' \"$(cat '" + r.marker + "')\"; fi\n" +
-		"  printf '%s\\n' '" + answer + "'; exit 0;;\nesac\n"
+		"case \"$last\" in *'" + targetid.ProbeTag + "'*)\n" + read + "esac\n"
 	if r.exec {
 		return frag + "exec sh -c \"$last\"\n"
 	}

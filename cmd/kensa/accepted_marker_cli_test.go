@@ -202,7 +202,8 @@ func TestCLIRollbackMarkerWriteAndWorkingConnectionMustBeOneMachine(t *testing.T
 
 	err, out := runPrinted(t, ctx, dbPath, []string{"rollback", "--txn", ids[0].String(), "--host", "fixture.invalid", "--user", "fixture", "--accept-target", tokenFor(ids[0], unmarkedFixture())})
 	if !errors.Is(err, api.ErrTargetUnverified) || !strings.Contains(err.Error(), "the supplied override token does not match") ||
-		!strings.Contains(err.Error(), "Kensa's instance marker "+targetid.MarkerPath+" was written to this machine before this failure") {
+		!strings.Contains(err.Error(), "Kensa wrote its instance marker "+targetid.MarkerPath+" with the value "+a.markerValue(t)+" to the machine its first identity read reached") ||
+		strings.Contains(err.Error(), "to this machine") {
 		t.Fatalf("a working connection to another machine was not refused, with the marker note: %v\n%s", err, out)
 	}
 	markedOnce(t, a)
@@ -269,7 +270,7 @@ func TestCLIAcceptedTokenOnATargetThatCannotHoldAMarker(t *testing.T) {
 				return
 			}
 			if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "nothing was restored and the agent was not started") ||
-				!strings.Contains(err.Error(), "the attempt to write Kensa's instance marker "+targetid.MarkerPath+" before this failure may have created it") {
+				!strings.Contains(err.Error(), "the attempt to write Kensa's instance marker "+targetid.MarkerPath+" before this failure, on the machine its first identity read reached") {
 				t.Fatalf("want a refusal naming %q: %v\n%s", tc.want, err, out)
 			}
 			if opened, _ := agent.counts(); opened != 0 {
