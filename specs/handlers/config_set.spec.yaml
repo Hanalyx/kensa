@@ -164,7 +164,8 @@ spec:
           inputs:
               fixture: |
                   getfattr printing such a name as raw bytes, alone and beside an SELinux
-                  context, through the real shell guard.
+                  context, and python3 reading a real attribute with such a name, each
+                  through the real shell guard.
           expected_output:
               assertions: |
                   The guard refuses with its exit status and runs nothing after it.

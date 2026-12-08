@@ -545,3 +545,37 @@ func TestIdentityKept_AttributeNameNotUTF8Refuses(t *testing.T) {
 		})
 	}
 }
+
+// python3, the reader when getfattr is missing, prints such a name as raw
+// bytes in the C or C.UTF-8 locale, and with GNU grep 3.5 and later the
+// identity check's own grep dropped it the same way. In en_US.UTF-8 python3
+// fails to print it, and the check refuses at the reader.
+//
+// @spec handler-config-set
+// @ac AC-12
+func TestIdentityKept_Python3RungAttributeNameNotUTF8Refuses(t *testing.T) {
+	t.Log("// @spec handler-config-set\n// @ac AC-12")
+	f := filepath.Join(t.TempDir(), "cron.deny")
+	if err := os.WriteFile(f, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Setxattr(f, "user.caf\xe0", []byte("1"), 0); err != nil {
+		t.Skipf("filesystem refuses user xattrs: %v", err)
+	}
+	bin := withRealPython3(t, nil)
+	for _, locale := range []string{"C.UTF-8", "C"} {
+		cmd := exec.Command("sh", "-c", noPlatformPython(t)(Wrap("echo RAN", IdentityKept(f))))
+		cmd.Env = append(os.Environ(), "PATH="+bin, "LC_ALL="+locale)
+		var out, errb strings.Builder
+		cmd.Stdout, cmd.Stderr = &out, &errb
+		err := cmd.Run()
+		var r result
+		if ee, ok := err.(*exec.ExitError); ok {
+			r.exit = ee.ExitCode()
+		} else if err != nil {
+			t.Fatalf("sh: %v", err)
+		}
+		r.stderr, r.ran = errb.String(), strings.Contains(out.String(), "RAN")
+		wantRefused(t, r, "python3 sees a user attribute whose name is not valid UTF-8 (LC_ALL="+locale+")")
+	}
+}
