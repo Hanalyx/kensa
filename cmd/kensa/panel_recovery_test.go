@@ -54,7 +54,7 @@ func panelIncompleteRollbackFixture(t *testing.T, stepCount int, residual bool) 
 	}
 	id = uuid.New()
 	now := time.Now().UTC()
-	if err := s.PrepareTransaction(ctx, api.JournalEntry{TxnID: id, HostID: "fixture.invalid", RuleID: "incomplete", Transactional: true, Phase: "applying", Cursor: stepCount - 1, Intent: intent, CreatedAt: now}, pre); err != nil {
+	if err := s.PrepareTransaction(ctx, api.JournalEntry{TargetIdentity: cliFixtureIdentity(), TxnID: id, HostID: "fixture.invalid", RuleID: "incomplete", Transactional: true, Phase: "applying", Cursor: stepCount - 1, Intent: intent, CreatedAt: now}, pre); err != nil {
 		t.Fatal(err)
 	}
 	for i, path := range paths {
@@ -84,7 +84,7 @@ func panelIncompleteRollbackFixture(t *testing.T, stepCount int, residual bool) 
 		t.Fatal(err)
 	}
 	shim := filepath.Join(dir, "ssh")
-	body := "#!/bin/sh\nfor arg do last=$arg; done\ncase \"$*\" in *ControlMaster*|*' -O '*) exit 0;; esac\nexec sh -c \"$last\"\n"
+	body := "#!/bin/sh\nfor arg do last=$arg; done\ncase \"$*\" in *ControlMaster*|*' -O '*) exit 0;; esac\n" + cliProbeCase() + "exec sh -c \"$last\"\n"
 	if err := os.WriteFile(shim, []byte(body), 0700); err != nil {
 		t.Fatal(err)
 	}

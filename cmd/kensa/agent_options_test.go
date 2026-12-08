@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/engine"
+	"github.com/Hanalyx/kensa/internal/targetid"
 )
 
 // TestOpenAgentOptions_AgentPathAndOptOut pins the contract that makes a
@@ -32,7 +34,7 @@ func TestOpenAgentOptions_AgentPathAndOptOut(t *testing.T) {
 	cfg := api.HostConfig{Hostname: "203.0.113.1", User: "nobody", Port: 22}
 
 	t.Setenv("KENSA_NO_AGENT", "1")
-	opts, cleanup, err := openAgentOptions(context.Background(), cfg)
+	opts, cleanup, err := openAgentOptions(context.Background(), cfg, targetid.Observed, engine.FakeObservedIdentity(engine.FakeTargetIdentity))
 	if err != nil {
 		t.Fatalf("opt-out returned an error: %v", err)
 	}
@@ -53,7 +55,7 @@ func TestOpenAgentOptions_AgentPathAndOptOut(t *testing.T) {
 	// network takes to give up on an unroutable address.
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	opts, cleanup, err = openAgentOptions(ctx, cfg)
+	opts, cleanup, err = openAgentOptions(ctx, cfg, targetid.Observed, engine.FakeObservedIdentity(engine.FakeTargetIdentity))
 	if err == nil {
 		t.Error("expected an error connecting to an unroutable host; " +
 			"a nil error means the agent path was not attempted")

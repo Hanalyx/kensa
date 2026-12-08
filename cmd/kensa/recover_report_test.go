@@ -225,6 +225,11 @@ func TestAManualRollbackRefusalNamesTheHostsUnfinishedTransaction(t *testing.T) 
 	}
 	now := time.Now().UTC()
 	target := uuid.New()
+	// The target's journal records the machine the stand-in answers as, so
+	// the rollback's identity check passes and the refusal is the host's.
+	if err := s.PrepareTransaction(ctx, api.JournalEntry{TargetIdentity: cliFixtureIdentity(), TxnID: target, HostID: "fixture.invalid", RuleID: "fixture", CreatedAt: now}, nil); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.PersistResult(ctx, &api.TransactionResult{TransactionID: target, Status: api.StatusCommitted, StartedAt: now, FinishedAt: now,
 		Envelope: &api.EvidenceEnvelope{SchemaVersion: "v2", TransactionID: target, HostID: "fixture.invalid", RuleID: "fixture", Decision: api.StatusCommitted, StartedAt: now, FinishedAt: now, Signature: []byte{}}}); err != nil {
 		t.Fatal(err)
@@ -238,7 +243,7 @@ func TestAManualRollbackRefusalNamesTheHostsUnfinishedTransaction(t *testing.T) 
 		t.Fatal(err)
 	}
 	shim := filepath.Join(dir, "ssh")
-	body := "#!/bin/sh\nfor arg do last=$arg; done\ncase \"$*\" in *ControlMaster*|*' -O '*) exit 0;; esac\nexec sh -c \"$last\"\n"
+	body := "#!/bin/sh\nfor arg do last=$arg; done\ncase \"$*\" in *ControlMaster*|*' -O '*) exit 0;; esac\n" + cliProbeCase() + "exec sh -c \"$last\"\n"
 	if err := os.WriteFile(shim, []byte(body), 0o700); err != nil {
 		t.Fatal(err)
 	}

@@ -17,6 +17,7 @@ import (
 	"github.com/Hanalyx/kensa/internal/engine"
 	"github.com/Hanalyx/kensa/internal/engine/deadman"
 	"github.com/Hanalyx/kensa/internal/store"
+	"github.com/Hanalyx/kensa/internal/targetid"
 	"github.com/Hanalyx/kensa/internal/transport/ssh"
 )
 
@@ -34,7 +35,7 @@ func runRecover(ctx context.Context, dbPath string, args []string) error {
 		showHelp, sudo, strictHostKeys, quiet bool
 		host, user, keyPath, sudoPassword     string
 		port                                  int
-		txnText                               string
+		txnText, acceptTarget                 string
 		acknowledge                           bool
 	)
 	fs.BoolVarP(&showHelp, "help", ShortHelp, false, "show this help and exit")
@@ -47,8 +48,9 @@ func runRecover(ctx context.Context, dbPath string, args []string) error {
 	fs.BoolVar(&strictHostKeys, "strict-host-keys", false, "verify SSH host keys; reject unknown")
 	fs.BoolVarP(&quiet, "quiet", ShortQuiet, false, "suppress default output")
 
-	fs.StringVar(&txnText, "txn", "", "recover one transaction after checking remote quiescence; requires --acknowledge-quiescence")
+	fs.StringVar(&txnText, "txn", "", "act on one transaction; requires --acknowledge-quiescence, --accept-target, or both")
 	fs.BoolVar(&acknowledge, "acknowledge-quiescence", false, store.QuiescenceAcknowledgmentPrecondition)
+	fs.StringVar(&acceptTarget, "accept-target", "", "accept one target-identity refusal for --txn, by the token that refusal printed")
 
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, pflag.ErrHelp) {
@@ -62,18 +64,24 @@ func runRecover(ctx context.Context, dbPath string, args []string) error {
 		return nil
 	}
 	// Paired flags are checked before opening files, prompting, or connecting.
-	if fs.Changed("txn") != acknowledge {
-		return NewUsageError("--txn and --acknowledge-quiescence must be used together")
+	// --txn needs --acknowledge-quiescence, --accept-target, or both; each of
+	// those needs --txn. The token overrides target identity only.
+	selecting := fs.Changed("txn")
+	if selecting != (acknowledge || fs.Changed("accept-target")) {
+		return NewUsageError("--txn requires --acknowledge-quiescence, --accept-target, or both, and each of those requires --txn")
+	}
+	if fs.Changed("accept-target") && acceptTarget == "" {
+		return NewUsageError("--accept-target requires the token a target-identity refusal printed")
 	}
 	var selected uuid.UUID
-	if acknowledge {
+	if selecting {
 		var err error
 		selected, err = uuid.Parse(txnText)
 		if err != nil || selected == uuid.Nil {
 			return NewUsageError("--txn requires one nonzero transaction UUID")
 		}
 	}
-	if host == "" && !acknowledge {
+	if host == "" && !selecting {
 		return NewUsageError("kensa recover requires --host: recovery reconnects to the target to compensate the interrupted transaction")
 	}
 
@@ -94,7 +102,7 @@ func runRecover(ctx context.Context, dbPath string, args []string) error {
 	}
 	defer func() { _ = s.Close() }()
 
-	if acknowledge {
+	if selecting {
 		entry, readErr := s.LoadJournalEntry(ctx, selected)
 		if readErr != nil {
 			return namedFault(selected, fmt.Errorf("resolve transaction: %w", readErr))
@@ -113,8 +121,14 @@ func runRecover(ctx context.Context, dbPath string, args []string) error {
 		// Recorded legs are canceled on the host, and an unfinished
 		// recovery resumes there: both need a connection.
 		needsHost := marker != nil && len(marker.DeadmanLegs) > 0
-		if readErr == nil && engine.ResumableRestoration(record, marker) {
+		resumable := readErr == nil && engine.ResumableRestoration(record, marker)
+		if resumable {
 			needsHost = true
+		}
+		if readErr == nil && !acknowledge && !resumable {
+			// Only --accept-target: a token overrides the identity check of
+			// a restoration, and a finished transaction has none to run.
+			return fmt.Errorf("transaction %s already has a terminal outcome, and recover never restores a finished transaction; use kensa rollback --txn, which takes --accept-target", selected)
 		}
 		switch {
 		case readErr == nil && !needsHost:
@@ -155,36 +169,52 @@ func runRecover(ctx context.Context, dbPath string, args []string) error {
 		hostCfg.SudoPassword = ""
 	}
 
-	// Agent mode (default): recovery rolls back kernel-IO handlers, which need
-	// the on-host agent — mirror the remediate spawn. KENSA_NO_AGENT=1 opts out.
-	engineOpts := []engine.Option{engine.WithStore(s), engine.WithDeadman(deadman.New(0, nil))}
-	if os.Getenv("KENSA_NO_AGENT") != "1" {
-		// Private ControlMaster; see the remediate path for why the tag matters.
-		bootstrap, err := ssh.Factory{SocketTag: "agent"}.Connect(ctx, hostCfg)
-		if err != nil {
-			return fmt.Errorf("connect for agent bootstrap: %w; %s", err, unreachableRecovery)
-		}
-		defer func() { _ = bootstrap.Close() }()
-		agentClient, cleanup, err := dispatcher.OpenAgent(ctx, bootstrap, host, dispatcher.Options{
-			User: user, Sudo: hostCfg.Sudo, SudoPassword: hostCfg.SudoPassword, Stderr: os.Stderr,
-		})
-		if err != nil {
-			return fmt.Errorf("agent mode: %w", err)
-		}
-		defer cleanup()
-		engineOpts = append(engineOpts, engine.WithAgentClient(agentClient))
-	}
-
+	// The restoration connection comes first: its target identity decides
+	// whether any work may follow, including the agent bootstrap.
 	transport, err := ssh.Factory{}.Connect(ctx, hostCfg)
 	if err != nil {
 		return fmt.Errorf("connect: %w; %s", err, unreachableRecovery)
 	}
 	defer func() { _ = transport.Close() }()
 
+	// Agent mode (default): recovery rolls back kernel-IO handlers, which need
+	// the on-host agent — mirror the remediate spawn. KENSA_NO_AGENT=1 opts out.
+	cc := commandContext{Host: hostCfg, DBPath: dbPath}
+	engineOpts := []engine.Option{engine.WithStore(s), engine.WithDeadman(deadman.New(0, nil))}
+	if os.Getenv("KENSA_NO_AGENT") != "1" {
+		// One read-only observation of the restoration connection's target
+		// decides both whether the agent starts and whether the agent's
+		// connection reaches that machine.
+		outcome, observed, _ := targetid.Probe(ctx, transport, false)
+		start, err := agentWorthStarting(ctx, s, host, selected, acceptTarget, outcome, observed)
+		if err != nil {
+			return err
+		}
+		if start {
+			// Private ControlMaster; see the remediate path for why the tag matters.
+			bootstrap, err := ssh.Factory{SocketTag: "agent"}.Connect(ctx, hostCfg)
+			if err != nil {
+				return fmt.Errorf("connect for agent bootstrap: %w; %s", err, unreachableRecovery)
+			}
+			defer func() { _ = bootstrap.Close() }()
+			if err := checkAgentChannel(ctx, bootstrap, outcome, observed); err != nil {
+				return err
+			}
+			agentClient, cleanup, err := dispatcher.OpenAgent(ctx, bootstrap, host, dispatcher.Options{
+				User: user, Sudo: hostCfg.Sudo, SudoPassword: hostCfg.SudoPassword, Stderr: os.Stderr,
+			})
+			if err != nil {
+				return fmt.Errorf("agent mode: %w", err)
+			}
+			defer cleanup()
+			engineOpts = append(engineOpts, engine.WithAgentClient(agentClient))
+		}
+	}
+
 	e := engine.New(engineOpts...)
 	var report *engine.RecoveryReport
-	if acknowledge {
-		report, err = e.RecoverAcknowledged(ctx, transport, host, selected)
+	if selecting {
+		report, err = e.RecoverSelected(ctx, transport, host, selected, engine.RecoverOptions{AcknowledgeQuiescence: acknowledge, AcceptTarget: acceptTarget})
 	} else {
 		report, err = e.RecoverReport(ctx, transport, host)
 	}
@@ -192,9 +222,53 @@ func runRecover(ctx context.Context, dbPath string, args []string) error {
 		return err
 	}
 	if acknowledge {
-		return renderAcknowledgedReport(bodyOut(quiet), os.Stderr, report, selected, host)
+		return renderAcknowledgedReportFor(bodyOut(quiet), os.Stderr, report, selected, cc)
 	}
-	return renderRecoverReport(bodyOut(quiet), os.Stderr, report, host)
+	return renderRecoverReportFor(bodyOut(quiet), os.Stderr, report, cc)
+}
+
+// agentWorthStarting reports whether any entry this run would restore
+// matches the given observation of the connected target. When none does,
+// every entry will be refused on target identity, so the agent is not
+// bootstrapped onto a machine that may not be the one recorded; with no
+// matching entries at all there is nothing to restore. When the observation
+// is unknown it returns true, so that checkAgentChannel refuses the run. A
+// store read error refuses. It reads only; the engine still decides each
+// entry.
+func agentWorthStarting(ctx context.Context, s *store.SQLite, host string, selected uuid.UUID, accept string, outcome targetid.Outcome, observed *api.TargetIdentity) (bool, error) {
+	var entries []api.JournalEntry
+	if selected != uuid.Nil {
+		entry, err := s.LoadJournalEntry(ctx, selected)
+		if err != nil {
+			return false, fmt.Errorf("read transaction %s before agent bootstrap: %w", selected, err)
+		}
+		entries = []api.JournalEntry{entry}
+	} else {
+		// The entries default recovery acts on: open ones, and finished
+		// ones whose restoration did not finish.
+		recoverable, err := s.LoadRecoverableJournalEntries(ctx)
+		if err != nil {
+			return false, fmt.Errorf("read recoverable journal entries before agent bootstrap: %w", err)
+		}
+		for _, en := range recoverable {
+			if en.HostID == host {
+				entries = append(entries, en)
+			}
+		}
+	}
+	if len(entries) == 0 {
+		return false, nil
+	}
+	if outcome == targetid.Unknown {
+		return true, nil
+	}
+	for _, en := range entries {
+		refusal := targetid.Compare(en.TxnID, en.TargetIdentity, outcome, observed)
+		if refusal == nil || (en.TxnID == selected && refusal.Token != "" && refusal.Token == accept) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func printQuiescenceReceipt(w io.Writer, report *engine.RecoveryReport, selected uuid.UUID, host string) {
@@ -245,17 +319,31 @@ const unreachableRecovery = "the host could not be reached, so nothing was recov
 // go to out (suppressed by --quiet); refusals always go to errOut, because
 // an operator has to act on them.
 func renderRecoverReport(out, errOut io.Writer, report *engine.RecoveryReport, host string) error {
+	return renderRecoverReportFor(out, errOut, report, commandContext{Host: api.HostConfig{Hostname: host}})
+}
+
+// renderRecoverReportFor is renderRecoverReport with the connection, so a
+// target-identity refusal can print the exact single-transaction command.
+func renderRecoverReportFor(out, errOut io.Writer, report *engine.RecoveryReport, cc commandContext) error {
 	printLegLines(errOut, report)
-	return renderRecoverBody(out, errOut, report, host)
+	return renderRecoverBody(out, errOut, report, cc)
 }
 
 // renderAcknowledgedReport prints an acknowledgment run in the order it
 // happened: what was found of the recorded legs, then the receipt, then
 // the outcome.
 func renderAcknowledgedReport(out, errOut io.Writer, report *engine.RecoveryReport, selected uuid.UUID, host string) error {
+	return renderAcknowledgedReportFor(out, errOut, report, selected, commandContext{Host: api.HostConfig{Hostname: host}})
+}
+
+// renderAcknowledgedReportFor is renderAcknowledgedReport with the
+// connection. A command it prints to accept a target-identity refusal
+// repeats the acknowledgment, so it acts as this run did.
+func renderAcknowledgedReportFor(out, errOut io.Writer, report *engine.RecoveryReport, selected uuid.UUID, cc commandContext) error {
 	printLegLines(errOut, report)
-	printQuiescenceReceipt(errOut, report, selected, host)
-	return renderRecoverBody(out, errOut, report, host)
+	printQuiescenceReceipt(errOut, report, selected, cc.Host.Hostname)
+	cc.Acknowledge = true
+	return renderRecoverBody(out, errOut, report, cc)
 }
 
 // printLegLines says what recovery found of each transaction's recorded
@@ -270,13 +358,14 @@ func printLegLines(errOut io.Writer, report *engine.RecoveryReport) {
 		}
 	}
 	for _, id := range report.LegsCanceled {
-		fmt.Fprintf(errOut, "kensa recover: the recorded deadman legs of %s were confirmed gone on the host this connection reached; recovery does not check that it is the machine that armed them\n", id)
+		fmt.Fprintf(errOut, "kensa recover: the recorded deadman legs of %s were confirmed gone on the host this connection reached, which passed the target-identity check before any leg was canceled\n", id)
 	}
 }
 
 // renderRecoverBody prints the outcomes and refusals and turns any refusal
 // into a non-nil error.
-func renderRecoverBody(out, errOut io.Writer, report *engine.RecoveryReport, host string) error {
+func renderRecoverBody(out, errOut io.Writer, report *engine.RecoveryReport, cc commandContext) error {
+	host := cc.Host.Hostname
 	if len(report.Results) == 0 && len(report.Refusals) == 0 {
 		if len(report.Acknowledged) > 0 {
 			for _, id := range report.Acknowledged {
@@ -329,10 +418,18 @@ func renderRecoverBody(out, errOut io.Writer, report *engine.RecoveryReport, hos
 		}
 		return nil
 	}
+	for _, id := range report.ClearedWithoutRestore {
+		fmt.Fprintf(errOut, "  gate clearance recorded for %s for the connected machine; nothing was restored (its refusal below says what the clearance does and keeps)\n", id)
+	}
 	retryable := false
 	for _, rf := range report.Refusals {
 		fmt.Fprintf(errOut, "  refused %s  rule=%s  (nothing was restored; the entry stays open)\n",
 			rf.TransactionID, rf.RuleID)
+		if rf.Target != nil {
+			printTargetRefusal(errOut, rf.Target, "recover", cc)
+			retryable = true
+			continue
+		}
 		undecodable := false
 		for _, f := range rf.Findings {
 			fmt.Fprintf(errOut, "    %s  step=%d  mechanism=%q  %s\n", f.Code, f.StepIndex, f.Mechanism, f.Detail)
@@ -389,6 +486,35 @@ nothing is restored for it, no result is recorded, and its journal entry stays
 open. Other transactions are still recovered. The command exits 1 if any
 transaction was refused, after listing each one and why.
 
+Before it restores a transaction, cancels its recorded deadman legs or resumes
+its restoration, recover checks that the connected target is the machine the
+transaction changed. Kensa records the machine's identity when a transaction
+starts: a marker it writes once to /var/lib/kensa/instance-id, the machine-id,
+and the SSH host keys. A different machine reached under the same hostname, or
+a target that cannot be verified, is refused, and nothing is canceled,
+restored or recorded for that transaction. In agent mode the agent is started
+only when the target matches, or a token accepts it for, a transaction this run
+acts on, and only when the agent's own connection reaches that same machine.
+Where the evidence still points to the same machine (no identity was recorded,
+the SSH host keys were rotated, or a recorded part cannot be read now) the
+refusal prints a token; --txn UUID --accept-target TOKEN accepts that one
+observation for that one transaction. The token overrides the identity check
+only, never quiescence or a retained-deadman gate.
+An interrupted transaction whose machine is gone stays open, and recover --host
+exits 1 while it remains. When the refusal is a different machine with no
+override, --txn UUID --acknowledge-quiescence without --accept-target, run
+against that machine, records a gate clearance for it: work under the host
+name is then admitted on that machine only, beside the transaction. The
+clearance restores, cancels and resolves nothing: the transaction keeps its
+flags, timers and pending steps, it is still refused there, and the command
+exits 1. On a machine with no instance marker the acknowledgment writes one
+first. A target is told apart only when its instance marker differs, the
+transaction recorded a machine-id and all of the SSH host keys, and both are
+read now and different; a part read empty, or host keys not all readable, does
+not differ. When the transaction recorded no machine-id or not all of the host
+keys, no clearance applies on any machine. An acknowledgment on the recorded
+machine drops the clearance. Any other identity refusal clears nothing.
+
 A refused transaction stays open. Before running recovery for it again,
 including with an upgraded kensa, check whether the host changed since the
 interruption: recovery restores the state captured before it, over any later
@@ -401,8 +527,9 @@ change to the same settings.
       --sudo                   wrap commands in sudo
       --sudo-password string   sudo password for non-NOPASSWD hosts
       --strict-host-keys       verify SSH host keys; reject unknown
-      --txn UUID               clear one unknown transaction by ID; requires acknowledgment
+      --txn UUID               act on one transaction; requires --acknowledge-quiescence, --accept-target, or both
       --acknowledge-quiescence  confirm on the host that remote work has stopped and every listed timer either completed its rollback or is gone without running
+      --accept-target TOKEN    with --txn: accept one target-identity refusal, by the token it printed
   -q, --quiet                  suppress default output
   -D, --db string              SQLite transaction-log path (default: .kensa/results.db)
 
