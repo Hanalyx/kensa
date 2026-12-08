@@ -121,10 +121,14 @@ spec:
           enforcement: error
         - id: C-10
           description: |
-              A read of a stored value that cannot be decoded or converted (malformed JSON,
-              an id or time that does not parse, a column whose stored type does not convert,
-              a missing start order) returns an error that is store.ErrUndecodable, because
-              reading again cannot succeed; a read that fails for any other reason does not.
+              A read that a gate, a route or recovery uses, of a stored value that cannot be
+              decoded or converted (malformed JSON, an id or time that does not parse, a
+              column whose stored type does not convert, a missing start order), returns an
+              error that is store.ErrUndecodable, because reading again cannot succeed; a read
+              that fails for any other reason, including a damaged database file, does not.
+              A transaction's started and finished times, a listed transaction's id, a
+              journal entry's creation time and the statistics' times are read as zero when
+              they do not parse, and return no error.
 
           type: technical
           enforcement: error

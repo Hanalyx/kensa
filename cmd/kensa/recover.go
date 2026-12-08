@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/spf13/pflag"
@@ -96,18 +97,18 @@ func runRecover(ctx context.Context, dbPath string, args []string) error {
 	if acknowledge {
 		entry, readErr := s.LoadJournalEntry(ctx, selected)
 		if readErr != nil {
-			return fmt.Errorf("resolve transaction: %w", readErr)
+			return namedFault(selected, fmt.Errorf("resolve transaction: %w", readErr))
 		}
 		if host != "" && entry.HostID != "" && entry.HostID != host {
 			return errors.New("selected transaction belongs to another host")
 		}
 		record, readErr := s.Get(ctx, selected)
 		if readErr != nil && !errors.Is(readErr, sql.ErrNoRows) {
-			return fmt.Errorf("read selected transaction: %w", readErr)
+			return namedFault(selected, fmt.Errorf("read selected transaction: %w", readErr))
 		}
 		marker, markerErr := s.LoadResolution(ctx, selected)
 		if markerErr != nil {
-			return fmt.Errorf("read selected transaction's safety record: %w", markerErr)
+			return namedFault(selected, fmt.Errorf("read selected transaction's safety record: %w", markerErr))
 		}
 		// Recorded legs are canceled on the host, and an unfinished
 		// recovery resumes there: both need a connection.
@@ -219,6 +220,16 @@ func acknowledgedIn(report *engine.RecoveryReport, id uuid.UUID) bool {
 }
 
 // unreachableRecovery is what a recovery that cannot reach its host did.
+// namedFault names the transaction whose stored value cannot be decoded,
+// so the by-hand route says which transaction to restore. Any other error,
+// or one that already names it, is returned as it is.
+func namedFault(id uuid.UUID, err error) error {
+	if errors.Is(err, store.ErrUndecodable) && !strings.Contains(err.Error(), id.String()) {
+		return fmt.Errorf("transaction %s: %w", id, err)
+	}
+	return err
+}
+
 const unreachableRecovery = "the host could not be reached, so nothing was recovered or acknowledged, no retained deadman leg was canceled, and any retained-deadman gate on the host stays"
 
 // renderRecoverReport prints what a recovery run did and turns any refusal

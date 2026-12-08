@@ -232,10 +232,14 @@ func runCLI(argv []string) int {
 	}
 
 	if err != nil {
-		// A stored record that cannot be decoded is permanent: the route
-		// ends at restoring by hand, never at a command that fails the same
-		// way.
-		err = engine.RouteStoreFault(err)
+		// A stored record that cannot be decoded is permanent: in the
+		// commands that act on a transaction, the route ends at restoring by
+		// hand, never at a command that fails the same way. rollback adds it
+		// on its --txn path only. A read-only command prints the bare error:
+		// a record it could not read says nothing about the host.
+		if cmd == "remediate" || cmd == "recover" {
+			err = engine.RouteStoreFault(err)
+		}
 		fmt.Fprintf(os.Stderr, "kensa %s: %v\n", cmd, err)
 		// UsageError → exit 2 (GNU/POSIX: invocation was wrong).
 		// Anything else → exit 1 (something went wrong doing what
@@ -1877,7 +1881,7 @@ func runRollback(ctx context.Context, dbPath string, args []string) error {
 	defer func() { _ = svc.Close() }()
 	result, err := svc.Rollback(ctx, hostCfg, txnID)
 	if err != nil {
-		return err
+		return engine.RouteStoreFault(namedFault(txnID, err))
 	}
 	jw, _ := output.JSONValueWriterFor("json")
 	if err := jw.WriteJSONValue(bodyOut(quiet), result); err != nil {

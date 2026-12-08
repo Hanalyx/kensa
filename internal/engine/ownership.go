@@ -496,9 +496,9 @@ const (
 	timerClause   = "; a deadman or restoration-gate timer the transaction recorded (a systemd timer or at job) may still be armed on the host and write those pre-states when it fires"
 	// heldRoute is for a transaction known to hold its host, or a check
 	// that cannot finish for any transaction on the host.
-	heldRoute = permanentLead + ": restore the host by hand to its state before the unfinished transaction (kensa history --txn shows its captured pre-states if they can be read)" + timerClause + "; no command in this release clears the record, so this store keeps refusing new work on the host"
+	heldRoute = permanentLead + ": restore the host by hand to its state before the unfinished transaction" + timerClause + "; no command in this release clears the record, so this store keeps refusing new work on the host"
 	// UndecodableRoute is for one transaction that may be finished.
-	UndecodableRoute = permanentLead + ": if the transaction changed the host, restore the host by hand to its state before it (kensa history --txn shows its captured pre-states if they can be read)" + timerClause + "; if it is unfinished, no command in this release clears its record, so this store keeps refusing new work on its host"
+	UndecodableRoute = permanentLead + ": if the transaction changed the host, restore the host by hand to its state before it" + timerClause + "; if it is unfinished, no command in this release clears its record, so this store keeps refusing new work on its host"
 	retryRoute       = ": run the command again; if the read keeps failing, check the store"
 )
 
@@ -513,9 +513,10 @@ func readFault(err error) string {
 
 // RouteStoreFault adds UndecodableRoute to an error whose cause is a stored
 // value that cannot be decoded, unless it already names the permanent
-// route; any other error is returned as it is. A command's caller applies
-// it once, so a route printed for a corrupted record ends at restoring by
-// hand, never at a command that fails the same way.
+// route; any other error is returned as it is. The commands that act on a
+// transaction (remediate, recover and rollback --txn) apply it once, so a
+// route they print for a corrupted record ends at restoring by hand, never
+// at a command that fails the same way.
 func RouteStoreFault(err error) error {
 	if err == nil || !errors.Is(err, store.ErrUndecodable) || strings.Contains(err.Error(), permanentLead[2:]) {
 		return err

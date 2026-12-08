@@ -106,6 +106,11 @@ func byHand(t *testing.T, what, text string) {
 			t.Fatalf("%s does not end at restoring by hand (no %q):\n%s", what, want, text)
 		}
 	}
+	// kensa history --txn cannot print an interrupted transaction, so the
+	// route does not point at it.
+	if strings.Contains(text, "kensa history --txn") {
+		t.Fatalf("%s points at kensa history --txn:\n%s", what, text)
+	}
 }
 
 // The command a refusal names for a record that cannot be decoded ends at
@@ -148,6 +153,9 @@ func TestARouteForACorruptedRecordEndsAtRestoringByHand(t *testing.T) {
 				t.Fatalf("the command succeeded on a corrupted record:\n%s", stderr)
 			}
 			byHand(t, "the printed error", stderr)
+			if !strings.Contains(stderr, id.String()) {
+				t.Fatalf("the route does not name the transaction %s:\n%s", id, stderr)
+			}
 			if after := storeRows(t, dbPath); after != before {
 				t.Fatalf("the command changed the store:\nbefore:\n%s\nafter:\n%s", before, after)
 			}
@@ -192,5 +200,52 @@ func TestARecoveryRefusalThatCannotBeDecodedPrintsTheByHandRoute(t *testing.T) {
 	}
 	if raw, err := os.ReadFile(path); err != nil || string(raw) != string(target) {
 		t.Fatalf("the target changed: %q %v", raw, err)
+	}
+}
+
+// A read-only command that meets a stored value it cannot decode prints the
+// store's error and no by-hand route: a record it could not read says
+// nothing about the host, and the command acts on no transaction.
+//
+// @spec recovery-replay
+// @ac AC-32
+func TestAReadOnlyCommandPrintsNoByHandRoute(t *testing.T) {
+	t.Log("// @spec recovery-replay\n// @ac AC-32")
+	for _, arm := range []struct {
+		name   string
+		update string
+		argv   func(dbPath, id string) []string
+	}{
+		{"history --txn of a transaction whose pre-state cannot be decoded", `UPDATE pre_states SET state_json='{bad' WHERE transaction_id=?`,
+			func(dbPath, id string) []string { return []string{"--db=" + dbPath, "history", "--txn=" + id} }},
+		{"history, where a transaction's record cannot be converted", `UPDATE transactions SET transactional='abc' WHERE id=?`,
+			func(dbPath, _ string) []string { return []string{"--db=" + dbPath, "history"} }},
+		{"list sessions, where a session's start time does not parse", `INSERT INTO sessions VALUES(?,'bad','bad','fixture.invalid','remediate','1 rule(s)',1,0,0,1)`,
+			func(dbPath, _ string) []string { return []string{"--db=" + dbPath, "list", "sessions"} }},
+	} {
+		t.Run(arm.name, func(t *testing.T) {
+			dbPath, path, id := panelUnknownCLIFixture(t)
+			corrupt(t, dbPath, arm.update, id.String())
+			before := storeRows(t, dbPath)
+			target, _ := os.ReadFile(path)
+			code, stderr := cliStderr(t, arm.argv(dbPath, id.String())...)
+			if code == 0 {
+				t.Fatalf("the command succeeded on a corrupted record:\n%s", stderr)
+			}
+			if !strings.Contains(stderr, "cannot be decoded") {
+				t.Fatalf("the command did not fail on the corrupted record:\n%s", stderr)
+			}
+			for _, route := range []string{"running the command again does not help", "restore the host by hand", "may still be armed"} {
+				if strings.Contains(stderr, route) {
+					t.Fatalf("a read-only command prints the by-hand route (%q):\n%s", route, stderr)
+				}
+			}
+			if after := storeRows(t, dbPath); after != before {
+				t.Fatalf("the command changed the store")
+			}
+			if raw, err := os.ReadFile(path); err != nil || string(raw) != string(target) {
+				t.Fatalf("the target changed: %q %v", raw, err)
+			}
+		})
 	}
 }
