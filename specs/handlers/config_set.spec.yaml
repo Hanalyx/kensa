@@ -1,6 +1,6 @@
 spec:
     id: handler-config-set
-    version: 0.2.1
+    version: 0.2.2
     status: draft
     tier: 1
 
@@ -154,6 +154,20 @@ spec:
               Over a real shell on the direct-SSH path, a hard-linked file and a file
               with a user.* attribute each refuse Capture and Apply, and keep their
               inode, link and attribute.
+          references_constraints: [C-07]
+          priority: critical
+        - id: AC-12
+          description: |
+              The extended-attribute check that refuses Capture and Apply also sees an
+              attribute whose name is not valid UTF-8, in a UTF-8 locale and in the C
+              locale. The check is shared by every handler that runs it.
+          inputs:
+              fixture: |
+                  getfattr printing such a name as raw bytes, alone and beside an SELinux
+                  context, through the real shell guard.
+          expected_output:
+              assertions: |
+                  The guard refuses with its exit status and runs nothing after it.
           references_constraints: [C-07]
           priority: critical
 

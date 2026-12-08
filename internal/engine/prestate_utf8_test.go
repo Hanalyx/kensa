@@ -239,6 +239,27 @@ func utf8Cases() []utf8Case {
 		{name: "kernel_module_disable", h: kernelmoduledisable.New(), fixture: true, setup: func(*testing.T, string) (api.Params, string, string) {
 			return api.Params{"name": "usb-storage"}, "", "prior_content"
 		}},
+		// A byte before the mount point: in a UTF-8 locale the pattern's .
+		// cannot match it, so without the C locale the line was skipped, and
+		// with a duplicate entry the valid second line was captured instead.
+		{name: "mount_option_set byte before mount point", h: mountoptionset.New(),
+			rewrite: func(dir string) map[string]string {
+				return map[string]string{"/etc/fstab": filepath.Join(dir, "fstab")}
+			},
+			setup: func(t *testing.T, dir string) (api.Params, string, string) {
+				p := filepath.Join(dir, "fstab")
+				writeTarget(t, p, "LABEL="+latin1+" /tmp xfs defaults 0 0\n")
+				return api.Params{"mount_point": "/tmp", "options": []string{"nodev"}}, p, "prior_line"
+			}},
+		{name: "mount_option_set byte before mount point duplicate entry", h: mountoptionset.New(),
+			rewrite: func(dir string) map[string]string {
+				return map[string]string{"/etc/fstab": filepath.Join(dir, "fstab")}
+			},
+			setup: func(t *testing.T, dir string) (api.Params, string, string) {
+				p := filepath.Join(dir, "fstab")
+				writeTarget(t, p, "LABEL="+latin1+" /tmp xfs defaults 0 0\n/dev/sdb1 /tmp xfs defaults 0 0\n")
+				return api.Params{"mount_point": "/tmp", "options": []string{"nodev"}}, p, "prior_line"
+			}},
 		// The handler's own fstab grep runs on a copy under dir.
 		{name: "mount_option_set", h: mountoptionset.New(),
 			rewrite: func(dir string) map[string]string {
@@ -325,7 +346,9 @@ func TestATargetThatIsNotUTF8IsRefusedBeforeAnyChange(t *testing.T) {
 			text := result.Error.Error()
 			wants := []string{"refused before any change", "step 0", "(" + c.h.Name() + ")", "at " + path, "not valid UTF-8"}
 			if c.handlerRefuses {
-				wants = []string{"step 0", "(" + c.h.Name() + ")", "not valid UTF-8"}
+				// The handler's own refusal names the member path in Go-escaped
+				// form, not a Data key path.
+				wants = []string{"step 0", "(" + c.h.Name() + ")", `member "`, `/tree/caf\xe0"`, "is not valid UTF-8"}
 			}
 			for _, want := range wants {
 				if !strings.Contains(text, want) {

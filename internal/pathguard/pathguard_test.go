@@ -503,3 +503,45 @@ func TestGuards_RefuseADotDotComponent(t *testing.T) {
 	}
 	wantPassed(t, run(t, "", Leaf(dir+"/a..b/./x")))
 }
+
+// getfattr prints an attribute name as raw bytes. In a UTF-8 locale, with
+// GNU grep 3.5 and later, grep without -a drops a line holding a byte that is
+// not valid UTF-8, so a file whose only other attribute had such a name
+// passed the identity check and lost the attribute when replaced. (grep 3.1
+// printed a "Binary file ... matches" line instead, and the check refused.)
+// The fake prints what getfattr prints on Rocky 9 for a user.caf<0xe0>
+// attribute.
+//
+// @spec handler-config-set
+// @ac AC-12
+func TestIdentityKept_AttributeNameNotUTF8Refuses(t *testing.T) {
+	t.Log("// @spec handler-config-set\n// @ac AC-12")
+	dir := t.TempDir()
+	f := filepath.Join(dir, "cron.deny")
+	if err := os.WriteFile(f, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, listing := range map[string]string{
+		"only that name":            `user.caf\340="1"`,
+		"beside an SELinux context": `security.selinux="system_u:object_r:etc_t:s0"\nuser.caf\340="1"`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			bin := fakeTools(t, map[string]string{"getfattr": `printf '# file: %s\n` + listing + `\n\n' "$6"`})
+			for _, locale := range []string{"C.UTF-8", "C"} {
+				cmd := exec.Command("sh", "-c", noPlatformPython(t)(Wrap("echo RAN", IdentityKept(f))))
+				cmd.Env = append(os.Environ(), "PATH="+bin, "LC_ALL="+locale)
+				var out, errb strings.Builder
+				cmd.Stdout, cmd.Stderr = &out, &errb
+				err := cmd.Run()
+				var r result
+				if ee, ok := err.(*exec.ExitError); ok {
+					r.exit = ee.ExitCode()
+				} else if err != nil {
+					t.Fatalf("sh: %v", err)
+				}
+				r.stderr, r.ran = errb.String(), strings.Contains(out.String(), "RAN")
+				wantRefused(t, r, "the file carries a user attribute whose name is not valid UTF-8 (LC_ALL="+locale+")")
+			}
+		})
+	}
+}
