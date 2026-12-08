@@ -37,8 +37,8 @@ func runToStatus(t *testing.T, st engine.Store, signer engine.Signer, h api.Hand
 
 // TestPersistFailure_DemotionMatrix walks the accepted error-path matrix.
 // The demotion set is committed, rolled_back and staged; every other
-// terminal status keeps its status, its valid signature, and a nil Error,
-// because api.TransactionResult.Error is non-nil only for Errored.
+// terminal status keeps its status and valid signature while surfacing the
+// recording failure in Error.
 func TestPersistFailure_DemotionMatrix(t *testing.T) {
 	t.Log("// @spec engine-transaction")
 	t.Log("// @ac AC-13")
@@ -86,8 +86,8 @@ func TestPersistFailure_DemotionMatrix(t *testing.T) {
 		if res.Status != api.StatusPartiallyApplied {
 			t.Fatalf("got %s, want PartiallyApplied", res.Status)
 		}
-		if res.Error != nil {
-			t.Errorf("Error is non-nil for a non-Errored status: %v", res.Error)
+		if res.Error == nil || !strings.Contains(res.Error.Error(), "induced persist failure") {
+			t.Errorf("recording failure was hidden: %v", res.Error)
 		}
 		if res.Envelope.Decision != api.StatusPartiallyApplied {
 			t.Errorf("envelope decision %s, want partially_applied", res.Envelope.Decision)
@@ -103,8 +103,8 @@ func TestPersistFailure_DemotionMatrix(t *testing.T) {
 		if res.Status != api.StatusRollbackFailed {
 			t.Fatalf("got %s, want RollbackFailed", res.Status)
 		}
-		if res.Error != nil {
-			t.Errorf("Error is non-nil for a non-Errored status: %v", res.Error)
+		if res.Error == nil || !strings.Contains(res.Error.Error(), "induced persist failure") {
+			t.Errorf("recording failure was hidden: %v", res.Error)
 		}
 		mustVerify(t, s, res.Envelope, "retained envelope")
 	})

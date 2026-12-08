@@ -291,6 +291,93 @@ Current phase. Indicates:
   explicit legacy acceptance; no later removal is authorized by this exception.
   No review, verification, artifact or founder-acceptance gate is relaxed.
   This designation authorizes neither product implementation nor publication.
+- **Draft cancellation restoration exception, approval dated 2026-12-04;
+  pending implementation and release review.** The founder approved a
+  separate change-specific pre-1.0 exception for four corrective changes,
+  and on 2026-12-07 widened the first and added a fifth.
+  Later technical review narrows the implementation as stated below; those
+  technical rulings are not additional founder approval. Subject to the
+  existing gates, the approved changes may ship in a pre-1.0 MINOR release:
+
+  1. Restore an unsuccessful Apply only for internally qualified handlers
+     with complete capture and acknowledged completion. During a run, no
+     production handler is enabled in this release; only a test fixture
+     uses the path. **Widened on 2026-12-07:** a manual kensa rollback
+     --txn of a run's own outcome restores, for production handlers, the
+     steps left pending, whether its deadman covered them or their
+     completion was lost and then acknowledged, including a step whose
+     Apply failed. A lost completion is restored only after the operator's
+     quiescence acknowledgment. Each pending step's captured pre-state must pass
+     recovery's validator (its identity check, against the recorded steps
+     and the journal's intent), and the restore runs through the handler's own
+     Rollback. Any other pending step refuses before any change. Closing
+     such a record as applied without restoring it is not authorized.
+  2. Allow TransactionResult.Error on rollback_failed and partially_applied,
+     and on a resolved outcome whose cleanup failed, including rolled_back,
+     committed, staged and recovered. Preserve the truthful physical outcome.
+  3. Recovery selects unfinished entries without a terminal row, and also
+     resumes a restoration it wrote itself: a rollback_failed or errored
+     outcome recorded by recovery with steps still pending. A run's own
+     terminal outcome is never selected by recovery; it remains an operator
+     decision through manual rollback.
+  4. Let admitted work finish within bounded grace after cancellation or
+     deadline expiry. Cancellation stops new work. Restoration and recording
+     retain owned contexts; no new active-caller compensation deadline is
+     imposed and each post-cancel inverse gets its own bound.
+  5. **Added on 2026-12-07:** one unfinished transaction per host. New
+     remediation, plan execution and manual rollback on a host are refused
+     while any other transaction on that host is unfinished. Internal
+     migration 4 refuses, changing none of its contents, a store that holds transactions
+     interrupted under v0.13.0 or earlier.
+
+  **Implementation narrowed by technical review:** only the uncertain step
+  is skipped; earlier eligible steps retain their compensation. Caller-supplied
+  unclassified transports keep the failed-step skip. Recorded unknown
+  quiescence refuses default open-entry recovery and manual rollback.
+  Explicit paired --txn and --acknowledge-quiescence flags clear one entry's
+  unknown flag, storing an unsigned timestamp rather than an audit event.
+  For an outcome recovery wrote with steps pending, the acknowledgment
+  resumes its restoration; for any other terminal entry it performs no
+  restoration, and the operator then uses manual rollback. Resolve by UUID even when stored host identity
+  is empty; refuse a conflicting known host. No host wiring is repaired.
+  Recovery refuses an interrupted entry without a terminal row and without a
+  stored host, through both the CLI and the library; supplying a host cannot
+  establish that identity. Before this change, library recovery called with
+  no host filter restored such an entry over the caller's connection.
+  Open PREPARE entries retain their records and explicitly linked session.
+  Terminal outcomes remain prunable with atomic journal/marker deletion, with
+  two exceptions: an exact durable deadman identity that can still gate the
+  host, retained until the identity is cleared; and a rollback_failed or
+  errored outcome with pending steps and an open journal entry, whose
+  pre-states restore it. Each keeps its row, recovery data and linked
+  session.
+  ExecutePlan journals intent and takes the existing recovery fence, returning
+  temporary ErrRecoverActive on contention before mutation.
+  Never cancel a failure-path timer while any admitted effect is unrestored
+  or uncertain. Persist an arming sentinel before remote Arm, replace it with
+  exact scheduler identities before first Apply, and never clear admission from
+  a computed fire time. Clear only after the owning path confirms cancellation
+  or after explicit acknowledgment whose host-check precondition is stated.
+  Detection-marker writes and failed-arm cleanup own independent budgets
+  outside the fire-window clamp. Unconfirmed arm cleanup is unsafe.
+  Report shortfalls as diagnostics, not Error without an actual failure or
+  cutoff; do not warn about a clamped phase on an uncanceled commit. Keep the
+  120-second default. A controller crash after the durable arming sentinel can
+  leave a conservative timer gate; explicit acknowledgment releases it.
+
+  This scope adds no public signature or field and changes neither
+  `Capturable`, the capture payload nor the evidence schema. Apart from
+  item 5, it does not authorize new initial policy refusals, a remote job owner, durable
+  manual-restore identity, or the separate change to runner and detection
+  errors on cancellation.
+  The release notes must include the consumer compatibility assessment
+  (OpenWatch, the CLI and unassessed consumers), operator-visible effects
+  and migration guidance, including the internal store upgrade and
+  downgrade restrictions. OpenWatch's written clearance is required and
+  applies only to OpenWatch. The full independent Red review and a second
+  independent review, existing notice requirements and founder release
+  acceptance remain required. This draft grants no merge or release permission, selects no
+  release version and approves no other change.
 - No long-term support commitment for 0.x lines
 
 ### Production Phase (1.x.x+)

@@ -5,8 +5,10 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/agent/deadman"
 	"github.com/Hanalyx/kensa/internal/agent/wirev1"
 	"github.com/Hanalyx/kensa/internal/handler"
 
@@ -15,6 +17,38 @@ import (
 	// uses.
 	_ "github.com/Hanalyx/kensa/internal/handlers/filepermissions"
 )
+
+// @spec deadman-timer
+// @ac AC-19
+func TestServerCancelDeadmanReportsExecutionBegan(t *testing.T) {
+	t.Log("// @spec deadman-timer\n// @ac AC-19")
+	armer := deadman.New()
+	witness := filepath.Join(t.TempDir(), "began")
+	if _, err := armer.ArmDeadman("execution-began", time.Millisecond, []string{"touch " + witness + "; sleep 30"}); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, err := os.Stat(witness); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("agent rollback command did not begin")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	resp := HandlerFor(armer)(&wirev1.Request{
+		SchemaVersion: 1,
+		CorrelationId: 1,
+		Payload: &wirev1.Request_CancelDeadman{CancelDeadman: &wirev1.CancelDeadmanRequest{
+			TxnId: "execution-began",
+		}},
+	})
+	ack := resp.GetCancelDeadmanResp()
+	if resp.GetError() != nil || ack == nil || ack.ExecutionBegan == nil || !ack.GetExecutionBegan() {
+		t.Fatalf("execution start was not carried in cancel response: response=%+v", resp)
+	}
+}
 
 // TestServer_Handle_UnknownMechanism locks AC-05: a
 // Request for a mechanism that isn't registered returns

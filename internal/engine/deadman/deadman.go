@@ -79,6 +79,7 @@ package deadman
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"strings"
@@ -90,6 +91,7 @@ import (
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/engine"
 	"github.com/Hanalyx/kensa/internal/handler"
+	"github.com/Hanalyx/kensa/internal/store"
 )
 
 // defaultWindow is the minimum timer window per deadman-timer spec C-03.
@@ -204,6 +206,34 @@ func (a *Armer) UseAgentClient(c engine.DeadmanAgentClient) {
 	a.agentClient = c
 }
 
+// DeadmanState returns the leg identities currently associated with txnID.
+// An inert arm is known state with no legs. The engine persists non-empty
+// states before its first Apply.
+func (a *Armer) DeadmanState(txnID uuid.UUID) (store.RetainedDeadman, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	job, ok := a.jobs[txnID]
+	if !ok {
+		return store.RetainedDeadman{}, false
+	}
+	state := store.RetainedDeadman{TransactionID: txnID}
+	if job.firesAt > 0 {
+		state.FiresAt = time.Unix(job.firesAt, 0).UTC()
+	}
+	if job.inert {
+		return state, true
+	}
+	if job.agentMode {
+		state.Legs = []store.DeadmanLeg{{Scheduler: "agent", JobID: txnID.String()}}
+		return state, true
+	}
+	marker := firedMarkerPath(txnID)
+	for _, leg := range job.scheduled {
+		state.Legs = append(state.Legs, store.DeadmanLeg{Scheduler: string(leg.scheduler), JobID: leg.jobID, Marker: marker})
+	}
+	return state, true
+}
+
 // New returns an Armer with the given timer window. Pass 0 to use the
 // default 120-second window (deadman-timer spec C-03). Pass nil for
 // registry to use [handler.Default].
@@ -274,7 +304,17 @@ func (a *Armer) armViaAgent(ctx context.Context, agentClient engine.DeadmanAgent
 	windowSec := int64(a.window.Seconds())
 	firesAt, err := agentClient.ArmDeadman(ctx, txnID.String(), windowSec, cmds)
 	if err != nil {
-		return "", 0, fmt.Errorf("deadman: ArmDeadman RPC: %w", err)
+		owned, done := armCleanupContext(ctx)
+		active, began, cleanupErr := cancelAgentDeadmanState(owned, agentClient, txnID)
+		done()
+		original := fmt.Errorf("deadman: ArmDeadman RPC: %w", err)
+		if cleanupErr != nil || !active || began {
+			a.mu.Lock()
+			a.jobs[txnID] = &armedJob{agentMode: true}
+			a.mu.Unlock()
+			return "", 0, unconfirmedArmError{errors.Join(original, fmt.Errorf("agent arm cleanup unconfirmed (was_active=%v execution_began=%v): %v", active, began, cleanupErr))}
+		}
+		return "", 0, original
 	}
 	a.mu.Lock()
 	a.jobs[txnID] = &armedJob{
@@ -292,7 +332,10 @@ func (a *Armer) armViaAgent(ctx context.Context, agentClient engine.DeadmanAgent
 func (a *Armer) armViaShell(ctx context.Context, transport api.Transport, txnID uuid.UUID, preStates []api.PreState) (string, int64, error) {
 	// @spec deadman-timer
 	// @ac AC-01 — detect scheduler availability.
-	scheds := availableSchedulers(ctx, transport)
+	scheds, err := availableSchedulers(ctx, transport)
+	if err != nil {
+		return "", 0, err
+	}
 	if len(scheds) == 0 {
 		return "", 0, api.ErrSchedulerUnavailable
 	}
@@ -350,6 +393,41 @@ func (a *Armer) armViaShell(ctx context.Context, transport api.Transport, txnID 
 	for _, candidate := range scheds {
 		id, fires, serr := schedule(ctx, transport, candidate, txnID, scriptPath, a.window)
 		if serr != nil {
+			var unsafe interface{ UnconfirmedDeadman() bool }
+			if errors.As(serr, &unsafe) && unsafe.UnconfirmedDeadman() {
+				// Preserve every known or possible leg for the durable gate. A
+				// blank at job ID cannot be checked automatically and therefore
+				// requires explicit acknowledgment.
+				scheduled = append(scheduled, scheduledJob{scheduler: candidate, jobID: id})
+				var cleanupErr error
+				for _, job := range scheduled[:len(scheduled)-1] {
+					cleanupErr = errors.Join(cleanupErr, cleanupScheduledArm(ctx, transport, txnID, job))
+				}
+				a.mu.Lock()
+				a.jobs[txnID] = &armedJob{scheduled: scheduled, scriptPath: scriptPath}
+				a.mu.Unlock()
+				return "", 0, unconfirmedArmError{errors.Join(serr, cleanupErr)}
+			}
+			var lost legLostError
+			if errors.As(serr, &lost) {
+				// The timer was stopped, or never set; the arm is refused
+				// rather than going on without it. The timers already set
+				// are removed too.
+				var cleanupErr error
+				for _, job := range scheduled {
+					cleanupErr = errors.Join(cleanupErr, cleanupScheduledArm(ctx, transport, txnID, job))
+				}
+				if cleanupErr == nil {
+					cleanupErr = removeArmScript(ctx, transport, scriptPath)
+				}
+				if cleanupErr != nil {
+					a.mu.Lock()
+					a.jobs[txnID] = &armedJob{scheduled: scheduled, scriptPath: scriptPath}
+					a.mu.Unlock()
+					return "", 0, unconfirmedArmError{errors.Join(serr, cleanupErr)}
+				}
+				return "", 0, fmt.Errorf("deadman: arm refused, because the %s timer got no answer from the host and arming without it would leave that timer out: %w", candidate, serr)
+			}
 			attempts = append(attempts, fmt.Sprintf("%s: %v", candidate, serr))
 			continue
 		}
@@ -360,7 +438,9 @@ func (a *Armer) armViaShell(ctx context.Context, transport api.Transport, txnID 
 	}
 	if len(scheduled) == 0 {
 		// Clean up the orphaned script file before returning.
-		_, _ = transport.Run(ctx, "rm -f "+shellQuote(scriptPath))
+		if err := removeArmScript(ctx, transport, scriptPath); err != nil {
+			return "", 0, err
+		}
 		// Wrap the sentinel: "installed but every one refused" is the same
 		// outcome for a caller as "none installed", and
 		// api.ErrSchedulerUnavailable is the frozen public name for it.
@@ -381,15 +461,25 @@ func (a *Armer) armViaShell(ctx context.Context, transport api.Transport, txnID 
 	return scriptPath, firesAt, nil
 }
 
+// removeArmScript removes the uploaded script of an arm that set no timer.
+func removeArmScript(ctx context.Context, transport api.Transport, scriptPath string) error {
+	owned, done := armCleanupContext(ctx)
+	removed, cleanupErr := transport.Run(owned, "rm -f "+shellQuote(scriptPath))
+	done()
+	if cleanupErr != nil || removed == nil || !removed.OK() {
+		return unconfirmedArmError{fmt.Errorf("deadman orphan script cleanup unconfirmed: %v", cleanupErr)}
+	}
+	return nil
+}
+
 // recordInert registers an arm that scheduled nothing, so Cancel resolves
 // cleanly. The engine sets armed=true on any successful Arm and reads a Cancel
 // error as "the deadman will fire", which would trigger a needless rollback.
 func (a *Armer) recordInert(txnID uuid.UUID) int64 {
-	firesAt := time.Now().Add(a.window).Unix()
 	a.mu.Lock()
-	a.jobs[txnID] = &armedJob{inert: true, firesAt: firesAt}
+	a.jobs[txnID] = &armedJob{inert: true}
 	a.mu.Unlock()
-	return firesAt
+	return 0
 }
 
 // Cancel implements engine.DeadmanArmer.
@@ -440,16 +530,25 @@ func (a *Armer) Cancel(ctx context.Context, transport api.Transport, txnID uuid.
 		a.mu.Unlock()
 		return nil
 	}
+	// Direct SSH can represent a dropped control channel as exit 255 with a nil
+	// Go error. Every shell cancellation read and write must treat that as
+	// unknown completion rather than proof that a timer disappeared.
+	transport = armCleanupTransport{transport}
 
 	// Ask whether the deadman already fired BEFORE canceling anything. Both
 	// the stop below and the rm further down destroy evidence, and the answer
 	// changes the transaction's verdict: a fired timer means this host has
 	// already been reverted, so recording StatusCommitted would leave the log
 	// and the machine disagreeing with nothing to reconcile them.
-	if deadmanAlreadyFired(ctx, transport, txnID) {
-		_, _ = transport.Run(ctx, fmt.Sprintf("rm -f %s %s",
-			shellQuote(firedMarkerPath(txnID)), shellQuote(job.scriptPath)))
-		_ = cancelJob(ctx, transport, job) // tear down the other leg regardless
+	fired, err := deadmanAlreadyFired(ctx, transport, txnID)
+	if err != nil {
+		return fmt.Errorf("deadman: could not determine whether the rollback timer for %s fired: %w", txnID, err)
+	}
+	if fired {
+		// The marker stays: it is the record that this host was reverted,
+		// and the transaction's timer is retained, not cleared, on this path.
+		_, _ = transport.Run(ctx, "rm -f "+shellQuote(job.scriptPath))
+		_ = cancelJob(ctx, transport, job, nil) // tear down the other leg regardless
 		a.mu.Lock()
 		delete(a.jobs, txnID)
 		a.mu.Unlock()
@@ -458,12 +557,31 @@ func (a *Armer) Cancel(ctx context.Context, transport api.Transport, txnID uuid.
 	}
 
 	// @ac AC-05 — cancel scheduled job and verify.
-	if err := cancelJob(ctx, transport, job); err != nil {
+	checkNotFired := func() error {
+		fired, err := deadmanAlreadyFired(ctx, transport, txnID)
+		if err != nil {
+			return fmt.Errorf("deadman: could not recheck whether the rollback timer for %s fired: %w", txnID, err)
+		}
+		if fired {
+			return fmt.Errorf("deadman: the rollback timer for %s fired during cancel", txnID)
+		}
+		return nil
+	}
+	if err := cancelJob(ctx, transport, job, checkNotFired); err != nil {
 		return err
 	}
 
 	// @ac AC-08 — remove script file.
-	_, _ = transport.Run(ctx, "rm -f "+shellQuote(job.scriptPath))
+	removed, err := transport.Run(ctx, "rm -f "+shellQuote(job.scriptPath))
+	if err != nil {
+		return fmt.Errorf("deadman: remove rollback script after cancel: %w", err)
+	}
+	if removed == nil || !removed.OK() {
+		return fmt.Errorf("deadman: remove rollback script after cancel did not complete successfully")
+	}
+	if err := checkNotFired(); err != nil {
+		return err
+	}
 
 	a.mu.Lock()
 	delete(a.jobs, txnID)
@@ -472,16 +590,28 @@ func (a *Armer) Cancel(ctx context.Context, transport api.Transport, txnID uuid.
 }
 
 // cancelViaAgent sends a CancelDeadman RPC. If the agent
-// reports no matching arm (wasActive=false), we treat it as
-// success — the engine called Cancel after the timer fired
-// or after a tear-down race; the desired end-state (no
-// rollback pending for txnID) is already achieved.
+// reports no matching arm (wasActive=false), cancellation is not a clean
+// commit-path success: the timer may already have restored the host.
 func (a *Armer) cancelViaAgent(ctx context.Context, agentClient engine.DeadmanAgentClient, txnID uuid.UUID) error {
-	_, err := agentClient.CancelDeadman(ctx, txnID.String())
+	wasActive, executionBegan, err := cancelAgentDeadmanState(ctx, agentClient, txnID)
 	if err != nil {
 		return fmt.Errorf("deadman: CancelDeadman RPC: %w", err)
 	}
+	if !wasActive {
+		return fmt.Errorf("deadman: agent rollback timer for %s had already fired or disappeared before cancel", txnID)
+	}
+	if executionBegan {
+		return fmt.Errorf("deadman: agent rollback execution for %s began before cancel", txnID)
+	}
 	return nil
+}
+
+func cancelAgentDeadmanState(ctx context.Context, agentClient engine.DeadmanAgentClient, txnID uuid.UUID) (bool, bool, error) {
+	stateClient, ok := agentClient.(engine.DeadmanCancelStateClient)
+	if !ok {
+		return false, false, fmt.Errorf("agent CancelDeadman response cannot report whether rollback execution began")
+	}
+	return stateClient.CancelDeadmanState(ctx, txnID.String())
 }
 
 // availableSchedulers returns the schedulers present on the host, in the order
@@ -498,18 +628,60 @@ func (a *Armer) cancelViaAgent(ctx context.Context, agentClient engine.DeadmanAg
 // is not usability: systemd-run refuses without privilege where at(1) on the
 // same host schedules fine, and at(1) refuses when its daemon is dead where
 // systemd-run works. The caller arms every one that accepts.
-func availableSchedulers(ctx context.Context, transport api.Transport) []schedulerKind {
+//
+// A probe that gets no answer is not an absent scheduler: the arm would go
+// on without that timer, and without saying so. It is an error, and the arm
+// is refused before anything is written to the host.
+func availableSchedulers(ctx context.Context, transport api.Transport) ([]schedulerKind, error) {
 	var out []schedulerKind
-	probe := func(cmd, marker string, kind schedulerKind) {
+	probe := func(cmd, marker string, kind schedulerKind) error {
 		res, err := transport.Run(ctx, cmd)
-		if err == nil && strings.Contains(res.Stdout, marker) {
+		if noAnswer(res, err) {
+			return fmt.Errorf("deadman: the %s probe got no answer, so the arm cannot tell which timers it can set: %v", kind, answerError(res, err))
+		}
+		if strings.Contains(res.Stdout, marker) {
 			out = append(out, kind)
 		}
+		return nil
 	}
-	probe("command -v systemd-run 2>/dev/null && echo __SDR_FOUND__ || true", "__SDR_FOUND__", schedulerSystemdRun)
-	probe("command -v at 2>/dev/null && echo __AT_FOUND__ || true", "__AT_FOUND__", schedulerAt)
-	return out
+	// systemd-run is usable only where systemd is PID 1: /run/systemd/system
+	// exists exactly then (sd_booted). Elsewhere it exits 1, no transient
+	// unit can exist, and systemctl show prints nothing, which a cleanup
+	// would read as an unconfirmed timer. Such a host arms at(1) alone, as
+	// when systemd-run refuses.
+	if err := probe("command -v systemd-run 2>/dev/null && [ -d /run/systemd/system ] && echo __SDR_FOUND__ || true", "__SDR_FOUND__", schedulerSystemdRun); err != nil {
+		return nil, err
+	}
+	if err := probe("command -v at 2>/dev/null && echo __AT_FOUND__ || true", "__AT_FOUND__", schedulerAt); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
+
+// noAnswer reports whether a command got no answer from the host: a
+// transport error, no result, or the exit status ssh uses for a lost
+// connection (255) or a negative one.
+func noAnswer(res *api.CommandResult, err error) bool {
+	return err != nil || res == nil || res.ExitCode < 0 || res.ExitCode == 255
+}
+
+// answerError describes a command that got no answer.
+func answerError(res *api.CommandResult, err error) error {
+	switch {
+	case err != nil:
+		return err
+	case res == nil:
+		return errors.New("no result")
+	}
+	return fmt.Errorf("exit %d", res.ExitCode)
+}
+
+// legLostError is a timer the arm could not confirm or rule out because
+// the host gave no answer. Unlike a scheduler's refusal, it refuses the arm:
+// arming without that timer would drop it silently.
+type legLostError struct{ error }
+
+func (e legLostError) Unwrap() error { return e.error }
 
 // checkRollbackCommands reports whether there is anything for a timer to run.
 //
@@ -595,6 +767,10 @@ func buildScript(txnID uuid.UUID, cmds []string) string {
 	// scheduler's mail.
 	fmt.Fprintf(&b, "LOCK=%s/kensa-rollback-%s.lock\n", lockDir, txnID)
 	fmt.Fprintf(&b, "FIRED=%s\n", firedMarkerPath(txnID))
+	// The fired marker is the script's FIRST effect, before the lock and the
+	// pid: a copy that starts at all is then visible to a cancel, even one
+	// that stands down because the other scheduler's copy holds the lock.
+	b.WriteString("echo \"$(date -u '+%Y-%m-%dT%H:%M:%SZ')\" > \"$FIRED\" 2>/dev/null || true\n")
 	fmt.Fprintf(&b, "mkdir -p %s 2>/dev/null || true\n", lockDir)
 	b.WriteString("if ! mkdir \"$LOCK\" 2>/dev/null; then\n")
 	// A held lock is only a reason to stand down if its holder is still alive.
@@ -621,10 +797,10 @@ func buildScript(txnID uuid.UUID, cmds []string) string {
 	// IDENTICAL to a timer that was canceled before it ever ran. Measured on
 	// RHEL 9.6, both cases side by side. Reading those properties was inert.
 	//
-	// Written before the commands rather than after, because a rollback that
-	// started and then failed has still begun reverting the host; reporting
-	// that as a clean cancel would be the more dangerous error.
-	b.WriteString("echo \"$(date -u '+%Y-%m-%dT%H:%M:%SZ')\" > \"$FIRED\" 2>/dev/null || true\n")
+	// Written before the commands rather than after (it is written first of
+	// all, above), because a rollback that started and then failed has still
+	// begun reverting the host; reporting that as a clean cancel would be the
+	// more dangerous error.
 	b.WriteString("cleanup() { rm -rf \"$LOCK\"; rm -f \"$0\"; }\n")
 	b.WriteString("trap cleanup EXIT\n")
 	b.WriteString("\n")
@@ -646,10 +822,16 @@ func firedMarkerPath(txnID uuid.UUID) string {
 
 // deadmanAlreadyFired reports whether the rollback script ran for this
 // transaction, reading the marker the script writes before touching anything.
-func deadmanAlreadyFired(ctx context.Context, transport api.Transport, txnID uuid.UUID) bool {
+func deadmanAlreadyFired(ctx context.Context, transport api.Transport, txnID uuid.UUID) (bool, error) {
 	marker := firedMarkerPath(txnID)
 	res, err := transport.Run(ctx, fmt.Sprintf("test -e %s && echo __FIRED__ || true", shellQuote(marker)))
-	return err == nil && strings.Contains(res.Stdout, "__FIRED__")
+	if err != nil {
+		return false, err
+	}
+	if res == nil {
+		return false, fmt.Errorf("empty fired-marker reply")
+	}
+	return strings.Contains(res.Stdout, "__FIRED__"), nil
 }
 
 // uploadScript writes content to remotePath on the host with mode 0700.
@@ -672,6 +854,48 @@ func uploadScript(ctx context.Context, transport api.Transport, content, remoteP
 	return nil
 }
 
+// unconfirmedArmError tells the engine that a failed arm may still have a
+// remote timer. It adds no API or wire member.
+type unconfirmedArmError struct{ error }
+
+func (unconfirmedArmError) UnconfirmedDeadman() bool { return true }
+func (e unconfirmedArmError) Unwrap() error          { return e.error }
+
+// Deadman arm cleanup and cancellation must not mistake an SSH transport's
+// nil-error exit 255 for an empty successful verification response.
+type armCleanupTransport struct{ api.Transport }
+
+func (t armCleanupTransport) Run(ctx context.Context, command string) (*api.CommandResult, error) {
+	result, err := t.Transport.Run(ctx, command)
+	if err != nil {
+		return nil, err
+	}
+	if result == nil || result.ExitCode < 0 || result.ExitCode == 255 {
+		return nil, fmt.Errorf("deadman cleanup completion unknown")
+	}
+	return result, nil
+}
+func armCleanupContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+}
+func cleanupScheduledArm(ctx context.Context, tr api.Transport, id uuid.UUID, job scheduledJob) error {
+	owned, done := armCleanupContext(ctx)
+	defer done()
+	tr = armCleanupTransport{tr}
+	if err := cancelOne(owned, tr, job, nil); err != nil {
+		return unconfirmedArmError{fmt.Errorf("deadman arm cleanup unconfirmed: %w", err)}
+	}
+	// A disappeared timer alone cannot exclude an already-running rollback.
+	res, err := tr.Run(owned, "test ! -e "+shellQuote(firedMarkerPath(id)))
+	if err != nil {
+		return unconfirmedArmError{fmt.Errorf("deadman arm completion unknown: %w", err)}
+	}
+	if res == nil || !res.OK() {
+		return unconfirmedArmError{fmt.Errorf("deadman may have fired during arm cleanup")}
+	}
+	return nil
+}
+
 // schedule submits the rollback script for deferred execution. Returns the
 // job ID (at numeric ID or systemd-run unit name) for cancellation.
 // It returns the job ID for cancellation and the SOONEST the job can fire.
@@ -683,7 +907,7 @@ func schedule(ctx context.Context, transport api.Transport, sched schedulerKind,
 	windowSec := int(window.Seconds())
 	switch sched {
 	case schedulerAt:
-		id, err := scheduleAt(ctx, transport, scriptPath, windowSec)
+		id, err := scheduleAt(ctx, transport, txnID, scriptPath, windowSec)
 		return id, time.Duration(atWindowMinutes(windowSec)-1) * time.Minute, err
 	case schedulerSystemdRun:
 		id, err := scheduleSystemdRun(ctx, transport, txnID, scriptPath, windowSec)
@@ -726,20 +950,39 @@ func atWindowMinutes(windowSec int) int {
 }
 
 // scheduleAt submits the script to at(1) and verifies the job appears in atq.
-func scheduleAt(ctx context.Context, transport api.Transport, scriptPath string, windowSec int) (string, error) {
+func scheduleAt(ctx context.Context, transport api.Transport, txnID uuid.UUID, scriptPath string, windowSec int) (string, error) {
 	// at(1) reads the command from stdin. We use a shell one-liner to
-	// avoid multi-line stdin over the transport.
-	cmd := fmt.Sprintf("echo sh %s | at now + %d minutes 2>&1",
-		shellQuote(scriptPath), atWindowMinutes(windowSec))
+	// avoid multi-line stdin over the transport. The no-op marker is carried
+	// inside the queued body so a later admission check can distinguish the
+	// original job from a reused numeric at(1) ID.
+	cmd := fmt.Sprintf("echo %s | at now + %d minutes 2>&1",
+		shellQuote(": "+firedMarkerPath(txnID)+"; sh "+scriptPath), atWindowMinutes(windowSec))
 	res, err := transport.Run(ctx, cmd)
 	if err != nil {
-		return "", err
+		return "", unconfirmedArmError{fmt.Errorf("deadman: at submission completion unknown: %w", err)}
+	}
+	if res == nil {
+		return "", unconfirmedArmError{fmt.Errorf("deadman: empty at submission response")}
 	}
 	// at(1) exit code is 0 on success but may emit the job summary to stderr.
 	combined := res.Stdout + "\n" + res.Stderr
 	jobID := extractAtJobID(combined)
 	if jobID == "" {
-		return "", fmt.Errorf("deadman: could not parse at job ID from output: %q", combined)
+		// at(1) refusing outright (exit 1 to 254 with no job ID, such as
+		// "You do not have permission to use at.") queued nothing, so the
+		// other scheduler may still arm. An exit 0 with no job ID, 255 or a
+		// negative exit leaves a job possible.
+		if res.ExitCode >= 1 && res.ExitCode <= 254 {
+			return "", fmt.Errorf("deadman: at(1) refused the job (exit %d): %s", res.ExitCode, strings.TrimSpace(combined))
+		}
+		return "", unconfirmedArmError{fmt.Errorf("deadman: could not parse at job ID from output: %q", combined)}
+	}
+
+	// A job line in a reply whose session exited 255 or below zero does not
+	// confirm the submission: the job may be queued, and its completion is
+	// unknown. The leg is kept under its number, never read as a refusal.
+	if res.ExitCode < 0 || res.ExitCode == 255 {
+		return jobID, unconfirmedArmError{fmt.Errorf("deadman: at(1) printed job %s but the submission's completion is unknown (exit %d)", jobID, res.ExitCode)}
 	}
 
 	// @ac AC-13 — a queued job is not a scheduled job.
@@ -768,7 +1011,9 @@ func scheduleAt(ctx context.Context, transport api.Transport, scriptPath string,
 		// at accepted the job, so it is sitting in the spool. Remove it: if
 		// atd is started later, an orphaned job would fire a rollback for a
 		// transaction that was never armed.
-		_, _ = transport.Run(ctx, "atrm "+shellQuote(jobID))
+		if cleanupErr := cleanupScheduledArm(ctx, transport, txnID, scheduledJob{scheduler: schedulerAt, jobID: jobID}); cleanupErr != nil {
+			return jobID, cleanupErr
+		}
 		return "", fmt.Errorf("deadman: at(1) queued job %s but it will not run (exit %d): %s",
 			jobID, res.ExitCode, strings.TrimSpace(combined))
 	}
@@ -776,7 +1021,9 @@ func scheduleAt(ctx context.Context, transport api.Transport, scriptPath string,
 	// @ac AC-04 — post-schedule verification.
 	if err := verifyAtJobPresent(ctx, transport, jobID); err != nil {
 		// Same reasoning: do not leave a job behind that nothing will cancel.
-		_, _ = transport.Run(ctx, "atrm "+shellQuote(jobID))
+		if cleanupErr := cleanupScheduledArm(ctx, transport, txnID, scheduledJob{scheduler: schedulerAt, jobID: jobID}); cleanupErr != nil {
+			return jobID, cleanupErr
+		}
 		return "", err
 	}
 	return jobID, nil
@@ -846,26 +1093,18 @@ func scheduleSystemdRun(ctx context.Context, transport api.Transport, txnID uuid
 	// nothing would ever cancel this one: an untracked timer firing a full
 	// rollback against a transaction that has since committed, with no event
 	// and no store record. Every exit path below the Run stops the unit first.
-	stopOrphan := func() {
-		_, _ = transport.Run(ctx, fmt.Sprintf(
-			"systemctl stop %s.timer 2>/dev/null; systemctl reset-failed %s 2>/dev/null; true",
-			shellQuote(unitName), shellQuote(unitName)))
+	stopOrphan := func(problem error) (string, error) {
+		cleanupErr := cleanupScheduledArm(ctx, transport, txnID, scheduledJob{scheduler: schedulerSystemdRun, jobID: unitName})
+		return unitName, errors.Join(problem, cleanupErr)
 	}
-
-	if err != nil {
-		// A transport error does not prove the command did not run: it may
-		// have executed and the reply been lost. Stop the unit blind.
-		stopOrphan()
-		return "", err
+	if noAnswer(res, err) {
+		return stopOrphan(legLostError{fmt.Errorf("deadman: systemd-run got no answer: %w", answerError(res, err))})
 	}
 	if !res.OK() {
-		stopOrphan()
-		return "", fmt.Errorf("deadman: systemd-run failed (exit %d): %s", res.ExitCode, res.Stderr)
+		return stopOrphan(fmt.Errorf("deadman: systemd-run failed (exit %d): %s", res.ExitCode, res.Stderr))
 	}
-	// @ac AC-04 — post-schedule verification.
 	if err := verifySystemdUnitPresent(ctx, transport, unitName); err != nil {
-		stopOrphan()
-		return "", err
+		return stopOrphan(err)
 	}
 	return unitName, nil
 }
@@ -881,10 +1120,10 @@ func scheduleSystemdRun(ctx context.Context, transport api.Transport, txnID uuid
 // untracked survivor -- and ANY failure fails the cancel. The engine reads that
 // as "the deadman will fire", rolls back in band and reports it, which beats a
 // committed status a timer is about to contradict.
-func cancelJob(ctx context.Context, transport api.Transport, job *armedJob) error {
+func cancelJob(ctx context.Context, transport api.Transport, job *armedJob, afterStage func() error) error {
 	var failures []string
 	for _, sj := range job.scheduled {
-		if err := cancelOne(ctx, transport, sj); err != nil {
+		if err := cancelOne(ctx, transport, sj, afterStage); err != nil {
 			failures = append(failures, err.Error())
 		}
 	}
@@ -896,7 +1135,13 @@ func cancelJob(ctx context.Context, transport api.Transport, job *armedJob) erro
 }
 
 // cancelOne removes a single scheduled job and verifies it is gone.
-func cancelOne(ctx context.Context, transport api.Transport, sj scheduledJob) error {
+func cancelOne(ctx context.Context, transport api.Transport, sj scheduledJob, afterStage func() error) error {
+	check := func() error {
+		if afterStage == nil {
+			return nil
+		}
+		return afterStage()
+	}
 	switch sj.scheduler {
 	case schedulerAt:
 		res, err := transport.Run(ctx, "atrm "+shellQuote(sj.jobID))
@@ -906,7 +1151,16 @@ func cancelOne(ctx context.Context, transport api.Transport, sj scheduledJob) er
 		if !res.OK() {
 			return fmt.Errorf("atrm failed (exit %d): %s", res.ExitCode, res.Stderr)
 		}
-		return verifyAtJobGone(ctx, transport, sj.jobID)
+		if strings.Contains(strings.ToLower(res.Stdout+"\n"+res.Stderr), "running job") {
+			return fmt.Errorf("atrm reported that at job %s is already running and may have fired", sj.jobID)
+		}
+		if err := check(); err != nil {
+			return err
+		}
+		if err := verifyAtJobGone(ctx, transport, sj.jobID); err != nil {
+			return err
+		}
+		return check()
 
 	case schedulerSystemdRun:
 		// Stop the TIMER only, never the bare unit name.
@@ -921,7 +1175,10 @@ func cancelOne(ctx context.Context, transport api.Transport, sj scheduledJob) er
 		if _, err := transport.Run(ctx, stopCmd); err != nil {
 			return fmt.Errorf("systemctl stop: %w", err)
 		}
-		return verifySystemdUnitGone(ctx, transport, sj.jobID)
+		if err := check(); err != nil {
+			return err
+		}
+		return verifySystemdUnitGone(ctx, transport, sj.jobID, check)
 	}
 	return fmt.Errorf("unknown scheduler %q", sj.scheduler)
 }
@@ -951,8 +1208,11 @@ func atqListsJob(stdout, jobID string) bool {
 // verifyAtJobPresent confirms jobID appears in atq output.
 func verifyAtJobPresent(ctx context.Context, transport api.Transport, jobID string) error {
 	res, err := transport.Run(ctx, "atq 2>/dev/null")
-	if err != nil {
-		return fmt.Errorf("deadman: atq check: %w", err)
+	if noAnswer(res, err) {
+		return legLostError{fmt.Errorf("deadman: atq check got no answer: %w", answerError(res, err))}
+	}
+	if !res.OK() {
+		return fmt.Errorf("deadman: atq check failed for job %s", jobID)
 	}
 	if !atqListsJob(res.Stdout, jobID) {
 		return fmt.Errorf("deadman: job %s not found in atq after scheduling", jobID)
@@ -966,6 +1226,9 @@ func verifyAtJobGone(ctx context.Context, transport api.Transport, jobID string)
 	if err != nil {
 		return fmt.Errorf("deadman: atq check after cancel: %w", err)
 	}
+	if res == nil || !res.OK() {
+		return fmt.Errorf("deadman: atq check after cancel failed for job %s", jobID)
+	}
 	if atqListsJob(res.Stdout, jobID) {
 		return fmt.Errorf("deadman: job %s still present in atq after cancel", jobID)
 	}
@@ -978,8 +1241,8 @@ func verifySystemdUnitPresent(ctx context.Context, transport api.Transport, unit
 		"systemctl show -p LoadState --value %s.timer 2>/dev/null || true",
 		shellQuote(unitName),
 	))
-	if err != nil {
-		return fmt.Errorf("deadman: systemctl show after schedule: %w", err)
+	if noAnswer(res, err) {
+		return legLostError{fmt.Errorf("deadman: systemctl show after schedule got no answer: %w", answerError(res, err))}
 	}
 	state := strings.TrimSpace(res.Stdout)
 	if state == "not-found" || state == "" {
@@ -989,28 +1252,43 @@ func verifySystemdUnitPresent(ctx context.Context, transport api.Transport, unit
 }
 
 // verifySystemdUnitGone confirms the transient timer unit is no longer active.
-func verifySystemdUnitGone(ctx context.Context, transport api.Transport, unitName string) error {
+func verifySystemdUnitGone(ctx context.Context, transport api.Transport, unitName string, afterStage func() error) error {
 	// Properties are read BY NAME, not by position. `systemctl show -p A -p B
 	// --value` prints in systemd's own order, not the order asked for, and
 	// reading that output positionally is precisely the bug that leaves the
 	// service handlers restoring the wrong fields today.
-	res, err := transport.Run(ctx, fmt.Sprintf(
-		"systemctl show -p ActiveState -p LastTriggerUSecMonotonic %s.timer 2>/dev/null; true",
-		shellQuote(unitName),
-	))
-	if err != nil {
-		// A transport error means the state is UNKNOWN, and unknown is not
-		// canceled. This used to return nil -- "could not verify" was
-		// recorded as success, which is the one direction a safety gate must
-		// never fail in. The engine answers a cancel error with an in-band
-		// rollback, so the cost of being wrong here is a redundant restore;
-		// the cost of the old behavior was a live timer reported as gone.
-		return fmt.Errorf("deadman: could not verify %s.timer was canceled: %w", unitName, err)
-	}
-	props := parseShowProperties(res.Stdout)
-
-	if props["ActiveState"] == "active" {
-		return fmt.Errorf("deadman: unit %s.timer still active after cancel", unitName)
+	for _, suffix := range []string{"timer", "service"} {
+		unit := unitName + "." + suffix
+		res, err := transport.Run(ctx, fmt.Sprintf(
+			"systemctl show -p LoadState -p ActiveState -p Job %s 2>/dev/null; true",
+			shellQuote(unit),
+		))
+		if err != nil {
+			return fmt.Errorf("deadman: could not verify %s was canceled: %w", unit, err)
+		}
+		if res == nil || !res.OK() {
+			return fmt.Errorf("deadman: could not verify %s was canceled", unit)
+		}
+		props := parseShowProperties(res.Stdout)
+		job, jobKnown := props["Job"]
+		if props["LoadState"] == "" || props["ActiveState"] == "" || !jobKnown {
+			return fmt.Errorf("deadman: incomplete state while verifying %s was canceled", unit)
+		}
+		active := props["ActiveState"]
+		if active != "inactive" && active != "failed" {
+			return fmt.Errorf("deadman: unit %s still %s after cancel", unit, active)
+		}
+		// An elapsed timer can leave a start job queued for the service while
+		// the service still reads inactive. systemd 239 and 252 both print
+		// an empty Job= when the unit has none.
+		if job != "" {
+			return fmt.Errorf("deadman: unit %s has queued job %s after cancel", unit, job)
+		}
+		if afterStage != nil {
+			if err := afterStage(); err != nil {
+				return err
+			}
+		}
 	}
 
 	// Whether the timer FIRED cannot be answered from here. A transient timer

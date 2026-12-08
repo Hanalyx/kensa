@@ -1569,10 +1569,13 @@ func (x *CancelDeadmanRequest) GetTxnId() string {
 // was_active is true if the agent had an arm in flight for
 // txn_id; false if the cancel was a no-op (no matching arm).
 type CancelDeadmanResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	WasActive     bool                   `protobuf:"varint,1,opt,name=was_active,json=wasActive,proto3" json:"was_active,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	WasActive bool                   `protobuf:"varint,1,opt,name=was_active,json=wasActive,proto3" json:"was_active,omitempty"`
+	// Present on state-aware agents. A missing member is unknown to a newer
+	// controller; false means no rollback command began before cancellation.
+	ExecutionBegan *bool `protobuf:"varint,2,opt,name=execution_began,json=executionBegan,proto3,oneof" json:"execution_began,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *CancelDeadmanResponse) Reset() {
@@ -1608,6 +1611,13 @@ func (*CancelDeadmanResponse) Descriptor() ([]byte, []int) {
 func (x *CancelDeadmanResponse) GetWasActive() bool {
 	if x != nil {
 		return x.WasActive
+	}
+	return false
+}
+
+func (x *CancelDeadmanResponse) GetExecutionBegan() bool {
+	if x != nil && x.ExecutionBegan != nil {
+		return *x.ExecutionBegan
 	}
 	return false
 }
@@ -1723,10 +1733,12 @@ const file_internal_agent_wirev1_wire_proto_rawDesc = "" +
 	"\x12ArmDeadmanResponse\x12\x19\n" +
 	"\bfires_at\x18\x01 \x01(\x03R\afiresAt\"-\n" +
 	"\x14CancelDeadmanRequest\x12\x15\n" +
-	"\x06txn_id\x18\x01 \x01(\tR\x05txnId\"6\n" +
+	"\x06txn_id\x18\x01 \x01(\tR\x05txnId\"x\n" +
 	"\x15CancelDeadmanResponse\x12\x1d\n" +
 	"\n" +
-	"was_active\x18\x01 \x01(\bR\twasActiveB0Z.github.com/Hanalyx/kensa/internal/agent/wirev1b\x06proto3"
+	"was_active\x18\x01 \x01(\bR\twasActive\x12,\n" +
+	"\x0fexecution_began\x18\x02 \x01(\bH\x00R\x0eexecutionBegan\x88\x01\x01B\x12\n" +
+	"\x10_execution_beganB0Z.github.com/Hanalyx/kensa/internal/agent/wirev1b\x06proto3"
 
 var (
 	file_internal_agent_wirev1_wire_proto_rawDescOnce sync.Once
@@ -1822,6 +1834,7 @@ func file_internal_agent_wirev1_wire_proto_init() {
 		(*Response_ArmDeadmanResp)(nil),
 		(*Response_CancelDeadmanResp)(nil),
 	}
+	file_internal_agent_wirev1_wire_proto_msgTypes[20].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{

@@ -62,6 +62,10 @@ func (f *fakeAgentClient) CancelDeadman(_ context.Context, _ string) (bool, erro
 	return true, nil
 }
 
+func (f *fakeAgentClient) CancelDeadmanState(_ context.Context, _ string) (bool, bool, error) {
+	return true, false, nil
+}
+
 // TestEngine_WithAgentClient_RoutesApplyThroughClient locks
 // the core L-014 contract: when WithAgentClient is set, an
 // Apply call goes through the AgentClient instead of the

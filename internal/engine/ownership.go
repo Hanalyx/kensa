@@ -1,0 +1,899 @@
+package engine
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/completion"
+	"github.com/Hanalyx/kensa/internal/store"
+)
+
+type executionKey struct{}
+type budgetKind uint8
+
+const (
+	graceBudget budgetKind = iota
+	rollbackBudget
+	recaptureBudget
+	persistBudget
+	cancelBudget
+	cleanupBudget
+)
+
+var ownedBudgets = [...]time.Duration{
+	10 * time.Second, 30 * time.Second, 30 * time.Second,
+	10 * time.Second, 5 * time.Second, 5 * time.Second,
+}
+
+const deadmanMargin = 10 * time.Second
+
+type completionSource interface {
+	BeginTransactionCall(context.Context) (context.Context, func() (bool, error))
+}
+
+type resolutionStore interface {
+	PersistOutcome(context.Context, *api.TransactionResult, store.Resolution) error
+	LoadResolution(context.Context, uuid.UUID) (*store.Resolution, error)
+	MarkQuiescenceUnknown(context.Context, uuid.UUID, store.Resolution) error
+	AcknowledgeQuiescence(context.Context, uuid.UUID, string) error
+}
+
+type retainedDeadmanStore interface {
+	RecordDeadman(context.Context, uuid.UUID, []store.DeadmanLeg, time.Time) error
+	ClearDeadman(context.Context, uuid.UUID) error
+	RetainedDeadmen(context.Context, string, uuid.UUID) ([]store.RetainedDeadman, error)
+}
+
+// restorationGateStore keeps a host gated while a recovery's restoration is
+// pending. The gate replaces confirmed legs in the write that clears them,
+// whether it records an acknowledgment or parks a restoration that waits
+// its turn, and then it is idle; it is marked running before the first
+// restoring command, and removed only by the write that records the
+// outcome with nothing pending.
+type restorationGateStore interface {
+	BeginRestoration(context.Context, uuid.UUID) error
+	ParkRestoration(context.Context, uuid.UUID) error
+	AcknowledgeQuiescenceForRestoration(context.Context, uuid.UUID, string) error
+	PersistResumedRestoration(context.Context, uuid.UUID, []api.RollbackResult, time.Time) error
+}
+
+// deadmanScriptDir is where the shell deadman writes its script and fired
+// marker on the host.
+const deadmanScriptDir = "/var/lib/kensa/deadman"
+
+// describeLeg names a retained deadman leg as the host knows it, so an
+// operator can find it there. Every refusal that names legs uses it.
+func describeLeg(txn uuid.UUID, leg store.DeadmanLeg) string {
+	unit := fmt.Sprintf("kensa-rollback-%s", txn)
+	script := fmt.Sprintf("%s/kensa-rollback-%s.sh", deadmanScriptDir, txn)
+	marker := leg.Marker
+	if marker == "" {
+		marker = fmt.Sprintf("%s/kensa-rollback-%s.fired", deadmanScriptDir, txn)
+	}
+	switch leg.Scheduler {
+	case store.RestorationGateScheduler:
+		return fmt.Sprintf("the restoration gate of transaction %s: a restoration of it is pending (no timer on the host)", txn)
+	case "systemd-run":
+		return fmt.Sprintf("systemd units %s.timer and %s.service", leg.JobID, leg.JobID)
+	case "at":
+		if leg.JobID == "" {
+			return fmt.Sprintf("an at job whose number is not known: find it in atq by its script %s (marker %s)", script, marker)
+		}
+		// at(1) reuses job numbers, so the job is named by the marker its
+		// body carries.
+		return fmt.Sprintf("at job %s if its body still carries marker %s, or any queued at job that does (at reuses job numbers; script %s)", leg.JobID, marker, script)
+	case "arming":
+		return fmt.Sprintf("an arm that was in progress, which may have set systemd units %s.timer and %s.service or an at job running %s (marker %s)",
+			unit, unit, script, marker)
+	case "agent":
+		return fmt.Sprintf("a timer held in memory by the kensa agent process on the host for transaction %s; that process runs the rollback when the timer ends, when its parent process exits, or on SIGTERM", txn)
+	default:
+		return fmt.Sprintf("a leg recorded as %q, whose kind cannot be known from the record: inspect the host by transaction %s (systemd units %s.timer and %s.service, an at job running %s, marker %s, and any kensa agent process)",
+			leg.Scheduler, txn, unit, unit, script, marker)
+	}
+}
+
+// describeRetained names a transaction's retained deadman work, its legs,
+// and the acknowledgment that releases it.
+func describeRetained(record store.RetainedDeadman) string {
+	legs := make([]string, 0, len(record.Legs))
+	for _, leg := range record.Legs {
+		legs = append(legs, describeLeg(record.TransactionID, leg))
+	}
+	fire := ""
+	if !record.FiresAt.IsZero() {
+		fire = fmt.Sprintf("; informational fire time %s", record.FiresAt.Format(time.RFC3339Nano))
+	}
+	// The acknowledgment cancels the legs over a connection, so it always
+	// names a host and the connection flags.
+	host := record.HostID
+	if host == "" {
+		host = "HOST"
+	}
+	command := fmt.Sprintf("kensa recover --host %s --txn %s --acknowledge-quiescence", host, record.TransactionID)
+	if record.HostID == "" {
+		command += ", where HOST is the machine the transaction ran on"
+	}
+	command += ", with the --user, --key and --sudo flags you use to reach it"
+	if record.RestorationIdle {
+		// Only the gate is left and the restoration's completion is known:
+		// a plain recover resumes it, with no acknowledgment.
+		return fmt.Sprintf("transaction %s (recorded host %q%s): %s; resume it with a plain kensa recover --host %s, with the same connection flags; the acknowledgment, %s, is not needed for it",
+			record.TransactionID, record.HostID, fire, strings.Join(legs, ", "), host, command)
+	}
+	return fmt.Sprintf("transaction %s (recorded host %q%s): %s; acknowledge with %s",
+		record.TransactionID, record.HostID, fire, strings.Join(legs, ", "), command)
+}
+
+// hostKeys returns every host key a gate check uses: the caller's label or
+// the record's host, kept even when empty (an empty key matches every
+// record), and the identity the transport reports, when it reports one.
+// A name that neither reports, such as another alias or an address, is not
+// matched.
+func hostKeys(tr api.Transport, primary string) []string {
+	keys := []string{primary}
+	if identified, ok := tr.(interface{ HostID() string }); ok {
+		if id := identified.HostID(); id != "" && id != primary {
+			keys = append(keys, id)
+		}
+	}
+	return keys
+}
+
+// RecordedCancel is the outcome of canceling a transaction's recorded
+// deadman legs from their record alone.
+type RecordedCancel struct {
+	// Remaining are the legs not confirmed gone. They stay recorded.
+	Remaining []store.DeadmanLeg
+	// Fired reports that the fired marker shows the rollback script ran on
+	// the host. Whether it restored the host is not recorded. A fired leg is
+	// never reported as canceled.
+	Fired bool
+	// Problems says why each remaining leg was kept.
+	Problems []string
+}
+
+// RecordedDeadmanCanceller cancels a transaction's deadman legs from their
+// record, for a process that did not arm them. Only a positive answer from
+// the host counts as gone.
+type RecordedDeadmanCanceller interface {
+	CancelRecorded(context.Context, api.Transport, uuid.UUID, []store.DeadmanLeg) (RecordedCancel, error)
+}
+
+// cancelRecordedLegs cancels an entry's recorded legs over the recovery
+// connection. It returns a refusal detail when any leg is not confirmed
+// gone; the legs not confirmed stay recorded and the host stays gated.
+//
+// An agent leg is a timer in the memory of the kensa agent process and
+// cannot be canceled from the record. Under an operator's acknowledgment
+// it rests on the operator's assertion that the process has ended; without
+// one it keeps the entry refused.
+func (e *Engine) cancelRecordedLegs(ctx context.Context, transport api.Transport, entry api.JournalEntry, marker *store.Resolution, report *RecoveryReport, acknowledged bool) string {
+	record := func(legs []store.DeadmanLeg) store.RetainedDeadman {
+		return store.RetainedDeadman{TransactionID: entry.TxnID, HostID: entry.HostID, FiresAt: marker.DeadmanFiresAt, Legs: legs}
+	}
+	// The restoration gate is Kensa's own record, not a timer: it is
+	// released without asking the host. Only the timers are canceled.
+	var legs []store.DeadmanLeg
+	agent := false
+	for _, leg := range marker.DeadmanLegs {
+		switch {
+		case store.IsRestorationGate(leg):
+		case acknowledged && leg.Scheduler == "agent":
+			agent = true
+		default:
+			legs = append(legs, leg)
+		}
+	}
+	if agent {
+		report.AgentLegsUnchecked = append(report.AgentLegsUnchecked, entry.TxnID)
+	}
+	if len(legs) == 0 {
+		return ""
+	}
+	canceller, ok := e.deadman.(RecordedDeadmanCanceller)
+	if !ok || transport == nil {
+		return "recovery has no connection to the host that can cancel the retained deadman legs, so nothing was acknowledged and the gate stays: " + describeRetained(record(marker.DeadmanLegs))
+	}
+	owned, done := ownedPhase(ctx, cancelBudget)
+	out, err := canceller.CancelRecorded(owned, transport, entry.TxnID, legs)
+	done()
+	if out.Fired {
+		report.Fired = append(report.Fired, entry.TxnID)
+	}
+	if err == nil && len(out.Remaining) == 0 {
+		// A fired rollback ran; its legs are gone but were not canceled.
+		if !out.Fired {
+			report.LegsCanceled = append(report.LegsCanceled, entry.TxnID)
+		}
+		return ""
+	}
+	remaining := out.Remaining
+	if len(remaining) == 0 {
+		remaining = legs
+	}
+	// Nothing is acknowledged, so the agent legs stay recorded too, and a
+	// restoration gate stays with them.
+	for _, leg := range marker.DeadmanLegs {
+		if (acknowledged && leg.Scheduler == "agent") || store.IsRestorationGate(leg) {
+			remaining = append(remaining, leg)
+		}
+	}
+	if len(remaining) < len(marker.DeadmanLegs) {
+		if rs, ok := e.store.(interface {
+			RecordDeadman(context.Context, uuid.UUID, []store.DeadmanLeg, time.Time) error
+		}); ok {
+			pc, finish := safetyContext(ctx)
+			if recErr := rs.RecordDeadman(pc, entry.TxnID, remaining, marker.DeadmanFiresAt); recErr != nil {
+				remaining = marker.DeadmanLegs
+			}
+			finish()
+		}
+	}
+	reason := "they are not confirmed gone"
+	if err != nil {
+		reason = err.Error()
+	}
+	return fmt.Sprintf("the host could not be reached or did not confirm that the retained deadman legs are gone (%s), so nothing was acknowledged and the gate stays: %s",
+		reason, describeRetained(record(remaining)))
+}
+
+// RetainedDeadmanError is the refusal of work on a host with retained
+// deadman work. Its text names each retained leg and the acknowledgment
+// that releases it. It is also the refusal when the retained records could
+// not be read, other than because the caller was canceled.
+type RetainedDeadmanError struct {
+	msg   string
+	cause error
+}
+
+func (e *RetainedDeadmanError) Error() string { return e.msg }
+
+// Unwrap returns the store error when the gate could not be read.
+func (e *RetainedDeadmanError) Unwrap() error { return e.cause }
+
+// retainedDeadmanRefusal refuses new work while any transaction other than
+// exclude has retained deadman work recorded under any of the host keys.
+func (e *Engine) retainedDeadmanRefusal(ctx context.Context, keys []string, exclude uuid.UUID) error {
+	return e.retainedWorkRefusal(ctx, keys, exclude, nil)
+}
+
+// newerRestorationRefusal refuses the restoration of id while an entry
+// recorded under one of the host keys, prepared after id, still has steps
+// to restore: entries on one host restore newest first, so two entries
+// that changed one file leave it at its bytes from before both. The store
+// returns a newer entry with no terminal record, and a newer rollback_failed
+// or errored outcome with pending steps, whoever wrote it. The refusal names
+// the newer entry and how it is restored: by recovery when it has no
+// terminal record or a recovery wrote its outcome. A run's own outcome
+// would need its manual rollback, which this unfinished entry refuses, so
+// the refusal says neither is restored. The admission gate keeps a host to
+// one unfinished transaction, so this ordering matters only for a store
+// written without it; it is kept as a defense. An error reading the newer entries refuses, and
+// so does an entry with no journal row or no recorded order; a store
+// without NewerJournalEntries does not order entries.
+func (e *Engine) newerRestorationRefusal(ctx context.Context, keys []string, id uuid.UUID) error {
+	ns, ok := e.store.(interface {
+		NewerJournalEntries(context.Context, uuid.UUID, []string) ([]uuid.UUID, error)
+	})
+	if !ok {
+		return nil
+	}
+	refuse := func(why string) error {
+		return fmt.Errorf("entries on one host restore newest first, and %s", why)
+	}
+	newer, err := ns.NewerJournalEntries(ctx, id, keys)
+	if err != nil {
+		return refuse("the entries prepared after this one could not be read, so nothing was restored: " + err.Error() + readFault(err))
+	}
+	if len(newer) == 0 {
+		return nil
+	}
+	other := newer[0]
+	first := "recover it first, then this one"
+	reader, _ := e.store.(interface {
+		Get(context.Context, uuid.UUID, ...api.GetOption) (*api.TransactionRecord, error)
+	})
+	rs, _ := e.store.(resolutionStore)
+	if reader != nil {
+		record, err := reader.Get(ctx, other)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+		case err != nil:
+			return refuse(fmt.Sprintf("transaction %s, prepared after this one, could not be read: %v%s", other, err, readFault(err)))
+		case rs != nil:
+			marker, err := rs.LoadResolution(ctx, other)
+			if err != nil {
+				return refuse(fmt.Sprintf("transaction %s, prepared after this one, could not be read: %v%s", other, err, readFault(err)))
+			}
+			if !ResumableRestoration(record, marker) {
+				// Its manual rollback is refused beside this unfinished
+				// entry, and this entry cannot restore under its change.
+				first = "this release admits one unfinished transaction per host name and never records two under one name, so this store was written without that rule or edited. Kensa restores neither: restoring either one first could write over the other's change. Restore the host by hand to its state before both"
+			}
+		}
+	}
+	return refuse(fmt.Sprintf("transaction %s on this host was prepared after this one and has steps still to restore: %s", other, first))
+}
+
+// restorationRefusal is retainedDeadmanRefusal for a recovery about to
+// restore exclude. Another entry's idle restoration gate does not refuse
+// it: no restoration of that entry is running. Recovery orders entries
+// itself, by newerRestorationRefusal.
+func (e *Engine) restorationRefusal(ctx context.Context, keys []string, exclude uuid.UUID) error {
+	return e.retainedWorkRefusal(ctx, keys, exclude, func(r store.RetainedDeadman) bool { return r.RestorationIdle })
+}
+
+// manualRollbackRefusal refuses a manual rollback of target while its host
+// has another unfinished transaction, a running restoration gate or
+// recorded timers, or while target waits on its own idle restoration gate.
+// A host holds at most one unfinished transaction: rolling back any other
+// one underneath it could write that one's pre-state over a change it
+// still has to restore, or the reverse. The unfinished transaction itself
+// passes, so a run's own outcome with steps pending is rolled back here.
+func (e *Engine) manualRollbackRefusal(ctx context.Context, keys []string, target uuid.UUID) error {
+	if err := e.retainedWorkRefusal(ctx, keys, uuid.Nil, func(r store.RetainedDeadman) bool { return r.RestorationIdle }); err != nil {
+		return err
+	}
+	if err := e.unfinishedRefusal(ctx, keys, target, "this rollback is refused until it is finished, so it cannot restore underneath that transaction's change"); err != nil {
+		return err
+	}
+	rs, ok := e.store.(retainedDeadmanStore)
+	if !ok {
+		return nil
+	}
+	for _, key := range keys {
+		found, err := rs.RetainedDeadmen(ctx, key, uuid.Nil)
+		if err != nil {
+			return &RetainedDeadmanError{msg: fmt.Sprintf("could not check host %q for restoration gates, so transaction %s is not rolled back: %v%s", key, target, err, readFault(err)), cause: err}
+		}
+		for _, r := range found {
+			if r.RestorationIdle && r.TransactionID == target {
+				host := r.HostID
+				if host == "" {
+					host = "HOST (the host the transaction changed; its record names none)"
+				}
+				return &RetainedDeadmanError{msg: fmt.Sprintf("transaction %s waits on its own restoration gate, with steps still to restore and no restoration running: a plain kensa recover --host %s, with the connection flags you use to reach it, finishes its restoration, and a manual rollback of it is not needed", target, host)}
+			}
+		}
+	}
+	return nil
+}
+
+// UnfinishedTransactionError refuses work on a host that has an unfinished
+// transaction, and names the command that finishes it.
+type UnfinishedTransactionError struct {
+	msg   string
+	cause error
+}
+
+func (e *UnfinishedTransactionError) Error() string { return e.msg }
+
+// Unwrap returns the store error when the check could not be read.
+func (e *UnfinishedTransactionError) Unwrap() error { return e.cause }
+
+type unfinishedStore interface {
+	UnfinishedOn(context.Context, []string, uuid.UUID) ([]store.Unfinished, error)
+}
+
+// unfinishedRefusal refuses, with consequence, while a transaction other
+// than exclude is unfinished on any of keys. A store that cannot report
+// unfinished transactions admits.
+func (e *Engine) unfinishedRefusal(ctx context.Context, keys []string, exclude uuid.UUID, consequence string) error {
+	us, ok := e.store.(unfinishedStore)
+	if !ok {
+		return nil
+	}
+	found, err := us.UnfinishedOn(ctx, keys, exclude)
+	if err != nil {
+		if ctx.Err() != nil {
+			return fmt.Errorf("check unfinished transactions: %w", err)
+		}
+		return &UnfinishedTransactionError{msg: fmt.Sprintf("could not check the host for unfinished transactions, so %s: %v%s", consequence, err, readFault(err)), cause: err}
+	}
+	return e.describeUnfinished(ctx, found, consequence)
+}
+
+// describeUnfinished names each unfinished transaction and the command
+// that finishes it, or returns nil when there is none.
+func (e *Engine) describeUnfinished(ctx context.Context, found []store.Unfinished, consequence string) error {
+	if len(found) == 0 {
+		return nil
+	}
+	parts := make([]string, 0, len(found))
+	for _, u := range found {
+		parts = append(parts, e.finishRoute(ctx, u))
+	}
+	return &UnfinishedTransactionError{msg: fmt.Sprintf("the host has an unfinished transaction, and %s: %s", consequence, strings.Join(parts, "; "))}
+}
+
+// finishRoute names an unfinished transaction, why it is unfinished, and
+// the command that finishes it: the acknowledgment when its completion is
+// unknown, kensa rollback --txn for a run's own outcome with steps pending
+// (recovery never resumes one), and a plain kensa recover otherwise.
+func (e *Engine) finishRoute(ctx context.Context, u store.Unfinished) string {
+	host := u.HostID
+	where := ""
+	if host == "" {
+		host = "HOST"
+		where = ", where HOST is the machine the transaction ran on"
+	}
+	flags := "with the --user, --key and --sudo flags you use to reach it"
+	ack := fmt.Sprintf("%s, then run kensa recover --host %s --txn %s --acknowledge-quiescence%s, %s", store.QuiescenceAcknowledgmentPrecondition, host, u.TransactionID, where, flags)
+	recover := fmt.Sprintf("run a plain kensa recover --host %s%s, %s", host, where, flags)
+	var marker *store.Resolution
+	if rs, ok := e.store.(resolutionStore); ok {
+		m, err := rs.LoadResolution(ctx, u.TransactionID)
+		if err != nil {
+			return unreadableRoute(u, err)
+		}
+		marker = m
+	}
+	// An unknown completion comes first, whatever else is left: every
+	// restoring command refuses until it is acknowledged.
+	unknown := marker != nil && (marker.QuiescenceUnknown || marker.WorkQuiescenceUnknown)
+	switch {
+	case u.Kind == store.UnfinishedOpen && unknown:
+		return fmt.Sprintf("transaction %s was interrupted and whether its last command completed is unknown: %s", u.TransactionID, ack)
+	case u.Kind == store.UnfinishedOpen:
+		// The store cannot tell a live run from a dead one; recover's lock
+		// refuses while a Kensa process is still running it.
+		return fmt.Sprintf("transaction %s has no recorded outcome: it is still running, or it was interrupted. Once no Kensa process is running it, %s", u.TransactionID, recover)
+	case u.Kind == store.UnfinishedUnknown || unknown:
+		return fmt.Sprintf("transaction %s has a recorded outcome whose completion is unknown: %s; anything still to restore is named after that", u.TransactionID, ack)
+	case u.Kind == store.UnfinishedPending:
+		reader, _ := e.store.(interface {
+			Get(context.Context, uuid.UUID, ...api.GetOption) (*api.TransactionRecord, error)
+		})
+		if reader != nil {
+			record, err := reader.Get(ctx, u.TransactionID)
+			if err != nil {
+				return unreadableRoute(u, err)
+			}
+			if marker == nil {
+				return unreadableRoute(u, errors.New("its safety record was not found"))
+			}
+			if !ResumableRestoration(record, marker) {
+				// A read that failed while checking leaves nothing decided: name
+				// the rollback, which checks again and refuses as retryable.
+				if problem, err := e.pendingProblem(ctx, record, marker); err == nil && problem != "" {
+					return fmt.Sprintf("transaction %s is a run whose own rollback left steps to restore, and %s", u.TransactionID, problem)
+				}
+				return fmt.Sprintf("transaction %s is a run whose own rollback left steps to restore, which recovery does not resume: run kensa rollback --host %s --txn %s%s, %s", u.TransactionID, host, u.TransactionID, where, flags)
+			}
+		}
+		return fmt.Sprintf("transaction %s has steps still to restore: %s", u.TransactionID, recover)
+	default:
+		return fmt.Sprintf("transaction %s still records deadman or restoration-gate timers: %s", u.TransactionID, ack)
+	}
+}
+
+// unreadableRoute names an unfinished transaction whose records could not
+// be read, without deciding what finishes it. A stored value that cannot be
+// decoded is permanent: no command in this release can finish the
+// transaction. Any other failed read may pass, so the command is run again.
+func unreadableRoute(u store.Unfinished, err error) string {
+	if errors.Is(err, store.ErrUndecodable) {
+		return fmt.Sprintf("transaction %s is unfinished on the host, but its stored record cannot be decoded (%v), so Kensa cannot tell what finishes it%s", u.TransactionID, err, heldRoute)
+	}
+	return fmt.Sprintf("transaction %s is unfinished on the host (%s), but its record could not be read (%v), so nothing was decided%s", u.TransactionID, u.Kind, err, retryRoute)
+}
+
+// The routes after a refusal caused by a failed store read. A stored value
+// that cannot be decoded never decodes on a later read, so the command is
+// not run again: the host is restored by hand.
+const (
+	permanentLead = "; a stored record cannot be decoded, so running the command again does not help"
+	timerClause   = "; a deadman or restoration-gate timer the transaction recorded (a systemd timer or at job) may still be armed on the host and write those pre-states when it fires"
+	// heldRoute is for a transaction known to hold its host, or a check
+	// that cannot finish for any transaction on the host.
+	heldRoute = permanentLead + ": restore the host by hand to its state before the unfinished transaction" + timerClause + "; no command in this release clears the record, so this store keeps refusing new work on the host"
+	// UndecodableRoute is for one transaction that may be finished.
+	UndecodableRoute = permanentLead + ": if the transaction changed the host, restore the host by hand to its state before it" + timerClause + "; if it is unfinished, no command in this release clears its record, so this store keeps refusing new work on its host"
+	retryRoute       = ": run the command again; if the read keeps failing, check the store"
+)
+
+// readFault is the route after a refusal on the host's admission or
+// restoration order caused by err.
+func readFault(err error) string {
+	if errors.Is(err, store.ErrUndecodable) {
+		return heldRoute
+	}
+	return "; run the command again; if the read keeps failing, check the store"
+}
+
+// RouteStoreFault adds UndecodableRoute to an error whose cause is a stored
+// value that cannot be decoded, unless it already names the permanent
+// route; any other error is returned as it is. recover applies it where
+// the CLI prints its error, and rollback --txn on its own error path, once
+// each, so a route they print for a corrupted record ends at restoring by
+// hand, never at a command that fails the same way. remediate's refusals
+// carry the engine's own route.
+func RouteStoreFault(err error) error {
+	if err == nil || !errors.Is(err, store.ErrUndecodable) || strings.Contains(err.Error(), permanentLead[2:]) {
+		return err
+	}
+	return fmt.Errorf("%w%s", err, UndecodableRoute)
+}
+
+// retainedWorkRefusal refuses while a host key has retained deadman work
+// other than exclude's. A record for which pass returns true does not
+// refuse.
+func (e *Engine) retainedWorkRefusal(ctx context.Context, keys []string, exclude uuid.UUID, pass func(store.RetainedDeadman) bool) error {
+	rs, ok := e.store.(retainedDeadmanStore)
+	if !ok {
+		return nil
+	}
+	var retained []store.RetainedDeadman
+	seen := map[uuid.UUID]bool{}
+	for _, host := range keys {
+		found, err := rs.RetainedDeadmen(ctx, host, exclude)
+		if err != nil {
+			if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return fmt.Errorf("check retained deadman for host %q: %w", host, err)
+			}
+			// Fail closed, as a gate refusal: the host may have retained
+			// work that could not be read.
+			return &RetainedDeadmanError{msg: fmt.Sprintf("could not check host %q for retained deadman work, so no new work starts on it: %v%s", host, err, readFault(err)), cause: err}
+		}
+		for _, record := range found {
+			if pass != nil && pass(record) {
+				continue
+			}
+			if !seen[record.TransactionID] {
+				seen[record.TransactionID] = true
+				retained = append(retained, record)
+			}
+		}
+	}
+	host := ""
+	if len(keys) > 0 {
+		host = keys[0]
+	}
+	var records []string
+	for _, record := range retained {
+		records = append(records, describeRetained(record))
+	}
+	if len(records) > 0 {
+		label := fmt.Sprintf("host %q", host)
+		if len(keys) > 1 {
+			quoted := make([]string, 0, len(keys)-1)
+			for _, k := range keys[1:] {
+				quoted = append(quoted, fmt.Sprintf("%q", k))
+			}
+			label += " (also reached as " + strings.Join(quoted, ", ") + ")"
+		}
+		return &RetainedDeadmanError{msg: fmt.Sprintf("%s has retained deadman work: %s; %s before starting new work",
+			label, strings.Join(records, "; "), store.QuiescenceAcknowledgmentPrecondition)}
+	}
+	return nil
+}
+
+func (e *Engine) armState(txnID uuid.UUID, fire int64, unsafe bool) (store.RetainedDeadman, bool) {
+	if provider, ok := e.deadman.(DeadmanStateProvider); ok {
+		if state, known := provider.DeadmanState(txnID); known {
+			return state, true
+		}
+	}
+	if !unsafe && fire == 0 {
+		return store.RetainedDeadman{}, false
+	}
+	state := store.RetainedDeadman{
+		TransactionID: txnID,
+		Legs:          []store.DeadmanLeg{{Scheduler: "opaque", JobID: txnID.String()}},
+	}
+	if fire > 0 {
+		state.FiresAt = time.Unix(fire, 0).UTC()
+	}
+	return state, true
+}
+
+func (x *execution) setDeadman(state store.RetainedDeadman) {
+	x.mu.Lock()
+	x.deadmanLegs = append([]store.DeadmanLeg(nil), state.Legs...)
+	x.firesAt = state.FiresAt
+	x.mu.Unlock()
+}
+
+func (x *execution) clearDeadman() {
+	x.mu.Lock()
+	x.deadmanLegs = nil
+	x.firesAt = time.Time{}
+	x.timerUnsafe = false
+	x.timerPending = nil
+	x.mu.Unlock()
+}
+
+func (x *execution) persistDeadman(ctx context.Context) error {
+	if len(x.deadmanLegs) == 0 {
+		return nil
+	}
+	rs, ok := x.engine.store.(retainedDeadmanStore)
+	if !ok {
+		return fmt.Errorf("store cannot durably record an armed deadman")
+	}
+	return rs.RecordDeadman(ctx, x.txn.ID, x.deadmanLegs, x.firesAt)
+}
+
+type attemptedStep struct {
+	result     api.StepResult
+	classified bool
+	ack        bool
+	qualified  bool
+	unknown    bool
+	restored   bool
+	detection  sync.Once
+}
+
+type execution struct {
+	mu           sync.Mutex
+	caller       context.Context
+	txn          *api.Transaction
+	engine       *Engine
+	steps        map[int]*attemptedStep
+	issues       error
+	applyErrors  error
+	firesAt      time.Time
+	limits       [6]time.Duration
+	shortfall    bool
+	rollbackLeft int
+	timerUnsafe  bool
+	timerPending []int
+	deadmanLegs  []store.DeadmanLeg
+	// uncleared: a confirmed cancel's record could not be cleared. The
+	// record is kept, unresolved, for acknowledgment.
+	uncleared bool
+	// noTimer: a clear failed where no timer can fire. The row is written
+	// resolved, with no legs.
+	noTimer  bool
+	recovery bool
+	// restoring: this recovery wrote the restoration gate before its first
+	// restoring command. Its outcome keeps the gate while any step is
+	// pending or unknown.
+	restoring bool
+	residual  api.TransactionStatus
+}
+
+func (e *Engine) withExecution(ctx context.Context, txn *api.Transaction) context.Context {
+	x := &execution{caller: ctx, txn: txn, engine: e, steps: make(map[int]*attemptedStep), limits: ownedBudgets}
+	return context.WithValue(ctx, executionKey{}, x)
+}
+
+func executionOf(ctx context.Context) *execution {
+	x, _ := ctx.Value(executionKey{}).(*execution)
+	return x
+}
+
+func (x *execution) issue(err error) {
+	if err != nil {
+		x.mu.Lock()
+		x.issues = errors.Join(x.issues, err)
+		x.mu.Unlock()
+	}
+}
+
+// budget reserves only work still reachable before this timer can be
+// canceled. Once Cancel succeeds there is no timer window to allocate.
+func (x *execution) budget(kind budgetKind) time.Duration {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	duration := x.limits[kind]
+	if x.firesAt.IsZero() || kind == persistBudget || kind == cleanupBudget {
+		return duration
+	}
+	reserve := time.Duration(0)
+	switch kind {
+	case graceBudget:
+		count := len(x.steps)
+		reserve = time.Duration(count)*x.limits[rollbackBudget] + x.limits[cancelBudget]
+	case rollbackBudget:
+		reserve = time.Duration(max(0, x.rollbackLeft-1))*x.limits[rollbackBudget] + x.limits[cancelBudget]
+	case cancelBudget:
+		// Successful cancellation makes later phases independent of fire.
+	case recaptureBudget:
+		reserve = x.limits[persistBudget] + x.limits[cleanupBudget]
+	case persistBudget:
+		reserve = x.limits[cleanupBudget]
+	}
+	window := max(0, time.Until(x.firesAt))
+	available := max(0, window-deadmanMargin-reserve)
+	if available >= duration {
+		return duration
+	}
+	if x.caller.Err() == nil {
+		return duration
+	}
+	if !x.shortfall {
+		slog.Warn("deadman budget shortfall", "phase", kind.String(), "required", duration+reserve+deadmanMargin, "remaining", window)
+		x.shortfall = true
+	}
+	return min(duration, available)
+}
+
+// ownedPhase preserves base timing until cancellation for phases base did not
+// time out. Audit recapture stays detached from caller cancellation, but after
+// cancellation its timeout can be clamped to the remaining deadman window.
+func ownedPhase(ctx context.Context, kind budgetKind) (context.Context, func()) {
+	if kind != recaptureBudget {
+		return boundedAfterCancel(ctx, kind)
+	}
+	duration := ownedBudgets[kind]
+	if x := executionOf(ctx); x != nil && x.caller.Err() != nil {
+		duration = x.budget(kind)
+	}
+	return context.WithTimeout(context.WithoutCancel(ctx), duration)
+}
+func compensationContext(ctx context.Context) (context.Context, func()) {
+	return boundedAfterCancel(ctx, rollbackBudget)
+}
+func boundedAfterCancel(ctx context.Context, kind budgetKind) (context.Context, func()) {
+	x := executionOf(ctx)
+	caller := ctx
+	budget := func() time.Duration {
+		if x != nil {
+			return x.budget(kind)
+		}
+		return ownedBudgets[kind]
+	}
+	if x != nil {
+		caller = x.caller
+		_ = x.budget(kind)
+	}
+	if caller.Err() != nil {
+		return context.WithTimeout(context.WithoutCancel(ctx), budget())
+	}
+	owned, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	done := make(chan struct{})
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		select {
+		case <-done:
+			return
+		case <-caller.Done():
+		}
+		timer := time.NewTimer(budget())
+		defer timer.Stop()
+		select {
+		case <-done:
+		case <-timer.C:
+			cancel()
+		}
+	}()
+	return owned, func() { close(done); cancel(); <-stopped }
+}
+
+func (e *Engine) completionSource(transport api.Transport) completionSource {
+	if e.agentClient != nil {
+		source, _ := e.agentClient.(completionSource)
+		return source
+	}
+	source, _ := transport.(completionSource)
+	return source
+}
+
+// admittedContext has no new deadline while the caller remains active.
+// A caller cancellation starts grace; it never directly cancels the work.
+func admittedContext(ctx context.Context) (context.Context, func()) {
+	return boundedAfterCancel(ctx, graceBudget)
+}
+
+type invocationResult[T any] struct {
+	value T
+	err   error
+}
+
+// invoke waits for completion or the owned limit. A noncooperating custom
+// implementation can outlive the limit; that is unknown, never restoration
+// proof. The buffered result lets its late return finish without blocking.
+func invoke[T any](ctx context.Context, source completionSource, unknown func(error), f func(context.Context) (T, error)) (T, bool, bool, error) {
+	classified := source != nil
+	var finish func() (bool, error)
+	if unknown != nil {
+		ctx = completion.WithUnknownHandler(ctx, unknown)
+	}
+	if classified {
+		ctx, finish = source.BeginTransactionCall(ctx)
+	}
+	replies := make(chan invocationResult[T], 1)
+	go func() {
+		value, err := f(ctx)
+		replies <- invocationResult[T]{value: value, err: err}
+	}()
+	var value T
+	var err error
+	select {
+	case reply := <-replies:
+		value, err = reply.value, reply.err
+	case <-ctx.Done():
+		err = fmt.Errorf("owned operation ended before completion: %w", ctx.Err())
+	}
+	ack := false
+	var problem error
+	if finish != nil {
+		ack, problem = finish()
+	}
+	if ctx.Err() != nil {
+		problem = errors.Join(problem, fmt.Errorf("owned completion limit: %w", ctx.Err()))
+	}
+	if problem != nil && unknown != nil {
+		unknown(problem)
+	}
+	return value, classified && ack && problem == nil, problem != nil, err
+}
+
+// safetyContext protects detected uncertainty independently of the fire window.
+// A timer cannot revoke the controller's local safety-record write.
+func safetyContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), ownedBudgets[persistBudget])
+}
+func (kind budgetKind) String() string {
+	switch kind {
+	case graceBudget:
+		return "completion-grace"
+	case rollbackBudget:
+		return "restoration"
+	case recaptureBudget:
+		return "recapture"
+	case persistBudget:
+		return "recording"
+	case cancelBudget:
+		return "timer-cancel"
+	case cleanupBudget:
+		return "journal-cleanup"
+	default:
+		return "unknown"
+	}
+}
+
+// retainTimer keeps a timer that could not be confirmed gone. The steps it
+// marks pending are the captured ones whose Apply was dispatched, including
+// any whose completion is unknown: a step never dispatched was not changed
+// by this run.
+func (x *execution) retainTimer(pre []api.PreState, reason error) {
+	x.mu.Lock()
+	x.timerUnsafe = true
+	for _, ps := range pre {
+		if ps.Capturable && x.steps[ps.StepIndex] != nil {
+			x.timerPending = append(x.timerPending, ps.StepIndex)
+		}
+	}
+	x.mu.Unlock()
+	x.issue(reason)
+	if rs, ok := x.engine.store.(resolutionStore); ok {
+		ctx, done := safetyContext(x.caller)
+		defer done()
+		x.issue(rs.MarkQuiescenceUnknown(ctx, x.txn.ID, x.resolution()))
+	}
+}
+func (x *execution) detect(index int, problem error) {
+	x.mu.Lock()
+	step := x.steps[index]
+	x.mu.Unlock()
+	if step == nil {
+		x.issue(problem)
+		return
+	}
+	step.detection.Do(func() {
+		x.mu.Lock()
+		step.unknown = true
+		x.issues = errors.Join(x.issues, fmt.Errorf("step %d: quiescence unknown: %w", index, problem))
+		x.mu.Unlock()
+		if rs, ok := x.engine.store.(resolutionStore); ok {
+			ctx := context.WithValue(context.WithoutCancel(x.caller), executionKey{}, x)
+			pc, done := safetyContext(ctx)
+			defer done()
+			r := x.resolution()
+			x.issue(rs.MarkQuiescenceUnknown(pc, x.txn.ID, r))
+		}
+	})
+}

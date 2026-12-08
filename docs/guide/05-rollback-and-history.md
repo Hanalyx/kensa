@@ -105,61 +105,340 @@ Output: `--format text` (default) or `json`; `-q/--quiet` suppresses it.
 
 ---
 
-## `recover`: crash recovery
+## `recover`: interrupted transactions
 
-If a `kensa` process is interrupted mid-transaction (killed, host lost,
-power failure) **after** pre-state was persisted but **before** a
-terminal record was written, the transaction is left open. `kensa
-recover` compensates those open transactions from the durable
-crash-recovery journal: each is rolled back from its captured pre-state
-and recorded as `recovered`, or as `rollback_failed` if a restoration does
-not complete cleanly.
+An unfinished transaction has a recovery journal entry but no terminal
+record. `kensa recover --host HOST` restores those entries from captured
+pre-state, subject to identity checks and the exclusive recovery lock.
 
-Recovery first checks that each transaction's journal and captured
-pre-states agree step for step, and that this kensa has a handler for every
-mechanism named. A transaction that fails the check is **refused**: nothing
-is restored for it, no result is recorded, and it stays open. Other
-transactions are still recovered, and the command exits 1, listing each
-refused transaction and why. Before recovering a refused transaction later,
-check whether the host changed since the interruption: recovery restores
-the state captured before it, over any later change to the same settings.
+It never replays a terminal outcome, with one exception: a recovery that
+did not finish. When the connection is lost while recovery is restoring a
+transaction, the outcome recovery records (rollback_failed, or errored if
+its evidence could not be signed) keeps the unrestored steps pending, and
+recovery prints which steps were restored and which restorations may or
+may not have run. A later `recover` resumes that transaction and restores
+only its pending steps.
+
+While recovery restores a transaction, new work on the host is refused.
+Before its first restoring command, recovery records that transaction's
+restoration gate and marks the restoration's completion unknown. The gate
+is a record of its own kind with no timer behind it: recovery releases it
+without any command to the host, and refusals name it as "the restoration
+gate". Only the outcome with nothing left pending removes the gate:
+
+- A recovery killed while restoring leaves the gate and the unknown mark.
+  Only the acknowledgment resumes it.
+- A restoration that fails cleanly keeps the gate with its outcome known.
+  A plain `recover` resumes it.
+- A restoration that fails with a definite error keeps its journal entry
+  while a step is pending. Any other terminal outcome, including a
+rollback_failed or partially_applied run, stays an operator decision
+through `kensa rollback --txn`, which records no restoration gate of its
+own.
+
+A step whose restoration fails every time keeps the host gated, and each
+plain `recover` tries it again and fails the same way. `recover` prints
+the cause on stderr, as
+`  transaction <id>: step N (mechanism) was not restored: cause`. A step
+whose restoration ran but whose completion was lost with the connection is
+not printed this way, because whether it restored is not known: the text
+after a lost connection names it as a step whose restoration may or may
+not have run, and the acknowledgment resumes it. Fix
+it on the host (for example a full disk,
+a read-only mount or a changed permission), then run a plain `recover`:
+it resumes the pending step, and the gate is removed once nothing is left
+pending. A step that can never be restored keeps the host gated; this
+release has no command that clears the gate without restoring the step.
+
+### One unfinished transaction per host
+
+A host holds at most one unfinished transaction. New work is admitted on a
+host only while no other transaction there is unfinished:
+
+- one with no recorded outcome: still running, or interrupted;
+- one whose record still lists a step to restore, whatever its status;
+- one whose completion is unknown;
+- one that holds recorded timers or a restoration gate.
+
+A committed, staged, partially applied, rolled-back or recovered
+transaction with nothing left on its record, a failed one with nothing
+left on its record, and a scan do not hold the host. A record Kensa cannot
+read is never taken as an answer: the command is refused with nothing
+changed. If the read failed, run the command again (when the check of a
+run's own pending steps could not read its records, the refusal still names
+that run's rollback, which checks again). If a refusal by `remediate`,
+`recover` or `rollback --txn` comes from a stored value that cannot be
+decoded or converted, as in an edited store, the refusal is permanent and
+says to restore the host by hand (below). A recovery refused for a newer
+entry or for retained deadman work still also prints its advice to run
+recovery again; follow the by-hand route. Read-only commands such as
+`kensa history` print the store's error alone. A transaction's started and
+finished times wherever its record is read or listed, a listed
+transaction's id, a journal entry's creation time and the history
+statistics' earliest and latest times are still read as zero when they do
+not parse. `kensa migrate` refuses as undecodable a start or finish time
+that does not parse when it is a host's earliest start or latest finish
+among its transactions that have no session. A store file whose pages are damaged is reported as the
+database's own error. The check and the new transaction's first durable write are
+one step under the store's write lock, so two `kensa` processes sharing a
+store are never both admitted. `remediate` also checks before it
+captures anything, so a refused rule sends no capture or change command to
+the host; its read-only probes and its check still run. A rule that passes
+that read and then loses to another `kensa` process is refused when it
+records its capture, after the capture's reads and before any change.
+
+The refusal names the unfinished transaction and the command that
+finishes it:
+
+- an interrupted transaction, or a recovery that did not finish: a plain
+  `kensa recover --host HOST`. While a `kensa` process is still running
+  that transaction, `recover` refuses and changes nothing; run it once that
+  process has ended;
+- a completion that is unknown: the acknowledgment, `kensa recover --host
+  HOST --txn UUID --acknowledge-quiescence`, after the host checks it
+  names; the next refusal then names anything still to restore;
+- a run whose own rollback left a step to restore, which recovery does
+  not resume: `kensa rollback --host HOST --txn UUID`.
+
+Run the command it names, then run the new work again. After an
+interruption, or a run or recovery whose own rollback left a step to
+restore, nothing new runs on that host until that transaction is
+finished.
+
+The rule holds per host name. Another name or address for the same
+machine is not matched, and a transaction a library caller records with no
+host name is not seen by work on a named host; `kensa recover --host`
+cannot name it.
+
+Interrupted transactions are still restored newest first, by the order in
+which they were prepared. With one unfinished transaction per host that
+order matters only for a store written without this rule (an unreleased
+development build of this change) or one edited by hand. There:
+
+- an older interrupted transaction beside a newer run with a step to
+  restore is refused, and Kensa restores neither; restore the host by hand
+  to its state before both;
+- an older interrupted transaction beside a newer committed change to the
+  same target is restored under that change: recovery writes the older
+  pre-state back, and the newer transaction stays recorded as committed.
+  Check the host's later changes before you recover such a store.
+
+`kensa rollback --txn` is refused, before anything changes, by:
+
+- another unfinished transaction on the host: the refusal names it and the
+  command that finishes it; run that, then the rollback again;
+- the idle gate of the transaction you roll back, when it has a recorded
+  outcome: the refusal names the plain `kensa recover` that finishes its
+  restoration, and the rollback is not needed;
+- a running gate, or recorded timers.
+
+A transaction still waiting in recovery, with no recorded outcome yet, is
+not found by `kensa rollback --txn` at all; `kensa recover` restores it.
+
+When the transaction you roll back is a run whose own rollback left steps
+to restore, the rollback also restores the steps left pending, whether
+its deadman covered them or their completion was lost and then
+acknowledged, including a step whose apply failed. Each pending step is
+checked first with the identity check recovery uses, against the steps the
+run recorded and the journal's intent: the intent is the step the run
+recorded (the journal's intent step where the run recorded none); the
+journal's step must name the recorded step's mechanism, and the recorded
+capturable flag must match that mechanism's handler. It is restored from its captured pre-state with the
+mechanism's own rollback, as the deadman or recovery would have. The
+run's other applied steps are rolled back as in any manual rollback,
+without that check. If a read the check needs fails, the rollback is
+refused with nothing changed; run it again. If a stored value it needs
+cannot be decoded or converted, the refusal is permanent: restore by hand
+(below).
+The write is the same whether or not the deadman already ran. A lost
+completion is refused until you acknowledge it. When every step the run
+recorded is restored, the transaction becomes `rolled_back` and the host
+is free for new work. A pending step Kensa cannot restore refuses the
+rollback before any change, and the refusal of new work says so.
+
+When a pending step cannot be restored by Kensa, restore it by hand.
+`kensa history --txn UUID` prints the transaction's record, including the
+captured pre-state of each step. No command in this release clears that
+transaction's record, and editing the store by hand is not supported, so
+after you restore the host, this store keeps refusing new work on that
+host. Other hosts in the store are not affected. If the transaction
+recorded a deadman or restoration-gate timer (a systemd timer or an at
+job), it may still be armed on the host and write the captured pre-states
+when it fires; check the host for it before you restore by hand.
+
+When a refusal says a stored record cannot be decoded, it names the
+transaction when only that transaction's record was read. A refusal from a
+check of every transaction on the host names none, even when the value is
+in the rollback's own safety record or journal entry. `kensa history`
+lists the host's transactions that have a recorded outcome, if their
+records can be read. An interrupted transaction has no outcome there, so it is not listed, and no
+command in this release lists interrupted transactions without acting on
+them; the refusal of new work on the host names the one it finds. `kensa
+history --txn` prints the record of a transaction with a recorded outcome,
+including one that still holds its host, but not an interrupted one, and it may not print a record that cannot be decoded. It
+does print one whose only undecodable value is in its safety record or
+its journal entry. Otherwise, restore the host from what you know of the
+change that transaction made.
+
+A manual rollback records nothing durable while it runs, and it does not
+hold the host: new work started in another `kensa` process while it runs,
+or between its check and its first restore, is admitted. Do not start new
+work on a host you are rolling back. A committed transaction whose
+rollback fails partway stays committed. Such a host is
+not refused for new work, so after a failed manual rollback, rerun it, or
+restore the host by hand, before you run new work there.
+
+### Transactions left by older releases
+
+Releases up to v0.13.0 record no timers for an interrupted transaction, so
+recovery cannot cancel them: they stay armed after recovery and can still
+fire later and revert the host, including new work done since. Before
+upgrading, recover interrupted transactions with the old binary, or let
+their timers fire first. Opening a store that still holds one refuses the
+upgrade, changes nothing, and names each transaction; run the earlier
+release's `kensa recover` against each host, then open the store with
+this release. (When the store holds a WAL that was never checkpointed,
+closing it folds that WAL into the main file: the file's bytes change, its
+contents do not.)
+
+That refusal covers the whole store: one such transaction on one host
+refuses every command against the store, for every host, until it is
+finished. Two cases have no route through the earlier release:
+
+- its `recover` must reach the host, so a transaction interrupted on a
+  host that no longer exists or cannot be reached cannot be finished.
+  Start a new store, and keep the old one for its history;
+- its `recover` does not check for later changes: it restores an
+  interrupted transaction's pre-state even under a later committed change
+  to the same target. Check the host's later changes before you run it.
+
+A rollback_failed or errored transaction recorded by an older release has
+no record of what is left to restore, so after the upgrade it does not
+refuse new work on its host. Roll it back with the old binary, or check
+the host, before upgrading.
+
+### Retained deadman work
+
+Detected unknown quiescence refuses default recovery and manual rollback.
+If a transaction retained a deadman, its recorded timers also block new
+work on the host before any mutation: Run, ExecutePlan, Remediate, Execute,
+manual rollback and recovery restoration. The gate is checked under the
+host name the caller gave or the record stores, and, on the bundled SSH
+transport, under the name that transport dials. It never asks the machine
+which host it is, so another name or address for the same machine is not
+matched. An empty host name is checked against every host's records.
+
+`kensa remediate` prints each refused rule to stderr and exits `1`. The
+refusal lists the recorded host, each systemd timer and service, each at(1)
+job number with its marker and rollback script, and, for a timer held by
+the kensa agent process, that process. The gate never clears because a
+computed fire time passed.
+
+When a transaction's own recorded timers are the only thing keeping it
+from recovery, `kensa recover --host HOST` cancels them on the host first
+and restores the transaction only when the host confirms that every one is
+gone. On a host where the deadman never ran, with no
+`/var/lib/kensa/deadman`, no rollback has fired when the nearest directory
+that exists above it is a real directory the session can search; a symlink
+or a directory it cannot search keeps the timers. When another
+transaction comes first, the transaction's gate replaces the timers it
+confirmed canceled and keeps new work refused while it waits its turn. A timer the host does not confirm gone stays recorded, the
+transaction is refused, and the gate stays. A timer held by the kensa agent
+process cannot be canceled this way and always keeps the transaction
+refused.
+
+### Acknowledging a transaction
+
+After confirming on the host that remote work stopped and every listed
+timer either completed its rollback or is gone without running, clear one
+transaction with the same connection flags you use for `remediate`
+(`--user`, `--key`, `--sudo` and so on):
 
 ```bash
-kensa recover -H rhel9-host.example.com -u admin --sudo
+kensa recover --host HOST --txn UUID --acknowledge-quiescence
 ```
+
+When the transaction has recorded timers, the acknowledgment first cancels
+them on the host and is refused unless the host confirms each one gone;
+the refusal says so, and the gate stays. Only a root session's answers
+count: over a connection whose `id -u` is not 0, nothing is confirmed gone
+and the refusal says to rerun with `--sudo`. An at(1) timer is found by
+the marker its queued job carries, never by its job number alone, since
+at(1) reuses numbers; a job without the marker is never removed. Timers
+held by the kensa agent
+process are not checked: the acknowledgment rests on your confirmation,
+which is safe only once the host has rebooted since the connection was
+lost, and the agent may run the inverses during that reboot's shutdown.
+If a timer's rollback already ran, recovery reports that it fired, not
+that it was canceled. Whether that rollback restored the host is not
+recorded. After a confirmed cancel, recovery leaves the timer's rollback
+script and any fired marker in `/var/lib/kensa/deadman` on the host; the
+marker is the only record there that a rollback ran.
+
+A timer reads as gone on any machine that has no such timer. Recovery
+does not check that the connection reached the machine that armed it.
+
+Recorded timers need the host reachable. When it cannot be reached,
+nothing is acknowledged and the gate stays. There is no way to clear the
+record of a host that can no longer be reached. The gate then keeps
+refusing new work under that host's name, whether you name it or the SSH
+transport dials it, and any new work whose host name is empty, which is
+checked against every host's records.
+
+What happens next depends on the transaction:
+
+- **An unfinished transaction:** recovery restores it from captured
+  pre-state, which can overwrite changes made on the host since.
+- **A recovery that did not finish:** recovery restores its pending steps.
+
+  For either of these, the acknowledgment is recorded even when the
+  restoration cannot run yet, because a newer transaction on the host comes
+  first or another transaction's retained work refuses it. The
+  transaction's gate replaces its canceled timers and keeps new work
+  refused, and the refusal names what comes first. Once that is resolved, a
+  plain `recover` restores it; no second acknowledgment is needed.
+- **Any other terminal transaction:** the acknowledgment records an
+  unsigned clearance timestamp, not an audit event or machine proof, and
+  no inverse runs. A transaction with no recorded timers is cleared
+  without connecting, by UUID alone, even when its stored host is empty.
+  Then use the separate manual rollback command with the actual target:
+
+  ```bash
+  kensa rollback --host HOST --txn UUID
+  ```
+
+  Manual rollback restores eligible successful steps and, for a run's own
+  outcome, the steps still pending, as described in
+  [One unfinished transaction per host](#one-unfinished-transaction-per-host).
+  If a step is left, it returns a non-success result naming what is left
+  and preserves the transaction's original terminal status. It never calls
+  a partially restored transaction rolled back or claims the host
+  unchanged.
+
+Acknowledgment does not waive recovery's identity checks. An unfinished
+transaction with no stored host is refused: a supplied host cannot
+establish which machine it changed. A supplied host must not contradict a
+nonempty stored host. Both
+acknowledgment flags must be used together; malformed or unpaired flags
+fail before opening the store. Failed recovery outcomes are reported as
+failed and return a nonzero exit.
+
+An embedding program has no library call for this acknowledgment; clear a
+transaction by running `kensa --db STORE recover ...` against the same
+store.
+
+Before any replay or deliberate rollback, check whether the host changed
+since capture. Recovery restores the state captured before the change and
+does not check whether the host changed since.
 
 | Flag | Meaning |
 |---|---|
-| `-H, --host` | Scope recovery to this host (also the SSH target). **Required.** |
-| `-u, --user` | SSH user (default: current user). |
-| `-P, --port` | SSH port (default 22). |
-| `--key` | SSH private-key path. |
-| `--sudo` | Wrap commands in sudo. |
-| `--sudo-password` | Sudo password for non-NOPASSWD hosts. |
-| `--strict-host-keys` | Verify SSH host keys; reject unknown. |
-| `-q, --quiet` | Suppress default output. |
-| `-D, --db` | SQLite transaction-log path (default `.kensa/results.db`). |
-
-Run it **after a crash, when no live `kensa` is operating the host.**
-`recover` reverses every captured mechanism (Atomic, Reversible, or
-Best-effort); it cannot reverse a `transactional: false` step, because
-none was captured.
-
-### `recover.lock` fencing
-
-`recover` takes an **exclusive** cross-process advisory lock (`flock`) at
-`<db>.recover.lock` (`RecoverLockPath` is the store path plus
-`.recover.lock`), so it can never race a second recovery run or a live
-engine on the same store. A live engine takes the same lock **shared**;
-the exclusive acquisition blocks while any engine holds it. If the lock
-is already held, `recover` refuses to proceed rather than racing
-(`ErrRecoverLocked`). The lock is released automatically if the process
-dies (it is per-open-file-description).
-
-The `-H/--host` scope is what keeps recovery surgical: only that host's
-open transactions are compensated.
-
----
+| `--host` | Target for restoration; optional for clearing a terminal transaction with no recorded timers and nothing pending. |
+| `--txn UUID` | Select one unknown transaction; use with acknowledgment. |
+| `--acknowledge-quiescence` | Assert remote work stopped and every listed timer completed its rollback or is gone without running; recorded timers are canceled on the host first. |
+| `--user`, `--port`, `--key` | SSH connection settings for actual restoration. |
+| `--sudo` | Use sudo for host operations. |
+| `--quiet` | Suppress normal output; refusals and required attention still appear. |
 
 ## `history`: query the transaction log
 
@@ -184,7 +463,7 @@ kensa history --stats                          # summary counts, then exit
 | `-a, --aggregate` | Aggregate key: `by_host`, `by_rule`, or `by_framework_control`. |
 | `--stats` | Print summary stats (sessions, transactions, by status / severity / host) and exit. |
 | `--format` | `table` (default), `json`, or `jsonl` (jsonl is transaction-list only). |
-| `--prune N` | Delete sessions (and cascade) older than N days. **Destructive**; long-only. |
+| `--prune N` | Delete eligible history older than N days, including each deleted transaction's journal/resolution metadata. Keeps open PREPARE data and its explicitly linked session, every transaction that still holds its host, and recorded deadman timers, each with its session (see below). **Destructive**; long-only. |
 | `--force` | Skip the `--prune` confirmation prompt (required in non-interactive runs). |
 | `-q, --quiet` | Suppress default output. |
 
@@ -196,7 +475,23 @@ kensa history -n 200 --format jsonl | jq -c .
 kensa history --prune 30 --force
 ```
 
-`--prune` cascades: deleting a session removes its transactions too. The
+`--prune` cascades only through deletable history; actionable recovery
+records are retained, with the session header only when the open journal
+explicitly links it. A legacy journal without linkage does not retain a header.
+Terminal history remains prunable, with two exceptions that are kept with
+their sessions, however old:
+
+- a transaction whose deadman timers are still recorded, counted as
+  `active deadman retained`;
+- a transaction that still holds its host (see [One unfinished transaction
+  per host](#one-unfinished-transaction-per-host)): a step still to restore
+  or a completion that is unknown, whatever its status, counted as
+  `unfinished transaction retained`. Its pre-states are what finish it, so
+  prune never releases a host.
+
+The summary labels open journal entries as `open PREPARE retained`. None of
+the retained counts is a count of metadata that was deleted. Deleting an eligible session removes its deletable transactions,
+child evidence, journal and resolution rows too. The
 interactive form prompts for confirmation; add `--force` for cron and CI.
 
 ---
@@ -249,3 +544,32 @@ and both `diff` arguments expect.
 [06 · Rule authoring](06-rule-authoring.md) covers writing your own
 rules; [10 · Mechanisms](10-mechanisms.md) details the reversal level you
 get from each mechanism.
+
+### Cancellation and recovery
+
+Cancellation stops new work. Admitted completion and recording remain owned;
+each inverse gets its own bound after cancellation and no new active-caller
+deadline. An unrestored or uncertain step keeps its deadman armed on a failure
+path. Before remote Arm, Kensa stores an arming sentinel; before first Apply it
+replaces that sentinel with exact scheduler identities. A successful inert Arm
+clears the sentinel, but a crash in that reply window leaves a conservative
+gate for acknowledgment. Fire time is informational only. The default timer
+stays 120 seconds. Failure to confirm arm cleanup or cancellation, including
+nil completion, exit below zero or exit 255, is unknown, never a clean unchanged
+host.
+
+Only unfinished no-terminal entries are automatically replayed. A terminal
+unknown can be cleared by UUID, with no restoration; manual rollback is a
+separate step. Every production handler still skips its failed Apply.
+Read transaction Status, HostUnchanged and Error together, including cleanup
+errors on committed, staged, rolled_back or recovered outcomes.
+
+Pruning retains open PREPARE capture/journal and its explicitly linked session.
+It also retains a terminal transaction, its recovery data and linked session
+while a durable timer identity remains. Other terminal history and recovery
+metadata are prunable atomically. This does not promise retention of a legacy
+session with no journal linkage.
+
+An interrupted entry with no terminal row and no stored host identity cannot be
+restored through the CLI. Supplying `--host` does not establish where it ran.
+UUID-only, connection-free clearance applies to terminal transactions only.

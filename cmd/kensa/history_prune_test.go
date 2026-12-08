@@ -7,7 +7,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/google/uuid"
+
+	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/store"
 )
 
@@ -240,5 +244,39 @@ func TestRunHistory_ForceWithoutPruneRejected(t *testing.T) {
 	got := runCLI(argv)
 	if got != 2 {
 		t.Errorf("runCLI(--force) = %d, want 2", got)
+	}
+}
+
+// The summary counts a transaction that still holds its host, kept by
+// prune however old, as "unfinished transaction retained".
+// @spec cli-history-prune
+// @ac AC-11
+func TestRunHistoryPrune_CountsAnUnfinishedTransactionRetained(t *testing.T) {
+	t.Log("// @spec cli-history-prune\n// @ac AC-11")
+	ctx := context.Background()
+	path := makeStoreFile(t)
+	s, err := store.OpenSQLite(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().UTC().Add(-30 * 24 * time.Hour)
+	id := uuid.New()
+	entry := api.JournalEntry{TxnID: id, HostID: "h", RuleID: "r", Transactional: true, Phase: "prepared", Cursor: -1, Intent: []api.Step{}, CreatedAt: old}
+	pre := []api.PreState{{StepIndex: 0, Mechanism: "file_content", Capturable: true, Data: map[string]any{"content": "before\n"}, CapturedAt: old}}
+	if err := s.PrepareTransaction(ctx, entry, pre); err != nil {
+		t.Fatal(err)
+	}
+	result := &api.TransactionResult{TransactionID: id, Status: api.StatusCommitted, StartedAt: old, FinishedAt: old,
+		Envelope: &api.EvidenceEnvelope{SchemaVersion: "v2", TransactionID: id, HostID: "h", RuleID: "r", Decision: api.StatusCommitted, StartedAt: old, FinishedAt: old, Signature: []byte{}}}
+	if err := s.PersistOutcome(ctx, result, store.Resolution{Pending: []int{0}}); err != nil {
+		t.Fatal(err)
+	}
+	_ = s.Close()
+	var stdout, stderr bytes.Buffer
+	if err := runHistoryPrune(ctx, path, 7, true, false, nil, &stdout, &stderr); err != nil {
+		t.Fatalf("force prune: %v", err)
+	}
+	if !strings.Contains(stderr.String(), "unfinished transaction retained: 1\n") || !strings.Contains(stderr.String(), "transactions:   0\n") {
+		t.Fatalf("the summary does not count the kept transaction as unfinished transaction retained:\n%s", stderr.String())
 	}
 }

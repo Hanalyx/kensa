@@ -232,6 +232,17 @@ func runCLI(argv []string) int {
 	}
 
 	if err != nil {
+		// A stored record that cannot be decoded is permanent: recover's
+		// route ends at restoring by hand, never at a command that fails the
+		// same way. rollback adds it on its --txn path only. remediate needs
+		// none here: a refusal of its work already carries the engine's
+		// route, a failed rule is reported in its result, and its other
+		// errors (opening the store, connecting) are about the store or the
+		// host, not a transaction it acts on. A read-only command prints the
+		// bare error: a record it could not read says nothing about the host.
+		if cmd == "recover" {
+			err = engine.RouteStoreFault(err)
+		}
 		fmt.Fprintf(os.Stderr, "kensa %s: %v\n", cmd, err)
 		// UsageError → exit 2 (GNU/POSIX: invocation was wrong).
 		// Anything else → exit 1 (something went wrong doing what
@@ -1588,6 +1599,45 @@ func runRemediate(ctx context.Context, dbPath string, args []string) error {
 	if _, err := svc.RecordRemediateSession(ctx, host, result); err != nil {
 		fmt.Fprintf(os.Stderr, "warn: record rollback session: %v\n", err)
 	}
+	return reportGateRefusals(os.Stderr, result)
+}
+
+// reportGateRefusals writes to w, for every rule refused because the host
+// has retained deadman work or an unfinished transaction, the refusal: it
+// names each retained leg or unfinished transaction and the command that
+// releases it. Every output format leaves stdout
+// as it was, so the reason reaches the operator here. When any rule was
+// refused this way the command could not proceed, and the returned error
+// makes it exit 1.
+func reportGateRefusals(w io.Writer, result *api.RemediationResult) error {
+	if result == nil {
+		return nil
+	}
+	refused := 0
+	for _, txr := range result.Transactions {
+		var gate *engine.RetainedDeadmanError
+		var unfinished *engine.UnfinishedTransactionError
+		var refusal error
+		switch {
+		case txr.Error == nil:
+			continue
+		case errors.As(txr.Error, &gate):
+			refusal = gate
+		case errors.As(txr.Error, &unfinished):
+			refusal = unfinished
+		default:
+			continue
+		}
+		refused++
+		rule := txr.TransactionID.String()
+		if txr.Envelope != nil && txr.Envelope.RuleID != "" {
+			rule = txr.Envelope.RuleID
+		}
+		fmt.Fprintf(w, "kensa remediate: %s refused: %s\n", rule, refusal.Error())
+	}
+	if refused > 0 {
+		return fmt.Errorf("remediate could not proceed: %d rule(s) refused because the host has retained deadman work or an unfinished transaction; see the refusals above", refused)
+	}
 	return nil
 }
 
@@ -1834,10 +1884,16 @@ func runRollback(ctx context.Context, dbPath string, args []string) error {
 	defer func() { _ = svc.Close() }()
 	result, err := svc.Rollback(ctx, hostCfg, txnID)
 	if err != nil {
-		return err
+		return engine.RouteStoreFault(namedFault(txnID, err))
 	}
 	jw, _ := output.JSONValueWriterFor("json")
-	return jw.WriteJSONValue(bodyOut(quiet), result)
+	if err := jw.WriteJSONValue(bodyOut(quiet), result); err != nil {
+		return err
+	}
+	if result != nil && (!result.Success || result.PartialRestore) {
+		return fmt.Errorf("rollback incomplete: %s", result.Detail)
+	}
+	return nil
 }
 
 // buildRollbackHostCfg validates --host / strict-host-keys
@@ -1925,7 +1981,7 @@ func runHistory(ctx context.Context, dbPath string, args []string) error {
 	fs.StringVarP(&txnIDStr, "txn", ShortTransaction, "", "get a single transaction by UUID")
 	fs.StringVarP(&aggregate, "aggregate", ShortAggregate, "", "aggregate key: by_host, by_rule, by_framework_control")
 	fs.BoolVar(&stats, "stats", false, "print summary stats (sessions, transactions, by status / severity / host) and exit")
-	fs.IntVar(&pruneDays, "prune", 0, "delete sessions and cascade older than N days (destructive; long-only)")
+	fs.IntVar(&pruneDays, "prune", 0, "delete eligible history and its recovery metadata older than N days (destructive; long-only)")
 	fs.BoolVar(&force, "force", false, "skip the confirmation prompt for --prune (required in non-interactive runs)")
 	fs.BoolVarP(&quiet, "quiet", ShortQuiet, false, "suppress default output (errors still go to stderr)")
 

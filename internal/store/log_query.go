@@ -26,8 +26,8 @@ func (s *SQLite) Query(ctx context.Context, filter api.LogFilter, page api.Page)
 
 	// Total count for pagination metadata.
 	var total int
-	if err := s.db.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM transactions `+where, args...).Scan(&total); err != nil {
+	if err := markScan(s.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM transactions `+where, args...).Scan(&total)); err != nil {
 		return nil, fmt.Errorf("store: count: %w", err)
 	}
 
@@ -67,8 +67,8 @@ func (s *SQLite) Get(ctx context.Context, txnID uuid.UUID, opts ...api.GetOption
 		startedAt, finishedAt                            string
 		envJSON                                          string
 	)
-	if err := row.Scan(&idStr, &ruleID, &hostID, &fleetID, &status, &transactional, &severity,
-		&startedAt, &finishedAt, &envJSON); err != nil {
+	if err := markScan(row.Scan(&idStr, &ruleID, &hostID, &fleetID, &status, &transactional, &severity,
+		&startedAt, &finishedAt, &envJSON)); err != nil {
 		return nil, fmt.Errorf("store: get %s: %w", txnID, err)
 	}
 
@@ -92,11 +92,11 @@ func (s *SQLite) Get(ctx context.Context, txnID uuid.UUID, opts ...api.GetOption
 		decoder := json.NewDecoder(strings.NewReader(envJSON))
 		decoder.UseNumber()
 		if err := decoder.Decode(&env); err != nil {
-			return nil, fmt.Errorf("store: unmarshal envelope for %s: %w", txnID, err)
+			return nil, fmt.Errorf("store: unmarshal envelope for %s: %w: %w", txnID, ErrUndecodable, err)
 		}
 		var trailing any
 		if err := decoder.Decode(&trailing); err != io.EOF {
-			return nil, fmt.Errorf("store: unmarshal envelope for %s: expected exactly one envelope", txnID)
+			return nil, fmt.Errorf("store: unmarshal envelope for %s: %w: expected exactly one envelope", txnID, ErrUndecodable)
 		}
 		if env.SchemaVersion == "v1" {
 			// Match the released audit reader's float64 decoding, including
@@ -104,7 +104,7 @@ func (s *SQLite) Get(ctx context.Context, txnID uuid.UUID, opts ...api.GetOption
 			// signature form; v2 retains exact numeric tokens above.
 			env = api.EvidenceEnvelope{}
 			if err := json.Unmarshal([]byte(envJSON), &env); err != nil {
-				return nil, fmt.Errorf("store: unmarshal envelope for %s: %w", txnID, err)
+				return nil, fmt.Errorf("store: unmarshal envelope for %s: %w: %w", txnID, ErrUndecodable, err)
 			}
 		}
 		rec.Envelope = &env
@@ -178,7 +178,7 @@ func (s *SQLite) aggregateByColumn(ctx context.Context, column, where string, ar
 			status string
 			count  int
 		)
-		if err := rows.Scan(&key, &status, &count); err != nil {
+		if err := markScan(rows.Scan(&key, &status, &count)); err != nil {
 			return nil, err
 		}
 		row, ok := rowMap[key]
@@ -221,7 +221,7 @@ func (s *SQLite) aggregateByFrameworkControl(ctx context.Context, where string, 
 			fid, cid, status string
 			count            int
 		)
-		if err := rows.Scan(&fid, &cid, &status, &count); err != nil {
+		if err := markScan(rows.Scan(&fid, &cid, &status, &count)); err != nil {
 			return nil, err
 		}
 		k := key{fid, cid}
@@ -265,7 +265,7 @@ func (s *SQLite) aggregateByHostThenFrameworkControl(ctx context.Context, where 
 			host, fid, cid, status string
 			count                  int
 		)
-		if err := rows.Scan(&host, &fid, &cid, &status, &count); err != nil {
+		if err := markScan(rows.Scan(&host, &fid, &cid, &status, &count)); err != nil {
 			return nil, err
 		}
 		k := key{host, fid, cid}
@@ -320,7 +320,7 @@ func (s *SQLite) aggregateByRuleOverTime(ctx context.Context, where string, args
 			rule, bucketKey, status string
 			count                   int
 		)
-		if err := rows.Scan(&rule, &bucketKey, &status, &count); err != nil {
+		if err := markScan(rows.Scan(&rule, &bucketKey, &status, &count)); err != nil {
 			return nil, err
 		}
 		k := key{rule, bucketKey}
@@ -356,8 +356,8 @@ func scanRecord(scanner interface {
 		transactional                                    int
 		startedAt, finishedAt                            string
 	)
-	if err := scanner.Scan(&idStr, &ruleID, &hostID, &fleetID, &status, &transactional, &severity,
-		&startedAt, &finishedAt); err != nil {
+	if err := markScan(scanner.Scan(&idStr, &ruleID, &hostID, &fleetID, &status, &transactional, &severity,
+		&startedAt, &finishedAt)); err != nil {
 		return nil, err
 	}
 	id, _ := uuid.Parse(idStr)

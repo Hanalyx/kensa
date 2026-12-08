@@ -89,7 +89,7 @@ func (s *SQLite) FinishSession(ctx context.Context, sessID uuid.UUID, finishedAt
 	// COALESCE wraps the SUMs so an empty session (no
 	// transactions yet attached) returns 0 instead of NULL —
 	// SQLite's SUM is NULL on the empty set.
-	if err := tx.QueryRowContext(ctx, `
+	if err := markScan(tx.QueryRowContext(ctx, `
         SELECT
             COUNT(*),
             COALESCE(SUM(CASE WHEN status = 'committed'   THEN 1 ELSE 0 END), 0),
@@ -99,7 +99,7 @@ func (s *SQLite) FinishSession(ctx context.Context, sessID uuid.UUID, finishedAt
             COALESCE(SUM(CASE WHEN status NOT IN ('committed','rolled_back','staged') THEN 1 ELSE 0 END), 0)
         FROM transactions WHERE session_id = ?`,
 		sessID.String(),
-	).Scan(&total, &committed, &rolled, &failed); err != nil {
+	).Scan(&total, &committed, &rolled, &failed)); err != nil {
 		return fmt.Errorf("store: count transactions for session: %w", err)
 	}
 
@@ -133,7 +133,12 @@ func (s *SQLite) AttachTransaction(ctx context.Context, txnID, sessID uuid.UUID)
 	if txnID == uuid.Nil || sessID == uuid.Nil {
 		return errors.New("store: AttachTransaction requires non-nil IDs")
 	}
-	res, err := s.db.ExecContext(ctx, `
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.ExecContext(ctx, `
         UPDATE transactions SET session_id = ? WHERE id = ?`,
 		sessID.String(), txnID.String(),
 	)
@@ -147,7 +152,10 @@ func (s *SQLite) AttachTransaction(ctx context.Context, txnID, sessID uuid.UUID)
 	if n == 0 {
 		return fmt.Errorf("store: AttachTransaction: no transaction with id %s", txnID)
 	}
-	return nil
+	if _, err := tx.ExecContext(ctx, `UPDATE recover_journal SET session_id=? WHERE txn_id=?`, sessID.String(), txnID.String()); err != nil {
+		return fmt.Errorf("store: attach recovery journal: %w", err)
+	}
+	return tx.Commit()
 }
 
 // GetSession returns the session row for sessID. Returns
@@ -279,12 +287,12 @@ func (s *SQLite) CommittedTxnIDs(ctx context.Context, sessID uuid.UUID) ([]TxnRe
 	var out []TxnRef
 	for rows.Next() {
 		var idStr, ruleID string
-		if err := rows.Scan(&idStr, &ruleID); err != nil {
+		if err := markScan(rows.Scan(&idStr, &ruleID)); err != nil {
 			return nil, err
 		}
 		id, err := uuid.Parse(idStr)
 		if err != nil {
-			return nil, fmt.Errorf("store: parse txn id %q: %w", idStr, err)
+			return nil, fmt.Errorf("store: parse txn id %q: %w: %w", idStr, ErrUndecodable, err)
 		}
 		out = append(out, TxnRef{TxnID: id, RuleID: ruleID})
 	}
@@ -338,7 +346,7 @@ func (s *SQLite) TransactionsForSession(ctx context.Context, sessID uuid.UUID) (
 	var out []SessionTxn
 	for rows.Next() {
 		var t SessionTxn
-		if err := rows.Scan(&t.RuleID, &t.HostID, &t.Status, &t.Severity); err != nil {
+		if err := markScan(rows.Scan(&t.RuleID, &t.HostID, &t.Status, &t.Severity)); err != nil {
 			return nil, fmt.Errorf("store: scan session txn: %w", err)
 		}
 		out = append(out, t)
@@ -358,8 +366,8 @@ func scanSession(r rowScanner) (*Session, error) {
 		startedAt, finishedAt                 string
 		total, committed, rolled, failed      int
 	)
-	if err := r.Scan(&id, &startedAt, &finishedAt, &hostname, &subcommand, &argsSummary,
-		&total, &committed, &rolled, &failed); err != nil {
+	if err := markScan(r.Scan(&id, &startedAt, &finishedAt, &hostname, &subcommand, &argsSummary,
+		&total, &committed, &rolled, &failed)); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, fmt.Errorf("store: GetSession: %w", err)
 		}
@@ -367,15 +375,15 @@ func scanSession(r rowScanner) (*Session, error) {
 	}
 	sessID, err := uuid.Parse(id)
 	if err != nil {
-		return nil, fmt.Errorf("store: parse session id %q: %w", id, err)
+		return nil, fmt.Errorf("store: parse session id %q: %w: %w", id, ErrUndecodable, err)
 	}
 	startedT, err := time.Parse(time.RFC3339Nano, startedAt)
 	if err != nil {
-		return nil, fmt.Errorf("store: parse session started_at %q: %w", startedAt, err)
+		return nil, fmt.Errorf("store: parse session started_at %q: %w: %w", startedAt, ErrUndecodable, err)
 	}
 	finishedT, err := time.Parse(time.RFC3339Nano, finishedAt)
 	if err != nil {
-		return nil, fmt.Errorf("store: parse session finished_at %q: %w", finishedAt, err)
+		return nil, fmt.Errorf("store: parse session finished_at %q: %w: %w", finishedAt, ErrUndecodable, err)
 	}
 	return &Session{
 		ID:           sessID,

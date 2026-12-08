@@ -1,6 +1,6 @@
 spec:
     id: deadman-timer
-    version: 0.2.0
+    version: 0.4.0
     status: draft
     tier: 1
 
@@ -230,15 +230,17 @@ spec:
               Returning early on the first failure would guarantee the
               untracked survivor.
 
-              An elapsed one-shot timer is not `active`, so an ActiveState
-              check alone cannot tell a cancelled timer from a fired one --
-              opposite outcomes, since the second means the host has already
-              been reverted while the engine is about to record it committed.
-              LastTriggerUSecMonotonic is zero until the timer fires and MUST
-              be consulted. Properties MUST be read BY NAME: `systemctl show
-              --value` prints in systemd's order, not the requested order, and
-              reading it positionally is the live defect in the service
-              handlers.
+              The rollback script's fired marker records execution start, not
+              successful completion. Cancel MUST read it before cancellation
+              and after every cancellation stage. systemd verification MUST
+              check both the exact .timer and .service and reject empty,
+              partial or active state. An at(1) job that atrm reports as
+              already running, or whose fired marker appears during cancel,
+              is not cleanly canceled even when atrm exits zero.
+
+              Agent cancellation MUST carry whether rollback execution began.
+              A missing state member from an older agent, execution_began=true,
+              or was_active=false is unknown rather than a clean cancel.
 
               An unverifiable cancel is NOT a successful cancel. The engine
               answers a cancel error with an in-band rollback, so a false
@@ -249,6 +251,12 @@ spec:
               which resolves to the .service -- and once the timer has elapsed
               that service IS the rollback. Stopping it mid-flight leaves the
               host partially reverted.
+
+              A nil result, direct SSH exit below zero, or exit 255 on any
+              cancellation command or verification read is unknown completion,
+              not successful cancellation. Cancel
+              MUST return an error so the engine retains unresolved intent and
+              the timer's safety boundary.
 
         - id: C-12
           description: |
@@ -269,6 +277,20 @@ spec:
               (internal/engine/preflight.go), this scheduler choice MUST be
               revisited before that lands, and the at(1)-absent case MUST be
               closed rather than documented.
+          type: security
+          enforcement: error
+
+        - id: C-13
+          description: |
+              The armer MUST expose the identity of every scheduled restorer for durable
+              admission: the exact systemd unit, and the at(1) job number together with the
+              transaction marker carried in its queued body. A retained record is never
+              cleared by a later process's scheduler query. Admission MUST refuse and print
+              the recorded host, both systemd unit names, and each at job number, marker and
+              script path. It clears only through the owning transaction's confirmed cancel or
+              explicit operator acknowledgment. The stated precondition is that remote work
+              stopped and every listed timer either completed its rollback or is gone without
+              running. Fire time is informational only.
           type: security
           enforcement: error
 
@@ -375,9 +397,15 @@ spec:
           description: |
               Both schedulers are armed when both are usable, systemd-run
               against an absolute deadline with AccuracySec pinned. The arm
-              advances when one refuses and fails naming every attempt when all
-              refuse. A systemd-run attempt that fails after the command
-              reached the host stops the unit it may have created.
+              advances when one refuses outright (including at(1) exiting 1 to
+              254 with no job number) and fails naming every attempt when all
+              refuse. A lost answer while probing, scheduling or verifying
+              either scheduler (a transport error, no result, exit 255 or a
+              negative exit) refuses the arm after removing the jobs already
+              scheduled; when that removal cannot be confirmed, the jobs stay
+              recorded and the arm is unconfirmed. A systemd-run attempt that
+              fails after the command reached the host stops the unit it may
+              have created.
 
               Locked by TestBothSchedulersAreArmedWhenBothPresent,
               TestFallsThroughToAtWhenSystemdRunRefuses,
@@ -402,14 +430,26 @@ spec:
               Cancel removes every armed timer and attempts all of them even
               after one fails; a timer that had already fired is reported as
               fired rather than cancelled; an unverifiable cancel fails; and no
-              cancel command stops a bare unit name.
+              cancel command stops a bare unit name. It checks both the timer and service,
+              rereads the fired marker after each stage, rejects atrm's running-job success,
+              treats a start job still queued for the timer or service (systemd's Job
+              property) as not canceled and a reply without that property as incomplete,
+              and rejects an agent response whose rollback execution began or is unreported.
+              Each of the fired-marker, running-job and queued-job checks catches its case
+              alone. The script writes the fired marker as its first effect, before its lock
+              and pid, and a cancel that finds the marker keeps it.
 
               Locked by TestCancelRemovesEveryArmedTimer,
               TestPartialCancelFailsTheCancel (which fails the FIRST scheduler,
               so "was the other still attempted" is actually discriminating),
               TestCancelReportsATimerThatAlreadyFired,
-              TestUnverifiableCancelIsNotSuccess and
-              TestCancelNeverStopsTheBareUnit.
+              TestUnverifiableCancelIsNotSuccess,
+              TestCancelNeverStopsTheBareUnit,
+              TestCancelRejectsAtJobThatStartsDuringAtrm,
+              TestCancelRequiresCompleteSystemdTimerAndServiceState and
+              TestDeadman_D005_AgentCancelRejectsExecutionBegan.
+              TestCancelTreatsExit255AsUnknown and
+              TestCancelTreatsNegativeExitAsUnknown lock the direct-SSH completion rule.
           references_constraints: [C-11]
           priority: critical
 
@@ -425,6 +465,149 @@ spec:
               TestDeadmanIsNotUsedForRebootRequiredChanges.
           references_constraints: [C-12]
           priority: critical
+
+        - id: AC-21
+          description: |
+              Durable admission exposes every scheduler identity and never clears by time or a later query.
+          inputs:
+              fixture: |
+                  Retain one transaction with a systemd unit and at(1) job, marker and script;
+                  then attempt later work on that host. Include an empty-host admission attempt.
+          expected_output:
+              assertions: |
+                  Admission performs no scheduler query and refuses before mutation. Its message
+                  lists the recorded host, timer, service, job number, marker and script and
+                  states the acknowledgment precondition. An empty host refuses behind any
+                  retained record. Only owning cancellation, recovery's confirmed cancellation
+                  or acknowledgment clears the gate.
+          references_constraints: [C-13]
+          priority: critical
+
+        - id: AC-22
+          description: |
+              Recorded legs are canceled from their record alone, counting only a positive
+              answer from the host.
+          inputs:
+              fixture: |
+                  CancelRecorded for systemd, at (by job number and by script search), opaque and
+                  agent legs; a unit reply without Job; a marker probe with exit 255 or an empty
+                  reply; a transport error; a fired rollback that has finished and one whose lock
+                  holder is alive. Repeat the systemd, at, opaque and fired cases on a real
+                  systemd host with atd, including atd stopped.
+          expected_output:
+              assertions: |
+                  A leg is gone only when the host answers that it is; every other answer keeps
+                  it with a reason. Agent legs always remain. A fired rollback is reported as
+                  fired, never canceled, and its legs count as gone only once no live process
+                  holds its lock. On the real host every confirmed leg is absent afterwards.
+          references_constraints: [C-11, C-13]
+          priority: critical
+
+        - id: AC-23
+          description: |
+              A recorded leg is confirmed gone only from a root session, and only on answers
+              the session could read.
+          inputs:
+              fixture: |
+                  CancelRecorded run through /bin/sh as a non-root user, with the deadman's
+                  host paths in a temporary tree and fake atq, at, atrm and systemctl: a
+                  session whose id -u is not 0. Then a root session, in which every id -u,
+                  inside scripts too, answers 0: a marker directory it cannot search, as a
+                  confined root meets it; a fired rollback whose lock directory it cannot
+                  search; an atq that fails; an at -c that fails; a fired rollback whose lock
+                  holds an empty pid file; and nothing queued. Last, a
+                  script that is not root behind a session whose root check alone answers 0,
+                  with a fired rollback whose lock holder is PID 1: kill -0 is refused with
+                  EPERM, which only a process that is not root meets.
+          expected_output:
+              assertions: |
+                  The non-root session keeps every leg, removes nothing, and says to rerun
+                  with --sudo. Each unreadable answer in the root session keeps the legs with
+                  its reason, and with nothing queued the legs are confirmed gone. The script
+                  that is not root keeps the legs when kill -0 is refused. As root a refused
+                  kill -0 reads as the holder gone.
+          references_constraints: [C-11, C-13]
+          priority: critical
+
+        - id: AC-24
+          description: |
+              An at leg is canceled by the marker its job body carries, never by its job
+              number alone.
+          inputs:
+              fixture: |
+                  The AC-23 stand-in with an at leg recorded as job 7: job 7 now belongs to
+                  another transaction; the leg's job is queued as 9; the leg's job is 7, beside
+                  another transaction's job 8.
+          expected_output:
+              assertions: |
+                  A job without the leg's marker is never removed, and the leg is gone once no
+                  queued job carries the marker. The job carrying it is removed under whatever
+                  number it has.
+          references_constraints: [C-11, C-13]
+          priority: critical
+
+        - id: AC-25
+          description: |
+              On a host whose PID 1 is not systemd, the arm uses at(1) alone, and a recorded
+              systemd leg there is gone.
+          inputs:
+              fixture: |
+                  The AC-23 stand-in without /run/systemd/system, with systemd-run and
+                  systemctl replaying what a container whose PID 1 is not systemd prints:
+                  exit 1, "System has not been booted with systemd as init system (PID 1)".
+          expected_output:
+              assertions: |
+                  The arm succeeds with one at leg whose job is queued, and the cancel removes
+                  it. CancelRecorded counts systemd and opaque legs gone without reading unit
+                  state.
+          references_constraints: [C-11, C-13]
+          priority: critical
+
+        - id: AC-26
+          description: |
+              A root session reads a missing fired-marker directory as not fired when the
+              nearest existing ancestor is a real directory it can search, using only the
+              shell to walk up. A host tool that fails, or is missing where its subject
+              exists, is no answer.
+          inputs:
+              fixture: |
+                  The AC-23 stand-in with id -u answered as 0 and an at leg: without
+                  /var/lib/kensa; without /var; without /var/lib/kensa and with a dirname that
+                  exits 127 first on PATH; with this transaction's at job queued and a grep,
+                  or a cut, that exits 127, a grep that exits 1 without searching, an at -c
+                  that prints nothing, or no atq on PATH beside an at spool; with no atq and
+                  no at spool; with a systemd-run leg and no systemctl on PATH, with and
+                  without /run/systemd/system; with a fired rollback whose live holder's pid a
+                  cat that exits 127 cannot print; with a fired marker and no /run/kensa, as
+                  after a reboot; with /var/lib a symlink; and with /var/lib not searchable.
+          expected_output:
+              assertions: |
+                  Without /var/lib/kensa or without /var, the leg is gone and not fired, with
+                  or without dirname. A failing grep or cut, a grep that misses the job body's
+                  own first line, an empty at -c body, and an atq missing beside an at spool
+                  each keep the leg and leave the job queued, and a grep that misses the first
+                  line is named as a grep that could not search; with no atq and no at spool
+                  the at leg is gone. A missing systemctl keeps the systemd-run leg while
+                  /run/systemd/system exists, and the leg is gone without it. A failing cat
+                  keeps it as possibly running. With no /run/kensa under a searchable
+                  ancestor a fired rollback is finished: the leg is gone and
+                  reported fired. When the nearest existing ancestor is a symlink or cannot be
+                  searched, the leg is kept and the refusal names the fired marker.
+          references_constraints: [C-11, C-13]
+          priority: critical
+
+        - id: AC-27
+          description: |
+              A restoration gate is no timer: canceling it alone sends nothing to the host.
+          inputs:
+              fixture: |
+                  The AC-23 stand-in as a non-root session, and a cancel of one restoration
+                  gate.
+          expected_output:
+              assertions: |
+                  The gate is gone and not fired, and id -u was never asked.
+          references_constraints: [C-11, C-13]
+          priority: high
 
     # Deferred ACs — moved out of strict-coverage scope; track in
     # backlog for future deliverables. The spec keeps the AC IDs

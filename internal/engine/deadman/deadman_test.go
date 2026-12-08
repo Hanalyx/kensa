@@ -115,6 +115,9 @@ func (f *substringFakeTransport) Run(_ context.Context, cmd string) (*api.Comman
 			return r, nil
 		}
 	}
+	if strings.Contains(cmd, "systemctl show") && strings.Contains(cmd, "ActiveState") {
+		return &api.CommandResult{Stdout: "LoadState=not-found\nActiveState=inactive\nJob=\n"}, nil
+	}
 	if _, pinned := f.Results["atq"]; !pinned {
 		if r, handled := f.atSpool(cmd); handled {
 			return r, nil
@@ -406,6 +409,7 @@ type fakeAgentDeadmanClient struct {
 	cancelCalled int
 	cancelTxnID  string
 	cancelActive bool
+	cancelBegan  bool
 	cancelErr    error
 }
 
@@ -424,6 +428,12 @@ func (f *fakeAgentDeadmanClient) CancelDeadman(_ context.Context, txnID string) 
 	f.cancelCalled++
 	f.cancelTxnID = txnID
 	return f.cancelActive, f.cancelErr
+}
+
+func (f *fakeAgentDeadmanClient) CancelDeadmanState(_ context.Context, txnID string) (bool, bool, error) {
+	f.cancelCalled++
+	f.cancelTxnID = txnID
+	return f.cancelActive, f.cancelBegan, f.cancelErr
 }
 
 // TestDeadman_D005_AgentDispatch_ArmRoutesThroughRPC locks
@@ -487,6 +497,45 @@ func TestDeadman_D005_AgentDispatch_CancelRoutesThroughRPC(t *testing.T) {
 	}
 	if fake.cancelTxnID != txnID.String() {
 		t.Errorf("CancelDeadman txn_id: got %q, want %q", fake.cancelTxnID, txnID.String())
+	}
+}
+
+// @spec deadman-timer
+// @ac AC-19
+func TestDeadman_D005_AgentCancelRejectsAlreadyFired(t *testing.T) {
+	t.Log("// @spec deadman-timer\n// @ac AC-19")
+	fake := &fakeAgentDeadmanClient{
+		armFiresAt:   time.Now().Add(120 * time.Second).Unix(),
+		cancelActive: false,
+	}
+	a := deadman.New(0, handler.Default())
+	a.UseAgentClient(fake)
+	txnID := uuid.New()
+	if _, _, err := a.Arm(context.Background(), nilTransport{}, txnID, realPreStates()); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Cancel(context.Background(), nilTransport{}, txnID); err == nil || !strings.Contains(strings.ToLower(err.Error()), "fired") {
+		t.Fatalf("agent's already-fired signal was accepted as a clean cancel: %v", err)
+	}
+}
+
+// @spec deadman-timer
+// @ac AC-19
+func TestDeadman_D005_AgentCancelRejectsExecutionBegan(t *testing.T) {
+	t.Log("// @spec deadman-timer\n// @ac AC-19")
+	fake := &fakeAgentDeadmanClient{
+		armFiresAt:   time.Now().Add(120 * time.Second).Unix(),
+		cancelActive: true,
+		cancelBegan:  true,
+	}
+	a := deadman.New(0, handler.Default())
+	a.UseAgentClient(fake)
+	txnID := uuid.New()
+	if _, _, err := a.Arm(context.Background(), nilTransport{}, txnID, realPreStates()); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Cancel(context.Background(), nilTransport{}, txnID); err == nil || !strings.Contains(strings.ToLower(err.Error()), "execution") {
+		t.Fatalf("agent rollback start was accepted as a clean cancel: %v", err)
 	}
 }
 

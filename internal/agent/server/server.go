@@ -413,14 +413,15 @@ func dispatchCancelDeadman(armer *deadman.Armer, req *wirev1.CancelDeadmanReques
 		setError(resp, "invalid_request", "CancelDeadmanRequest.txn_id is empty")
 		return
 	}
-	wasActive, err := armer.Cancel(req.GetTxnId())
+	wasActive, executionBegan, err := armer.CancelState(req.GetTxnId())
 	if err != nil {
 		setError(resp, "shutting_down", err.Error())
 		return
 	}
 	resp.Payload = &wirev1.Response_CancelDeadmanResp{
 		CancelDeadmanResp: &wirev1.CancelDeadmanResponse{
-			WasActive: wasActive,
+			WasActive:      wasActive,
+			ExecutionBegan: &executionBegan,
 		},
 	}
 }

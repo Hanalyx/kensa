@@ -354,7 +354,7 @@ func (a *Armer) watcherLoop(
 // was in flight; false if no matching arm (which is not an
 // error — the engine may double-cancel during teardown).
 func (a *Armer) CancelDeadman(txnID string) (wasActive bool) {
-	active, _ := a.Cancel(txnID)
+	active, _, _ := a.CancelState(txnID)
 	return active
 }
 

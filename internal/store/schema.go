@@ -3,7 +3,7 @@ package store
 // schemaVersion is the current schema number. Migrations (in
 // migrations) are appended; never edited or removed
 // (transaction-log spec C-06).
-const schemaVersion = 3
+const schemaVersion = 4
 
 // migrations is the ordered list of DDL statements. Each migration's
 // index corresponds to the schema version it produces. Migration 0 is
@@ -156,5 +156,49 @@ CREATE TABLE IF NOT EXISTS recover_journal (
 );
 
 CREATE INDEX IF NOT EXISTS idx_recover_journal_host ON recover_journal(host_id);
+`,
+	// Migration 4: the private per-transaction safety record, and a
+	// fail-closed guard for old readers. transaction_resolution records
+	// whether a transaction is resolved, whether its remote work or its
+	// deadman's state is unknown, its pending restoration steps, and the
+	// identity of each deadman leg that may remain on the host.
+	// recover_journal gains start_seq, the order in which entries were
+	// prepared, so entries on one host restore newest first; existing rows
+	// take their insertion order. transactions gains the same start_seq,
+	// copied from its journal entry when its outcome is recorded, so the
+	// order outlives the journal entry; an existing row takes its journal
+	// entry's, and a row whose journal entry is already gone takes 0, which
+	// means "recorded before this order existed". start_order_mark keeps the
+	// largest order an existing journal entry took: a transaction with order
+	// 0 was prepared before every entry above it, and its order against an
+	// entry at or below it is unknown. Both columns come from one counter,
+	// set at PREPARE and always above the mark. The numeric
+	// migration history moves to schema_migration_history, and
+	// schema_version becomes a view whose text value old integer-reading
+	// openers cannot parse, so they refuse the store at open.
+	`
+CREATE TABLE transaction_resolution (
+    txn_id                  TEXT PRIMARY KEY,
+    resolved                INTEGER NOT NULL DEFAULT 0 CHECK (resolved IN (0, 1)),
+    quiescence_unknown      INTEGER NOT NULL DEFAULT 0 CHECK (quiescence_unknown IN (0, 1)),
+    work_quiescence_unknown INTEGER NOT NULL DEFAULT 0 CHECK (work_quiescence_unknown IN (0, 1)),
+    pending_json            TEXT,
+    unrestorable            INTEGER NOT NULL DEFAULT 0 CHECK (unrestorable IN (0, 1)),
+    residual_status         TEXT NOT NULL DEFAULT '',
+    clearance_at            TEXT,
+    deadman_fires_at        INTEGER,
+    deadman_legs_json       TEXT,
+    CHECK (resolved = 0 OR quiescence_unknown = 0)
+);
+ALTER TABLE recover_journal ADD COLUMN start_seq INTEGER;
+UPDATE recover_journal SET start_seq = rowid;
+CREATE INDEX idx_recover_journal_host_seq ON recover_journal(host_id, start_seq);
+ALTER TABLE transactions ADD COLUMN start_seq INTEGER;
+UPDATE transactions SET start_seq = COALESCE((SELECT j.start_seq FROM recover_journal j WHERE j.txn_id = transactions.id), 0);
+CREATE INDEX idx_transactions_start_seq ON transactions(start_seq);
+CREATE TABLE start_order_mark (legacy_max INTEGER NOT NULL);
+INSERT INTO start_order_mark(legacy_max) SELECT COALESCE(MAX(start_seq), 0) FROM recover_journal;
+ALTER TABLE schema_version RENAME TO schema_migration_history;
+CREATE VIEW schema_version AS SELECT 'kensa-store:4' AS version;
 `,
 }

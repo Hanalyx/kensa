@@ -179,6 +179,8 @@ type Engine interface {
 	// ExecutePlan runs a previously-produced [Plan] against transport.
 	// Returns [PlanStaleError] when host state has diverged since
 	// planning. Satisfies [Executor].
+	// ExecutePlan returns [ErrRecoverActive] before mutation while recovery
+	// owns the store; retry after recovery finishes.
 	ExecutePlan(ctx context.Context, transport Transport, plan *Plan) (*TransactionResult, error)
 }
 
@@ -294,6 +296,10 @@ type DetectedPlatform struct {
 // may be retried after recovery finishes. The partial result itself grants
 // no permission.
 //
+// A nil call error does not establish completion or restoration. Inspect each
+// transaction's Status, HostUnchanged, and Error. Cancellation or deadline
+// expiry during the rule loop can still return a result with a nil call error.
+//
 // Unlike [ScanResult], this type does NOT yet expose a [RuleOutcome] surface,
 // and its already-compliant entries reuse StatusCommitted with a synthetic
 // "check" step — the same transaction-status overload that [ScanResult.Outcomes]
@@ -406,6 +412,22 @@ func scanWithOptionalOverrides(ctx context.Context, scanner ScannerBackend, tran
 // may be retried after recovery finishes. The partial result itself grants
 // no permission.
 //
+// A host with retained deadman work from an earlier transaction refuses
+// new work before any host change: each refused transaction has Status
+// errored, HostUnchanged true, and an Error naming the retained timers. The
+// check covers the host named here, under exactly that name, and, on the
+// bundled SSH transport, the name that transport dials. It never asks the
+// machine which host it is, so another name or address for the same
+// machine is not matched. An empty host name is checked against the
+// retained work of every host.
+// A host holds one unfinished transaction at a time: while another
+// transaction on it is interrupted, has steps still to restore, or has an
+// unknown completion, new work is refused the same way, with an Error
+// naming that transaction and the command that finishes it.
+// There is no library call that acknowledges retained work; run
+// kensa --db STORE recover --host H --txn UUID --acknowledge-quiescence
+// against the same store.
+//
 // Returns [ErrNotYetImplemented] when [Config.Scanner] is nil.
 func (k *Kensa) Remediate(ctx context.Context, host HostConfig, rules []*Rule, opts ...RunOption) (*RemediationResult, error) {
 	if k.config.Scanner == nil || k.config.TransportFactory == nil {
@@ -473,6 +495,26 @@ func remediateWithOptionalOverrides(ctx context.Context, scanner ScannerBackend,
 // Rollback executes rollback for the past transaction identified by
 // txnID, using pre-state loaded from the transaction log. Returns
 // the [RollbackResult] for the operation.
+// Recorded unknown quiescence and a retained deadman are refused, and so is
+// a running restoration gate. While another transaction on the host is
+// unfinished, the rollback is refused before any change, naming that
+// transaction and the command that finishes it; txnID's own idle gate
+// names the plain kensa recover that finishes it. For a run's own outcome
+// whose record lists steps still to restore, the rollback also restores
+// those steps from their captured pre-states with each mechanism's own
+// rollback, whether the run's deadman covered them or their completion was
+// lost and then acknowledged, including a step whose Apply failed, and the
+// record resolves once every recorded step is restored; a
+// pending step that cannot be restored refuses before any change. Kensa first
+// lists each retained scheduler identity; the operator confirms on that host
+// that remote work stopped and every listed timer completed its rollback or is
+// gone without running, then uses
+// kensa recover --host H --txn UUID --acknowledge-quiescence,
+// which cancels the recorded timers on the host first and is refused unless
+// the host confirms each one gone; only a root session (--sudo) can confirm
+// one. A timer held by the kensa agent process is not checked, and is
+// reported as not checked. There is no library call for it.
+// This refusal can return an error even when no inverse ran.
 //
 // Returns [ErrNotYetImplemented] when [Config.Log] is nil or
 // [Config.Engine] is nil.
@@ -535,8 +577,25 @@ func (k *Kensa) Plan(ctx context.Context, host HostConfig, rule *Rule) (*Plan, e
 // caller-set HostID and no FleetID is recorded with the caller's host and
 // host.FleetID.
 //
+// A host with retained deadman work from an earlier transaction refuses
+// new work before any host change: each refused transaction has Status
+// errored, HostUnchanged true, and an Error naming the retained timers. The
+// check covers the host named here, under exactly that name, and, on the
+// bundled SSH transport, the name that transport dials. It never asks the
+// machine which host it is, so another name or address for the same
+// machine is not matched. An empty host name is checked against the
+// retained work of every host.
+// A host holds one unfinished transaction at a time: while another
+// transaction on it is interrupted, has steps still to restore, or has an
+// unknown completion, new work is refused the same way, with an Error
+// naming that transaction and the command that finishes it.
+// There is no library call that acknowledges retained work; run
+// kensa --db STORE recover --host H --txn UUID --acknowledge-quiescence
+// against the same store.
+//
 // Returns [ErrNotYetImplemented] when [Config.Engine] or
 // [Config.TransportFactory] is nil.
+// Returns [ErrRecoverActive] before mutation when recovery owns the store; retry after it finishes.
 func (k *Kensa) Execute(ctx context.Context, host HostConfig, plan *Plan, opts ...RunOption) (*TransactionResult, error) {
 	if k.config.Engine == nil || k.config.TransportFactory == nil {
 		return nil, ErrNotYetImplemented

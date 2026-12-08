@@ -8,6 +8,7 @@ import (
 
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/redact"
+	"github.com/Hanalyx/kensa/internal/store"
 )
 
 // finalize composes the [api.TransactionResult], generates and signs
@@ -26,18 +27,16 @@ func (e *Engine) finalize(
 	validators []api.ValidatorResult,
 	rollbacks []api.RollbackResult,
 ) *api.TransactionResult {
-	// Terminal transaction-phase audit record (best-effort; never affects
-	// the outcome). The status string is the phase name (committed /
-	// rolled_back / partially_applied).
-	e.emitter.EmitPhase(txn.ID.String(), string(status), status == api.StatusCommitted)
-
-	now := time.Now().UTC()
-
 	// Post-state recapture: re-read the host's end state so the signed
 	// envelope proves a re-measurement, not just the attempted steps. Runs
 	// before the envelope is built so the signature covers it; never fails
 	// the transaction (a failed re-read is an "unobserved" entry).
 	postStates := e.recapture(ctx, transport, txn)
+	status = verifyFailedRestoration(ctx, status, steps, preStates, postStates)
+	physicalStatus := status
+	e.emitter.EmitPhase(txn.ID.String(), string(status), status == api.StatusCommitted)
+	now := time.Now().UTC()
+
 	// For rollback outcomes, annotate each step with whether its recaptured
 	// post-state byte-matches the captured pre-state — independent proof of
 	// restoration beyond the handler's self-report. Recorded in the Detail
@@ -82,7 +81,13 @@ func (e *Engine) finalize(
 	// or partially-applied outcome mutated the host. A later signer/persist
 	// failure does not touch the host, so this value is preserved across the
 	// demotion-to-errored paths.
-	hostUnchanged := status == api.StatusRolledBack || status == api.StatusRecovered
+	hostUnchanged := status == api.StatusRolledBack || status == api.StatusRecovered ||
+		(status == api.StatusErrored && len(steps) == 0)
+	if x := executionOf(ctx); x != nil {
+		x.mu.Lock()
+		hostUnchanged = hostUnchanged && !x.timerUnsafe
+		x.mu.Unlock()
+	}
 	result := &api.TransactionResult{
 		TransactionID:   txn.ID,
 		Status:          status,
@@ -92,6 +97,14 @@ func (e *Engine) finalize(
 		HostUnchanged:   hostUnchanged,
 		StartedAt:       startedAt,
 		FinishedAt:      now,
+	}
+	if x := executionOf(ctx); x != nil {
+		x.mu.Lock()
+		result.Error = x.issues
+		if status == api.StatusRollbackFailed || status == api.StatusPartiallyApplied {
+			result.Error = errors.Join(result.Error, x.applyErrors)
+		}
+		x.mu.Unlock()
 	}
 	switch status {
 	case api.StatusCommitted:
@@ -116,7 +129,7 @@ func (e *Engine) finalize(
 		result.Status = api.StatusErrored
 		result.CommittedAt = nil
 		result.RolledBackAt = nil
-		result.Error = fmt.Errorf("evidence: %w", copyErr)
+		result.Error = errors.Join(result.Error, fmt.Errorf("evidence: %w", copyErr))
 		envelope.Decision = api.StatusErrored
 		markUnsigned(envelope)
 	} else {
@@ -135,7 +148,7 @@ func (e *Engine) finalize(
 			// not touch it. Clear the committed/rolled-back timestamps so they
 			// keep their "non-nil iff that status" invariant.
 			result.Status = api.StatusErrored
-			result.Error = fmt.Errorf("signer: %w", err)
+			result.Error = errors.Join(result.Error, fmt.Errorf("signer: %w", err))
 			result.CommittedAt = nil
 			result.RolledBackAt = nil
 			envelope.Decision = api.StatusErrored
@@ -151,7 +164,35 @@ func (e *Engine) finalize(
 	// is NOT a real committed/rolled_back outcome (C-08): demote so the
 	// caller never observes an unrecorded success. "Evidence written to the
 	// transaction log" must be a fact, not a claim.
-	if perr := e.store.PersistResult(ctx, result); perr != nil {
+	resolution := store.Resolution{Resolved: physicalStatus == api.StatusCommitted || physicalStatus == api.StatusStaged || physicalStatus == api.StatusRolledBack || physicalStatus == api.StatusRecovered || (physicalStatus == api.StatusErrored && len(steps) == 0), Pending: []int{}}
+	uncleared := false
+	if x := executionOf(ctx); x != nil {
+		x.mu.Lock()
+		if x.timerUnsafe {
+			resolution.Resolved = false
+		} else if resolution.Resolved && x.uncleared {
+			// The timer is confirmed gone but its record could not be
+			// cleared. The outcome stands, with nothing pending, and the
+			// record stays unresolved for acknowledgment.
+			resolution.Resolved = false
+			resolution.DeadmanLegs = append([]store.DeadmanLeg(nil), x.deadmanLegs...)
+			resolution.DeadmanFiresAt = x.firesAt
+			uncleared = true
+		}
+		x.mu.Unlock()
+	}
+	if x := executionOf(ctx); x != nil && !resolution.Resolved && !uncleared {
+		resolution = x.resolution()
+	}
+	pc, persistDone := ownedPhase(ctx, persistBudget)
+	var perr error
+	if rs, ok := e.store.(resolutionStore); ok {
+		perr = rs.PersistOutcome(pc, result, resolution)
+	} else {
+		perr = e.store.PersistResult(pc, result)
+	}
+	persistDone()
+	if perr != nil {
 		persistErr := fmt.Errorf("persist terminal result: %w", perr)
 		switch result.Status {
 		case api.StatusCommitted, api.StatusRolledBack, api.StatusStaged:
@@ -172,17 +213,14 @@ func (e *Engine) finalize(
 			// operator needs both, and first-failure-wins hid one of them.
 			result.Error = errors.Join(result.Error, persistErr)
 		default:
-			// PartiallyApplied and RollbackFailed keep their status, and
-			// [api.TransactionResult.Error] is non-nil only for Errored, so
-			// the persistence failure has nowhere to go on this path.
+			result.Error = errors.Join(result.Error, persistErr)
 		}
-	} else if js, ok := e.store.(JournalStore); ok {
-		// Terminal record is durable, so the crash-recovery journal entry is
-		// no longer needed (the persisted transactions row already removes it
-		// from the open-entry set; this is hygiene). If persisting FAILED
-		// above, we deliberately leave the entry so recovery still sees an
-		// in-flight transaction. Best-effort: a failed clear is harmless.
-		_ = js.ClearJournalEntry(ctx, txn.ID)
+	} else if js, ok := e.store.(JournalStore); ok && resolution.Resolved {
+		cc, cleanupDone := ownedPhase(ctx, cleanupBudget)
+		if err := js.ClearJournalEntry(cc, txn.ID); err != nil {
+			result.Error = errors.Join(result.Error, fmt.Errorf("clear resolved journal: %w", err))
+		}
+		cleanupDone()
 	}
 
 	// Publish the terminal event for the FINAL status (post-demotion), so a
@@ -258,7 +296,35 @@ func (e *Engine) errored(ctx context.Context, txn *api.Transaction, startedAt ti
 	// errored decision + empty signature so verification tooling skips/flags
 	// it rather than treating it as a valid signed record.
 	result.Envelope = erroredEnvelope(txn, startedAt, now)
-	if perr := e.store.PersistResult(ctx, result); perr != nil {
+	var unsafe *execution
+	var noTimer bool
+	if x := executionOf(ctx); x != nil {
+		x.mu.Lock()
+		switch {
+		case x.timerUnsafe:
+			unsafe = x
+			result.HostUnchanged = false
+			result.Error = errors.Join(result.Error, x.issues)
+		case x.uncleared:
+			// A confirmed cancel whose record could not be cleared: the
+			// host is unchanged, and the record stays unresolved.
+			unsafe = x
+		case x.noTimer:
+			noTimer = true
+		}
+		x.mu.Unlock()
+	}
+	pc, done := ownedPhase(ctx, persistBudget)
+	defer done()
+	var perr error
+	if rs, ok := e.store.(resolutionStore); ok && unsafe != nil {
+		perr = rs.PersistOutcome(pc, result, unsafe.resolution())
+	} else if ok && noTimer {
+		perr = rs.PersistOutcome(pc, result, store.Resolution{Resolved: true, Pending: []int{}})
+	} else {
+		perr = e.store.PersistResult(pc, result)
+	}
+	if perr != nil {
 		// The outcome is already a failure the caller sees; surface the
 		// persistence failure alongside it rather than silently dropping it.
 		result.Error = errors.Join(result.Error, fmt.Errorf("persist errored result: %w", perr))

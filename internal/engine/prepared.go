@@ -1,0 +1,250 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/store"
+)
+
+// prepare writes the PREPARE. On a store with the admission gate it is
+// refused, writing nothing, while another transaction is unfinished on any
+// of keys; the check and the write are one step under the store's write
+// lock, so two processes on one store cannot both be admitted.
+func (e *Engine) prepare(ctx context.Context, txn *api.Transaction, pre []api.PreState, keys []string) error {
+	entry := api.JournalEntry{TxnID: txn.ID, HostID: txn.HostID, RuleID: txn.RuleID, Transactional: txn.Transactional, Phase: "prepared", Cursor: -1, Intent: txn.Steps, CreatedAt: time.Now().UTC()}
+	if as, ok := e.store.(interface {
+		PrepareAdmitted(context.Context, api.JournalEntry, []api.PreState, []string) error
+	}); ok {
+		err := as.PrepareAdmitted(ctx, entry, pre, keys)
+		var unfinished *store.UnfinishedError
+		if errors.As(err, &unfinished) {
+			return e.describeUnfinished(ctx, unfinished.Unfinished, admissionConsequence)
+		}
+		if errors.Is(err, store.ErrUndecodable) {
+			return &UnfinishedTransactionError{msg: fmt.Sprintf("could not check the host for unfinished transactions, so %s: %v%s", admissionConsequence, err, readFault(err)), cause: err}
+		}
+		return err
+	}
+	if js, ok := e.store.(JournalStore); ok {
+		return js.PrepareTransaction(ctx, entry, pre)
+	}
+	return e.store.PersistPreStates(ctx, txn.ID, pre)
+}
+
+// admissionConsequence is what an unfinished transaction refuses for new
+// work on its host.
+const admissionConsequence = "no new work starts on the host until it is finished; nothing was changed"
+
+// errMissingArmHost refuses an arm with no host identity: its record could
+// not be matched to the host it guards.
+var errMissingArmHost = errors.New("control-channel transaction requires a non-empty host identity before deadman arm")
+
+// refusesEmptyHost reports whether a transaction with no host identity is
+// refused: when it arms, and also when the static mechanism set says it
+// would, whatever its own arm flag says. A host-less transaction cannot be
+// matched to the host it changes.
+func (e *Engine) refusesEmptyHost(txn *api.Transaction, arm bool) bool {
+	return arm || shouldArmDeadman(txn, e.registry)
+}
+
+// executePrepared is shared by Run and ExecutePlan after their admission and
+// freshness checks and durable PREPARE. The final decision precedes recording;
+// cancellation while recording cannot turn a committed host into a rollback.
+func (e *Engine) executePrepared(ctx context.Context, tr api.Transport, txn *api.Transaction, start time.Time, pre []api.PreState, arm bool) *api.TransactionResult {
+	x := executionOf(ctx)
+	if err := ctx.Err(); err != nil {
+		return e.errored(ctx, txn, start, api.PhaseCapture, err)
+	}
+	clearRecordedDeadman := func() error {
+		rs, ok := e.store.(retainedDeadmanStore)
+		if !ok {
+			return fmt.Errorf("store cannot clear a durable deadman record")
+		}
+		pc, done := safetyContext(ctx)
+		err := rs.ClearDeadman(pc, txn.ID)
+		done()
+		if err == nil {
+			x.clearDeadman()
+		}
+		return err
+	}
+	// clearConfirmed clears the record of a cancel that was confirmed. When
+	// the clear fails, the record is kept unresolved for acknowledgment, and
+	// the change is not reverted for it: no timer remains to do that.
+	clearConfirmed := func() error {
+		err := clearRecordedDeadman()
+		if err != nil {
+			x.mu.Lock()
+			x.uncleared = true
+			x.mu.Unlock()
+		}
+		return err
+	}
+	// clearNoTimer clears the record where no timer can fire: before any
+	// arm, after a scheduler refused before scheduling, or after an arm that
+	// set no timer. When the clear fails, the row is still written resolved
+	// with no legs, since no leg could revert anything.
+	clearNoTimer := func() error {
+		err := clearRecordedDeadman()
+		if err != nil {
+			x.clearDeadman()
+			x.mu.Lock()
+			x.noTimer = true
+			x.mu.Unlock()
+		}
+		return err
+	}
+	armed := false
+	if e.refusesEmptyHost(txn, arm) && txn.HostID == "" {
+		// The same value the callers check decides this refusal, before
+		// anything is recorded or armed.
+		return e.errored(ctx, txn, start, api.PhaseCapture, errMissingArmHost)
+	}
+	if arm {
+		// The controller can die after the remote scheduler accepts a timer but
+		// before its reply is recorded. A durable arming sentinel closes that
+		// gap. Successful/unconfirmed Arm replaces it with concrete leg IDs;
+		// confirmed no-arm and inert Arm clear it before host mutation.
+		x.setDeadman(store.RetainedDeadman{
+			TransactionID: txn.ID,
+			Legs:          []store.DeadmanLeg{{Scheduler: "arming", JobID: txn.ID.String()}},
+		})
+		pc, done := safetyContext(ctx)
+		preArmErr := x.persistDeadman(pc)
+		done()
+		if preArmErr != nil {
+			clearErr := clearNoTimer()
+			return e.errored(ctx, txn, start, api.PhaseCapture, errors.Join(preArmErr, clearErr))
+		}
+		armCtx, finishArm := ownedPhase(ctx, cancelBudget)
+		_, fire, err := e.deadman.Arm(armCtx, tr, txn.ID, pre)
+		armErr := armCtx.Err()
+		finishArm()
+		unsafe := armErr != nil
+		var unsafeArm interface{ UnconfirmedDeadman() bool }
+		unsafe = unsafe || (errors.As(err, &unsafeArm) && unsafeArm.UnconfirmedDeadman())
+		state, known := e.armState(txn.ID, fire, unsafe || err == nil)
+		if unsafe && known && len(state.Legs) == 0 {
+			// An unconfirmed arm may have set a timer its state does not
+			// name. It is recorded by transaction, and never cleared as an
+			// arm that set none.
+			state.Legs = []store.DeadmanLeg{{Scheduler: "opaque", JobID: txn.ID.String()}}
+		}
+		if err != nil && !unsafe {
+			clearErr := clearNoTimer()
+			return e.errored(ctx, txn, start, api.PhaseCapture, errors.Join(err, clearErr))
+		}
+		if known && len(state.Legs) == 0 {
+			if clearErr := clearNoTimer(); clearErr != nil {
+				return e.errored(ctx, txn, start, api.PhaseCapture, clearErr)
+			}
+		} else if known {
+			x.setDeadman(state)
+			persistCtx, persistDone := safetyContext(ctx)
+			persistErr := x.persistDeadman(persistCtx)
+			persistDone()
+			if persistErr != nil {
+				// The host is still unmutated. Confirm cancellation before
+				// returning; if that cannot be proved, retain the same record
+				// through the independent safety write.
+				owned, finish := ownedPhase(ctx, cancelBudget)
+				cancelErr := e.deadman.Cancel(owned, tr, txn.ID)
+				finish()
+				if cancelErr == nil {
+					cancelErr = clearConfirmed()
+				} else {
+					x.retainTimer(pre, cancelErr)
+				}
+				return e.errored(ctx, txn, start, api.PhaseCapture, errors.Join(persistErr, cancelErr))
+			}
+			armed = true
+		}
+		if err != nil {
+			x.retainTimer(pre, fmt.Errorf("timer arm cleanup not confirmed: %w", err))
+			return e.errored(ctx, txn, start, api.PhaseCapture, err)
+		}
+		// A real inert armer has no durable legs, but its in-memory job still
+		// needs the normal confirmed-cancel cleanup on the commit path.
+		armed = true
+	}
+	// cancelDeadman reports whether the host-side cancel was confirmed, and
+	// any error, including a failed clear of the record after a confirmed
+	// cancel.
+	cancelDeadman := func() (bool, error) {
+		if !armed {
+			return true, nil
+		}
+		owned, done := ownedPhase(ctx, cancelBudget)
+		defer done()
+		err := e.deadman.Cancel(owned, tr, txn.ID)
+		x.issue(err)
+		if err != nil {
+			x.retainTimer(pre, err)
+			return false, err
+		}
+		// The host-side cancel is confirmed even if clearing the local durable
+		// record fails. Do not issue a second cancel against a finished leg;
+		// keep the record fail-closed for explicit acknowledgment instead.
+		armed = false
+		err = clearConfirmed()
+		x.issue(err)
+		return true, err
+	}
+	if armed {
+		// With a store that implements PrepareAdmitted (every shipped path:
+		// the CLI and pkg/kensa both use *store.SQLite), every PREPARE, armed
+		// or not, was admitted under the store's write lock, so no other
+		// transaction on these hosts is unfinished here. This
+		// check after the arm remains as a defense for a store written without
+		// that rule: a contender that sees another live record refuses before
+		// its first Apply, and two such contenders may both refuse.
+		if err := e.retainedDeadmanRefusal(ctx, hostKeys(tr, txn.HostID), txn.ID); err != nil {
+			_, cancelErr := cancelDeadman()
+			return e.errored(ctx, txn, start, api.PhaseCapture, errors.Join(err, cancelErr))
+		}
+	}
+	steps, ok := e.apply(ctx, tr, txn, pre)
+	faultExitAfterApply()
+	e.publishPhaseCompleted(ctx, txn, api.PhaseApply, ok, time.Since(start))
+	e.emitter.EmitPhase(txn.ID.String(), "apply", ok)
+	var validators []api.ValidatorResult
+	staged := ok && anyStaged(steps)
+	if ok && !staged {
+		validators, ok = e.validate(ctx, tr, txn)
+		e.publishPhaseCompleted(ctx, txn, api.PhaseValidate, ok, time.Since(start))
+		e.emitter.EmitPhase(txn.ID.String(), "validate", ok)
+	}
+	// Stop admission/commit on cancellation; an in-flight step has already
+	// completed or become unknown. Do not return ctx.Err on the runner lane.
+	ok = ok && ctx.Err() == nil && !x.unknown()
+	if ok {
+		// A confirmed cancel keeps the change even when its record cannot be
+		// cleared: the error is reported and the record stays unresolved.
+		if confirmed, _ := cancelDeadman(); confirmed {
+			status := api.StatusCommitted
+			if staged {
+				status = api.StatusStaged
+			}
+			return e.finalize(ctx, tr, txn, start, status, steps, pre, validators, nil)
+		}
+		rb := e.rollback(ctx, tr, steps, pre, "deadman")
+		return e.finalize(ctx, tr, txn, start, rollbackStatus(rb, txn, steps), steps, pre, validators, rb)
+	}
+	rb := e.rollback(ctx, tr, steps, pre, "inline")
+	remaining := x.resolution()
+	if armed && len(remaining.DeadmanLegs) > 0 && (remaining.QuiescenceUnknown || remaining.Unrestorable || len(remaining.Pending) > 0) {
+		x.retainTimer(pre, fmt.Errorf("deadman remains armed: admitted work is unrestored or uncertain"))
+	} else {
+		_, _ = cancelDeadman()
+	}
+	status := rollbackStatus(rb, txn, steps)
+	if len(steps) == 0 {
+		status = api.StatusErrored
+		x.issue(ctx.Err())
+	}
+	return e.finalize(ctx, tr, txn, start, status, steps, pre, validators, rb)
+}

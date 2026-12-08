@@ -1,0 +1,73 @@
+// Package completion records transaction-local transport acknowledgments.
+// An observation belongs to one handler invocation, never a shared connection.
+package completion
+
+import (
+	"context"
+	"errors"
+	"sync"
+)
+
+type scopeKey struct{}
+type callbackKey struct{}
+
+type scope struct {
+	mu        sync.Mutex
+	ack       bool
+	problem   error
+	closed    bool
+	onUnknown func(error)
+}
+
+// WithUnknownHandler installs the transaction's detection-time recording hook.
+func WithUnknownHandler(ctx context.Context, f func(error)) context.Context {
+	return context.WithValue(ctx, callbackKey{}, f)
+}
+
+// Begin starts one observation. Finish freezes its latched result; a late
+// transport return cannot change a verdict already handed to the caller.
+func Begin(ctx context.Context) (context.Context, func() (bool, error)) {
+	f, _ := ctx.Value(callbackKey{}).(func(error))
+	s := &scope{onUnknown: f}
+	return context.WithValue(ctx, scopeKey{}, s), func() (bool, error) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.closed = true
+		return s.ack, s.problem
+	}
+}
+
+// Acknowledge records a completed command or validated response. It does not
+// clear uncertainty from an earlier command in the same invocation.
+func Acknowledge(ctx context.Context) {
+	if s, ok := ctx.Value(scopeKey{}).(*scope); ok {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if !s.closed {
+			s.ack = true
+		}
+	}
+}
+
+// Unknown latches lost completion and invokes the detection hook once.
+func Unknown(ctx context.Context, err error) {
+	if err == nil {
+		err = errors.New("transport completion is unknown")
+	}
+	s, ok := ctx.Value(scopeKey{}).(*scope)
+	if !ok {
+		return
+	}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	first := s.problem == nil
+	s.problem = errors.Join(s.problem, err)
+	f := s.onUnknown
+	s.mu.Unlock()
+	if first && f != nil {
+		f(err)
+	}
+}

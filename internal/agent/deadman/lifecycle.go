@@ -123,15 +123,23 @@ func (a *Armer) BeginMutation() (context.Context, func(), error) {
 // Cancel preserves a pre-frontier explicit cancellation and joins its teardown.
 // A cancellation after the frontier cannot suppress drain-owned recovery.
 func (a *Armer) Cancel(txnID string) (bool, error) {
+	wasActive, _, err := a.CancelState(txnID)
+	return wasActive, err
+}
+
+// CancelState joins cancellation and reports whether rollback execution had
+// begun before teardown completed. An existing arm is not by itself proof of
+// a clean commit-path cancel once its recovery commands have started.
+func (a *Armer) CancelState(txnID string) (wasActive, executionBegan bool, err error) {
 	a.mu.Lock()
 	if a.closed {
 		a.mu.Unlock()
-		return false, ErrShuttingDown
+		return false, false, ErrShuttingDown
 	}
 	job, exists := a.active[txnID]
 	if !exists {
 		a.mu.Unlock()
-		return false, nil
+		return false, false, nil
 	}
 	job.canceled = true
 	a.notifyLocked()
@@ -139,7 +147,10 @@ func (a *Armer) Cancel(txnID string) (bool, error) {
 	job.wake()
 	a.mu.Unlock()
 	<-job.done
-	return true, nil
+	a.mu.Lock()
+	executionBegan = job.started
+	a.mu.Unlock()
+	return true, executionBegan, nil
 }
 
 // StartShutdown closes admission once, preserving every reserved/initializing

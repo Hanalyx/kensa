@@ -16,6 +16,10 @@ type RecoveryFindingCode string
 // The identity findings. Each one means recovery refuses the whole entry
 // before any restoration is dispatched.
 const (
+	// FindingQuiescenceUnknown refuses automatic restoration while remote work may run.
+	FindingQuiescenceUnknown RecoveryFindingCode = "quiescence_unknown"
+	// FindingResolutionInvalid refuses malformed private recovery metadata.
+	FindingResolutionInvalid RecoveryFindingCode = "resolution_invalid"
 	// FindingPreStatesUnloadable: the pre-state bundle could not be read.
 	FindingPreStatesUnloadable RecoveryFindingCode = "prestates_unloadable"
 	// FindingDuplicateIntentIndex: the journal's intent names one step index twice.
@@ -33,6 +37,10 @@ const (
 	// FindingCapturabilityDisagreement: the pre-state's Capturable flag
 	// differs from what the registered handler reports.
 	FindingCapturabilityDisagreement RecoveryFindingCode = "capturability_disagreement"
+	// FindingNewerRestorationPending: an entry on the same host that was
+	// prepared after this one still has a restoration pending, and entries
+	// on one host restore newest first.
+	FindingNewerRestorationPending RecoveryFindingCode = "newer_restoration_pending"
 )
 
 // RecoveryFinding is one reason an entry was refused. StepIndex is -1 for a
@@ -42,6 +50,9 @@ type RecoveryFinding struct {
 	StepIndex int
 	Mechanism string
 	Detail    string
+	// Undecodable says a stored value the finding read cannot be decoded,
+	// so running recovery again meets the same finding.
+	Undecodable bool
 }
 
 // RecoveryRefusal is an open journal entry that recovery declined to
@@ -57,8 +68,23 @@ type RecoveryRefusal struct {
 // RecoveryReport is everything one recovery run did: the transactions it
 // compensated, and the ones it refused.
 type RecoveryReport struct {
-	Results  []*api.TransactionResult
-	Refusals []RecoveryRefusal
+	Acknowledged []uuid.UUID
+	Results      []*api.TransactionResult
+	Refusals     []RecoveryRefusal
+	// LegsCanceled are transactions whose recorded deadman legs this run
+	// confirmed gone on the host its connection reached.
+	LegsCanceled []uuid.UUID
+	// Fired are transactions whose deadman rollback ran on the host: the
+	// fired marker is present. Whether it restored the host is not recorded.
+	Fired []uuid.UUID
+	// AgentLegsUnchecked are acknowledged transactions with legs held by
+	// the kensa agent process, which recovery cannot check: they rest on
+	// the operator's confirmation.
+	AgentLegsUnchecked []uuid.UUID
+	// Unconfirmed names, per transaction, the steps whose restoration
+	// completion was lost: whether they restored is not known, so they are
+	// not reported as unrestored. The cut text names them.
+	Unconfirmed map[uuid.UUID][]int
 }
 
 // validateRecoveryIdentity decides whether recovery can establish, one to
@@ -76,6 +102,12 @@ type RecoveryReport struct {
 // writer was correct, or that the registry matches the version that wrote
 // them, so a disagreement is refused rather than explained.
 func (e *Engine) validateRecoveryIdentity(intent []api.Step, preStates []api.PreState) []RecoveryFinding {
+	return e.validateIdentity(intent, preStates, "the journal's intent")
+}
+
+// validateIdentity is validateRecoveryIdentity with source naming, in its
+// findings, where intent came from.
+func (e *Engine) validateIdentity(intent []api.Step, preStates []api.PreState, source string) []RecoveryFinding {
 	var findings []RecoveryFinding
 
 	intentCount := map[int]int{}
@@ -94,7 +126,7 @@ func (e *Engine) validateRecoveryIdentity(intent []api.Step, preStates []api.Pre
 	for idx, n := range intentCount {
 		if n > 1 {
 			findings = append(findings, RecoveryFinding{Code: FindingDuplicateIntentIndex, StepIndex: idx,
-				Detail: fmt.Sprintf("the journal's intent names step %d %d times", idx, n)})
+				Detail: fmt.Sprintf("%s names step %d %d times", source, idx, n)})
 		}
 	}
 	for idx, n := range preCount {
@@ -206,4 +238,15 @@ func sortFindings(f []RecoveryFinding) {
 		}
 		return f[i].Mechanism < f[j].Mechanism
 	})
+}
+
+// unconfirmed records steps of id whose restoration completion was lost.
+func (r *RecoveryReport) unconfirmed(id uuid.UUID, steps []int) {
+	if len(steps) == 0 {
+		return
+	}
+	if r.Unconfirmed == nil {
+		r.Unconfirmed = map[uuid.UUID][]int{}
+	}
+	r.Unconfirmed[id] = steps
 }
