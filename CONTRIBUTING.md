@@ -28,6 +28,13 @@ make spec-sync        # spec + coverage gate (see "Spec before code")
 `make test` runs `make build` first so subprocess tests use a freshly built
 `bin/kensa`. Build first before invoking `go test` directly.
 
+Some tests need root and skip under `make test`. Run them with
+`make test-root`, which needs Docker. It runs them as root inside a
+disposable container with no network. Never run the test suite as root on
+your own machine, for example with `sudo go test`: some tests invoke the
+deadman's real commands, such as `systemctl` and `at`, and as root on a
+real host those commands run.
+
 Every PR must pass all of these in CI (unit tests, lint, spec coverage, the
 build, and the codegen and portability gates) before it can merge. Branch off
 `main`, keep the branch up to date before merging (CI re-runs on update), and

@@ -379,7 +379,10 @@ jobs:
     # The Unit Tests job runs as the runner's normal user, so a test that
     # needs root (a chown to another user, a file only root can read, a
     # setuid or capability round trip) skips there. This job runs the
-    # internal packages again as root. Merge gate only, like Lint.
+    # internal packages again as root, through make test-root: inside an
+    # unprivileged container with no network, because some of those tests
+    # invoke the deadman's real commands, and as root on the runner itself
+    # they would run. Merge gate only, like Lint.
     name: Root-only Tests
     runs-on: ubuntu-latest
     if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
@@ -392,21 +395,7 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
-      # Subprocess tests need the current bin/kensa. Build and download
-      # modules as the runner user, so root only reads the module cache.
-      - name: Build kensa binaries
-        run: |
-          go mod download
-          make build
-      # A separate build cache keeps root-owned files out of the one setup-go
-      # saves. TestInvoke_BuildsSudoArgv checks the argv a non-root caller
-      # builds (root needs no sudo), so it is the one test skipped here; it
-      # runs in Unit Tests.
-      - name: go test ./internal/... as root
-        run: |
-          sudo -E env "PATH=$PATH" "GOMODCACHE=$(go env GOMODCACHE)" \
-            GOCACHE=/tmp/kensa-root-gocache GOPROXY=off GOTOOLCHAIN=local \
-            go test -count=1 -skip '^TestInvoke_BuildsSudoArgv$' ./internal/...
+      - run: make test-root
 
   lint:
     name: Lint

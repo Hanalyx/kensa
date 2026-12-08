@@ -1,4 +1,4 @@
-.PHONY: help build test lint comment-lint comment-lint-all cli-smoke spec-sync spec-parse spec-check spec-coverage spec-coverage-strict spec-ingest spec-graph spec-watch spec-doctor spec-explain manpage manpage-check proto proto-check vuln mod-tidy-check catalog catalog-check catalog-baseline docs-check docs-style docs-style-all docs-style-sync parity-containers parity-containers-quick roundtrip roundtrip-check roundtrip-baseline viewer hooks status clean
+.PHONY: help build test test-root lintcomment-lint comment-lint-all cli-smoke spec-sync spec-parse spec-check spec-coverage spec-coverage-strict spec-ingest spec-graph spec-watch spec-doctor spec-explain manpage manpage-check proto proto-check vuln mod-tidy-check catalog catalog-check catalog-baseline docs-check docs-style docs-style-all docs-style-sync parity-containers parity-containers-quick roundtrip roundtrip-check roundtrip-baseline viewer hooks status clean
 
 help:
 	@echo "Kensa — common targets"
@@ -83,6 +83,26 @@ build:
 # Subprocess tests require the current bin/kensa; use the canonical build first.
 test: build
 	go test ./...
+
+# test-root runs the internal packages as root, so tests that skip as a normal
+# user run too. Some of them invoke the deadman's real commands (systemctl, at,
+# writes under /var/lib/kensa), so they run only inside a disposable,
+# unprivileged container with no network, never as root on a real host. The
+# container reads the host's Go toolchain and module cache and keeps its build
+# cache to itself. --init keeps the test binary's parent from being PID 1, which
+# the pidfd tests read as "reparented to init". TestInvoke_BuildsSudoArgv checks the argv a non-root caller
+# builds, so it is skipped here and runs in `make test`. internal/supplychain
+# needs git and curl, which the image lacks, and has no root-only test.
+ROOT_TEST_IMAGE ?= rockylinux/rockylinux:9@sha256:bb5755f96bec05ff26165e779ec843d7167544be9e50770508f307019a6d05c4
+
+test-root: build
+	go mod download
+	docker run --rm --init --network none \
+		-v "$$(go env GOROOT)":/goroot:ro -v "$$(go env GOMODCACHE)":/gomod:ro \
+		-v "$(CURDIR)":/src -w /src \
+		-e GOROOT=/goroot -e GOMODCACHE=/gomod -e GOCACHE=/tmp/gocache \
+		-e GOFLAGS=-buildvcs=false -e GOPROXY=off -e GOTOOLCHAIN=local -e CGO_ENABLED=0 \
+		$(ROOT_TEST_IMAGE) sh -c 'test "$$(id -u)" = 0 && /goroot/bin/go test -count=1 -skip "^TestInvoke_BuildsSudoArgv$$" $$(/goroot/bin/go list ./internal/... | grep -v "/internal/supplychain$$")'
 
 # vuln runs govulncheck against the binary call graph. Track S S-005.
 #
