@@ -186,6 +186,9 @@ type JournalEntry struct {
 	Intent []Step
 	// CreatedAt is when the entry was written (PREPARE time).
 	CreatedAt time.Time
+	// TargetIdentity is the identity of the machine probed at PREPARE, or
+	// nil when the target could not hold one or the entry predates it.
+	TargetIdentity *TargetIdentity
 }
 
 // Step is one mechanism invocation within a [Transaction].

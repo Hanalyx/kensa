@@ -103,6 +103,9 @@ type TransactionRecord struct {
 	PreStates     []PreState        // Omitted if [WithoutPreStates] passed.
 	Envelope      *EvidenceEnvelope // Omitted if [WithoutEnvelope] passed.
 	FrameworkRefs []FrameworkRef
+	// TargetIdentity is the identity of the machine the transaction
+	// changed, or nil when none was recorded.
+	TargetIdentity *TargetIdentity
 }
 
 // AggregateKey enumerates the supported aggregation shapes for

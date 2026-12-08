@@ -58,7 +58,7 @@ func (s *SQLite) Query(ctx context.Context, filter api.LogFilter, page api.Page)
 func (s *SQLite) Get(ctx context.Context, txnID uuid.UUID, opts ...api.GetOption) (*api.TransactionRecord, error) {
 	row := s.db.QueryRowContext(ctx, `
         SELECT id, rule_id, host_id, fleet_id, status, transactional, severity,
-               started_at, finished_at, envelope_json
+               started_at, finished_at, envelope_json, target_identity_json
         FROM transactions WHERE id = ?`, txnID.String())
 
 	var (
@@ -66,20 +66,26 @@ func (s *SQLite) Get(ctx context.Context, txnID uuid.UUID, opts ...api.GetOption
 		transactional                                    int
 		startedAt, finishedAt                            string
 		envJSON                                          string
+		identityJSON                                     sql.NullString
 	)
 	if err := markScan(row.Scan(&idStr, &ruleID, &hostID, &fleetID, &status, &transactional, &severity,
-		&startedAt, &finishedAt, &envJSON)); err != nil {
+		&startedAt, &finishedAt, &envJSON, &identityJSON)); err != nil {
 		return nil, fmt.Errorf("store: get %s: %w", txnID, err)
+	}
+	identity, err := unmarshalTargetIdentity(identityJSON)
+	if err != nil {
+		return nil, fmt.Errorf("store: get %s: target identity: %w", txnID, err)
 	}
 
 	rec := &api.TransactionRecord{
-		ID:            txnID,
-		RuleID:        ruleID,
-		HostID:        hostID,
-		FleetID:       fleetID,
-		Status:        api.TransactionStatus(status),
-		Transactional: transactional != 0,
-		Severity:      severity,
+		ID:             txnID,
+		RuleID:         ruleID,
+		HostID:         hostID,
+		FleetID:        fleetID,
+		Status:         api.TransactionStatus(status),
+		Transactional:  transactional != 0,
+		Severity:       severity,
+		TargetIdentity: identity,
 	}
 	rec.StartedAt, _ = time.Parse(time.RFC3339Nano, startedAt)
 	rec.FinishedAt, _ = time.Parse(time.RFC3339Nano, finishedAt)

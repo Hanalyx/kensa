@@ -140,11 +140,11 @@ func TestResolutionMigrationPreservesLegacyBytesAndGuardsOldReaders(t *testing.T
 		// Unit guard check complements the separately recorded four-binary matrix.
 		var version int
 		err := s.db.QueryRow("SELECT COALESCE(MAX(version), 0) FROM schema_version").Scan(&version)
-		if err == nil || !strings.Contains(err.Error(), "kensa-store:4") {
+		if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("kensa-store:%d", schemaVersion)) {
 			t.Fatalf("old reader admitted schema: %d %v", version, err)
 		}
 		actual, err := s.currentSchemaVersion(ctx)
-		if err != nil || actual != 4 {
+		if err != nil || actual != schemaVersion {
 			t.Fatalf("new reader version=%d error=%v", actual, err)
 		}
 	})
@@ -208,7 +208,7 @@ func TestResolutionMigrationCrashAndRetry(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := s.db.QueryRow("SELECT count(*),MAX(version) FROM schema_migration_history").Scan(&count, &version); err != nil || count != 4 || version != 4 {
+		if err := s.db.QueryRow("SELECT count(*),MAX(version) FROM schema_migration_history").Scan(&count, &version); err != nil || count != schemaVersion || version != schemaVersion {
 			t.Fatalf("non-idempotent history: count=%d version=%d error=%v", count, version, err)
 		}
 		if err := s.Close(); err != nil {
