@@ -270,12 +270,12 @@ When a refusal says a stored record cannot be decoded, it names the
 transaction when only that transaction's record was read. A refusal from a
 check of every transaction on the host names none, even when the value is
 in the rollback's own safety record or journal entry. `kensa history`
-lists the host's finished transactions if their records can be read. An
-interrupted transaction has no record there, so it is not listed, and no
+lists the host's transactions that have a recorded outcome, if their
+records can be read. An interrupted transaction has no outcome there, so it is not listed, and no
 command in this release lists interrupted transactions without acting on
 them; the refusal of new work on the host names the one it finds. `kensa
-history --txn` prints a finished transaction's record, but not an
-interrupted one, and it may not print a record that cannot be decoded. It
+history --txn` prints the record of a transaction with a recorded outcome,
+including one that still holds its host, but not an interrupted one, and it may not print a record that cannot be decoded. It
 does print one whose only undecodable value is in its safety record or
 its journal entry. Otherwise, restore the host from what you know of the
 change that transaction made.
