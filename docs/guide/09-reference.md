@@ -64,6 +64,9 @@ retained deadman work from an earlier transaction; each refused rule is
 printed to stderr, and the result on stdout is still complete. Other
 failing or errored rules still exit `0`.
 
+`rollback --txn` uses exit `1` when the rollback is incomplete or only
+partly restored a step; the JSON result is still printed on stdout.
+
 `verify` uses exit `1` for an invalid or unverified signature, or rejection
 by CLI policy. See [verify](#verify) for the full table and planned v0.13.0
 breaking change.

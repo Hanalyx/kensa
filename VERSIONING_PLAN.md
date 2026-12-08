@@ -304,9 +304,11 @@ Current phase. Indicates:
   2. Allow TransactionResult.Error on rollback_failed and partially_applied,
      and on a resolved outcome whose cleanup failed, including rolled_back,
      committed, staged and recovered. Preserve the truthful physical outcome.
-  3. No newly unresolved terminal selection ships in this release. Recovery
-     continues to select only unfinished entries without a terminal row.
-     Terminal outcomes remain operator decisions through manual rollback.
+  3. Recovery selects unfinished entries without a terminal row, and also
+     resumes a restoration it wrote itself: a rollback_failed or errored
+     outcome recorded by recovery with steps still pending. A run's own
+     terminal outcome is never selected by recovery; it remains an operator
+     decision through manual rollback.
   4. Let admitted work finish within bounded grace after cancellation or
      deadline expiry. Cancellation stops new work. Restoration and recording
      retain owned contexts; no new active-caller compensation deadline is
@@ -318,16 +320,21 @@ Current phase. Indicates:
   quiescence refuses default open-entry recovery and manual rollback.
   Explicit paired --txn and --acknowledge-quiescence flags clear one entry's
   unknown flag, storing an unsigned timestamp rather than an audit event.
-  For a terminal entry that operation performs no restoration; the operator
-  then uses manual rollback. Resolve by UUID even when stored host identity
+  For an outcome recovery wrote with steps pending, the acknowledgment
+  resumes its restoration; for any other terminal entry it performs no
+  restoration, and the operator then uses manual rollback. Resolve by UUID even when stored host identity
   is empty; refuse a conflicting known host. No host wiring is repaired.
-  An interrupted entry without a terminal row and without a stored host
-  remains unreachable through CLI recovery. Supplying a host cannot establish
-  that identity; this change does not repair that existing library-path limit.
+  Recovery refuses an interrupted entry without a terminal row and without a
+  stored host, through both the CLI and the library; supplying a host cannot
+  establish that identity. Before this change, library recovery called with
+  no host filter restored such an entry over the caller's connection.
   Open PREPARE entries retain their records and explicitly linked session.
-  Terminal outcomes remain prunable with atomic journal/marker deletion unless
-  an exact durable deadman identity can still gate the host; retain that row,
-  recovery data and linked session until the identity is cleared.
+  Terminal outcomes remain prunable with atomic journal/marker deletion, with
+  two exceptions: an exact durable deadman identity that can still gate the
+  host, retained until the identity is cleared; and a rollback_failed or
+  errored outcome with pending steps and an open journal entry, whose
+  pre-states restore it. Each keeps its row, recovery data and linked
+  session.
   ExecutePlan journals intent and takes the existing recovery fence, returning
   temporary ErrRecoverActive on contention before mutation.
   Never cancel a failure-path timer while any admitted effect is unrestored

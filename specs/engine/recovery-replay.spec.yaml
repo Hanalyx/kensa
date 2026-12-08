@@ -601,7 +601,10 @@ spec:
                   wrote as rollback_failed with a step pending, a newer one whose run outcome
                   has nothing pending, and a newer one on another host. Separately, on one
                   file, an older open entry and a newer run whose own rollback failed with
-                  its step pending.
+                  its step pending. Separately, beside such a newer run, an older entry that
+                  waits on its idle restoration gate: acknowledged with no legs, or parked by
+                  a plain recovery after its timers were confirmed gone; and an older entry
+                  whose restoration gate is running, or whose timers are recorded.
           expected_output:
               assertions: |
                   The older entry's acknowledgment is refused with the newer transaction named
@@ -617,6 +620,11 @@ spec:
                   refused with the file at the newer run's change; kensa rollback --txn of the
                   newer run puts it at the older entry's change, and a plain recovery then
                   restores the older one, leaving the file at its bytes from before both.
+                  Beside an idle gate, following only the printed advice converges: the
+                  manual rollback it names is not refused by that gate, the next recovery
+                  restores the older entry, the file ends at its bytes from before both, and
+                  new work is admitted. Beside a running gate or recorded timers the manual
+                  rollback is refused and the file is unchanged.
           references_constraints: [C-01, C-06, C-07]
           priority: critical
 

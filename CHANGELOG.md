@@ -132,6 +132,11 @@ any pair).
   such an entry over the caller's connection. Supplying a host cannot establish which machine the
   entry changed.
 
+  **Behavior change:** `kensa rollback --txn` now exits 1 when the rollback
+  is incomplete or only partly restored a step. The JSON result is still
+  printed on stdout, and stderr names what is left. Before this change it
+  exited 0 in those cases.
+
   Recover selects unfinished transactions with no terminal record, with one
   exception: a recovery that did not finish. When the connection is lost
   while recovery restores a transaction, the outcome it records
@@ -161,15 +166,21 @@ any pair).
 
   Interrupted transactions on one host are restored newest first, by the
   order in which they were prepared, so a file two of them changed ends at
-  its bytes from before both. A transaction is refused while one prepared
+  its bytes from before both, for transactions this release recorded (see
+  the note on transactions left by older releases below). A transaction is refused while one prepared
   after it on the same host still has steps to restore, whoever wrote its
   outcome, and the refusal names that one and how to restore it first:
   recover it, or, for a run whose own rollback failed, kensa rollback
   --txn. kensa rollback --txn itself does not check this order, so roll
-  back the newer transaction before recovering an older one. An acknowledgment always
+  back the newer transaction before recovering an older one. A manual
+  rollback, like recovery's own restoration, is not refused by another
+  transaction's idle gate, so the rollback a refusal names goes ahead while
+  the older transaction waits; a running gate or recorded timers still
+  refuse it. An acknowledgment always
   lands once the transaction's own timers are confirmed canceled: its gate
   replaces them, idle, and keeps new work refused while the restoration
-  waits its turn. Recovery cancels a transaction's own timers first, and a
+  waits its turn. Recovery cancels a transaction's own recorded timers
+  first, and a
   transaction that another one's retained work refuses keeps its gate in
   place of the timers it confirmed canceled, so two transactions on one host
   never refuse each other forever. An idle gate, of a restoration not yet
@@ -297,6 +308,14 @@ any pair).
   remediation binaries may first bootstrap the agent cache and handshake
   before store open, as in their ordinary run; the guard prevents database
   payload access and handler dispatch. Transient WAL/SHM may still appear.
+
+  **Transactions left by v0.13.0 or earlier:** older releases record no
+  timers for an interrupted transaction, so recovery cannot cancel them:
+  they stay armed after recovery and can still fire later and revert the
+  host, including new work done since. A run whose own rollback failed under
+  an older release keeps no journal entry, so newest-first order cannot see
+  it. Before upgrading, recover interrupted transactions and roll back
+  failed runs with the old binary, or let their timers fire first.
 - **Boolean flags show `[=true|false]` in help and the man page.** The flag
   library, `spf13/pflag`, moved to v1.1.0, which prints the explicit value
   syntax it accepts, for example `--sudo[=true|false]`. Parsing is unchanged.

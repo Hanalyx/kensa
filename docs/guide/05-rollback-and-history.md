@@ -146,14 +146,28 @@ no command that clears the gate without restoring the step.
 
 Interrupted transactions on one host are restored newest first, by the
 order in which they were prepared, so a file two of them changed ends at
-its bytes from before both. A transaction is refused while one prepared
+its bytes from before both. This holds for transactions this release
+recorded; see [Transactions left by older releases](#transactions-left-by-older-releases). A transaction is refused while one prepared
 after it on the same host still has steps to restore, and the refusal
 (`newer_restoration_pending`) names that transaction and how to restore
 it first: recover it, or, when it is a run whose own rollback failed,
 `kensa rollback --txn` it. Then recover this one. `kensa rollback --txn`
 does not check this order itself: when a newer transaction on the host
 holds steps a run could not restore, roll it back before you recover or
-roll back an older one.
+roll back an older one. A manual rollback, like recovery's own
+restoration, is not refused by another transaction's idle restoration
+gate, so the rollback a refusal names goes ahead while the older
+transaction waits; a running gate or recorded timers still refuse it.
+
+### Transactions left by older releases
+
+Releases up to v0.13.0 record no timers for an interrupted transaction, so
+recovery cannot cancel them: they stay armed after recovery and can still
+fire later and revert the host, including new work done since. A run whose
+own rollback failed under an older release keeps no journal entry, so
+newest-first order cannot see it. Before upgrading, recover interrupted
+transactions and roll back failed runs with the old binary, or let their
+timers fire first.
 
 ### Retained deadman work
 
