@@ -1317,3 +1317,79 @@ func TestTargetIdentity_ArmedRunOnTheClearedMachineIsAdmitted(t *testing.T) {
 		t.Fatalf("an armed run on the recorded machine was admitted: %+v %v", res, err)
 	}
 }
+
+// A run whose own rollback left steps pending is finished through a
+// rollback of that run, which no machine but the recorded one may perform,
+// and no clearance applies to it. On a machine that replaced the recorded
+// one under its host name it keeps that name refused: an acknowledgment
+// does not clear it, a checked rollback there refuses it, and recovery
+// passes over it. The gate is per host name, so the replacement reached
+// under another configured name is not held by it; the old name stays
+// refused.
+//
+// @spec target-identity
+// @ac AC-22
+func TestTargetIdentity_PendingRunOutcomeKeepsTheNameRefusedOnAReplacement(t *testing.T) {
+	t.Log("// @spec target-identity\n// @ac AC-22")
+	ctx := context.Background()
+	f := newIdentityFixture(t)
+	a, b := newMachine(t, "a-before\n"), newReplacement(t, "b-state\n")
+	id := f.remediateInterrupted(t, a, "shared")
+	pres, err := f.sqlite.LoadPreStates(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	applied := []api.StepResult{{StepIndex: 0, Mechanism: "file_content", Capturable: true, Success: true}}
+	result := &api.TransactionResult{TransactionID: id, Status: api.StatusRollbackFailed, StartedAt: now, FinishedAt: now, Steps: applied, PreStates: pres,
+		RollbackResults: []api.RollbackResult{{StepIndex: 0, Mechanism: "file_content", Detail: "restore failed", Source: "auto", ExecutedAt: now}},
+		Envelope: &api.EvidenceEnvelope{SchemaVersion: "v2", TransactionID: id, RuleID: "target-identity-fixture", HostID: "shared",
+			Decision: api.StatusRollbackFailed, ApplySteps: applied, StartedAt: now, FinishedAt: now, Signature: []byte{}}}
+	if err := f.sqlite.PersistOutcome(ctx, result, store.Resolution{Pending: []int{0}}); err != nil {
+		t.Fatal(err)
+	}
+	pendingKept := func(when string) {
+		t.Helper()
+		m, err := f.sqlite.LoadResolution(ctx, id)
+		if err != nil || m == nil || m.Resolved || len(m.Pending) != 1 || m.GateClearance != nil {
+			t.Fatalf("%s: the pending run outcome changed: %+v %v", when, m, err)
+		}
+	}
+
+	if res, err := f.engine.Run(ctx, b, identityTxn("shared"), false); err != nil || res.Status == api.StatusCommitted {
+		t.Fatalf("the replacement was admitted under the held name: %+v %v", res, err)
+	}
+	// An acknowledgment does not clear it, through the engine or the store.
+	if report, err := f.engine.RecoverAcknowledged(ctx, b, "shared", id); err == nil && (len(report.Acknowledged) != 0 || len(report.ClearedWithoutRestore) != 0) {
+		t.Fatalf("an acknowledgment cleared the pending run outcome: %+v", report)
+	}
+	if err := f.sqlite.AcknowledgeQuiescence(ctx, id, "shared"); err == nil {
+		t.Fatal("the store acknowledged a pending run outcome")
+	}
+	pendingKept("after the acknowledgments")
+	// Recovery passes over it; a checked rollback on the replacement refuses it.
+	report, err := f.engine.RecoverReport(ctx, b, "shared")
+	if err != nil || len(report.Results)+len(report.Refusals)+len(report.ClearedWithoutRestore) != 0 {
+		t.Fatalf("recovery acted on the pending run outcome: %+v %v", report, err)
+	}
+	rec, err := f.sqlite.Get(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := checked(t, f.engine).RollbackTransactionChecked(ctx, b, rec, api.RollbackTargetOptions{}); !errors.Is(err, api.ErrTargetMismatch) {
+		t.Fatalf("a checked rollback on the replacement: %v", err)
+	}
+	if b.read(t, fixtureFile) != "b-state\n" {
+		t.Fatalf("the replacement was written: %q", b.read(t, fixtureFile))
+	}
+	pendingKept("after recovery and rollback")
+	// Under another configured name the replacement is not held by it; the
+	// held name stays refused.
+	if res, err := f.engine.Run(ctx, b, identityTxn("192.0.2.10"), false); err != nil || res.Status != api.StatusCommitted {
+		t.Fatalf("the replacement under another name was refused: %+v %v", res, err)
+	}
+	if res, err := f.engine.Run(ctx, b, identityTxn("shared"), false); err != nil || res.Status == api.StatusCommitted {
+		t.Fatalf("the held name was admitted after work under another name: %+v %v", res, err)
+	}
+	pendingKept("at the end")
+}
