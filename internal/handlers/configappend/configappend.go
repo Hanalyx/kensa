@@ -15,6 +15,7 @@ import (
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/agent/fsatomic"
 	"github.com/Hanalyx/kensa/internal/agent/kernelio"
+	"github.com/Hanalyx/kensa/internal/pathguard"
 	"github.com/Hanalyx/kensa/internal/prestate"
 	"github.com/Hanalyx/kensa/internal/shellcapture"
 	"github.com/Hanalyx/kensa/internal/valueguard"
@@ -169,7 +170,7 @@ func (h *Handler) applyShell(ctx context.Context, transport api.Transport, p *Pa
 	}
 
 	// Append the line.
-	appendCmd := fmt.Sprintf("echo %s >> %s", shellEscape(p.Line), shellEscape(p.Path))
+	appendCmd := pathguard.Wrap(fmt.Sprintf("echo %s >> %s", shellEscape(p.Line), shellEscape(p.Path)), pathguard.Leaf(p.Path))
 	res, err = transport.Run(ctx, appendCmd)
 	if err != nil {
 		return nil, fmt.Errorf("config_append: apply append transport error: %w", err)
@@ -243,7 +244,10 @@ func (h *Handler) readFile(ctx context.Context, transport api.Transport, path st
 		}
 		return c, existed, nil
 	}
-	cmd := shellcapture.ExistenceReadCmd("-e", shellEscape(path), "__KENSA_ABSENT__")
+	// Rollback rewrites the file (and a legacy pre-state rolls back with
+	// sed -i, which replaces a symbolic link with a regular file); refuse a
+	// linked file before any change.
+	cmd := pathguard.Wrap(shellcapture.ExistenceReadCmd("-e", shellEscape(path), "__KENSA_ABSENT__"), pathguard.Leaf(path))
 	res, err := transport.Run(ctx, cmd)
 	if err != nil {
 		return "", false, fmt.Errorf("config_append: capture transport error: %w", err)
@@ -327,6 +331,7 @@ func (h *Handler) rollbackShellRestore(ctx context.Context, transport api.Transp
 	} else {
 		cmd = fmt.Sprintf("rm -f %s", shellEscape(path))
 	}
+	cmd = pathguard.Wrap(cmd, pathguard.Leaf(path))
 	res, err := transport.Run(ctx, cmd)
 	if err != nil {
 		return nil, fmt.Errorf("config_append: rollback transport error: %w", err)
@@ -354,7 +359,7 @@ func (h *Handler) rollbackLegacySed(ctx context.Context, transport api.Transport
 	// quote cannot break out of the shell quoting (a sed program in bare literal
 	// single quotes was a shell-injection surface).
 	sedProg := fmt.Sprintf("/^%s$/d", sedEscape(line))
-	removeCmd := fmt.Sprintf("sed -i %s %s", shellEscape(sedProg), shellEscape(path))
+	removeCmd := pathguard.Wrap(fmt.Sprintf("sed -i %s %s", shellEscape(sedProg), shellEscape(path)), pathguard.Leaf(path))
 	res, err := transport.Run(ctx, removeCmd)
 	if err != nil {
 		return nil, fmt.Errorf("config_append: rollback transport error: %w", err)

@@ -13,16 +13,20 @@ import (
 	"github.com/Hanalyx/kensa/internal/agent/transport/local"
 	"github.com/Hanalyx/kensa/internal/engine"
 	"github.com/Hanalyx/kensa/internal/handlers/fileabsent"
+	"github.com/Hanalyx/kensa/internal/pathguard"
 )
 
 // captureCmd returns the exact shell command the handler produces for
 // a given path, keyed for FakeTransport programming.
 func captureCmd(path string) string {
 	q := "'" + strings.ReplaceAll(path, "'", `'\''`) + "'"
-	return fmt.Sprintf(
-		`if [ -e %[1]s ]; then printf 'EXISTS\n'; stat -c '%%a|%%U|%%G' %[1]s; ls -Zd %[1]s 2>/dev/null | awk '{print $1}'; base64 %[1]s; else printf 'ABSENT\n'; fi`,
+	base := fmt.Sprintf(
+		`if [ -e %[1]s ]; then printf 'EXISTS\n'; stat -c '%%a|%%U|%%G|%%u|%%g' %[1]s; ls -Zd %[1]s 2>/dev/null | awk '{print $1}'; base64 %[1]s; else printf 'ABSENT\n'; fi`,
 		q,
 	)
+	// Over a transport without fsatomic (the direct-SSH path), capture first
+	// refuses a symlinked target and a file whose identity re-creation loses.
+	return pathguard.Wrap(base, pathguard.Leaf(path), pathguard.IdentityKept(path))
 }
 
 // @spec handler-file-absent
@@ -71,7 +75,7 @@ func TestCapture_AC03_RecordsExistingFile(t *testing.T) {
 	tp := engine.NewFakeTransport()
 	path := "/etc/resolv.conf.bak"
 	tp.Results[captureCmd(path)] = &api.CommandResult{
-		Stdout: "EXISTS\n0600|root|root\nsystem_u:object_r:net_conf_t:s0\n" + base64.StdEncoding.EncodeToString([]byte("nameserver 1.1.1.1\n")),
+		Stdout: "EXISTS\n0600|root|root|0|0\nsystem_u:object_r:net_conf_t:s0\n" + base64.StdEncoding.EncodeToString([]byte("nameserver 1.1.1.1\n")),
 	}
 	h := fileabsent.New()
 	pre, err := h.Capture(context.Background(), tp, api.Params{"path": path})
@@ -127,6 +131,8 @@ func TestRollback_AC05_RecreatesFileWithAttrs(t *testing.T) {
 			"mode":         "0644",
 			"owner":        "root",
 			"group":        "root",
+			"uid":          "0",
+			"gid":          "0",
 			"selinux":      "system_u:object_r:net_conf_t:s0",
 		},
 	}

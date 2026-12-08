@@ -530,9 +530,7 @@ func (readMissesStore) UnfinishedOn(context.Context, []string, uuid.UUID) ([]sto
 // @ac AC-32
 func TestARefusedTransactionSendsNoCaptureOrChange(t *testing.T) {
 	t.Log("// @spec recovery-replay\n// @ac AC-32")
-	isWrite := func(command, target string) bool {
-		return strings.HasPrefix(command, "printf '%s' ") && strings.Contains(command, target)
-	}
+	isWrite := isContentWrite
 	// The matcher must recognize the write an admitted run sends, or the
 	// assertions below hold vacuously.
 	control := newCancellationFixture(t)

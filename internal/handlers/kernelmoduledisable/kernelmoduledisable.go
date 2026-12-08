@@ -23,6 +23,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Hanalyx/kensa/internal/agent/fsatomic"
+	"github.com/Hanalyx/kensa/internal/pathguard"
+
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/agent/kernelio"
 	"github.com/Hanalyx/kensa/internal/prestate"
@@ -76,6 +79,10 @@ func decodeParams(p api.Params) (*Params, error) {
 	return &Params{Module: v}, nil
 }
 
+// identityLoss reports what an existing file would lose when the kernel-IO
+// path replaces it with a new inode. Tests substitute it.
+var identityLoss = fsatomic.IdentityLoss
+
 // blacklistPath returns the modprobe.d file path for a module.
 func blacklistPath(module string) string {
 	return "/etc/modprobe.d/kensa-disable-" + module + ".conf"
@@ -114,6 +121,14 @@ func (h *Handler) Apply(ctx context.Context, transport api.Transport, params api
 // persistent blacklist is what guarantees it stays out.
 func (h *Handler) applyKernel(ctx context.Context, mt kernelio.ModuleTransport, p *Params) (*api.StepResult, error) {
 	path := blacklistPath(p.Module)
+	// The write below replaces an existing drop-in with a new inode, which
+	// carries none of its ACLs, extended attributes or other hard links.
+	// Refuse before any change when that would lose part of its identity.
+	if reason, err := identityLoss(path); err != nil {
+		return &api.StepResult{Success: false, Detail: fmt.Sprintf("kernel_module_disable: refusing: cannot read the hard links and extended attributes of %s, so rollback could not be sure to restore it: %v", path, err)}, nil
+	} else if reason != "" {
+		return &api.StepResult{Success: false, Detail: fmt.Sprintf("kernel_module_disable: refusing: %s %s", path, reason)}, nil
+	}
 	if err := kernelio.WriteFile(ctx, mt, path, blacklistMode, []byte(blacklistContent(p.Module))); err != nil {
 		return nil, fmt.Errorf("kernel_module_disable: write blacklist: %w", err)
 	}
@@ -133,6 +148,7 @@ func (h *Handler) applyShell(ctx context.Context, transport api.Transport, p *Pa
 		"printf '%%s' %s > %s && modprobe -r %s 2>/dev/null || true",
 		shellEscape(blacklistContent(p.Module)), shellEscape(path), shellEscape(p.Module),
 	)
+	cmd = pathguard.Wrap(cmd, pathguard.Leaf(path))
 	res, err := transport.Run(ctx, cmd)
 	if err != nil {
 		return nil, fmt.Errorf("kernel_module_disable: apply transport error: %w", err)
@@ -180,7 +196,7 @@ func (h *Handler) captureKernel(mt kernelio.ModuleTransport, p *Params, wasLoade
 // captureShell reads the blacklist file via base64 (exact bytes) + an absent sentinel.
 func (h *Handler) captureShell(ctx context.Context, transport api.Transport, p *Params, wasLoaded bool) (*api.PreState, error) {
 	path := blacklistPath(p.Module)
-	cmd := shellcapture.ExistenceReadCmd("-e", shellEscape(path), "__KENSA_ABSENT__")
+	cmd := pathguard.Wrap(shellcapture.ExistenceReadCmd("-e", shellEscape(path), "__KENSA_ABSENT__"), pathguard.Leaf(path))
 	res, err := transport.Run(ctx, cmd)
 	if err != nil {
 		return nil, fmt.Errorf("kernel_module_disable: capture transport error: %w", err)
@@ -304,6 +320,7 @@ func (h *Handler) rollbackShell(ctx context.Context, transport api.Transport, pa
 	} else {
 		cmd = fmt.Sprintf("rm -f %s", shellEscape(path))
 	}
+	cmd = pathguard.Wrap(cmd, pathguard.Leaf(path))
 
 	res, err := transport.Run(ctx, cmd)
 	if err != nil {
@@ -377,7 +394,9 @@ func reloadCmd(module string) string {
 // restored/removed by the caller, so modprobe is no longer blocked by the
 // install-/bin/true line.
 func (h *Handler) reenable(ctx context.Context, transport api.Transport, path, module string, fileExisted bool) *api.RollbackResult {
-	res, runErr := transport.Run(ctx, reloadCmd(module))
+	// The drop-in's guard runs with the reload, so a link at the drop-in
+	// stops it also when the recorded commands run one at a time.
+	res, runErr := transport.Run(ctx, pathguard.Wrap(reloadCmd(module), pathguard.Leaf(path)))
 	loaded, verifyErr := moduleLoaded(ctx, transport, module)
 	if verifyErr == nil && loaded {
 		return &api.RollbackResult{

@@ -203,22 +203,28 @@ func dispatchApply(ctx context.Context, req *wirev1.ApplyRequest, resp *wirev1.R
 	defer tr.Close()
 
 	// Pre-apply restorability probe (opt-in per handler): refuse to mutate
-	// the host when a captured resource is immutable (chattr +i), because a
-	// rollback that would rewrite or remove it cannot succeed — better to
-	// fail the step BEFORE any change than to commit something unrollbackable.
-	// Coverage (the gate below) is necessary but insufficient; this is the
-	// "is it restorable now" complement.
+	// the host when rollback could not restore a captured resource (see
+	// footprint.Unrestorable), because failing the step BEFORE any change is
+	// better than committing something unrollbackable. A captured footprint
+	// that cannot be built leaves nothing to check, so it refuses too: the
+	// controller does not roll back a failed step, and the coverage gate
+	// below would only fail the step after Apply had changed the host.
+	// Coverage is necessary but insufficient; this is the "is it restorable
+	// now" complement.
 	if fp, ok := h.(footprint.Footprinter); ok && pre != nil {
-		if captured, ferr := fp.CapturedFootprint(pre); ferr == nil {
-			if bad := footprint.Unrestorable(captured, immutableProbe); len(bad) > 0 {
-				resp.Payload = &wirev1.Response_ApplyResp{ApplyResp: &wirev1.ApplyResponse{
-					StepResult: wirev1.APIStepResultToWire(api.StepResult{
-						Success: false,
-						Detail:  fmt.Sprintf("restorability gate: captured resources are immutable (chattr +i), rollback impossible — refusing apply: %v", bad),
-					}),
-				}}
-				return
-			}
+		refuse := func(detail string) {
+			resp.Payload = &wirev1.Response_ApplyResp{ApplyResp: &wirev1.ApplyResponse{
+				StepResult: wirev1.APIStepResultToWire(api.StepResult{Success: false, Detail: detail}),
+			}}
+		}
+		captured, ferr := fp.CapturedFootprint(pre)
+		if ferr != nil {
+			refuse(fmt.Sprintf("restorability gate: the captured footprint could not be built, refusing apply: %v", ferr))
+			return
+		}
+		if bad := footprint.Unrestorable(captured, immutableProbe); len(bad) > 0 {
+			refuse(fmt.Sprintf("restorability gate: rollback could not restore these captured resources, refusing apply: %v", bad))
+			return
 		}
 	}
 
@@ -243,8 +249,11 @@ func dispatchApply(ctx context.Context, req *wirev1.ApplyRequest, resp *wirev1.R
 	// Pre-commit footprint gate (opt-in per handler): if the handler
 	// declares a captured footprint, assert observed ⊆ captured. A resource
 	// the apply touched but did not capture cannot be rolled back, so the
-	// step fails — the controller then rolls back before commit. A handler
-	// that does not implement Footprinter is not gated.
+	// step fails and the transaction does not commit. The engine rolls back
+	// the earlier, successful steps but not a failed one, so what this apply
+	// already changed stays changed and is reported in the detail; the
+	// restorability gate before Apply is what keeps such a change from
+	// starting. A handler that does not implement Footprinter is not gated.
 	if fp, ok := h.(footprint.Footprinter); ok && sr.Success && pre != nil {
 		captured, ferr := fp.CapturedFootprint(pre)
 		if ferr != nil {

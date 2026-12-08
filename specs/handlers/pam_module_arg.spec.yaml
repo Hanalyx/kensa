@@ -1,6 +1,6 @@
 spec:
     id: handler-pam-module-arg
-    version: 0.2.0
+    version: 0.5.1
     status: draft
     tier: 1
     context:
@@ -88,6 +88,47 @@ spec:
               pre-state). The direct-SSH sed -i.bak fallback is preserved.
           type: security
           enforcement: error
+        - id: C-08
+          description: |
+              The direct-SSH path edits each file with sed -i.bak, which replaces a
+              symbolic link (an authselect-managed PAM file) with a regular file.
+              Its Capture, Apply and Rollback MUST refuse a target that is a symbolic link, and a symbolic link among
+              its parents that fails the parent rule (file_permissions C-09). Capture checks every
+              file, so a rule over several files refuses before the first changes.
+              Each shell restore command at Rollback MUST check every file of the step,
+              so a link at any one of them stops the restore of all of them, also when
+              the recorded commands run one at a time.
+          type: security
+          enforcement: error
+
+        - id: C-09
+          description: |
+              On the direct-SSH path sed -i.bak gives the file a new inode, which splits a hard link and drops
+              extended attributes other than security.selinux. Capture and Apply MUST
+              refuse an existing regular file with more than one hard link or any
+              other extended attribute, and MUST refuse when getfattr, python3 and
+              /usr/libexec/platform-python are all missing. Rollback does not check,
+              so it can still restore a file the change itself replaced.
+          type: security
+          enforcement: error
+
+        - id: C-10
+          description: |
+              On the direct-SSH path, Apply MUST check every file's leaf and identity
+              (C-08, C-09) in one read-only command before the first edit, so a refusal
+              on a later file never comes after an earlier file was edited: the engine
+              does not reverse a failed step.
+          type: security
+          enforcement: error
+        - id: C-11
+          description: |
+              Rollback MUST check every captured file for a symbolic link before it
+              restores the first, on both transports (one read-only command over the
+              shell; a walk of each path in agent mode), so a link on a later file
+              cannot leave earlier files restored behind a plain failure.
+          type: security
+          enforcement: error
+
     acceptance_criteria:
         - id: AC-01
           description: Apply "ensure" appends the arg to matching module lines when absent.
@@ -125,6 +166,34 @@ spec:
               file (and a legacy snapshot pre-state too).
           references_constraints: [C-07]
           priority: critical
+        - id: AC-08
+          description: |
+              Over a real shell on the direct-SSH path, a rule over a regular file
+              and a linked file refuses Capture; Apply and Rollback refuse the
+              linked file; the link and both files are unchanged.
+          references_constraints: [C-08]
+          priority: critical
+        - id: AC-09
+          description: |
+              Over a real shell on the direct-SSH path, a hard-linked PAM file refuses
+              Capture and Apply and keeps its inode and link.
+          references_constraints: [C-09]
+          priority: critical
+        - id: AC-10
+          description: |
+              Over a real shell: with two files where the second has a second hard link,
+              Apply refuses and the first file is not edited.
+          references_constraints: [C-10]
+          priority: critical
+        - id: AC-11
+          description: |
+              Over the shell and in agent mode, a rollback over two files whose second
+              became a link after Apply refuses before any restore, ten times in a row:
+              the first file keeps its applied content and the link's target is not
+              written.
+          references_constraints: [C-11]
+          priority: critical
+
     depends_on:
         - spec_id: handler-interface
           relationship: requires

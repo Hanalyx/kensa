@@ -9,6 +9,7 @@ import (
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/engine"
 	"github.com/Hanalyx/kensa/internal/handlers/configappend"
+	"github.com/Hanalyx/kensa/internal/pathguard"
 )
 
 // anyRunContains reports whether any recorded command contains all subs.
@@ -91,7 +92,7 @@ func TestCapture_RecordsWasPresent(t *testing.T) {
 	tp := engine.NewFakeTransport()
 	// Capture reads the file content (test -e && cat); program it to return
 	// content already containing the exact line → was_present=true.
-	catCmd := "if [ -e '" + testPath + "' ]; then base64 '" + testPath + "'; else printf '%s' '__KENSA_ABSENT__'; fi"
+	catCmd := pathguard.Wrap("if [ -e '"+testPath+"' ]; then base64 '"+testPath+"'; else printf '%s' '__KENSA_ABSENT__'; fi", pathguard.Leaf(testPath))
 	tp.Results[catCmd] = &api.CommandResult{Stdout: base64.StdEncoding.EncodeToString([]byte("# header\n" + testLine + "\n"))}
 	h := configappend.New()
 	pre, err := h.Capture(context.Background(), tp, api.Params{

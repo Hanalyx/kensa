@@ -10,12 +10,14 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/agent/fsatomic"
 	"github.com/Hanalyx/kensa/internal/agent/kernelio"
+	"github.com/Hanalyx/kensa/internal/pathguard"
 	"github.com/Hanalyx/kensa/internal/prestate"
 	"github.com/Hanalyx/kensa/internal/shellcapture"
 	"github.com/Hanalyx/kensa/internal/valueguard"
@@ -230,6 +232,20 @@ func (h *Handler) applyKernel(ctx context.Context, ft kernelio.FileTransport, p 
 
 // applyShell is the direct-SSH fallback: per-file sed -i.bak edits, unchanged.
 func (h *Handler) applyShell(ctx context.Context, transport api.Transport, p *Params) (*api.StepResult, error) {
+	// Check every file before the first edit: a refusal on a later file
+	// after an earlier one was edited would leave the host changed, because
+	// the engine does not reverse a failed step. Each edit re-checks its file.
+	var guards []string
+	for _, file := range p.Files {
+		guards = append(guards, pathguard.Leaf(file), pathguard.IdentityKept(file))
+	}
+	res, err := transport.Run(ctx, pathguard.Wrap(":", guards...))
+	if err != nil {
+		return nil, fmt.Errorf("pam_module_arg: pre-edit check transport error: %w", err)
+	}
+	if !res.OK() {
+		return nil, fmt.Errorf("pam_module_arg: refused before any edit (exit %d): %s", res.ExitCode, strings.TrimSpace(res.Stderr))
+	}
 	var results []string
 	for _, file := range p.Files {
 		detail, applyErr := applyToFile(ctx, transport, p, file)
@@ -272,7 +288,7 @@ func applyToFile(ctx context.Context, transport api.Transport, p *Params, file s
 
 		// Append the arg to matching module lines.
 		appendArg := shellEscapeForSed(p.Arg)
-		sedCmd := buildEnsureAppendCmd(file, typeFilter, modulePattern, appendArg)
+		sedCmd := pathguard.Wrap(buildEnsureAppendCmd(file, typeFilter, modulePattern, appendArg), pathguard.Leaf(file), pathguard.IdentityKept(file))
 		res, err = transport.Run(ctx, sedCmd)
 		if err != nil {
 			return "", fmt.Errorf("pam_module_arg: ensure append transport error for %s: %w", file, err)
@@ -283,7 +299,7 @@ func applyToFile(ctx context.Context, transport api.Transport, p *Params, file s
 		return fmt.Sprintf("%s: arg appended", file), nil
 
 	case "remove":
-		sedCmd := buildRemoveCmd(file, typeFilter, modulePattern, p.Arg, p.ArgRegex)
+		sedCmd := pathguard.Wrap(buildRemoveCmd(file, typeFilter, modulePattern, p.Arg, p.ArgRegex), pathguard.Leaf(file), pathguard.IdentityKept(file))
 		res, err := transport.Run(ctx, sedCmd)
 		if err != nil {
 			return "", fmt.Errorf("pam_module_arg: remove transport error for %s: %w", file, err)
@@ -440,7 +456,10 @@ func (h *Handler) readFile(ctx context.Context, transport api.Transport, file st
 		}
 		return c, existed, nil
 	}
-	cmd := shellcapture.ExistenceReadCmd("-e", shellEscape(file), absentSentinel)
+	// The shell path edits with sed -i, which replaces a symbolic link
+	// (authselect-managed files on RHEL 8, 9 and 10) with a regular file. Refuse a
+	// linked file here, before any file of the rule is changed.
+	cmd := pathguard.Wrap(shellcapture.ExistenceReadCmd("-e", shellEscape(file), absentSentinel), pathguard.Leaf(file), pathguard.IdentityKept(file))
 	res, err := transport.Run(ctx, cmd)
 	if err != nil {
 		return "", false, fmt.Errorf("pam_module_arg: capture transport error for %s: %w", file, err)
@@ -471,7 +490,10 @@ func (h *Handler) Rollback(ctx context.Context, transport api.Transport, pre *ap
 
 	if content, ok := pre.Data["files_content"].(map[string]interface{}); ok {
 		existed, _ := pre.Data["files_existed"].(map[string]interface{})
-		return h.rollbackWhole(ctx, transport, content, existed)
+		if refused, err := refuseLinkedFiles(ctx, transport, content); refused != nil || err != nil {
+			return refused, err
+		}
+		return h.rollbackWhole(ctx, transport, content, existed, stepGuards(content))
 	}
 
 	snapshotRaw, ok := pre.Data["files_snapshot"]
@@ -482,14 +504,18 @@ func (h *Handler) Rollback(ctx context.Context, transport api.Transport, pre *ap
 	if !ok {
 		return nil, errors.New("pam_module_arg: pre-state 'files_snapshot' has unexpected type")
 	}
+	if refused, err := refuseLinkedFiles(ctx, transport, snapshot); refused != nil || err != nil {
+		return refused, err
+	}
+	guards := stepGuards(snapshot)
 
 	var details []string
 	for file, contentRaw := range snapshot {
 		content, _ := contentRaw.(string)
 		if content == "" {
 			// No affected lines captured — restore from .bak if present.
-			restoreCmd := fmt.Sprintf("test -f %s.bak && cp -f %s.bak %s || true",
-				shellEscape(file), shellEscape(file), shellEscape(file))
+			restoreCmd := pathguard.Wrap(fmt.Sprintf("test -f %s.bak && cp -f %s.bak %s || true",
+				shellEscape(file), shellEscape(file), shellEscape(file)), guards...)
 			res, err := transport.Run(ctx, restoreCmd)
 			if err != nil {
 				return nil, fmt.Errorf("pam_module_arg: rollback transport error for %s: %w", file, err)
@@ -523,7 +549,7 @@ func (h *Handler) Rollback(ctx context.Context, transport api.Transport, pre *ap
 			// sed program via shellEscape so a single quote in the captured
 			// line cannot break out of the shell quoting.
 			prog := fmt.Sprintf("%ss/.*/%s/", lineNum, escapedContent)
-			sedCmd := fmt.Sprintf("sed -i.bak %s %s", shellEscape(prog), shellEscape(file))
+			sedCmd := pathguard.Wrap(fmt.Sprintf("sed -i.bak %s %s", shellEscape(prog), shellEscape(file)), guards...)
 			res, err := transport.Run(ctx, sedCmd)
 			if err != nil {
 				return nil, fmt.Errorf("pam_module_arg: rollback sed transport error for %s line %s: %w", file, lineNum, err)
@@ -546,10 +572,54 @@ func (h *Handler) Rollback(ctx context.Context, transport api.Transport, pre *ap
 	}, nil
 }
 
+// refuseLinkedFiles checks every captured file for a symbolic link before the
+// first is restored, so a link found on a later file cannot leave an earlier
+// one restored and the step reported as a plain failure. Over the shell it is
+// one read-only command; in agent mode each path is walked without following
+// links. It returns a failed result to report, or nil to go on.
+func refuseLinkedFiles(ctx context.Context, transport api.Transport, files map[string]interface{}) (*api.RollbackResult, error) {
+	names := make([]string, 0, len(files))
+	for f := range files {
+		names = append(names, f)
+	}
+	sort.Strings(names)
+	refused := func(reason string) *api.RollbackResult {
+		return &api.RollbackResult{
+			Success:    false,
+			Detail:     fmt.Sprintf("pam_module_arg: rollback refused before any restore: %s", reason),
+			ExecutedAt: time.Now().UTC(),
+		}
+	}
+	if _, agent := transport.(kernelio.FileTransport); agent {
+		for _, f := range names {
+			link, err := fsatomic.SymlinkOnPath(f)
+			if err != nil {
+				return refused(fmt.Sprintf("cannot check %s for a symbolic link: %v", f, err)), nil
+			}
+			if link != "" {
+				return refused(fmt.Sprintf("%s is reached through the symbolic link %s", f, link)), nil
+			}
+		}
+		return nil, nil
+	}
+	guards := make([]string, len(names))
+	for i, f := range names {
+		guards[i] = pathguard.Leaf(f)
+	}
+	res, err := transport.Run(ctx, pathguard.Wrap(":", guards...))
+	if err != nil {
+		return nil, fmt.Errorf("pam_module_arg: rollback check transport error: %w", err)
+	}
+	if !res.OK() {
+		return refused(fmt.Sprintf("exit %d: %s", res.ExitCode, strings.TrimSpace(res.Stderr))), nil
+	}
+	return nil, nil
+}
+
 // rollbackWhole restores each captured file to its prior content (byte-perfect)
 // — or removes it when it did not exist at capture — through the kernelio
 // funnel on the agent, or printf/rm on the shell.
-func (h *Handler) rollbackWhole(ctx context.Context, transport api.Transport, content, existed map[string]interface{}) (*api.RollbackResult, error) {
+func (h *Handler) rollbackWhole(ctx context.Context, transport api.Transport, content, existed map[string]interface{}, guards []string) (*api.RollbackResult, error) {
 	var details []string
 	for file, cRaw := range content {
 		prior, _ := cRaw.(string)
@@ -559,7 +629,7 @@ func (h *Handler) rollbackWhole(ctx context.Context, transport api.Transport, co
 				fileExisted = e
 			}
 		}
-		if err := h.restoreFile(ctx, transport, file, prior, fileExisted); err != nil {
+		if err := h.restoreFile(ctx, transport, file, prior, fileExisted, guards); err != nil {
 			return &api.RollbackResult{
 				Success:    false,
 				Detail:     fmt.Sprintf("pam_module_arg: rollback failed for %s: %v", file, err),
@@ -579,9 +649,26 @@ func (h *Handler) rollbackWhole(ctx context.Context, transport api.Transport, co
 	}, nil
 }
 
+// stepGuards checks every file of the step for a symbolic link. Each shell
+// restore command carries all of them, so a link at any file of the step
+// stops every restore, also when the recorded commands run one at a time.
+func stepGuards(files map[string]interface{}) []string {
+	names := make([]string, 0, len(files))
+	for f := range files {
+		names = append(names, f)
+	}
+	sort.Strings(names)
+	guards := make([]string, len(names))
+	for i, f := range names {
+		guards[i] = pathguard.Leaf(f)
+	}
+	return guards
+}
+
 // restoreFile rewrites file to prior (or removes it when it was absent at
 // capture), dual-path: kernelio funnel on the agent, printf/rm on the shell.
-func (h *Handler) restoreFile(ctx context.Context, transport api.Transport, file, prior string, fileExisted bool) error {
+// The shell command carries guards, the checks for every file of the step.
+func (h *Handler) restoreFile(ctx context.Context, transport api.Transport, file, prior string, fileExisted bool, guards []string) error {
 	if ft, ok := transport.(kernelio.FileTransport); ok {
 		if fileExisted {
 			return kernelio.WriteFile(ctx, ft, file, existingMode(file), []byte(prior))
@@ -594,6 +681,7 @@ func (h *Handler) restoreFile(ctx context.Context, transport api.Transport, file
 	} else {
 		cmd = fmt.Sprintf("rm -f %s", shellEscape(file))
 	}
+	cmd = pathguard.Wrap(cmd, guards...)
 	res, err := transport.Run(ctx, cmd)
 	if err != nil {
 		return err

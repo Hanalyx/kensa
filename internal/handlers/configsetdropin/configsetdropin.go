@@ -16,6 +16,7 @@ import (
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/agent/fsatomic"
 	"github.com/Hanalyx/kensa/internal/agent/kernelio"
+	"github.com/Hanalyx/kensa/internal/pathguard"
 	"github.com/Hanalyx/kensa/internal/prestate"
 	"github.com/Hanalyx/kensa/internal/shellcapture"
 	"github.com/Hanalyx/kensa/internal/valueguard"
@@ -171,6 +172,7 @@ func (h *Handler) Apply(ctx context.Context, transport api.Transport, params api
 		shellEscape(content),
 		shellEscape(p.Path),
 	)
+	cmd = pathguard.Wrap(cmd, pathguard.Leaf(p.Path))
 	res, err := transport.Run(ctx, cmd)
 	if err != nil {
 		return nil, fmt.Errorf("config_set_dropin: apply transport error: %w", err)
@@ -210,6 +212,13 @@ func (h *Handler) Capture(ctx context.Context, transport api.Transport, params a
 	// base64 (not cat): the transport trims stdout's trailing newline, which
 	// dropped a file's final \n and made rollback non-byte-perfect (#247).
 	cmd := shellcapture.ExistenceReadCmd("-e", shellEscape(p.Path), "__KENSA_ABSENT__")
+	// Over direct SSH, refuse a symbolic link at the drop-in: [ -e ] is false
+	// for a dangling one, so it would be recorded as absent, written through,
+	// and "restored" by removing only the link. Agent mode refuses it at the
+	// pre-apply gate.
+	if _, agent := transport.(fsatomic.Transport); !agent {
+		cmd = pathguard.Wrap(cmd, pathguard.Leaf(p.Path))
+	}
 	res, err := transport.Run(ctx, cmd)
 	if err != nil {
 		return nil, fmt.Errorf("config_set_dropin: capture transport error: %w", err)
@@ -338,7 +347,7 @@ func (h *Handler) Rollback(ctx context.Context, transport api.Transport, pre *ap
 				ExecutedAt: time.Now().UTC(),
 			}, nil
 		}
-		note := removeCreatedDirs(ctx, transport, pre)
+		note := removeCreatedDirs(ctx, transport, pre, path)
 		return &api.RollbackResult{
 			Success:    true,
 			Detail:     fmt.Sprintf("config_set_dropin: atomically rolled back %s (file_existed=%v)%s", path, fileExisted, note),
@@ -353,6 +362,7 @@ func (h *Handler) Rollback(ctx context.Context, transport api.Transport, pre *ap
 	} else {
 		cmd = fmt.Sprintf("rm -f %s", shellEscape(path))
 	}
+	cmd = pathguard.Wrap(cmd, pathguard.Leaf(path))
 
 	res, err := transport.Run(ctx, cmd)
 	if err != nil {
@@ -365,7 +375,7 @@ func (h *Handler) Rollback(ctx context.Context, transport api.Transport, pre *ap
 			ExecutedAt: time.Now().UTC(),
 		}, nil
 	}
-	note := removeCreatedDirs(ctx, transport, pre)
+	note := removeCreatedDirs(ctx, transport, pre, path)
 	return &api.RollbackResult{
 		Success:    true,
 		Detail:     fmt.Sprintf("config_set_dropin: restored %s (file_existed=%v)%s", path, fileExisted, note),
@@ -377,8 +387,11 @@ func (h *Handler) Rollback(ctx context.Context, transport api.Transport, pre *ap
 // created_dirs, deepest first) so rollback leaves the host as found. It is
 // best-effort: rmdir removes only an EMPTY directory, so a level another
 // drop-in now shares is left in place (and a missing level is a no-op).
+// Each rmdir checks the drop-in's path in the same command, so a directory
+// on that path that has become a link is not followed, also in the agent
+// deadman, which runs each recorded command alone.
 // Returns a human note for the rollback detail.
-func removeCreatedDirs(ctx context.Context, transport api.Transport, pre *api.PreState) string {
+func removeCreatedDirs(ctx context.Context, transport api.Transport, pre *api.PreState, path string) string {
 	raw, _ := pre.Data["created_dirs"].(string)
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -389,7 +402,7 @@ func removeCreatedDirs(ctx context.Context, transport api.Transport, pre *api.Pr
 		if d = strings.TrimSpace(d); d == "" {
 			continue
 		}
-		res, err := transport.Run(ctx, fmt.Sprintf("rmdir %s 2>/dev/null", shellEscape(d)))
+		res, err := transport.Run(ctx, pathguard.Wrap(fmt.Sprintf("rmdir %s 2>/dev/null", shellEscape(d)), pathguard.Leaf(path)))
 		if err == nil && res != nil && res.OK() {
 			removed++
 		}

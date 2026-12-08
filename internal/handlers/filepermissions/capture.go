@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/pathguard"
 	"github.com/Hanalyx/kensa/internal/prestate"
 )
 
@@ -41,7 +42,16 @@ func (h *Handler) Capture(ctx context.Context, transport api.Transport, params a
 		`stat -c '%%a|%%U|%%u|%%G|%%g' %s && ls -Zd %s 2>/dev/null | awk '{print $1}'`,
 		shellQuote(p.Path), shellQuote(p.Path),
 	)
-	res, err := transport.Run(ctx, cmd)
+	// Refuse a symlinked target: stat -c records the link's own mode while
+	// chmod and chown follow it, so capture and restore would act on different
+	// objects. chown also makes the kernel clear a file capability, which
+	// rollback cannot restore, so a rule that declares an owner or group refuses a
+	// file that carries one.
+	guards := []string{pathguard.Leaf(p.Path)}
+	if p.Owner != "" || p.Group != "" {
+		guards = append(guards, pathguard.IfExists(p.Path, pathguard.NoCapabilities([]string{p.Path})))
+	}
+	res, err := transport.Run(ctx, pathguard.Wrap(cmd, guards...))
 	if err != nil {
 		return nil, fmt.Errorf("file_permissions: capture transport error: %w", err)
 	}

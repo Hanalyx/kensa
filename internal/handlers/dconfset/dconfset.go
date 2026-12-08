@@ -25,7 +25,9 @@ import (
 	"time"
 
 	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/agent/fsatomic"
 	"github.com/Hanalyx/kensa/internal/agent/kernelio"
+	"github.com/Hanalyx/kensa/internal/pathguard"
 	"github.com/Hanalyx/kensa/internal/prestate"
 	"github.com/Hanalyx/kensa/internal/shellcapture"
 	"github.com/Hanalyx/kensa/internal/valueguard"
@@ -281,6 +283,22 @@ func (h *Handler) applyShell(ctx context.Context, transport api.Transport, p *Pa
 	locksDir := fmt.Sprintf("%s/locks", dbDir)
 	lockPath := fmt.Sprintf("%s/%s", locksDir, p.File)
 
+	// Refuse a symbolic link at any file this step writes before the first
+	// write: a refusal at the lock after the snippet was written would leave
+	// the host changed. Each write re-checks its own file.
+	guards := []string{pathguard.Leaf(profilePath), pathguard.Leaf(snippetPath)}
+	if p.Lock {
+		guards = append(guards, pathguard.Leaf(lockPath))
+	}
+	if res, err := transport.Run(ctx, pathguard.Wrap(":", guards...)); err != nil {
+		return nil, fmt.Errorf("dconf_set: pre-write check transport error: %w", err)
+	} else if !res.OK() {
+		return &api.StepResult{
+			Success: false,
+			Detail:  fmt.Sprintf("dconf_set: refused before any write (exit %d): %s", res.ExitCode, strings.TrimSpace(res.Stderr)),
+		}, nil
+	}
+
 	// 1. Ensure the profile file exists.
 	createProfileCmd := fmt.Sprintf(
 		"test -f %s || printf '%%s' %s > %s",
@@ -288,6 +306,7 @@ func (h *Handler) applyShell(ctx context.Context, transport api.Transport, p *Pa
 		shellEscape(fmt.Sprintf("user\nsystem-db:%s\n", p.DB)),
 		shellEscape(profilePath),
 	)
+	createProfileCmd = pathguard.Wrap(createProfileCmd, pathguard.Leaf(profilePath))
 	if res, err := transport.Run(ctx, createProfileCmd); err != nil {
 		return nil, fmt.Errorf("dconf_set: profile create transport error: %w", err)
 	} else if !res.OK() {
@@ -317,7 +336,7 @@ func (h *Handler) applyShell(ctx context.Context, transport api.Transport, p *Pa
 		valueStr = fmt.Sprintf("%s(%s)", p.ValueType, p.Value)
 	}
 	snippetContent := fmt.Sprintf("[%s]\n%s=%s\n", p.Schema, p.Key, valueStr)
-	writeSnippetCmd := fmt.Sprintf("printf '%%s' %s > %s", shellEscape(snippetContent), shellEscape(snippetPath))
+	writeSnippetCmd := pathguard.Wrap(fmt.Sprintf("printf '%%s' %s > %s", shellEscape(snippetContent), shellEscape(snippetPath)), pathguard.Leaf(snippetPath))
 	if res, err := transport.Run(ctx, writeSnippetCmd); err != nil {
 		return nil, fmt.Errorf("dconf_set: snippet write transport error: %w", err)
 	} else if !res.OK() {
@@ -340,7 +359,7 @@ func (h *Handler) applyShell(ctx context.Context, transport api.Transport, p *Pa
 		}
 
 		lockContent := fmt.Sprintf("/%s/%s\n", p.Schema, p.Key)
-		writeLockCmd := fmt.Sprintf("printf '%%s' %s > %s", shellEscape(lockContent), shellEscape(lockPath))
+		writeLockCmd := pathguard.Wrap(fmt.Sprintf("printf '%%s' %s > %s", shellEscape(lockContent), shellEscape(lockPath)), pathguard.Leaf(lockPath))
 		if res, err := transport.Run(ctx, writeLockCmd); err != nil {
 			return nil, fmt.Errorf("dconf_set: lock write transport error: %w", err)
 		} else if !res.OK() {
@@ -440,7 +459,7 @@ func (h *Handler) Capture(ctx context.Context, transport api.Transport, params a
 // captureFileShell reads a file's content and existence over a shell
 // transport, using a sentinel for the absent case.
 func captureFileShell(ctx context.Context, transport api.Transport, path string) (string, bool, error) {
-	cmd := shellcapture.ExistenceReadCmd("-f", shellEscape(path), "__KENSA_ABSENT__")
+	cmd := pathguard.Wrap(shellcapture.ExistenceReadCmd("-f", shellEscape(path), "__KENSA_ABSENT__"), pathguard.Leaf(path))
 	res, err := transport.Run(ctx, cmd)
 	if err != nil {
 		return "", false, fmt.Errorf("dconf_set: capture transport error: %w", err)
@@ -544,11 +563,28 @@ func (h *Handler) Rollback(ctx context.Context, transport api.Transport, pre *ap
 
 	// Restore the lock first (the override-enforcement state), then the
 	// snippet, then a single dconf update.
-	var restoreCmds []string
+	// Each restore command checks both files, so a link at either stops
+	// both restores, also when the recorded commands run one at a time.
+	var restoreCmds, guards []string
 	if lockPath != "" {
-		restoreCmds = append(restoreCmds, restoreFileShellCmd(lockPath, lockContent, lockExisted))
+		guards = append(guards, pathguard.Leaf(lockPath))
 	}
-	restoreCmds = append(restoreCmds, restoreFileShellCmd(filePath, priorContent, fileExisted))
+	guards = append(guards, pathguard.Leaf(filePath))
+	if lockPath != "" {
+		restoreCmds = append(restoreCmds, restoreFileShellCmd(lockPath, lockContent, lockExisted, guards...))
+	}
+	restoreCmds = append(restoreCmds, restoreFileShellCmd(filePath, priorContent, fileExisted, guards...))
+	// Check both files before restoring either, so a link at the second does
+	// not refuse after the first was rewritten.
+	if res, err := transport.Run(ctx, pathguard.Wrap(":", guards...)); err != nil {
+		return nil, fmt.Errorf("dconf_set: rollback pre-restore check transport error: %w", err)
+	} else if !res.OK() {
+		return &api.RollbackResult{
+			Success:    false,
+			Detail:     fmt.Sprintf("dconf_set: rollback refused before any restore (exit %d): %s", res.ExitCode, strings.TrimSpace(res.Stderr)),
+			ExecutedAt: time.Now().UTC(),
+		}, nil
+	}
 	for _, restoreCmd := range restoreCmds {
 		if res, err := transport.Run(ctx, restoreCmd); err != nil {
 			return nil, fmt.Errorf("dconf_set: rollback restore transport error: %w", err)
@@ -563,8 +599,9 @@ func (h *Handler) Rollback(ctx context.Context, transport api.Transport, pre *ap
 
 	// Remove the directories (and a created profile) Apply created, then
 	// re-run dconf update to apply the restored (or removed) files.
-	note := cleanupCreatedState(ctx, transport, pre)
-	if res, err := transport.Run(ctx, "dconf update"); err != nil {
+	// The cleanup and the compile step carry the step's guards too.
+	note := cleanupCreatedState(ctx, transport, pre, guards...)
+	if res, err := transport.Run(ctx, pathguard.Wrap("dconf update", guards...)); err != nil {
 		return nil, fmt.Errorf("dconf_set: rollback dconf update transport error: %w", err)
 	} else if !res.OK() {
 		return &api.RollbackResult{
@@ -600,7 +637,9 @@ func (h *Handler) Rollback(ctx context.Context, transport api.Transport, pre *ap
 // created profile can be left behind when its last sharer rolls back. That
 // inert leftover is the deliberate price of never removing a profile another
 // snippet still needs; normal reverse-of-apply rollback order does not hit it.
-func cleanupCreatedState(ctx context.Context, transport api.Transport, pre *api.PreState) string {
+//
+// Every command carries guards, the step's checks for the lock and snippet.
+func cleanupCreatedState(ctx context.Context, transport api.Transport, pre *api.PreState, guards ...string) string {
 	raw, _ := pre.Data["created_dirs"].(string)
 	dbDir, _ := pre.Data["db_dir"].(string)
 	profilePath, _ := pre.Data["profile_path"].(string)
@@ -612,7 +651,7 @@ func cleanupCreatedState(ctx context.Context, transport api.Transport, pre *api.
 		if d = strings.TrimSpace(d); d == "" {
 			continue
 		}
-		if res, err := transport.Run(ctx, fmt.Sprintf("rmdir %s 2>/dev/null", shellEscape(d))); err == nil && res != nil && res.OK() {
+		if res, err := transport.Run(ctx, pathguard.Wrap(fmt.Sprintf("rmdir %s 2>/dev/null", shellEscape(d)), guards...)); err == nil && res != nil && res.OK() {
 			removedDirs++
 			if d == dbDir {
 				dbDirRemoved = true
@@ -620,7 +659,7 @@ func cleanupCreatedState(ctx context.Context, transport api.Transport, pre *api.
 		}
 	}
 	if !profileExisted && profilePath != "" && dbDirRemoved {
-		if res, err := transport.Run(ctx, fmt.Sprintf("rm -f %s", shellEscape(profilePath))); err == nil && res != nil && res.OK() {
+		if res, err := transport.Run(ctx, pathguard.Wrap(fmt.Sprintf("rm -f %s", shellEscape(profilePath)), append(guards, pathguard.Leaf(profilePath))...)); err == nil && res != nil && res.OK() {
 			return fmt.Sprintf("; removed %d created dir(s) + profile", removedDirs)
 		}
 	}
@@ -632,16 +671,41 @@ func cleanupCreatedState(ctx context.Context, transport api.Transport, pre *api.
 
 // restoreFileShellCmd returns the shell command that restores path to its
 // captured prior state: rewrite the content if it existed, else remove it.
-func restoreFileShellCmd(path, content string, existed bool) string {
-	if existed {
-		return fmt.Sprintf("printf '%%s' %s > %s", shellEscape(content), shellEscape(path))
+// The command runs guards, or path's own check when none are given.
+func restoreFileShellCmd(path, content string, existed bool, guards ...string) string {
+	if len(guards) == 0 {
+		guards = []string{pathguard.Leaf(path)}
 	}
-	return fmt.Sprintf("rm -f %s", shellEscape(path))
+	if existed {
+		return pathguard.Wrap(fmt.Sprintf("printf '%%s' %s > %s", shellEscape(content), shellEscape(path)), guards...)
+	}
+	return pathguard.Wrap(fmt.Sprintf("rm -f %s", shellEscape(path)), guards...)
 }
 
 // rollbackKernel restores or removes the lock then the snippet atomically,
 // then runs `dconf update` (the compile step, stays shell).
 func (h *Handler) rollbackKernel(ctx context.Context, ft kernelio.FileTransport, transport api.Transport, pre *api.PreState, filePath, priorContent string, fileExisted bool, lockPath, lockContent string, lockExisted bool) (*api.RollbackResult, error) {
+	// Check both files for a symbolic link before restoring either, as the
+	// shell path does: the lock is restored first, so a link found at the
+	// snippet afterwards would leave the lock restored behind a plain failure.
+	for _, p := range []string{lockPath, filePath} {
+		if p == "" {
+			continue
+		}
+		link, err := fsatomic.SymlinkOnPath(p)
+		if err == nil && link == "" {
+			continue
+		}
+		reason := fmt.Sprintf("%s is reached through the symbolic link %s", p, link)
+		if err != nil {
+			reason = fmt.Sprintf("cannot check %s for a symbolic link: %v", p, err)
+		}
+		return &api.RollbackResult{
+			Success:    false,
+			Detail:     "dconf_set: rollback refused before any restore: " + reason,
+			ExecutedAt: time.Now().UTC(),
+		}, nil
+	}
 	// Restore the lock first (the override-enforcement state). An empty
 	// lockPath means a pre-lock-capture pre-state — skip, as before.
 	if lockPath != "" {
@@ -660,8 +724,15 @@ func (h *Handler) rollbackKernel(ctx context.Context, ft kernelio.FileTransport,
 	} else if err := kernelio.RemoveFile(ctx, ft, filePath); err != nil {
 		return nil, fmt.Errorf("dconf_set: rollback remove: %w", err)
 	}
-	note := cleanupCreatedState(ctx, transport, pre)
-	if res, err := transport.Run(ctx, "dconf update"); err != nil {
+	// The cleanup and the compile step run over the shell and carry the
+	// step's guards, as on the shell path.
+	var guards []string
+	if lockPath != "" {
+		guards = append(guards, pathguard.Leaf(lockPath))
+	}
+	guards = append(guards, pathguard.Leaf(filePath))
+	note := cleanupCreatedState(ctx, transport, pre, guards...)
+	if res, err := transport.Run(ctx, pathguard.Wrap("dconf update", guards...)); err != nil {
 		return nil, fmt.Errorf("dconf_set: rollback dconf update transport error: %w", err)
 	} else if !res.OK() {
 		return &api.RollbackResult{

@@ -1,6 +1,6 @@
 spec:
     id: handler-audit-rule-set
-    version: 0.4.0
+    version: 0.5.1
     status: draft
     tier: 1
     context:
@@ -113,6 +113,19 @@ spec:
               first, restores both exactly.
           type: security
           enforcement: error
+
+        - id: C-08
+          description: |
+              Over direct SSH, Apply (all three forms) and Rollback write through the leaf name with printf > path
+              and roll back with printf > path or rm -f path. Capture, Apply and Rollback
+              MUST refuse, before any change, a symbolic link at the file (dangling or
+              not) or a symbolic link among its parents that fails the parent rule
+              (file_permissions C-09). [ -e ] is false for a
+              dangling link, so without this a link was captured as absent, written
+              through, and "restored" by removing only the link.
+          type: security
+          enforcement: error
+
     acceptance_criteria:
         - id: AC-01
           description: Apply writes the rule file and runs augenrules --load.
@@ -166,6 +179,14 @@ spec:
               nothing but Kensa's header is left.
           references_constraints: [C-07]
           priority: critical
+        - id: AC-08
+          description: |
+              Over a real shell with stub auditctl and augenrules: Apply succeeds on a
+              plain path; a dangling link refuses Capture, a live link refuses Apply with
+              its target unchanged, and Rollback refuses and leaves the link.
+          references_constraints: [C-08]
+          priority: critical
+
     depends_on:
         - spec_id: handler-interface
           relationship: requires

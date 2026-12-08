@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,10 +20,11 @@ import (
 // differ, the gate must catch the uncaptured write; with the immutability
 // probe injected, the pre-apply probe must refuse before Apply runs.
 type fakeFootprintHandler struct {
-	name        string
-	writePath   string // file Apply writes via the funnel; "" = no write
-	declarePath string // path CapturedFootprint declares
-	applyCalled bool
+	name         string
+	writePath    string // file Apply writes via the funnel; "" = no write
+	declarePath  string // path CapturedFootprint declares
+	footprintErr error  // returned by CapturedFootprint when set
+	applyCalled  bool
 }
 
 func (h *fakeFootprintHandler) Name() string     { return h.name }
@@ -46,6 +48,9 @@ func (h *fakeFootprintHandler) Apply(ctx context.Context, tr api.Transport, _ ap
 }
 
 func (h *fakeFootprintHandler) CapturedFootprint(_ *api.PreState) (*footprint.Footprint, error) {
+	if h.footprintErr != nil {
+		return nil, h.footprintErr
+	}
 	f := footprint.New()
 	f.Add(footprint.Entry{Path: h.declarePath, Op: footprint.OpModify})
 	return f, nil
@@ -128,7 +133,45 @@ func TestDispatchApply_RefusesImmutableCaptured(t *testing.T) {
 	if !strings.Contains(sr.GetDetail(), "restorability gate") {
 		t.Errorf("detail = %q, want a restorability-gate message", sr.GetDetail())
 	}
+	// The message names each resource with its own reason.
+	if !strings.Contains(sr.GetDetail(), h.declarePath+": immutable (chattr +i)") {
+		t.Errorf("detail = %q, want the path named with its reason", sr.GetDetail())
+	}
 	if h.applyCalled {
 		t.Error("Apply must NOT run when the probe refuses (no mutation before refusal)")
+	}
+}
+
+// A captured footprint that cannot be built leaves the restorability gate with
+// nothing to check, which is not evidence that rollback can restore the step.
+// The agent refuses before Apply runs.
+//
+// @spec footprint-funnel
+// @ac AC-05
+func TestDispatchApply_FootprintErrorRefusesBeforeApply(t *testing.T) {
+	t.Run("footprint-funnel/AC-05", func(t *testing.T) {})
+	h := &fakeFootprintHandler{
+		name:         "p6_probe_footprint_error",
+		declarePath:  "/etc/kensa-p6-footprint-error-fake",
+		footprintErr: errors.New("pre-state has no path"),
+	}
+	handler.Default().Register(h)
+
+	orig := immutableProbe
+	immutableProbe = func(string) (bool, error) { return false, nil }
+	defer func() { immutableProbe = orig }()
+
+	sr := applyWithPreState(t, h.name).GetApplyResp().GetStepResult()
+	if sr == nil {
+		t.Fatal("no StepResult")
+	}
+	if sr.GetSuccess() {
+		t.Errorf("a footprint error must refuse; detail=%q", sr.GetDetail())
+	}
+	if !strings.Contains(sr.GetDetail(), "restorability gate") || !strings.Contains(sr.GetDetail(), "pre-state has no path") {
+		t.Errorf("detail = %q, want a restorability-gate refusal naming the error", sr.GetDetail())
+	}
+	if h.applyCalled {
+		t.Error("Apply must NOT run when the captured footprint cannot be built")
 	}
 }

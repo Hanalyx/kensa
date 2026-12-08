@@ -12,6 +12,7 @@ import (
 	"github.com/Hanalyx/kensa/internal/agent/transport/local"
 	"github.com/Hanalyx/kensa/internal/engine"
 	"github.com/Hanalyx/kensa/internal/handlers/configsetdropin"
+	"github.com/Hanalyx/kensa/internal/pathguard"
 )
 
 // @spec handler-config-set-dropin
@@ -74,7 +75,7 @@ func TestCapture_AC03_RecordsExistingDropin(t *testing.T) {
 	tp := engine.NewFakeTransport()
 	path := "/etc/systemd/system/sshd.service.d/kensa.conf"
 	qPath := "'" + strings.ReplaceAll(path, "'", `'\''`) + "'"
-	tp.Results["if [ -e "+qPath+" ]; then base64 "+qPath+"; else printf '%s' '__KENSA_ABSENT__'; fi"] =
+	tp.Results[pathguard.Wrap("if [ -e "+qPath+" ]; then base64 "+qPath+"; else printf '%s' '__KENSA_ABSENT__'; fi", pathguard.Leaf(path))] =
 		&api.CommandResult{Stdout: base64.StdEncoding.EncodeToString([]byte("# Managed by Kensa.\nLimitNOFILE=65536\n"))}
 
 	h := configsetdropin.New()
@@ -100,7 +101,7 @@ func TestCapture_AC04_AbsentDropinRecordsFileExistedFalse(t *testing.T) {
 	tp := engine.NewFakeTransport()
 	path := "/etc/systemd/system/sshd.service.d/kensa.conf"
 	qPath := "'" + strings.ReplaceAll(path, "'", `'\''`) + "'"
-	tp.Results["if [ -e "+qPath+" ]; then base64 "+qPath+"; else printf '%s' '__KENSA_ABSENT__'; fi"] =
+	tp.Results[pathguard.Wrap("if [ -e "+qPath+" ]; then base64 "+qPath+"; else printf '%s' '__KENSA_ABSENT__'; fi", pathguard.Leaf(path))] =
 		&api.CommandResult{Stdout: "__KENSA_ABSENT__"}
 
 	h := configsetdropin.New()

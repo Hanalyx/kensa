@@ -23,7 +23,9 @@ import (
 	"time"
 
 	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/agent/fsatomic"
 	"github.com/Hanalyx/kensa/internal/agent/kernelio"
+	"github.com/Hanalyx/kensa/internal/pathguard"
 	"github.com/Hanalyx/kensa/internal/prestate"
 	"github.com/Hanalyx/kensa/internal/valueguard"
 )
@@ -169,6 +171,15 @@ func (h *Handler) Apply(ctx context.Context, transport api.Transport, params api
 // applyKernel edits /etc/fstab in Go (parse + atomic rewrite) and
 // remounts via mount(8).
 func (h *Handler) applyKernel(ctx context.Context, ft kernelio.FileTransport, transport api.Transport, p *Params) (*api.StepResult, error) {
+	// The rewrite publishes a new inode. Refuse first if /etc/fstab would lose
+	// hard links or extended attributes that rollback cannot put back.
+	reason, err := identityLoss(fstabPath)
+	switch {
+	case err != nil:
+		return &api.StepResult{Success: false, Detail: fmt.Sprintf("mount_option_set: refusing: cannot read the hard links and extended attributes of %s, so rollback could not be sure to restore it: %v", fstabPath, err)}, nil
+	case reason != "":
+		return &api.StepResult{Success: false, Detail: fmt.Sprintf("mount_option_set: refusing: %s %s", fstabPath, reason)}, nil
+	}
 	content, existed, err := ft.ReadFileIfExists(fstabPath)
 	if err != nil {
 		return nil, fmt.Errorf("mount_option_set: read fstab: %w", err)
@@ -184,7 +195,7 @@ func (h *Handler) applyKernel(ctx context.Context, ft kernelio.FileTransport, tr
 			Detail:  fmt.Sprintf("mount_option_set: %v for %s", err, p.MountPoint),
 		}, nil
 	}
-	if err := ft.AtomicReplace(ctx, fstabPath, fstabMode, []byte(newContent)); err != nil {
+	if err := ft.AtomicReplace(ctx, fstabPath, existingMode(fstabPath, fstabMode), []byte(newContent)); err != nil {
 		return nil, fmt.Errorf("mount_option_set: rewrite fstab: %w", err)
 	}
 	if step := remount(ctx, transport, p.MountPoint, "apply"); step != nil {
@@ -217,17 +228,40 @@ const fstabAddAwk = `$2 == ENVIRON["KENSA_MP"] {
 // fstabAddAwk).
 const fstabRestoreAwk = `$2 == ENVIRON["KENSA_MP"] { print ENVIRON["KENSA_LINE"]; next } { print }`
 
+// existingMode is kernelio.ExistingMode: the agent path keeps an existing
+// fstab's mode and uses fstabMode only if it has to create one. Tests stub it,
+// so no test reads the host's own /etc/fstab.
+var existingMode = kernelio.ExistingMode
+
+// selinuxEnforce is the kernel's SELinux status file. Its presence means
+// SELinux is enabled, whatever tools the host has; tests point it elsewhere.
+var selinuxEnforce = "/sys/fs/selinux/enforce"
+
+// copyFstabLabel returns the step that gives the temporary fstab the label of
+// the one it replaces. Where SELinux is enabled a failed copy fails the
+// command, so the mv never publishes a file with the wrong label; where it
+// is not (Ubuntu, or SELinux off), the step is skipped.
+func copyFstabLabel() string {
+	return fmt.Sprintf("{ [ ! -e %s ] || chcon --reference=/etc/fstab /etc/fstab.kensa.tmp; }", shellEscape(selinuxEnforce))
+}
+
 // applyShell rewrites fstab via awk + mv and remounts.
 func (h *Handler) applyShell(ctx context.Context, transport api.Transport, p *Params) (*api.StepResult, error) {
 	// Atomically rewrite fstab, then remount. Values travel as environment
-	// variables (shell-escaped) consumed by ENVIRON in the awk program.
+	// variables (shell-escaped) consumed by ENVIRON in the awk program. The
+	// new file takes the old one's mode, owner and SELinux label before it
+	// replaces it: it would otherwise get the session umask, the caller as
+	// owner and the label of the session that created it.
 	cmd := fmt.Sprintf(
-		`KENSA_MP=%s KENSA_OPTS=%s awk %s /etc/fstab > /etc/fstab.kensa.tmp && mv /etc/fstab.kensa.tmp /etc/fstab && mount -o remount %s`,
+		`KENSA_MP=%s KENSA_OPTS=%s awk %s /etc/fstab > /etc/fstab.kensa.tmp && chown --reference=/etc/fstab /etc/fstab.kensa.tmp && chmod --reference=/etc/fstab /etc/fstab.kensa.tmp && %s && mv /etc/fstab.kensa.tmp /etc/fstab && mount -o remount %s`,
 		shellEscape(p.MountPoint),
 		shellEscape(p.Option),
 		shellEscape(fstabAddAwk),
+		copyFstabLabel(),
 		shellEscape(p.MountPoint),
 	)
+	// mv replaces a symbolic link at /etc/fstab with a regular file.
+	cmd = pathguard.Wrap(cmd, pathguard.Leaf(fstabPath), pathguard.IdentityKept(fstabPath))
 	res, err := transport.Run(ctx, cmd)
 	if err != nil {
 		return nil, fmt.Errorf("mount_option_set: apply transport error: %w", err)
@@ -299,9 +333,14 @@ func (h *Handler) captureShell(ctx context.Context, transport api.Transport, p *
 		`grep -E %s /etc/fstab | grep -v '^[[:space:]]*#' | head -1`,
 		shellEscape(fmt.Sprintf(`^[^#].*[[:space:]]%s[[:space:]]`, regexp.QuoteMeta(p.MountPoint))),
 	)
+	cmd = pathguard.Wrap(cmd, pathguard.Leaf(fstabPath), pathguard.IdentityKept(fstabPath))
 	res, err := transport.Run(ctx, cmd)
 	if err != nil {
 		return nil, fmt.Errorf("mount_option_set: capture transport error: %w", err)
+	}
+	if pathguard.Refused(res.ExitCode) {
+		return nil, fmt.Errorf("mount_option_set: capture failed for %s: %w (%s)",
+			p.MountPoint, api.ErrCaptureIncomplete, strings.TrimSpace(res.Stderr))
 	}
 	if !res.OK() || strings.TrimSpace(res.Stdout) == "" {
 		return nil, fmt.Errorf("mount_option_set: capture failed for %s: %w (no matching fstab entry)",
@@ -399,7 +438,7 @@ func (h *Handler) rollbackKernel(ctx context.Context, ft kernelio.FileTransport,
 			ExecutedAt: time.Now().UTC(),
 		}, nil
 	}
-	if err := ft.AtomicReplace(ctx, fstabPath, fstabMode, []byte(newContent)); err != nil {
+	if err := ft.AtomicReplace(ctx, fstabPath, existingMode(fstabPath, fstabMode), []byte(newContent)); err != nil {
 		return nil, fmt.Errorf("mount_option_set: rollback rewrite fstab: %w", err)
 	}
 	if step := remount(ctx, transport, mountPoint, "rollback"); step != nil {
@@ -426,9 +465,10 @@ func (h *Handler) rollbackShell(ctx context.Context, transport api.Transport, mo
 	// line. Values travel as environment variables (shell-escaped) consumed
 	// by ENVIRON in the awk program.
 	cmd := fmt.Sprintf(
-		`KENSA_MP=%s KENSA_LINE=%s awk %s /etc/fstab > /etc/fstab.kensa.tmp && mv /etc/fstab.kensa.tmp /etc/fstab && mount -o remount %s`,
-		shellEscape(mountPoint), shellEscape(priorLine), shellEscape(fstabRestoreAwk), shellEscape(mountPoint),
+		`KENSA_MP=%s KENSA_LINE=%s awk %s /etc/fstab > /etc/fstab.kensa.tmp && chown --reference=/etc/fstab /etc/fstab.kensa.tmp && chmod --reference=/etc/fstab /etc/fstab.kensa.tmp && %s && mv /etc/fstab.kensa.tmp /etc/fstab && mount -o remount %s`,
+		shellEscape(mountPoint), shellEscape(priorLine), shellEscape(fstabRestoreAwk), copyFstabLabel(), shellEscape(mountPoint),
 	)
+	cmd = pathguard.Wrap(cmd, pathguard.Leaf(fstabPath))
 	res, err := transport.Run(ctx, cmd)
 	if err != nil {
 		return nil, fmt.Errorf("mount_option_set: rollback transport error: %w", err)
@@ -536,3 +576,7 @@ func verifyRemount(ctx context.Context, transport api.Transport, mountPoint, pri
 func shellEscape(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
+
+// identityLoss reports what /etc/fstab would lose when the kernel-IO path
+// replaces it with a new inode. Tests substitute it.
+var identityLoss = fsatomic.IdentityLoss

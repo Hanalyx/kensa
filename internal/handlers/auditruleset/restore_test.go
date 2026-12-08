@@ -78,6 +78,13 @@ func shellHost(current string, exists bool) *engine.FakeTransport {
 func restoreCmd(t *testing.T, runs []string) string {
 	t.Helper()
 	for _, r := range runs {
+		// The restore command follows the leaf guard (pathguard.Wrap): its
+		// last line is the restore itself.
+		if i := strings.Index(r, "\nkensa_guard_leaf "); i >= 0 {
+			if j := strings.Index(r[i+1:], "\n"); j >= 0 {
+				r = r[i+1+j+1:]
+			}
+		}
 		if strings.HasPrefix(r, "printf '%s' ") || strings.HasPrefix(r, "rm -f ") {
 			return r
 		}

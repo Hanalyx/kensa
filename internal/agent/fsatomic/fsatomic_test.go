@@ -10,6 +10,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // TestAtomicWrite_HappyPath locks the basic publish:
@@ -355,4 +357,40 @@ func contains(haystack, needle string) bool {
 		}
 	}
 	return false
+}
+
+// A file Kensa itself creates in a directory with a default ACL inherits that
+// ACL. Rollback removes or replaces such a file, so the primitives must not
+// refuse a target for carrying an ACL; the identity checks belong to the
+// forward path only.
+// @spec footprint-funnel
+// @ac AC-07
+func TestPrimitives_KensaCreatedFileWithInheritedACLRollsBack(t *testing.T) {
+	t.Run("footprint-funnel/AC-07", func(t *testing.T) {})
+	dir := t.TempDir()
+	// default ACL: user::rwx group::r-x other::r-x, plus mask and a named group.
+	acl := []byte{2, 0, 0, 0,
+		0x01, 0, 7, 0, 0xff, 0xff, 0xff, 0xff,
+		0x04, 0, 5, 0, 0xff, 0xff, 0xff, 0xff,
+		0x08, 0, 5, 0, 0, 0, 0, 0,
+		0x10, 0, 5, 0, 0xff, 0xff, 0xff, 0xff,
+		0x20, 0, 5, 0, 0xff, 0xff, 0xff, 0xff,
+	}
+	if err := unix.Setxattr(dir, "system.posix_acl_default", acl, 0); err != nil {
+		t.Skipf("filesystem refuses default ACLs: %v", err)
+	}
+	ctx := context.Background()
+	if err := AtomicWrite(ctx, dir, "99-kensa.conf", 0o644, []byte("a\n")); err != nil {
+		t.Fatalf("AtomicWrite: %v", err)
+	}
+	p := filepath.Join(dir, "99-kensa.conf")
+	if sz, err := unix.Getxattr(p, "system.posix_acl_access", nil); err != nil || sz <= 0 {
+		t.Skipf("created file did not inherit the default ACL (%d, %v)", sz, err)
+	}
+	if err := AtomicReplace(ctx, p, 0o644, []byte("b\n")); err != nil {
+		t.Fatalf("AtomicReplace of a Kensa-created file with an inherited ACL: %v", err)
+	}
+	if err := AtomicRemove(ctx, p); err != nil {
+		t.Fatalf("AtomicRemove of a Kensa-created file with an inherited ACL: %v", err)
+	}
 }

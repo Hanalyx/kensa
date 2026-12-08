@@ -10,11 +10,13 @@ import (
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/engine"
 	"github.com/Hanalyx/kensa/internal/handlers/filepermissions"
+	"github.com/Hanalyx/kensa/internal/pathguard"
 )
 
 // findCaptureCmd is the exact capture command the handler builds for the
 // round-trip fixture, so the FakeTransport can return programmed stat output.
-const findCaptureCmd = `find '/var/log' -type f -perm /o+r -exec stat -c '%n|%a|%U|%u|%G|%g' {} +`
+// It runs after the find-root guard.
+var findCaptureCmd = pathguard.Wrap(`find '/var/log' -type f -perm /o+r -exec stat --printf '%a\0%U\0%u\0%G\0%g\0%n\0' {} +`, pathguard.Root("/var/log"))
 
 // TestFindBased_RoundTrip exercises the new capability end to end: Capture runs
 // the find + per-file stat, Apply touches exactly the captured set, and
@@ -29,7 +31,7 @@ func TestFindBased_RoundTrip(t *testing.T) {
 	t.Log("// @ac AC-01")
 	tp := engine.NewFakeTransport()
 	// Two world-readable log files with DIFFERENT prior perms/groups.
-	tp.Results[findCaptureCmd] = &api.CommandResult{ExitCode: 0, Stdout: "/var/log/foo|0644|root|0|root|0\n/var/log/bar|640|root|0|adm|4"}
+	tp.Results[findCaptureCmd] = &api.CommandResult{ExitCode: 0, Stdout: "0644\x00root\x000\x00root\x000\x00/var/log/foo\x00640\x00root\x000\x00adm\x004\x00/var/log/bar\x00"}
 
 	h := filepermissions.New()
 	params := api.Params{
@@ -59,10 +61,11 @@ func TestFindBased_RoundTrip(t *testing.T) {
 	if _, err := h.Rollback(context.Background(), tp, pre); err != nil {
 		t.Fatalf("Rollback: %v", err)
 	}
-	// Rollback restores EACH file to its own prior mode + owner:group.
+	// Rollback restores EACH file to its own prior mode + owner:group, chowning
+	// by the captured numeric ids.
 	for _, want := range []string{
-		"chown 'root:root' '/var/log/foo'", "chmod '0644' '/var/log/foo'",
-		"chown 'root:adm' '/var/log/bar'", "chmod '0640' '/var/log/bar'", // 640 padded to 0640
+		"chown '+0:+0' '/var/log/foo'", "chmod '0644' '/var/log/foo'",
+		"chown '+0:+4' '/var/log/bar'", "chmod '0640' '/var/log/bar'", // 640 padded to 0640; chown by the captured ids
 	} {
 		if !ranContaining(tp, want) {
 			t.Errorf("rollback missing %q; Runs=%v", want, tp.Runs)
@@ -97,7 +100,7 @@ func TestFindBased_CapRefusal(t *testing.T) {
 	tp := engine.NewFakeTransport()
 	var sb strings.Builder
 	for i := 0; i < 5000; i++ {
-		fmt.Fprintf(&sb, "/var/log/f%d|0644|root|0|root|0\n", i)
+		fmt.Fprintf(&sb, "0644\x00root\x000\x00root\x000\x00/var/log/f%d\x00", i)
 	}
 	tp.Results[findCaptureCmd] = &api.CommandResult{ExitCode: 0, Stdout: sb.String()}
 	h := filepermissions.New()

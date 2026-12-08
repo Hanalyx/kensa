@@ -1,6 +1,6 @@
 spec:
     id: handler-file-permissions
-    version: 0.1.0
+    version: 0.6.4
     status: draft
     tier: 1
 
@@ -72,6 +72,109 @@ spec:
           type: security
           enforcement: error
 
+        - id: C-06
+          description: |
+              file_permissions runs chown and chmod through the shell on every
+              transport. Capture, Apply and Rollback MUST refuse a target that is
+              a symbolic link at the leaf, or a symbolic link among its parents that
+              fails the parent rule (C-09; merged-usr parents such as /lib -> usr/lib
+              pass). A find root MAY be a symbolic link under the parent rule, and
+              Apply and Rollback MUST refuse when a captured member has become a
+              symbolic link. When the rule sets owner or group, Capture MUST refuse
+              a regular file that carries a file capability, because chown clears
+              it and rollback cannot restore it, and MUST refuse when
+              getcap, getfattr, python3 and /usr/libexec/platform-python are all
+              missing; a mode-only rule and a -type d
+              selection are not checked.
+          type: security
+          enforcement: error
+
+        - id: C-07
+          description: |
+              The shell transport passes a whole command to sh -c as one
+              argument, which Linux caps at 128 KiB (MAX_ARG_STRLEN); under
+              --sudo that argument is the command quoted into sudo -n sh -c
+              '...', where each single quote grows by three bytes. For a
+              find-based rule the member re-checks MUST run as separate
+              read-only commands, leaving the apply command unchanged, and
+              Rollback MUST restore in separate commands. Every re-check and
+              restore command MUST stay under the limit after that quoting.
+              Each member's restore entry runs whole inside one command, and its
+              path appears there four times, so Capture MUST refuse a selection
+              with a member whose entry alone, after that quoting, exceeds a
+              restore command's budget.
+              The apply command lists every member and is not bounded: a
+              selection whose apply command exceeds the limit cannot be
+              executed, so Apply fails before any member changes.
+              A restore command that fails MUST report Success=false with
+              PartialRestore=false, since PartialRestore means the primary state
+              was restored and an unrestored member means it was not, and stop.
+              When the command reports its progress, the result MUST name
+              exactly how many files were restored; when it does not (a
+              transport error), the result MUST state the lowest and highest
+              number that may have been restored. The progress line carries a
+              random nonce per command and only the last such line counts, so
+              output printed earlier by a tool or a shell startup file cannot
+              raise the count.
+          type: security
+          enforcement: error
+        - id: C-08
+          description: |
+              Rollback MUST run chown only when the file's current owner or group
+              differs from the captured one, single path and find member alike. The
+              kernel clears a file capability on every chown, even one that changes
+              nothing, and no capture records it, so an unconditional chown strips the
+              capability from a file whose rule changed only the mode. The comparison
+              MUST use the captured numeric uid and gid when the pre-state has them,
+              and the names otherwise; stat prints UNKNOWN for an id with no name, so a
+              name comparison on such a file always chowns. A record without an owner
+              or group MUST restore the mode alone. The chown MUST also take the
+              captured numeric ids when the pre-state has them ("+uid:+gid"): stat
+              prints UNKNOWN for an id with no name, and chown UNKNOWN fails, which
+              stopped the restore before the mode. A pre-state with only a name, and
+              that name UNKNOWN, MUST be refused before any change, on the single path
+              and for every find member. A name recorded without its id MUST be checked
+              to resolve on the host (getent, read-only) before any change, and the
+              step refused when it does not.
+          type: security
+          enforcement: error
+        - id: C-09
+          description: |
+              The parent rule. A symbolic link among a target's parents, or a find
+              root that is a link, passes only when it resolves to a directory owned by
+              root and not writable by its group or others, every ancestor of that
+              directory up to / is owned by root and not writable by its group or others
+              unless it has the sticky bit, and every symbolic link met while resolving
+              it one component at a time (the link itself, any link it points to, and
+              any link inside a target path) is owned by root and sits in a directory
+              that meets the same ancestor test. Merged-usr links (/bin, /sbin, /lib and
+              /lib64 to usr/*) pass. A path with a ".." component is refused outright,
+              by the shell guards and by fsatomic, since the guards check the lexically
+              cleaned path while the kernel follows a link before the "..". The same
+              rule applies wherever a handler's spec refers to an unsafe symbolic link
+              among a target's parents.
+          type: security
+          enforcement: error
+        - id: C-10
+          description: |
+              Find-based Capture MUST read the selection as NUL-terminated stat fields
+              with the path last, and MUST refuse output that is not whole six-field
+              records. Every member MUST be an absolute, canonical path under one of the
+              rule's find roots, with an octal mode, and Capture MUST record the roots in
+              the pre-state. A find root with a '..' component MUST be refused, and find
+              MUST run over the cleaned roots. A member whose name is not valid UTF-8 or
+              holds U+FFFD MUST be refused at Capture, since it cannot be recorded
+              exactly. Apply and Rollback MUST check every
+              recorded member against the recorded roots before any change and refuse the
+              step when one fails; Apply MUST also refuse recorded roots that are not the
+              rule's cleaned roots. A find pre-state without recorded roots, as an earlier
+              release wrote, or with a missing or malformed member list or entry, MUST be
+              refused before any change, never read as an empty selection. Each member's
+              restore MUST check that member for a symbolic link in the same command as its
+              chown and chmod, so a refusal holds when the recorded commands run one by one.
+          type: security
+          enforcement: error
+
     acceptance_criteria:
         - id: AC-01
           description: |
@@ -127,10 +230,113 @@ spec:
               restorecon under any circumstance.
           references_constraints: [C-04]
           priority: high
+        - id: AC-09
+          description: |
+              Over a real shell: Capture refuses a symlinked target; Apply and
+              Rollback through a symlink change nothing and report failure; a find
+              root linked into a world-writable directory refuses Capture, while
+              the merged-usr /lib root does not; a find member that became a link
+              is refused on Rollback; a file capability refuses Capture only when
+              the rule declares an owner or group, for a single path and a find
+              selection alike.
+          references_constraints: [C-06]
+          priority: critical
+        - id: AC-10
+          description: |
+              With a 2,000-member selection, the apply command equals its base
+              form and the re-check spans several commands; rollback restores
+              every member with every command under 128 KiB; a failure in the
+              second restore command that reports no progress gives failure
+              (PartialRestore false) and the bounds, names the failed command,
+              and runs no further restore. Over a real shell, an apply whose
+              command exceeds the limit (1,000 members of 200-byte names) fails
+              with every member unchanged.
+          references_constraints: [C-07]
+          priority: critical
+        - id: AC-11
+          description: |
+              With 20,000 members of 14-byte paths, every command a rollback
+              sends is under 131,072 bytes after the ssh transport's sudo
+              quoting, and the restore commands cover every member. Over a real
+              shell, Capture refuses a selection with a member whose path holds
+              about 3,000 single quotes, every member unchanged, and captures a
+              member with about 1,500.
+          references_constraints: [C-07]
+          priority: critical
+        - id: AC-12
+          description: |
+              Over a real shell, with the fifth of ten members failing inside
+              the first restore command, the result is a failed rollback
+              (Success and PartialRestore false) that names 4 of 10 files
+              restored and 6 not restored, and the outcome classification kensa
+              rollback --start uses counts it as failed, not partial. A tool that
+              prints its own progress line, even with the command's nonce,
+              does not change the count.
+          references_constraints: [C-07]
+          priority: critical
+        - id: AC-13
+          description: |
+              With the owner unchanged since capture, a rollback runs no chown (a
+              chown stub that fails is never called), single path and find, by ids and
+              by names; with a different captured uid, chown runs. A find record
+              without an owner or group restores its mode alone.
+          references_constraints: [C-08]
+          priority: critical
+        - id: AC-14
+          description: |
+              A root link whose chain passes through a user-owned link, as the next
+              hop or inside the target path, is refused as a parent and as a find root;
+              a root link straight to a root directory passes, a root link inside a
+              sticky world-writable directory passes, merged-usr /lib passes, and a
+              resolved directory under a user-owned ancestor is refused.
+          references_constraints: [C-09]
+          priority: critical
+        - id: AC-15
+          description: |
+              Leaf, Leaves, Root, IdentityKept and NoCapabilities refuse a path with a
+              ".." component without running the command, and fsatomic's
+              AtomicReplace and SymlinkOnPath refuse it with the target unchanged; a
+              name merely containing two dots passes.
+          references_constraints: [C-09]
+          priority: critical
+        - id: AC-16
+          description: |
+              Over a real shell, a 2755 file recorded with the names UNKNOWN and real
+              numeric ids rolls back to 2755 with its captured group, single path and
+              find; a find selection with one member recorded as UNKNOWN without ids is
+              refused before any member changes, and so is a single path.
+          references_constraints: [C-08]
+          priority: critical
+        - id: AC-17
+          description: |
+              Over a real shell and a real find, file names holding unusual bytes are each
+              recorded as exactly one member under the root, under the file's own full
+              name, and a capture, apply and rollback puts every file back.
+          references_constraints: [C-10]
+          priority: critical
+        - id: AC-18
+          description: |
+              Capture refuses find output with a wrong field count, a trailing partial
+              record, no final NUL, or the old line format, and a find root with a '..'
+              component. Rollback and Apply refuse,
+              before any change, a pre-state with a member outside the recorded roots,
+              a relative member, a member with a '..' component, a non-octal mode, no
+              recorded roots, or a missing or malformed member list or entry; Apply
+              refuses recorded roots that are not the rule's cleaned roots.
+          references_constraints: [C-10]
+          priority: critical
+        - id: AC-19
+          description: |
+              Over a real shell and a real find, a member whose name is not valid UTF-8
+              is refused at capture with every file unchanged; a member whose name holds
+              U+FFFD is refused at capture and at rollback; the refusal says the name
+              cannot be recorded exactly; and a pre-state with a name that is not valid
+              UTF-8 cannot cross the agent wire.
+          references_constraints: [C-10]
+          priority: critical
 
     depends_on:
         - spec_id: handler-interface
           relationship: requires
-
 
     tags: [handler, capturable, tier-1, atomicity]

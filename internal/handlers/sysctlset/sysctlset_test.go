@@ -10,6 +10,7 @@ import (
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/engine"
 	"github.com/Hanalyx/kensa/internal/handlers/sysctlset"
+	"github.com/Hanalyx/kensa/internal/pathguard"
 )
 
 // @spec handler-sysctl-set
@@ -71,7 +72,7 @@ func TestCapture_AC03_RecordsRuntimeAndPersistContent(t *testing.T) {
 	// Program runtime probe.
 	tp.Results["sysctl -n 'net.ipv4.ip_forward'"] = &api.CommandResult{Stdout: "0\n"}
 	// Program persist-file existence + read.
-	tp.Results["if [ -e '/etc/sysctl.d/99-kensa_net.ipv4.ip_forward.conf' ]; then base64 '/etc/sysctl.d/99-kensa_net.ipv4.ip_forward.conf'; else printf '%s' '__KENSA_ABSENT__'; fi"] =
+	tp.Results[pathguard.Wrap("if [ -e '/etc/sysctl.d/99-kensa_net.ipv4.ip_forward.conf' ]; then base64 '/etc/sysctl.d/99-kensa_net.ipv4.ip_forward.conf'; else printf '%s' '__KENSA_ABSENT__'; fi", pathguard.Leaf("/etc/sysctl.d/99-kensa_net.ipv4.ip_forward.conf"))] =
 		&api.CommandResult{Stdout: base64.StdEncoding.EncodeToString([]byte("# old kensa\nnet.ipv4.ip_forward = 0\n"))}
 
 	h := sysctlset.New()
@@ -156,7 +157,7 @@ func TestApply_AC06_FailsCleanlyOnRuntimeRejection(t *testing.T) {
 	t.Log("// @spec handler-sysctl-set")
 	t.Log("// @ac AC-06")
 	tp := engine.NewFakeTransport()
-	tp.Results["sysctl -w 'net.invalid.key'='42'"] = &api.CommandResult{
+	tp.Results[pathguard.Wrap("sysctl -w 'net.invalid.key'='42'", pathguard.Leaf("/etc/sysctl.d/99-kensa_net.invalid.key.conf"))] = &api.CommandResult{
 		ExitCode: 1,
 		Stderr:   "sysctl: cannot stat /proc/sys/net/invalid/key: No such file or directory",
 	}
@@ -247,7 +248,7 @@ func TestCapture_Base64Failure_AbortsNoDestructiveEmpty(t *testing.T) {
 	tp := engine.NewFakeTransport()
 	tp.Results["sysctl -n 'net.ipv4.ip_forward'"] = &api.CommandResult{Stdout: "0\n"}
 	// base64 failed on an existing file: non-zero exit, empty stdout.
-	tp.Results["if [ -e '/etc/sysctl.d/99-kensa_net.ipv4.ip_forward.conf' ]; then base64 '/etc/sysctl.d/99-kensa_net.ipv4.ip_forward.conf'; else printf '%s' '__KENSA_ABSENT__'; fi"] =
+	tp.Results[pathguard.Wrap("if [ -e '/etc/sysctl.d/99-kensa_net.ipv4.ip_forward.conf' ]; then base64 '/etc/sysctl.d/99-kensa_net.ipv4.ip_forward.conf'; else printf '%s' '__KENSA_ABSENT__'; fi", pathguard.Leaf("/etc/sysctl.d/99-kensa_net.ipv4.ip_forward.conf"))] =
 		&api.CommandResult{ExitCode: 127, Stderr: "base64: command not found"}
 
 	h := sysctlset.New()

@@ -21,7 +21,9 @@ import (
 	"time"
 
 	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/agent/fsatomic"
 	"github.com/Hanalyx/kensa/internal/agent/kernelio"
+	"github.com/Hanalyx/kensa/internal/pathguard"
 	"github.com/Hanalyx/kensa/internal/prestate"
 	"github.com/Hanalyx/kensa/internal/shellcapture"
 	"github.com/Hanalyx/kensa/internal/valueguard"
@@ -166,6 +168,12 @@ func (h *Handler) Apply(ctx context.Context, transport api.Transport, params api
 // rejects the value the write errors and we abort before touching the
 // persist file (handler-sysctl-set spec AC-06).
 func (h *Handler) applyKernel(_ context.Context, k kernelio.SysctlTransport, p *Params) (*api.StepResult, error) {
+	// The persist write publishes a new inode. Refuse first, before even the
+	// runtime write, if the existing drop-in would lose hard links or extended
+	// attributes that rollback cannot put back.
+	if step := refuseIdentityLoss(p.PersistFile); step != nil {
+		return step, nil
+	}
 	if err := k.WriteSysctl(p.Key, p.Value); err != nil {
 		// A rejected value (kernel EINVAL) is a non-compliant outcome,
 		// not a transport failure — surface it as a failed step, mirroring
@@ -189,7 +197,9 @@ func (h *Handler) applyKernel(_ context.Context, k kernelio.SysctlTransport, p *
 func (h *Handler) applyShell(ctx context.Context, transport api.Transport, p *Params) (*api.StepResult, error) {
 	// Runtime first. If the kernel rejects the value, we abort before
 	// touching the persist file (handler-sysctl-set spec AC-06).
-	runtimeCmd := fmt.Sprintf("sysctl -w %s=%s", shellEscape(p.Key), shellEscape(p.Value))
+	// The persist file's guard runs with the runtime write, so a link at the
+	// drop-in is refused before the runtime value changes.
+	runtimeCmd := pathguard.Wrap(fmt.Sprintf("sysctl -w %s=%s", shellEscape(p.Key), shellEscape(p.Value)), pathguard.Leaf(p.PersistFile))
 	res, err := transport.Run(ctx, runtimeCmd)
 	if err != nil {
 		return nil, fmt.Errorf("sysctl_set: runtime apply transport error: %w", err)
@@ -204,7 +214,7 @@ func (h *Handler) applyShell(ctx context.Context, transport api.Transport, p *Pa
 	// Persist. Atomically overwrite the file with a single canonical
 	// "key = value\n" line, plus a header so future reviewers know
 	// who wrote it.
-	persistCmd := fmt.Sprintf("printf '%%s' %s > %s", shellEscape(persistContent(p.Key, p.Value)), shellEscape(p.PersistFile))
+	persistCmd := pathguard.Wrap(fmt.Sprintf("printf '%%s' %s > %s", shellEscape(persistContent(p.Key, p.Value)), shellEscape(p.PersistFile)), pathguard.Leaf(p.PersistFile))
 	res, err = transport.Run(ctx, persistCmd)
 	if err != nil {
 		return nil, fmt.Errorf("sysctl_set: persist write transport error: %w", err)
@@ -269,7 +279,7 @@ func (h *Handler) captureShell(ctx context.Context, transport api.Transport, p *
 
 	// Persist-file content: read with cat; check existence with test
 	// -e first so we can distinguish absent-vs-empty.
-	checkCmd := shellcapture.ExistenceReadCmd("-e", shellEscape(p.PersistFile), "__KENSA_ABSENT__")
+	checkCmd := pathguard.Wrap(shellcapture.ExistenceReadCmd("-e", shellEscape(p.PersistFile), "__KENSA_ABSENT__"), pathguard.Leaf(p.PersistFile))
 	persistRes, err := transport.Run(ctx, checkCmd)
 	if err != nil {
 		return nil, fmt.Errorf("sysctl_set: capture persist transport error: %w", err)
@@ -409,6 +419,7 @@ func (h *Handler) rollbackShell(ctx context.Context, transport api.Transport, ke
 	} else {
 		persistCmd = fmt.Sprintf("rm -f %s", shellEscape(persistFile))
 	}
+	persistCmd = pathguard.Wrap(persistCmd, pathguard.Leaf(persistFile))
 	if res, err := transport.Run(ctx, persistCmd); err != nil {
 		return nil, fmt.Errorf("sysctl_set: rollback persist transport error: %w", err)
 	} else if !res.OK() {
@@ -420,7 +431,10 @@ func (h *Handler) rollbackShell(ctx context.Context, transport api.Transport, ke
 	}
 
 	// Restore runtime.
-	runtimeCmd := fmt.Sprintf("sysctl -w %s=%s", shellEscape(key), shellEscape(runtimeValue))
+	// The persist file's guard runs with the runtime write, as in Apply, so a
+	// link at the drop-in stops it also when the recorded commands run one
+	// at a time.
+	runtimeCmd := pathguard.Wrap(fmt.Sprintf("sysctl -w %s=%s", shellEscape(key), shellEscape(runtimeValue)), pathguard.Leaf(persistFile))
 	if res, err := transport.Run(ctx, runtimeCmd); err != nil {
 		return nil, fmt.Errorf("sysctl_set: rollback runtime transport error: %w", err)
 	} else if !res.OK() {
@@ -444,4 +458,21 @@ func (h *Handler) rollbackShell(ctx context.Context, transport api.Transport, ke
 // shellEscape wraps s in single quotes for safe shell inclusion.
 func shellEscape(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// identityLoss reports what an existing file would lose when the kernel-IO
+// path replaces it with a new inode. Tests substitute it.
+var identityLoss = fsatomic.IdentityLoss
+
+// refuseIdentityLoss returns a failed step when path exists and replacing it
+// would lose part of its identity, or when that cannot be determined.
+func refuseIdentityLoss(path string) *api.StepResult {
+	reason, err := identityLoss(path)
+	switch {
+	case err != nil:
+		return &api.StepResult{Success: false, Detail: fmt.Sprintf("sysctl_set: refusing: cannot read the hard links and extended attributes of %s, so rollback could not be sure to restore it: %v", path, err)}
+	case reason != "":
+		return &api.StepResult{Success: false, Detail: fmt.Sprintf("sysctl_set: refusing: %s %s", path, reason)}
+	}
+	return nil
 }

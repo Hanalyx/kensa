@@ -9,6 +9,7 @@ import (
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/engine"
 	"github.com/Hanalyx/kensa/internal/handlers/pammoduleconfigure"
+	"github.com/Hanalyx/kensa/internal/pathguard"
 )
 
 // @spec handler-pam-module-configure
@@ -48,7 +49,7 @@ func TestCapture_ReturnsErrCaptureIncompleteForMissingFile(t *testing.T) {
 	t.Run("handler-pam-module-configure/AC-02", func(t *testing.T) {})
 	t.Run("handler-interface/AC-02", func(t *testing.T) {})
 	tp := engine.NewFakeTransport()
-	tp.Results["base64 '/etc/pam.d/nonexistent'"] = &api.CommandResult{
+	tp.Results[pathguard.Wrap("base64 '/etc/pam.d/nonexistent'", pathguard.Leaf("/etc/pam.d/nonexistent"), pathguard.IdentityKept("/etc/pam.d/nonexistent"))] = &api.CommandResult{
 		ExitCode: 1,
 		Stderr:   "cat: /etc/pam.d/nonexistent: No such file or directory",
 	}

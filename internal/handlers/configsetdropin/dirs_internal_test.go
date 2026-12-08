@@ -7,6 +7,7 @@ import (
 
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/agent/kernelio"
+	"github.com/Hanalyx/kensa/internal/pathguard"
 )
 
 const dropinPath = "/etc/dconf/db/local.d/00-login"
@@ -87,7 +88,10 @@ func TestRollback_RemovesCreatedDirs(t *testing.T) {
 	}
 	var rmdirs []string
 	for _, c := range f.Runs {
-		if strings.HasPrefix(c, "rmdir ") {
+		if strings.Contains(c, "rmdir ") {
+			if !strings.Contains(c, pathguard.Leaf(dropinPath)) {
+				t.Errorf("an rmdir does not check the drop-in's path in the same command: %q", c)
+			}
 			rmdirs = append(rmdirs, c)
 		}
 	}
