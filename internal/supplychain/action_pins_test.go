@@ -34,15 +34,15 @@ type actionPin struct {
 // approvedPins mirrors the spec. Changing a pin means changing both, and the
 // upstream tag must be re-verified from two sources at that time.
 var approvedPins = map[string]actionPin{
-	"actions/checkout":              {"3d3c42e5aac5ba805825da76410c181273ba90b1", "v7.0.1", 17}, // pragma: allowlist secret
-	"actions/setup-go":              {"b7ad1dad31e06c5925ef5d2fc7ad053ef454303e", "v7.0.0", 14}, // pragma: allowlist secret
+	"actions/checkout":              {"3d3c42e5aac5ba805825da76410c181273ba90b1", "v7.0.1", 18}, // pragma: allowlist secret
+	"actions/setup-go":              {"b7ad1dad31e06c5925ef5d2fc7ad053ef454303e", "v7.0.0", 15}, // pragma: allowlist secret
 	"actions/setup-python":          {"6d4fd22b20465ccc0f7354476588e8df7c9ca0e0", "v7.1.0", 1},  // pragma: allowlist secret
 	"actions/upload-artifact":       {"cf430e030ddbb5b0abf93d22962f4752f3646cd9", "v7.0.2", 3},  // pragma: allowlist secret
 	"golangci/golangci-lint-action": {"ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a", "v9.3.0", 1},  // pragma: allowlist secret
 	"sigstore/cosign-installer":     {"756fe2d284c7292c4e9b62c8a28f1e5629c59532", "v4.1.3", 1},  // pragma: allowlist secret
 }
 
-const totalExternalRefs = 37
+const totalExternalRefs = 39
 
 // usesLine captures a uses: reference and any trailing comment on the same
 // line. It is applied to workflow definitions and to composite action
