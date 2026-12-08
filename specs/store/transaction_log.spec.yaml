@@ -126,9 +126,11 @@ spec:
               column whose stored type does not convert, a missing start order), returns an
               error that is store.ErrUndecodable, because reading again cannot succeed; a read
               that fails for any other reason, including a damaged database file, does not.
-              A transaction's started and finished times, a listed transaction's id, a
-              journal entry's creation time and the statistics' times are read as zero when
-              they do not parse, and return no error.
+              Reads of a transaction's record or listing (its started and finished times, and
+              a listed transaction's id), of a journal entry's creation time and of the
+              statistics' times read a value that does not parse as zero, and return no
+              error. The session backfill's read of each host's earliest start and latest
+              finish returns ErrUndecodable for a time that does not parse.
 
           type: technical
           enforcement: error
@@ -469,9 +471,10 @@ spec:
           priority: critical
         - id: AC-23
           description: |
-              Every reader a gate, a route or recovery uses reports a stored value that
-              cannot be decoded or converted as ErrUndecodable, and a failed read as
-              something else.
+              For each column listed below, every reader of it that a gate, a route or
+              recovery uses reports a stored value that cannot be decoded or converted as
+              ErrUndecodable, and a failed read as something else. The lenient reads C-10
+              names are not covered.
           inputs:
               fixture: |
                   One open journal entry with an intent step and its pre-state, and one

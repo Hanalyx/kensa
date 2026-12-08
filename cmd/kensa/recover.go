@@ -219,17 +219,23 @@ func acknowledgedIn(report *engine.RecoveryReport, id uuid.UUID) bool {
 	return false
 }
 
-// unreachableRecovery is what a recovery that cannot reach its host did.
-// namedFault names the transaction whose stored value cannot be decoded,
-// so the by-hand route says which transaction to restore. Any other error,
-// or one that already names it, is returned as it is.
+// namedFault names transaction id when a stored value of its own record
+// cannot be decoded, so the by-hand route says which transaction to
+// restore. A refusal from a check of every transaction on the host (an
+// unfinished transaction or retained deadman work) reports another
+// transaction's read, which may not be id's, so it is returned as it is;
+// so is any other error, or one that already names id.
 func namedFault(id uuid.UUID, err error) error {
-	if errors.Is(err, store.ErrUndecodable) && !strings.Contains(err.Error(), id.String()) {
-		return fmt.Errorf("transaction %s: %w", id, err)
+	var unfinished *engine.UnfinishedTransactionError
+	var retained *engine.RetainedDeadmanError
+	if !errors.Is(err, store.ErrUndecodable) || strings.Contains(err.Error(), id.String()) ||
+		errors.As(err, &unfinished) || errors.As(err, &retained) {
+		return err
 	}
-	return err
+	return fmt.Errorf("transaction %s: %w", id, err)
 }
 
+// unreachableRecovery is what a recovery that cannot reach its host did.
 const unreachableRecovery = "the host could not be reached, so nothing was recovered or acknowledged, no retained deadman leg was canceled, and any retained-deadman gate on the host stays"
 
 // renderRecoverReport prints what a recovery run did and turns any refusal

@@ -96,6 +96,10 @@ func TestARouteThatCannotReadTheRecordRefusesWithoutDeciding(t *testing.T) {
 			execSQL(t, f, `UPDATE pre_states SET state_json='{bad' WHERE transaction_id=?`, id.String())
 			return f.engine
 		}, []string{"cannot be decoded", "by hand"}},
+		{"a journal entry whose cursor cannot be converted", func(t *testing.T, f *cancellationFixture, id uuid.UUID) *engine.Engine {
+			execSQL(t, f, `UPDATE recover_journal SET cursor='x' WHERE txn_id=?`, id.String())
+			return f.engine
+		}, []string{"cannot be decoded", "restore them by hand", "may still be armed"}},
 	} {
 		t.Run(arm.name, func(t *testing.T) {
 			f := newCancellationFixture(t)
@@ -169,9 +173,9 @@ func TestAManualRollbackRefusesAJournalItCannotAgreeWith(t *testing.T) {
 			steps[0].Mechanism = "qualified_fixture"
 			b, _ := json.Marshal(steps)
 			return string(b)
-		}, "", []string{"journal", "qualified_fixture", "by hand"}},
-		{"a journal entry that cannot be decoded", false, func([]api.Step) string { return "{bad" }, "", []string{"cannot be decoded", "by hand"}},
-		{"a journal entry whose cursor cannot be converted", true, nil, `UPDATE recover_journal SET cursor='x' WHERE txn_id=?`, []string{"cannot be decoded", "by hand"}},
+		}, "", []string{"journal", "qualified_fixture", "by hand", "may still be armed"}},
+		{"a journal entry that cannot be decoded", false, func([]api.Step) string { return "{bad" }, "", []string{"cannot be decoded", "by hand", "may still be armed"}},
+		{"a journal entry whose cursor cannot be converted", true, nil, `UPDATE recover_journal SET cursor='x' WHERE txn_id=?`, []string{"cannot be decoded", "by hand", "may still be armed"}},
 	} {
 		t.Run(arm.name, func(t *testing.T) {
 			f := newCancellationFixture(t, engine.WithRegistry(registry))

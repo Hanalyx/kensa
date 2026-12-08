@@ -232,12 +232,15 @@ func runCLI(argv []string) int {
 	}
 
 	if err != nil {
-		// A stored record that cannot be decoded is permanent: in the
-		// commands that act on a transaction, the route ends at restoring by
-		// hand, never at a command that fails the same way. rollback adds it
-		// on its --txn path only. A read-only command prints the bare error:
-		// a record it could not read says nothing about the host.
-		if cmd == "remediate" || cmd == "recover" {
+		// A stored record that cannot be decoded is permanent: recover's
+		// route ends at restoring by hand, never at a command that fails the
+		// same way. rollback adds it on its --txn path only. remediate needs
+		// none here: a refusal of its work already carries the engine's
+		// route, a failed rule is reported in its result, and its other
+		// errors (opening the store, connecting) are about the store or the
+		// host, not a transaction it acts on. A read-only command prints the
+		// bare error: a record it could not read says nothing about the host.
+		if cmd == "recover" {
 			err = engine.RouteStoreFault(err)
 		}
 		fmt.Fprintf(os.Stderr, "kensa %s: %v\n", cmd, err)

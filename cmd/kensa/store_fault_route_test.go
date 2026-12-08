@@ -11,8 +11,14 @@ import (
 	"strings"
 	"testing"
 
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/agent/transport/local"
 	"github.com/Hanalyx/kensa/internal/engine"
+	"github.com/Hanalyx/kensa/internal/handlers/filecontent"
 	"github.com/Hanalyx/kensa/internal/store"
 )
 
@@ -242,6 +248,98 @@ func TestAReadOnlyCommandPrintsNoByHandRoute(t *testing.T) {
 			}
 			if after := storeRows(t, dbPath); after != before {
 				t.Fatalf("the command changed the store")
+			}
+			if raw, err := os.ReadFile(path); err != nil || string(raw) != string(target) {
+				t.Fatalf("the target changed: %q %v", raw, err)
+			}
+		})
+	}
+}
+
+// twoTransactionCLIFixture records, on host fixture.invalid, a committed
+// transaction (finished, its record intact) and then a run's own outcome
+// whose completion is unknown, with a step pending. It returns the store's
+// path, the committed transaction's target, and both ids.
+func twoTransactionCLIFixture(t *testing.T) (dbPath, path string, finished, other uuid.UUID) {
+	t.Helper()
+	dir := t.TempDir()
+	path = filepath.Join(dir, "target")
+	if err := os.WriteFile(path, []byte("before\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	dbPath = filepath.Join(dir, "store.db")
+	s, err := store.OpenSQLite(ctx, dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := func(id uuid.UUID, status api.TransactionStatus, marker store.Resolution) {
+		pre, err := filecontent.New().Capture(ctx, local.New(), api.Params{"path": path, "content": "changed\n"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		pre.StepIndex = 0
+		now := time.Now().UTC()
+		steps := []api.StepResult{{StepIndex: 0, Mechanism: "file_content", Capturable: true, Success: true}}
+		if err := s.PrepareTransaction(ctx, api.JournalEntry{TxnID: id, HostID: "fixture.invalid", RuleID: "fixture", CreatedAt: now, Intent: []api.Step{{Index: 0, Mechanism: "file_content", Params: api.Params{"path": path, "content": "changed\n"}}}}, []api.PreState{*pre}); err != nil {
+			t.Fatal(err)
+		}
+		result := &api.TransactionResult{TransactionID: id, Status: status, Steps: steps, StartedAt: now, FinishedAt: now, Envelope: &api.EvidenceEnvelope{SchemaVersion: "v2", TransactionID: id, HostID: "fixture.invalid", RuleID: "fixture", Decision: status, StartedAt: now, FinishedAt: now, ApplySteps: steps, Signature: []byte{}}}
+		if err := s.PersistOutcome(ctx, result, marker); err != nil {
+			t.Fatal(err)
+		}
+	}
+	finished, other = uuid.New(), uuid.New()
+	record(finished, api.StatusCommitted, store.Resolution{})
+	record(other, api.StatusRollbackFailed, store.Resolution{QuiescenceUnknown: true, Pending: []int{0}})
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// As in panelUnknownCLIFixture: the CLI constructs its SSH transport,
+	// and this shim runs only the fixture's own commands, on this machine.
+	shim := filepath.Join(dir, "ssh")
+	body := "#!/bin/sh\nfor arg do last=$arg; done\ncase \"$*\" in *ControlMaster*|*' -O '*) exit 0;; esac\nexec sh -c \"$last\"\n"
+	if err := os.WriteFile(shim, []byte(body), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	t.Setenv("KENSA_NO_AGENT", "1")
+	t.Setenv("KENSA_SIGNING_KEY", "")
+	return dbPath, path, finished, other
+}
+
+// A manual rollback refused because another transaction's record on the
+// host cannot be decoded does not name the rollback's own transaction as
+// the one whose record failed: the refusal comes from a check of every
+// transaction on the host, and its route names no transaction it cannot
+// tell.
+//
+// @spec recovery-replay
+// @ac AC-32
+func TestARollbackRefusedForAnotherTransactionsRecordDoesNotNameItsOwn(t *testing.T) {
+	t.Log("// @spec recovery-replay\n// @ac AC-32")
+	for _, arm := range []struct {
+		name   string
+		update string
+	}{
+		{"another transaction's deadman legs cannot be decoded", `UPDATE transaction_resolution SET deadman_legs_json='{bad' WHERE txn_id=?`},
+		{"another transaction's journal id cannot be parsed", `UPDATE recover_journal SET txn_id='bad-id' WHERE txn_id=?`},
+	} {
+		t.Run(arm.name, func(t *testing.T) {
+			dbPath, path, finished, other := twoTransactionCLIFixture(t)
+			corrupt(t, dbPath, arm.update, other.String())
+			before := storeRows(t, dbPath)
+			target, _ := os.ReadFile(path)
+			code, stderr := cliStderr(t, "--db="+dbPath, "rollback", "--txn="+finished.String(), "--host=fixture.invalid", "--user=fixture")
+			if code == 0 {
+				t.Fatalf("the rollback succeeded beside a corrupted record:\n%s", stderr)
+			}
+			byHand(t, "the refusal", stderr)
+			if strings.Contains(stderr, "transaction "+finished.String()+": ") {
+				t.Fatalf("the refusal names the rollback's own transaction as the one whose record failed:\n%s", stderr)
+			}
+			if after := storeRows(t, dbPath); after != before {
+				t.Fatalf("the rollback changed the store")
 			}
 			if raw, err := os.ReadFile(path); err != nil || string(raw) != string(target) {
 				t.Fatalf("the target changed: %q %v", raw, err)

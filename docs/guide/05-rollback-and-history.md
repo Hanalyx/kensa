@@ -166,14 +166,18 @@ left on its record, and a scan do not hold the host. A record Kensa cannot
 read is never taken as an answer: the command is refused with nothing
 changed. If the read failed, run the command again (when the check of a
 run's own pending steps could not read its records, the refusal still names
-that run's rollback, which checks again). If `remediate`, `recover` or
-`rollback --txn` reads a stored value that cannot be decoded or converted,
-as in an edited store, the refusal is permanent and says to restore the
-host by hand (below). Read-only commands such as `kensa history` print the
-store's error alone. A transaction's started and finished times, a listed
+that run's rollback, which checks again). If a refusal by `remediate`,
+`recover` or `rollback --txn` comes from a stored value that cannot be
+decoded or converted, as in an edited store, the refusal is permanent and
+says to restore the host by hand (below). A recovery refused for a newer
+entry or for retained deadman work still also prints its advice to run
+recovery again; follow the by-hand route. Read-only commands such as
+`kensa history` print the store's error alone. A transaction's started and
+finished times wherever its record is read or listed, a listed
 transaction's id, a journal entry's creation time and the history
 statistics' earliest and latest times are still read as zero when they do
-not parse, and a store file whose pages are damaged is reported as the
+not parse; `kensa migrate` refuses such a start or finish time as
+undecodable. A store file whose pages are damaged is reported as the
 database's own error. The check and the new transaction's first durable write are
 one step under the store's write lock, so two `kensa` processes sharing a
 store are never both admitted. `remediate` also checks before it
@@ -261,11 +265,15 @@ recorded a deadman or restoration-gate timer (a systemd timer or an at
 job), it may still be armed on the host and write the captured pre-states
 when it fires; check the host for it before you restore by hand.
 
-When a refusal says a stored record cannot be decoded, the refusal names
-the transaction where its record can be read that far. `kensa history
---txn` prints a finished transaction's record, but not an interrupted one,
-and not a record that cannot be decoded, so restore the host from what you
-know of the change that transaction made.
+When a refusal says a stored record cannot be decoded, it names the
+transaction when the value is in that transaction's own record. A refusal
+from a check of every transaction on the host names none; `kensa history`
+lists the host's transactions if their records can be read. `kensa
+history --txn` prints a finished transaction's record, but not an
+interrupted one, and it may not print a record that cannot be decoded. It
+does print one whose only undecodable value is in its safety record or
+its journal entry. Otherwise, restore the host from what you know of the
+change that transaction made.
 
 A manual rollback records nothing durable while it runs, and it does not
 hold the host: new work started in another `kensa` process while it runs,

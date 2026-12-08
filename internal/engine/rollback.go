@@ -341,7 +341,7 @@ func (e *Engine) pendingProblem(ctx context.Context, record *api.TransactionReco
 		return "", errors.New("the transaction's record or safety record was not found")
 	}
 	cannot := fmt.Sprintf("pending step indices %v cannot all be restored by Kensa", marker.Pending)
-	tail := "; restore them by hand from the transaction's captured pre-states, which kensa history --txn shows; no command in this release clears the record, so this store keeps refusing new work on the host"
+	tail := "; restore them by hand from the transaction's captured pre-states, which kensa history --txn shows" + timerClause + "; no command in this release clears the record, so this store keeps refusing new work on the host"
 	if _, valid := pendingSet(marker.Pending, record.PreStates); !valid {
 		return cannot + ": they do not match the captured pre-states" + tail, nil
 	}
