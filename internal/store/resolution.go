@@ -47,8 +47,9 @@ type RetainedDeadman struct {
 	Legs          []DeadmanLeg
 	// RestorationIdle: the only leg is the transaction's restoration gate
 	// and its completion is known, so no restoration of it is running. New
-	// work is still refused by it; another entry's recovery is not, nor a
-	// manual rollback of an entry prepared after it.
+	// work is still refused by it; another entry's recovery is not. Its
+	// holder is unfinished, so a manual rollback of another transaction is
+	// refused beside it by the admission rule, not by the gate.
 	RestorationIdle bool
 	// StartSeq is the order the transaction's journal entry was prepared
 	// in; StartKnown is false when the entry has no recorded order, which

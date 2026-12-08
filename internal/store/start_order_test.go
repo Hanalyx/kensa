@@ -16,10 +16,10 @@ import (
 // An order whose rows are all gone (the largest, pruned) can be given
 // again: no remaining row is compared with it.
 //
-// @spec recovery-replay
-// @ac AC-29
+// @spec transaction-log
+// @ac AC-21
 func TestTheStartOrderOutlivesTheJournalEntry(t *testing.T) {
-	t.Log("// @spec recovery-replay\n// @ac AC-29")
+	t.Log("// @spec transaction-log\n// @ac AC-21")
 	ctx := context.Background()
 	s := newTestStore(t)
 	prepare := func(id uuid.UUID) {

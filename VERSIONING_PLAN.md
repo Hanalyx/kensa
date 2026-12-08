@@ -293,14 +293,24 @@ Current phase. Indicates:
   This designation authorizes neither product implementation nor publication.
 - **Draft cancellation restoration exception, approval dated 2026-12-04;
   pending implementation and release review.** The founder approved a
-  separate change-specific pre-1.0 exception for four corrective changes.
+  separate change-specific pre-1.0 exception for four corrective changes,
+  and on 2026-12-07 widened the first and added a fifth.
   Later technical review narrows the implementation as stated below; those
   technical rulings are not additional founder approval. Subject to the
   existing gates, the approved changes may ship in a pre-1.0 MINOR release:
 
   1. Restore an unsuccessful Apply only for internally qualified handlers
-     with complete capture and acknowledged completion. No production
-     handler is enabled in this release; only a test fixture uses the path.
+     with complete capture and acknowledged completion. During a run, no
+     production handler is enabled in this release; only a test fixture
+     uses the path. **Widened on 2026-12-07:** a manual kensa rollback
+     --txn of a run's own outcome restores, for production handlers, the
+     steps left pending, whether its deadman covered them or their
+     completion was lost and then acknowledged, including a step whose
+     Apply failed. A lost completion is restored only after the operator's
+     quiescence acknowledgment. Each step's captured pre-state must pass
+     recovery's validator, and the restore runs through the handler's own
+     Rollback. Any other pending step refuses before any change. Closing
+     such a record as applied without restoring it is not authorized.
   2. Allow TransactionResult.Error on rollback_failed and partially_applied,
      and on a resolved outcome whose cleanup failed, including rolled_back,
      committed, staged and recovered. Preserve the truthful physical outcome.
@@ -313,6 +323,11 @@ Current phase. Indicates:
      deadline expiry. Cancellation stops new work. Restoration and recording
      retain owned contexts; no new active-caller compensation deadline is
      imposed and each post-cancel inverse gets its own bound.
+  5. **Added on 2026-12-07:** one unfinished transaction per host. New
+     remediation, plan execution and manual rollback on a host are refused
+     while any other transaction on that host is unfinished. Internal
+     migration 4 refuses, changing none of its contents, a store that holds transactions
+     interrupted under v0.13.0 or earlier.
 
   **Implementation narrowed by technical review:** only the uncertain step
   is skipped; earlier eligible steps retain their compensation. Caller-supplied
@@ -350,8 +365,8 @@ Current phase. Indicates:
   leave a conservative timer gate; explicit acknowledgment releases it.
 
   This scope adds no public signature or field and changes neither
-  `Capturable`, the capture payload nor the evidence schema. It does not
-  authorize new initial policy refusals, a remote job owner, durable
+  `Capturable`, the capture payload nor the evidence schema. Apart from
+  item 5, it does not authorize new initial policy refusals, a remote job owner, durable
   manual-restore identity, or the separate change to runner and detection
   errors on cancellation.
   The release notes must include the consumer compatibility assessment

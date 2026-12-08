@@ -59,9 +59,9 @@ func admitted(t *testing.T, f *cancellationFixture) {
 // new work.
 //
 // @spec recovery-replay
-// @ac AC-27
+// @ac AC-32
 func TestNewWorkWaitsForTheHostsUnfinishedTransaction(t *testing.T) {
-	t.Log("// @spec recovery-replay\n// @ac AC-27")
+	t.Log("// @spec recovery-replay\n// @ac AC-32")
 	ctx := context.Background()
 	host := "fixture"
 	recoverPlain := func(t *testing.T, f *cancellationFixture, id uuid.UUID) {
@@ -189,9 +189,9 @@ func TestNewWorkWaitsForTheHostsUnfinishedTransaction(t *testing.T) {
 // pending all admit new work.
 //
 // @spec recovery-replay
-// @ac AC-27
+// @ac AC-32
 func TestFinishedTransactionsAdmitNewWork(t *testing.T) {
-	t.Log("// @spec recovery-replay\n// @ac AC-27")
+	t.Log("// @spec recovery-replay\n// @ac AC-32")
 	applied := []api.StepResult{{StepIndex: 0, Mechanism: "file_content", Capturable: true, Success: true}}
 	for _, arm := range []struct {
 		name  string

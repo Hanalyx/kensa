@@ -420,6 +420,10 @@ func scanWithOptionalOverrides(ctx context.Context, scanner ScannerBackend, tran
 // machine which host it is, so another name or address for the same
 // machine is not matched. An empty host name is checked against the
 // retained work of every host.
+// A host holds one unfinished transaction at a time: while another
+// transaction on it is interrupted, has steps still to restore, or has an
+// unknown completion, new work is refused the same way, with an Error
+// naming that transaction and the command that finishes it.
 // There is no library call that acknowledges retained work; run
 // kensa --db STORE recover --host H --txn UUID --acknowledge-quiescence
 // against the same store.
@@ -491,18 +495,17 @@ func remediateWithOptionalOverrides(ctx context.Context, scanner ScannerBackend,
 // Rollback executes rollback for the past transaction identified by
 // txnID, using pre-state loaded from the transaction log. Returns
 // the [RollbackResult] for the operation.
-// Recorded unknown quiescence and a retained deadman are refused. A
-// restoration gate refuses it too, except the idle gate of a transaction
-// prepared before txnID's. The order is the start order set when each
-// transaction was prepared, read from its journal entry while it has one
-// and from its transaction record after. The idle gate of a transaction
-// prepared after txnID's refuses it and names a plain kensa recover, which
-// restores that transaction first, and then this rollback again; txnID's
-// own idle gate names the plain recover that finishes it; and when the
-// order of the two is unknown (txnID never prepared, it was recorded by an
-// earlier release beside a gate left from before the upgrade, or the store
-// was edited) the refusal says so, says that releasing the gate does not
-// establish the order, and asks for the host to be checked. Kensa first
+// Recorded unknown quiescence and a retained deadman are refused, and so is
+// a running restoration gate. While another transaction on the host is
+// unfinished, the rollback is refused before any change, naming that
+// transaction and the command that finishes it; txnID's own idle gate
+// names the plain kensa recover that finishes it. For a run's own outcome
+// whose record lists steps still to restore, the rollback also restores
+// those steps from their captured pre-states with each mechanism's own
+// rollback, whether the run's deadman covered them or their completion was
+// lost and then acknowledged, including a step whose Apply failed, and the
+// record resolves once every recorded step is restored; a
+// pending step that cannot be restored refuses before any change. Kensa first
 // lists each retained scheduler identity; the operator confirms on that host
 // that remote work stopped and every listed timer completed its rollback or is
 // gone without running, then uses
@@ -582,6 +585,10 @@ func (k *Kensa) Plan(ctx context.Context, host HostConfig, rule *Rule) (*Plan, e
 // machine which host it is, so another name or address for the same
 // machine is not matched. An empty host name is checked against the
 // retained work of every host.
+// A host holds one unfinished transaction at a time: while another
+// transaction on it is interrupted, has steps still to restore, or has an
+// unknown completion, new work is refused the same way, with an Error
+// naming that transaction and the command that finishes it.
 // There is no library call that acknowledges retained work; run
 // kensa --db STORE recover --host H --txn UUID --acknowledge-quiescence
 // against the same store.

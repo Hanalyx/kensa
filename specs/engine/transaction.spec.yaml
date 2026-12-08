@@ -1022,17 +1022,23 @@ spec:
         - id: AC-48
           description: |
               Manual rollback cannot close or report success for a terminal transaction whose
-              failed step remains pending.
+              failed step remains pending: it restores the step from its captured pre-state,
+              and closes the record only once it is restored.
           inputs:
               fixture: |
                   A terminal rollback_failed transaction with one pending failed step; repeat
-                  with an earlier successful capturable step followed by the pending failed step.
+                  with an earlier successful capturable step followed by the pending failed
+                  step; each with the pending step's restoration succeeding and failing.
+                  Through the CLI, the same, and each again with a step the run could not
+                  capture.
           expected_output:
               assertions: |
-                  The one-step arm restores nothing and returns non-success. The two-step arm
-                  restores only the earlier successful step and returns non-success. Both name
-                  the pending failed index, preserve the original status and never say the host
-                  is unchanged.
+                  When the restoration succeeds, every step is at its bytes from before, the
+                  status is rolled_back and the record is resolved, and the CLI exits 0. When
+                  it fails, the result is non-success at the pending index, never says the
+                  host is unchanged, and the status and pending marker are kept. With a step
+                  the run could not capture, the CLI restores every captured step, says the
+                  rollback is incomplete and exits nonzero.
           references_constraints: [C-09, C-22]
           priority: critical
 

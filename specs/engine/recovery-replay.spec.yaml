@@ -592,7 +592,9 @@ spec:
           description: |
               An entry is refused while a newer entry on its host has steps still to restore,
               whoever wrote its outcome, and the refusal names that entry and how to restore
-              it first. Its acknowledgment still lands.
+              it first. Its acknowledgment still lands. Beside a newer run's own outcome with
+              a step pending, a state only a store written without the admission rule holds,
+              neither is restored and the refusal says so.
           inputs:
               fixture: |
                   An older entry with an at leg and its completion unknown, and a newer entry
@@ -601,9 +603,7 @@ spec:
                   wrote as rollback_failed with a step pending, a newer one whose run outcome
                   has nothing pending, and a newer one on another host. Separately, on one
                   file, an older open entry and a newer run whose own rollback failed with
-                  its step pending. Separately, beside such a newer run, an older entry that
-                  waits on its idle restoration gate: acknowledged with no legs, or parked by
-                  a plain recovery after its timers were confirmed gone.
+                  its step pending.
           expected_output:
               assertions: |
                   The older entry's acknowledgment is refused with the newer transaction named
@@ -613,61 +613,51 @@ spec:
                   ends at its bytes from before both. Beside a newer entry that waits for an
                   acknowledgment, the older one is refused with newer_restoration_pending and
                   nothing is restored. Beside a newer run's own failed outcome the older one is
-                  refused the same way, and the refusal names kensa rollback --txn for the
-                  newer one. A newer outcome with nothing pending, and an entry on another
-                  host, do not hold the older one back. On one file, the older entry is
-                  refused with the file at the newer run's change; kensa rollback --txn of the
-                  newer run puts it at the older entry's change, and a plain recovery then
-                  restores the older one, leaving the file at its bytes from before both.
-                  Beside an older entry's idle gate, following only the printed advice ends
-                  at the original bytes: the manual rollback it names is not refused by that
-                  gate, the next recovery restores the older entry, the file ends at its bytes
-                  from before both, and new work is admitted.
+                  refused the same way, the refusal says Kensa restores neither and names no
+                  kensa rollback, and the newer run's manual rollback is refused beside the
+                  older entry; the file keeps the newer run's change. A newer outcome with
+                  nothing pending, and an entry on another host, do not hold the older one
+                  back.
           references_constraints: [C-01, C-06, C-07]
           priority: critical
 
         - id: AC-29
           description: |
-              A manual rollback passes only the idle restoration gates of transactions
-              prepared before the one it rolls back, by the start order set at PREPARE and
-              read from the transaction's journal entry or, once that is cleared, its
-              record. Such a holder has sent no restoring command since the later change,
-              since recovery refuses it while that change is on the host. Any other gate
-              refuses the rollback before any change: a newer transaction's idle gate names
-              a plain kensa recover and then the rollback again, its own names the plain
-              recover that finishes it, and an unknown order is named as unknown, with
-              releasing the gate named as not establishing it and the host to be checked.
+              A manual rollback is refused, before any change, while another transaction on
+              its host is unfinished, naming that transaction and the command that finishes
+              it; by its own idle restoration gate, naming the plain recover that finishes
+              it; and by a running gate or recorded timers. The rollback of a run's own
+              outcome with steps pending also restores those steps from their captured
+              pre-states with the handler's own Rollback, whether its deadman covered them
+              or their completion was lost and then acknowledged, including a step whose
+              Apply failed, and resolves the record once every recorded step is restored; a
+              lost completion is refused until it is acknowledged, and a pending step Kensa
+              cannot restore refuses before any change.
           inputs:
               fixture: |
-                  On one shared file, an entry waiting on its own idle gate, beside a run
-                  outcome whose own rollback failed prepared after it, and beside a committed
-                  transaction or a run outcome prepared before it; an entry whose completion
-                  was unknown, acknowledged behind a newer committed transaction; an entry
-                  rolled back manually on its own idle gate; a committed transaction whose
-                  record has no start order; a committed transaction recorded by an earlier
-                  release, beside a gate prepared since the upgrade and beside one from
-                  before it; and a store in which the order survives the committed
-                  transaction's cleared journal entry. Separately, a newer run outcome
-                  beside an older entry whose restoration gate is running, or whose timers
-                  are recorded, and the CLI's refusal for an unknown order.
+                  A committed transaction on one file beside a later interrupted entry on
+                  another, with its completion known or unknown, through the engine and the
+                  CLI. A run outcome whose deadman covered its failed step, with the file as
+                  the deadman left it, as the run left it, and half written. A run outcome
+                  whose pending step has no captured pre-state, and one whose pending step
+                  was not captured. A run with no deadman whose write landed and whose
+                  completion was lost (SSH exit 255). A newer run outcome beside an older
+                  entry whose restoration gate is running, or whose timers are recorded.
           expected_output:
               assertions: |
-                  The acknowledged entry is refused, naming kensa rollback --txn for the
-                  committed transaction, and parks; that rollback passes its gate, and a
-                  plain recovery then resumes it. A target prepared after the gated entry is
-                  rolled back first and the entry recovers after it. A target prepared
-                  before it, or recorded by an earlier release beside a gate prepared since,
-                  is refused with the file unchanged, naming the gate's transaction, a plain
-                  kensa recover and the rollback again; following that advice runs the
-                  recovery, then the rollback. A target on its own idle gate is refused,
-                  naming the plain recover that finishes it. A target with no recorded
-                  order, or recorded by an earlier release beside a gate from before the
-                  upgrade, is refused with the file unchanged; the refusal says the order is
-                  unknown, that releasing the gate does not establish it, and to check the
-                  host, names each transaction once, and names no plain recover. In every arm
-                  that follows the advice the file ends at its bytes from before every
-                  transaction and new work is admitted. Beside a running gate or recorded
-                  timers the manual rollback is refused and the file is unchanged.
+                  The committed transaction's rollback is refused with its file unchanged,
+                  naming the interrupted entry and its plain recover or acknowledgment;
+                  following that, the rollback runs and both files end at their bytes from
+                  before. Each covered-step rollback, following the refusal's printed
+                  rollback, leaves the file at its bytes from before, resolves the record
+                  and admits new work. An unrestorable pending step refuses the rollback
+                  with the file unchanged, and the refusal of new work names no rollback.
+                  The lost completion's new work is refused naming the acknowledgment and
+                  its rollback is refused with the file unchanged; after the
+                  acknowledgment, new work is refused naming the rollback, which leaves the
+                  file at its bytes from before, resolves the record and admits new work.
+                  Beside a running gate or recorded timers the manual rollback is refused
+                  and the file is unchanged.
           references_constraints: [C-01, C-06, C-07]
           priority: critical
 
@@ -712,37 +702,29 @@ spec:
 
         - id: AC-32
           description: |
-              Recovery does not restore an entry while a transaction prepared after it on
-              its host, or not known to be older, has no journal entry and still carries
-              its change: committed, staged, partially applied, or a run outcome with
-              steps pending. It refuses before any restoring command and names kensa
-              rollback --txn for that transaction, or says the order is unknown and asks
-              for the host to be checked. Following the printed text ends at the bytes
-              from before every transaction.
+              A host holds one unfinished transaction: new work and an executed plan beside
+              one are refused before any change, and the refusal names the command that
+              finishes it. Following only the printed text finishes it, restores its file
+              and admits the new work. A finished transaction holds nothing.
           inputs:
               fixture: |
-                  A two-step entry whose restoration of one step would fail, beside a newer
-                  committed transaction on its other file. An older entry and a committed
-                  transaction on one file, and a newer entry on another file whose
-                  restoration fails cleanly once. A committed transaction rolled back before
-                  the older entry's recovery. A newer committed transaction with no recorded
-                  order. In the store, transactions of each status, older and newer, on the
-                  host and elsewhere, with and without a recorded order, and order 0 against
-                  entries above and at the mark.
+                  On one host, in turn: an interrupted entry; one whose completion is
+                  unknown; a run whose own rollback left a step pending, as rollback_failed
+                  and as errored; a recorded outcome with a step pending and its completion
+                  unknown; a recovery that did not finish. A plan executed beside an
+                  interrupted entry. Then a committed run, an unrestorable residual with
+                  nothing pending, a partially applied run, and an errored run with nothing
+                  pending.
           expected_output:
               assertions: |
-                  The two-step entry is refused with no step restored, naming the committed
-                  transaction's rollback; that rollback runs, and recovery then restores both
-                  files. In the three-transaction case the newer entry parks, the older one is
-                  refused, the committed transaction's rollback is refused behind the newer
-                  gate, a plain recover finishes the newer entry and again refuses the older
-                  one naming the rollback, the rollback then runs, and the older entry
-                  recovers last; both files end at their original bytes and new work is
-                  admitted. A rolled-back committed transaction does not refuse the older
-                  entry. A newer change with no recorded order refuses, saying the order is
-                  unknown and to check the host. The store names exactly the newer carrying
-                  transactions on the host, the unordered one first, and order 0 only
-                  against an entry at or below the mark.
+                  Each refusal leaves the host unchanged and names, in order, the
+                  transaction and a plain kensa recover; the acknowledgment precondition and
+                  kensa recover --txn --acknowledge-quiescence; or kensa rollback --host
+                  --txn. After the acknowledgment of an outcome with a step pending, the next
+                  refusal names its rollback. Following each route leaves the file at its
+                  bytes from before, the transaction settled, and the new work committed. The
+                  plan is refused, then committed after a plain recover. Every finished
+                  transaction admits new work.
           references_constraints: [C-01, C-06, C-07]
           priority: critical
 

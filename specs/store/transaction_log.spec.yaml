@@ -296,7 +296,10 @@ spec:
               assertions: |
                   After migration each legacy terminal byte/signature is identical; no new
                   unresolved marker is backfilled for legacy terminal rows; none becomes
-                  eligible solely due to leftover journal.
+                  eligible solely due to leftover journal. A journal row with no terminal
+                  row, a transaction interrupted under the earlier release, refuses the
+                  migration: the error names it and the earlier release's kensa recover, and
+                  the store file is byte-identical afterwards.
           references_constraints: [C-06, C-07]
           priority: critical
         - id: AC-15
@@ -408,9 +411,10 @@ spec:
               Journal entries keep the order in which they were prepared.
           inputs:
               fixture: |
-                  A schema-3 store with two journal entries whose wall-clock times run against
-                  their insertion order, migrated; then entries prepared on two hosts, the
-                  newest cleared, and one more prepared.
+                  A schema-3 store with two journal entries, each left behind beside its
+                  terminal row, whose wall-clock times run against their insertion order,
+                  migrated; then entries prepared on two hosts, the newest cleared, and one
+                  more prepared.
           expected_output:
               assertions: |
                   The migrated entries are numbered in insertion order, and every new entry

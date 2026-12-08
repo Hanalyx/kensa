@@ -379,11 +379,15 @@ document (or the rows) for the compliance verdict.
 
 `remediate` is the same, with one exception. When a rule is refused
 because the host still has deadman work retained from an earlier
-transaction, `remediate` prints each refused rule to stderr, with the
-retained timers and the command that acknowledges them, and exits `1`
+transaction, or another transaction there is unfinished, `remediate`
+prints each refused rule to stderr, with the retained timers or the
+unfinished transaction and the command that finishes it, and exits `1`
 ("could not proceed"). The result document on stdout is still complete
-and valid in every output format. See
-[05 · Rollback and history](05-rollback-and-history.md#retained-deadman-work).
+and valid in every output format. A host holds one unfinished transaction
+at a time: after an interruption or a failed rollback, run the command
+the refusal names, then remediate again. See
+[05 · Rollback and history](05-rollback-and-history.md#one-unfinished-transaction-per-host)
+and [retained deadman work](05-rollback-and-history.md#retained-deadman-work).
 
 ## Next
 

@@ -133,8 +133,8 @@ gate". Only the outcome with nothing left pending removes the gate:
 - A restoration that fails with a definite error keeps its journal entry
   while a step is pending. Any other terminal outcome, including a
 rollback_failed or partially_applied run, stays an operator decision
-through `kensa rollback --txn`; manual rollback keeps the existing
-failed-step skip, and it records no restoration gate of its own.
+through `kensa rollback --txn`, which records no restoration gate of its
+own.
 
 A step whose restoration fails every time keeps the host gated, and each
 plain `recover` tries it again and fails the same way. `recover` prints
@@ -147,69 +147,102 @@ not have run, and the acknowledgment resumes it. Fix
 it on the host (for example a full disk,
 a read-only mount or a changed permission), then run a plain `recover`:
 it resumes the pending step, and the gate is removed once nothing is left
-pending. A step that can never be restored keeps the host gated; there is
-no command that clears the gate without restoring the step.
+pending. A step that can never be restored keeps the host gated; this
+release has no command that clears the gate without restoring the step.
 
-Interrupted transactions on one host are restored newest first, by the
-order in which they were prepared, so a file two of them changed ends at
-its bytes from before both. Each transaction keeps that order on its
-record, so a committed transaction has one too. Recovery refuses a
-transaction, before it sends any restoring command, while one prepared
-after it on the same host still has steps to restore or still carries
-its change: an interrupted or failed transaction, or a committed, staged
-or partially applied one. The refusal (`newer_restoration_pending`) names
-that transaction and how to restore it first: recover it, or roll it back
-with `kensa rollback --txn`. Then recover this one.
+### One unfinished transaction per host
 
-This refuses more than it must when the two transactions changed
-different files. An interrupted transaction followed by later committed
-work on the same host is recovered only once that work is rolled back,
-newest first. Transactions recorded by an older release are ordered
-before every transaction this release prepares; see
-[Transactions left by older releases](#transactions-left-by-older-releases).
-When the order is not known, recovery refuses, says so, and asks you to
-check the host's state before you choose what to restore.
+A host holds at most one unfinished transaction. New work is admitted on a
+host only while no other transaction there is unfinished:
 
-`kensa rollback --txn` checks this order only against restoration gates.
-The rollback passes the idle gate of a transaction prepared before the
-one it rolls back. That transaction has sent no restoring command since
-the later change: recovery does not restore it while that change is on
-the host, and new work is refused from its first restoring command until
-nothing is pending. So the rollback a refusal names goes ahead while the
-older transaction waits, and a newer transaction is rolled back before an
-older one is recovered. It is refused, before anything changes, by:
+- one with no recorded outcome: still running, or interrupted;
+- one whose record still lists a step to restore, whatever its status;
+- one whose completion is unknown;
+- one that holds recorded timers or a restoration gate.
 
-- the idle gate of a transaction prepared after the one you roll back: the
-  refusal names a plain `kensa recover`, which restores that transaction
-  first; then run the rollback again;
+A committed, staged, partially applied, rolled-back or recovered
+transaction, a failed one with nothing left to restore, and a scan do not
+hold the host. The check and the new transaction's first durable write are
+one step under the store's write lock, so two `kensa` processes sharing a
+store are never both admitted. `remediate` also checks before it
+captures anything, so a refused rule sends no command to the host.
+
+The refusal names the unfinished transaction and the command that
+finishes it:
+
+- an interrupted transaction, or a recovery that did not finish: a plain
+  `kensa recover --host HOST`. While a `kensa` process is still running
+  that transaction, `recover` refuses and changes nothing; run it once that
+  process has ended;
+- a completion that is unknown: the acknowledgment, `kensa recover --host
+  HOST --txn UUID --acknowledge-quiescence`, after the host checks it
+  names; the next refusal then names anything still to restore;
+- a run whose own rollback left a step to restore, which recovery does
+  not resume: `kensa rollback --host HOST --txn UUID`.
+
+Run the command it names, then run the new work again. After an
+interruption or a failed rollback, nothing new runs on that host until
+that transaction is finished.
+
+Interrupted transactions are still restored newest first, by the order in
+which they were prepared. With one unfinished transaction per host that
+order matters only for a store written without this rule, or one edited
+by hand. There, an older
+interrupted transaction beside a newer run with a step to restore is
+refused, and Kensa restores neither; restore the host by hand to its state
+before both.
+
+`kensa rollback --txn` is refused, before anything changes, by:
+
+- another unfinished transaction on the host: the refusal names it and the
+  command that finishes it; run that, then the rollback again;
 - the idle gate of the transaction you roll back, when it has a recorded
   outcome: the refusal names the plain `kensa recover` that finishes its
   restoration, and the rollback is not needed;
-- an idle gate whose order against the transaction you roll back is not
-  known (that transaction never prepared, it was recorded by an older
-  release beside a gate left from before the upgrade, or the store was
-  edited): the refusal says the order is unknown and that releasing the
-  gate does not establish it. Recovering the waiting transaction and then
-  rolling back the other can leave the waiting one's change on the host,
-  so check the host's state before you choose what to restore;
 - a running gate, or recorded timers.
 
 A transaction still waiting in recovery, with no recorded outcome yet, is
 not found by `kensa rollback --txn` at all; `kensa recover` restores it.
-Against a newer transaction that holds no gate, `kensa rollback --txn`
-does not check the order: when a newer transaction on the host holds
-steps a run could not restore, roll it back before you recover or roll
-back an older one.
+
+When the transaction you roll back is a run whose own rollback left steps
+to restore, the rollback also restores the steps left pending, whether
+its deadman covered them or their completion was lost and then
+acknowledged, including a step whose apply failed. Each is restored from
+its captured pre-state, which must pass the same check recovery uses,
+with the mechanism's own rollback, as the deadman or recovery would have.
+The write is the same whether or not the deadman already ran. A lost
+completion is refused until you acknowledge it. When every step the run
+recorded is restored, the transaction becomes `rolled_back` and the host
+is free for new work. A pending step Kensa cannot restore refuses the
+rollback before any change, and the refusal of new work says so.
+
+When a pending step cannot be restored by Kensa, restore it by hand.
+`kensa history --txn UUID` prints the transaction's record, including the
+captured pre-state of each step. No command in this release clears that
+transaction's record, and editing the store by hand is not supported, so
+after you restore the host, this store keeps refusing new work on that
+host. Other hosts in the store are not affected.
+
+A manual rollback records nothing durable while it runs, and a committed
+transaction whose rollback fails partway stays committed. Such a host is
+not refused for new work, so after a failed manual rollback, rerun it, or
+restore the host by hand, before you run new work there.
 
 ### Transactions left by older releases
 
 Releases up to v0.13.0 record no timers for an interrupted transaction, so
 recovery cannot cancel them: they stay armed after recovery and can still
-fire later and revert the host, including new work done since. A run whose
-own rollback failed under an older release keeps no journal entry, so
-newest-first order cannot see it. Before upgrading, recover interrupted
-transactions and roll back failed runs with the old binary, or let their
-timers fire first.
+fire later and revert the host, including new work done since. Before
+upgrading, recover interrupted transactions with the old binary, or let
+their timers fire first. Opening a store that still holds one refuses the
+upgrade, changes nothing, and names each transaction; run the earlier
+release's `kensa recover` against each host, then open the store with
+this release.
+
+A rollback_failed or errored transaction recorded by an older release has
+no record of what is left to restore, so after the upgrade it does not
+refuse new work on its host. Roll it back with the old binary, or check
+the host, before upgrading.
 
 ### Retained deadman work
 
@@ -301,11 +334,13 @@ What happens next depends on the transaction:
   kensa rollback --host HOST --txn UUID
   ```
 
-  Manual rollback restores eligible successful steps. If a failed step
-  remains pending, it returns a non-success result naming those indices,
-  leaves that step unchanged and preserves the transaction's original
-  terminal status. It never calls a partially restored transaction rolled
-  back or claims the host unchanged.
+  Manual rollback restores eligible successful steps and, for a run's own
+  outcome, the steps still pending, as described in
+  [One unfinished transaction per host](#one-unfinished-transaction-per-host).
+  If a step is left, it returns a non-success result naming what is left
+  and preserves the transaction's original terminal status. It never calls
+  a partially restored transaction rolled back or claims the host
+  unchanged.
 
 Acknowledgment does not waive recovery's identity checks. An unfinished
 transaction with no stored host is refused: a supplied host cannot
