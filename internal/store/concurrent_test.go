@@ -3,6 +3,7 @@ package store_test
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -21,15 +22,65 @@ import (
 //
 // There are two shapes of that, and only one of them is the reported bug.
 
-// TestSQLite_ConcurrentHandlesInOneProcess covers the easy shape: several
-// *store.SQLite handles in one process. It passes today and is kept as a guard,
-// not as the regression test. A single handle serializes internally
-// (SetMaxOpenConns(1)); several handles inside one process still share the
-// driver's in-process lock state, so they queue rather than fail.
+// Both tests below hold the ledger's write lock on a separate connection while
+// the writers start, so every writer's first write meets a held lock and must
+// wait it out. That is the regression: a connection without busy_timeout fails
+// at once. The writers then do only a little work each, because SQLite's busy
+// wait is a poll, not a queue: a writer that commits and writes again retakes
+// the lock before a sleeping waiter wakes, so one waiter's five seconds must
+// cover every other writer's whole run. With many back-to-back transactions per
+// writer that exceeds five seconds on a slow or busy machine, and the last
+// writer to get in then fails with ErrLedgerBusy, as the store says it will.
+// The tests therefore keep the work after the release small and fixed, and
+// release the lock a fixed time after the writers are told to start, so neither
+// the disk's speed nor how long the writers take to start uses up the wait.
+//
+// Even that work can outlast the wait on a heavily loaded machine, where a
+// single disk stall can take seconds. A write that reports ErrLedgerBusy only
+// after waiting the whole busy timeout is behaving as designed, so it is
+// retried; a busy write that did not wait that long is the regression, and
+// fails the test.
+
+// ledgerBusyTimeout is the store's busy_timeout pragma (storePragmas in
+// sqlite.go).
+const ledgerBusyTimeout = 5 * time.Second
+
+// lockHold is how long the lock stays held after the writers are told to
+// write.
+const lockHold = 200 * time.Millisecond
+
+// holdWriteLock takes the ledger's write lock on a connection of its own and
+// returns the function that releases it.
+func holdWriteLock(ctx context.Context, t *testing.T, path string) func() {
+	t.Helper()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatalf("holder open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatalf("holder conn: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		t.Fatalf("holder BEGIN IMMEDIATE: %v", err)
+	}
+	return func() {
+		if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
+			t.Fatalf("holder COMMIT: %v", err)
+		}
+	}
+}
+
+// TestSQLite_ConcurrentHandlesInOneProcess covers several *store.SQLite
+// handles in one process. A single handle serializes internally
+// (SetMaxOpenConns(1)), but each handle has its own connection, and those
+// connections contend for the file lock as separate processes do.
 func TestSQLite_ConcurrentHandlesInOneProcess(t *testing.T) {
 	const (
 		writers       = 6
-		txnsPerWriter = 25
+		txnsPerWriter = 2
 	)
 
 	path := filepath.Join(t.TempDir(), "results.db")
@@ -45,6 +96,9 @@ func TestSQLite_ConcurrentHandlesInOneProcess(t *testing.T) {
 		stores[i] = s
 	}
 
+	release := holdWriteLock(ctx, t, path)
+	start := make(chan struct{})
+
 	var (
 		mu   sync.Mutex
 		errs []error
@@ -54,6 +108,7 @@ func TestSQLite_ConcurrentHandlesInOneProcess(t *testing.T) {
 		wg.Add(1)
 		go func(writer int, s *store.SQLite) {
 			defer wg.Done()
+			<-start
 			for n := 0; n < txnsPerWriter; n++ {
 				if err := writeOne(ctx, t, s, writer, n); err != nil {
 					mu.Lock()
@@ -63,6 +118,9 @@ func TestSQLite_ConcurrentHandlesInOneProcess(t *testing.T) {
 			}
 		}(i, s)
 	}
+	close(start)
+	time.Sleep(lockHold)
+	release()
 	wg.Wait()
 
 	reportErrs(t, errs)
@@ -75,19 +133,9 @@ func TestSQLite_ConcurrentHandlesInOneProcess(t *testing.T) {
 // produced 17 errors, and giving each shard its own `--db` removed all of them.
 //
 // The child re-runs this binary with KENSA_LEDGER_WRITER set, so the writers are
-// genuinely separate processes rather than goroutines.
-//
-// The parent holds the write lock until every writer has opened the ledger, so
-// every writer's first write meets a lock another process holds and must wait
-// it out. That is the regression: a connection without busy_timeout fails at
-// once. The writers then do only a little work each, because SQLite's busy wait
-// is a poll, not a queue: a process that commits and writes again retakes the
-// lock before a sleeping waiter wakes, so one waiter's five seconds must cover
-// every other writer's whole run. Six writers with forty back-to-back
-// transactions each need more than five seconds of commits on an ordinary disk,
-// and the last writer to get in then fails with ErrLedgerBusy, as the store
-// says it will. Holding the lock until all are ready makes the contention
-// certain without making the total work depend on disk speed.
+// genuinely separate processes rather than goroutines. Each writer opens the
+// ledger, reports that it is ready, and waits for the start signal, so a writer
+// that is slow to start does not spend the others' busy wait.
 func TestSQLite_ConcurrentProcessesShareOneLedger(t *testing.T) {
 	if os.Getenv("KENSA_LEDGER_WRITER") != "" {
 		runLedgerWriter(t)
@@ -114,19 +162,7 @@ func TestSQLite_ConcurrentProcessesShareOneLedger(t *testing.T) {
 	}
 	_ = seed.Close()
 
-	holder, err := sql.Open("sqlite", path)
-	if err != nil {
-		t.Fatalf("holder open: %v", err)
-	}
-	defer func() { _ = holder.Close() }()
-	hold, err := holder.Conn(ctx)
-	if err != nil {
-		t.Fatalf("holder conn: %v", err)
-	}
-	defer func() { _ = hold.Close() }()
-	if _, err := hold.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
-		t.Fatalf("holder BEGIN IMMEDIATE: %v", err)
-	}
+	release := holdWriteLock(ctx, t, path)
 
 	exe, err := os.Executable()
 	if err != nil {
@@ -157,9 +193,9 @@ func TestSQLite_ConcurrentProcessesShareOneLedger(t *testing.T) {
 			}
 		}(i)
 	}
-	// Release once every writer has opened the store and is about to write,
-	// or has already exited, so each one waits on this process's lock.
-	deadline := time.Now().Add(30 * time.Second)
+	// Start the writers once every one has opened the store or has already
+	// exited, then release the lock they are waiting on.
+	deadline := time.Now().Add(60 * time.Second)
 	for time.Now().Before(deadline) {
 		ready, _ := filepath.Glob(path + ".ready.*")
 		mu.Lock()
@@ -170,10 +206,11 @@ func TestSQLite_ConcurrentProcessesShareOneLedger(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	time.Sleep(100 * time.Millisecond)
-	if _, err := hold.ExecContext(ctx, "COMMIT"); err != nil {
-		t.Fatalf("holder COMMIT: %v", err)
+	if err := os.WriteFile(path+".start", nil, 0o600); err != nil {
+		t.Fatalf("start signal: %v", err)
 	}
+	time.Sleep(lockHold)
+	release()
 	wg.Wait()
 
 	for i, f := range failed {
@@ -202,13 +239,22 @@ func runLedgerWriter(t *testing.T) {
 	writer, _ := strconv.Atoi(os.Getenv("KENSA_LEDGER_WRITER"))
 	total, _ := strconv.Atoi(os.Getenv("KENSA_LEDGER_TXNS"))
 
-	s, err := store.OpenSQLite(ctx, os.Getenv("KENSA_LEDGER_PATH"))
+	path := os.Getenv("KENSA_LEDGER_PATH")
+	s, err := store.OpenSQLite(ctx, path)
 	if err != nil {
 		t.Fatalf("writer %d: OpenSQLite: %v", writer, err)
 	}
 	defer func() { _ = s.Close() }()
-	if err := os.WriteFile(os.Getenv("KENSA_LEDGER_PATH")+".ready."+strconv.Itoa(writer), nil, 0o600); err != nil {
+	if err := os.WriteFile(path+".ready."+strconv.Itoa(writer), nil, 0o600); err != nil {
 		t.Fatalf("writer %d: ready marker: %v", writer, err)
+	}
+	for deadline := time.Now().Add(60 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		if _, err := os.Stat(path + ".start"); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("writer %d: no start signal", writer)
+		}
 	}
 
 	for n := 0; n < total; n++ {
@@ -225,19 +271,40 @@ func writeOne(ctx context.Context, t *testing.T, s *store.SQLite, writer, n int)
 	res := sampleTransaction(t, api.StatusCommitted,
 		fmt.Sprintf("rule-w%d-n%d", writer, n),
 		fmt.Sprintf("host-%d", writer))
-	if err := s.PersistPreStates(ctx, res.TransactionID, []api.PreState{{
-		StepIndex:  0,
-		Mechanism:  "file_permissions",
-		Capturable: true,
-		Data:       map[string]interface{}{"mode": "0644"},
-		CapturedAt: res.StartedAt,
-	}}); err != nil {
-		return fmt.Errorf("writer %d txn %d pre-states: %w", writer, n, err)
+	if err := waited(t, fmt.Sprintf("writer %d txn %d pre-states", writer, n), func() error {
+		return s.PersistPreStates(ctx, res.TransactionID, []api.PreState{{
+			StepIndex:  0,
+			Mechanism:  "file_permissions",
+			Capturable: true,
+			Data:       map[string]interface{}{"mode": "0644"},
+			CapturedAt: res.StartedAt,
+		}})
+	}); err != nil {
+		return err
 	}
-	if err := s.PersistResult(ctx, res); err != nil {
-		return fmt.Errorf("writer %d txn %d result: %w", writer, n, err)
+	return waited(t, fmt.Sprintf("writer %d txn %d result", writer, n), func() error {
+		return s.PersistResult(ctx, res)
+	})
+}
+
+// waited runs one store write. A write that finds the ledger busy only after
+// waiting the whole busy timeout is retried, at most twice. Any other failure,
+// including a busy write that did not wait the full timeout, is returned.
+func waited(t *testing.T, what string, write func() error) error {
+	t.Helper()
+	for attempt := 1; ; attempt++ {
+		start := time.Now()
+		err := write()
+		took := time.Since(start)
+		if err == nil {
+			return nil
+		}
+		if errors.Is(err, store.ErrLedgerBusy) && took >= ledgerBusyTimeout && attempt < 3 {
+			t.Logf("%s: busy after the full %v wait (took %v); retrying", what, ledgerBusyTimeout, took.Round(time.Millisecond))
+			continue
+		}
+		return fmt.Errorf("%s after %v: %w", what, took.Round(time.Millisecond), err)
 	}
-	return nil
 }
 
 // reportErrs prints a few failures verbatim. The reported harm in KN-KN-022 was
