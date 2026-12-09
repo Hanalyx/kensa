@@ -739,7 +739,14 @@ spec:
               not attempted, and exits non-zero; after a
               partial one recorded as runtime residue it
               continues and exits non-zero. A partial is
-              classed by mechanism, a failed step outranks
+              runtime residue only when its handler said the
+              step's state on disk is restored and only
+              running state is left, over the agent wire as
+              well, and its mechanism is one of the four that
+              can say so: an audit_rule_set rollback that kept
+              audit.rules or audit.rules.prev is not, and an
+              agent that does not say it is read as not. A
+              failed step outranks
               a partial one, a partial on a safety record
               that is not clear is not runtime residue, and
               a transaction with a runtime-residue outcome
@@ -752,6 +759,10 @@ spec:
               order is named. Locked by
               TestRollbackStart_StopsAtAnIncompleteRollbackAndExitsNonZero,
               TestAPartialRollbackIsClassedByWhatItLeavesOnDisk,
+              TestAPartialWhoseHandlerDeclaredNothingIsNotRuntimeResidue,
+              TestARollbackThatKeptTheAuditOutputsIsNotRuntimeResidue,
+              TestAnAgentPartialThatDoesNotSayTheDiskIsRestoredIsNotRuntimeResidue,
+              TestTheRecordSaysRunningStateOnlyOnlyWhenNothingWasKept,
               TestAFailedStepOutranksAPartialOne,
               TestAPartialOnAnUnresolvedRecordIsNotRuntimeResidue,
               TestAFilesRestoredTransactionIsNotRestoredAgain,

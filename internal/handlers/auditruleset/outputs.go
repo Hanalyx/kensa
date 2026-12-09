@@ -12,6 +12,7 @@ import (
 
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/pathguard"
+	"github.com/Hanalyx/kensa/internal/restoration"
 	"github.com/Hanalyx/kensa/internal/shellcapture"
 )
 
@@ -620,7 +621,10 @@ func judgeOutputs(stdout string, want, after []outputState, afterErr error) (det
 // withOutputs folds the handling of the augenrules outputs into a rollback
 // result. A clean result whose outputs were not restored becomes a partial
 // restore; a partial or failed one keeps its verdict and gains the detail.
-func withOutputs(res *api.RollbackResult, detail string, ok bool) *api.RollbackResult {
+// Outputs not restored are state on disk, so it also records that (see
+// package restoration): such a partial is never runtime residue, even
+// after the restore of the drop-in said only running state was left.
+func withOutputs(ctx context.Context, res *api.RollbackResult, detail string, ok bool) *api.RollbackResult {
 	if detail == "" || res == nil {
 		return res
 	}
@@ -629,6 +633,7 @@ func withOutputs(res *api.RollbackResult, detail string, ok bool) *api.RollbackR
 		out.Detail = res.Detail + "; " + detail
 		return &out
 	}
+	restoration.DiskNotRestored(ctx)
 	if out.Success {
 		out.Success = false
 		out.PartialRestore = true

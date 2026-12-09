@@ -14,6 +14,7 @@ import (
 
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/handler"
+	"github.com/Hanalyx/kensa/internal/restoration"
 	"github.com/Hanalyx/kensa/internal/store"
 )
 
@@ -141,12 +142,13 @@ func (persistFailingStore) PersistRollback(context.Context, uuid.UUID, []api.Rol
 	return errors.New("database is locked")
 }
 
-// A partial rollback is classed by what it leaves on disk. For the
-// mechanisms that report a partial only after restoring their state on
-// disk, the outcome is recorded as runtime residue: the transaction keeps
-// its status, and a rollback of an older transaction on the host goes
-// ahead. For dconf_set, and any mechanism not listed, nothing is recorded
-// and the older rollback is refused.
+// A partial rollback is classed by what it leaves on disk. When the
+// handler of one of the four mechanisms that can say so says the step's
+// state on disk is restored, the outcome is recorded as runtime residue:
+// the transaction keeps its status, and a rollback of an older transaction
+// on the host goes ahead. For dconf_set, and any mechanism not listed,
+// nothing is recorded and the older rollback is refused, whatever the
+// handler says.
 //
 // @spec cli-rollback-session-aware
 // @ac AC-21
@@ -168,6 +170,7 @@ func TestAPartialRollbackIsClassedByWhatItLeavesOnDisk(t *testing.T) {
 			older := f.commit(t, "web1", "fake_cap")
 			newer := f.commit(t, "web1", tc.mechanism)
 			f.handlers[tc.mechanism].RollbackResult = &api.RollbackResult{Success: false, PartialRestore: true, Detail: "runtime not reconciled"}
+			f.handlers[tc.mechanism].RollbackRunningStateOnly = true
 			res, err := f.e.RollbackTransaction(f.ctx, NewFakeTransport(), newer)
 			if err != nil || res.Success || !res.PartialRestore {
 				t.Fatalf("newer rollback: %+v, %v", res, err)
@@ -204,6 +207,7 @@ func TestAFailedStepOutranksAPartialOne(t *testing.T) {
 	txn := f.commit(t, "web1", "fake_cap", "sysctl_set")
 	f.handlers["fake_cap"].RollbackErr = errors.New("restore failed")
 	f.handlers["sysctl_set"].RollbackResult = &api.RollbackResult{Success: false, PartialRestore: true, Detail: "runtime not reconciled"}
+	f.handlers["sysctl_set"].RollbackRunningStateOnly = true
 	res, err := f.e.RollbackTransaction(f.ctx, NewFakeTransport(), txn)
 	if err != nil || res.Success || res.PartialRestore {
 		t.Fatalf("a failed step behind a partial one was not reported failed: %+v, %v", res, err)
@@ -236,8 +240,9 @@ func (h *sharedValue) Apply(context.Context, api.Transport, api.Params, *api.Pre
 	return &api.StepResult{Success: true}, nil
 }
 
-func (h *sharedValue) Rollback(_ context.Context, _ api.Transport, pre *api.PreState) (*api.RollbackResult, error) {
+func (h *sharedValue) Rollback(ctx context.Context, _ api.Transport, pre *api.PreState) (*api.RollbackResult, error) {
 	h.rollbacks++
+	restoration.RunningStateOnly(ctx)
 	h.value, _ = pre.Data["prior"].(string)
 	return &api.RollbackResult{Success: false, PartialRestore: true, Detail: "file restored; running state not reconciled"}, nil
 }
@@ -310,6 +315,7 @@ func TestAPartialOnAnUnresolvedRecordIsNotRuntimeResidue(t *testing.T) {
 			}
 			_ = db.Close()
 			f.handlers["sysctl_set"].RollbackResult = &api.RollbackResult{Success: false, PartialRestore: true, Detail: "runtime not reconciled"}
+			f.handlers["sysctl_set"].RollbackRunningStateOnly = true
 			res, err := f.e.RollbackTransaction(f.ctx, NewFakeTransport(), newer)
 			if err != nil || !res.PartialRestore {
 				t.Fatalf("rollback: %+v, %v", res, err)
@@ -691,6 +697,7 @@ func TestARestoredTargetIsToldSoBeforeTheNewerCheck(t *testing.T) {
 		f := newGateFixture(t, "sysctl_set", "inner_cap")
 		target := f.commit(t, "web1", "sysctl_set")
 		f.handlers["sysctl_set"].RollbackResult = &api.RollbackResult{Success: false, PartialRestore: true, Detail: "runtime"}
+		f.handlers["sysctl_set"].RollbackRunningStateOnly = true
 		if _, err := f.e.RollbackTransaction(f.ctx, NewFakeTransport(), target); err != nil {
 			t.Fatal(err)
 		}

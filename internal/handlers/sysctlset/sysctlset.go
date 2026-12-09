@@ -25,6 +25,7 @@ import (
 	"github.com/Hanalyx/kensa/internal/agent/kernelio"
 	"github.com/Hanalyx/kensa/internal/pathguard"
 	"github.com/Hanalyx/kensa/internal/prestate"
+	"github.com/Hanalyx/kensa/internal/restoration"
 	"github.com/Hanalyx/kensa/internal/shellcapture"
 	"github.com/Hanalyx/kensa/internal/valueguard"
 )
@@ -375,14 +376,14 @@ func (h *Handler) Rollback(ctx context.Context, transport api.Transport, pre *ap
 	}
 
 	if k, ok := transport.(kernelio.SysctlTransport); ok {
-		return h.rollbackKernel(k, key, persistFile, runtimeValue, persistContent, persistExisted)
+		return h.rollbackKernel(ctx, k, key, persistFile, runtimeValue, persistContent, persistExisted)
 	}
 	return h.rollbackShell(ctx, transport, key, persistFile, runtimeValue, persistContent, persistExisted)
 }
 
 // rollbackKernel restores the persist drop-in (atomic rewrite or remove)
 // and the runtime value (direct /proc/sys write).
-func (h *Handler) rollbackKernel(k kernelio.SysctlTransport, key, persistFile, runtimeValue, persistFileContent string, persistFileExisted bool) (*api.RollbackResult, error) {
+func (h *Handler) rollbackKernel(ctx context.Context, k kernelio.SysctlTransport, key, persistFile, runtimeValue, persistFileContent string, persistFileExisted bool) (*api.RollbackResult, error) {
 	// Restore persist layer first; the runtime write then sets the
 	// captured runtime value (which may differ from the file's value).
 	if persistFileExisted {
@@ -394,6 +395,7 @@ func (h *Handler) rollbackKernel(k kernelio.SysctlTransport, key, persistFile, r
 	}
 	if err := k.WriteSysctl(key, runtimeValue); err != nil {
 		// Persist already restored; runtime failed → PartialRestore.
+		restoration.RunningStateOnly(ctx)
 		return &api.RollbackResult{
 			Success:        false,
 			PartialRestore: true,
@@ -406,10 +408,10 @@ func (h *Handler) rollbackKernel(k kernelio.SysctlTransport, key, persistFile, r
 	// restored.
 	got, err := k.ReadSysctl(key)
 	if err != nil {
-		return runtimeNotConfirmed(key, runtimeValue, persistFile, err.Error()), nil
+		return runtimeNotConfirmed(ctx, key, runtimeValue, persistFile, err.Error()), nil
 	}
 	if !sameSysctlValue(got, runtimeValue) {
-		return runtimeNotRestored(key, runtimeValue, got, persistFile), nil
+		return runtimeNotRestored(ctx, key, runtimeValue, got, persistFile), nil
 	}
 	return &api.RollbackResult{
 		Success:    true,
@@ -450,6 +452,7 @@ func (h *Handler) rollbackShell(ctx context.Context, transport api.Transport, ke
 	} else if !res.OK() {
 		// Persist already restored; runtime failed. Surface as
 		// PartialRestore so the operator knows to investigate.
+		restoration.RunningStateOnly(ctx)
 		return &api.RollbackResult{
 			Success:        false,
 			PartialRestore: true,
@@ -469,10 +472,10 @@ func (h *Handler) rollbackShell(ctx context.Context, transport api.Transport, ke
 		return nil, fmt.Errorf("sysctl_set: rollback runtime read-back transport error: %w", err)
 	}
 	if !readback.OK() {
-		return runtimeNotConfirmed(key, runtimeValue, persistFile, fmt.Sprintf("exit %d: %s", readback.ExitCode, strings.TrimSpace(readback.Stderr))), nil
+		return runtimeNotConfirmed(ctx, key, runtimeValue, persistFile, fmt.Sprintf("exit %d: %s", readback.ExitCode, strings.TrimSpace(readback.Stderr))), nil
 	}
 	if got := strings.TrimSpace(readback.Stdout); !sameSysctlValue(got, runtimeValue) {
-		return runtimeNotRestored(key, runtimeValue, got, persistFile), nil
+		return runtimeNotRestored(ctx, key, runtimeValue, got, persistFile), nil
 	}
 
 	return &api.RollbackResult{
@@ -508,7 +511,8 @@ var oneWayKeys = map[string]string{
 // persist file and read back a running value other than the captured one.
 // It names the key and both values. When the key is one-way and holds its
 // locked value, it says the value holds until a reboot.
-func runtimeNotRestored(key, want, got, persistFile string) *api.RollbackResult {
+func runtimeNotRestored(ctx context.Context, key, want, got, persistFile string) *api.RollbackResult {
+	restoration.RunningStateOnly(ctx)
 	note := ""
 	if locked, ok := oneWayKeys[key]; ok && sameSysctlValue(got, locked) {
 		note = fmt.Sprintf(" (the kernel does not change it at runtime once it is %s, so it holds until a reboot)", locked)
@@ -525,7 +529,8 @@ func runtimeNotRestored(key, want, got, persistFile string) *api.RollbackResult 
 // runtimeNotConfirmed is the partial result of a rollback that restored the
 // persist file and wrote the running value but could not read it back, so
 // whether the value was restored is unknown.
-func runtimeNotConfirmed(key, want, persistFile, why string) *api.RollbackResult {
+func runtimeNotConfirmed(ctx context.Context, key, want, persistFile, why string) *api.RollbackResult {
+	restoration.RunningStateOnly(ctx)
 	return &api.RollbackResult{
 		Success:        false,
 		PartialRestore: true,
