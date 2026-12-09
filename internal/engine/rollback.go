@@ -165,81 +165,11 @@ func (e *Engine) rollbackTransaction(ctx context.Context, transport api.Transpor
 			return nil, err
 		}
 	}
-	resolution, pending, err := e.rollbackStoreChecks(ctx, transport, record, observed)
+	resolution, pending, applyResults, err := e.rollbackStoreChecks(ctx, transport, record, observed)
 	if err != nil {
 		return nil, err
 	}
-	keys := hostKeys(transport, record.HostID)
-
-	// A transaction already rolled back or recovered, with nothing left on
-	// its safety record, has had its pre-state written back. Rollbacks of
-	// older transactions on the host may have run since, so writing that
-	// pre-state again could put their changes back. Nothing is run. A
-	// record that still lists pending steps, or is not clear, goes on: the
-	// rollback that restores them is the one the operator is told to run.
-	if (record.Status == api.StatusRolledBack || record.Status == api.StatusRecovered) && resolutionClear(resolution) {
-		return nil, &AlreadyRestoredError{TransactionID: record.ID, Status: record.Status}
-	}
-
-	// A runtime-residue outcome is final; see ResidueRecordedError.
-	if rs, ok := e.store.(runtimeResidueStore); ok {
-		standing, err := rs.RuntimeResidueStanding(ctx, record.ID)
-		if err != nil {
-			return nil, fmt.Errorf("manual rollback refused before any change: read the outcome of an earlier rollback of %s: %w%s", record.ID, err, rollbackFault(err))
-		}
-		if standing {
-			return nil, &ResidueRecordedError{TransactionID: record.ID}
-		}
-	}
-
-	// Build a slice of StepResult from the record's step outcomes.
-	applyResults := make([]api.StepResult, len(record.Steps))
-	copy(applyResults, record.Steps)
 	preStates := record.PreStates
-	if pending != nil {
-		applyResults = withPending(applyResults, preStates, pending)
-	}
-
-	// A step its run's own rollback, or an earlier manual rollback, already
-	// restored is not run again: the newer-transaction check treats it as
-	// restored and lets older rollbacks run under it, so its pre-state may
-	// now hold their changes. Both decide with the store's RestoredSteps. A
-	// step still pending on the safety record is run. When nothing is left,
-	// the rollback is refused before any change.
-	if rs, ok := e.store.(restoredStepsStore); ok {
-		restored, err := rs.RestoredSteps(ctx, record.ID)
-		if err != nil {
-			return nil, fmt.Errorf("manual rollback refused before any change: read which steps of %s are already restored: %w%s", record.ID, err, rollbackFault(err))
-		}
-		kept := applyResults[:0:0]
-		skipped := false
-		for _, step := range applyResults {
-			if step.Capturable && step.Success && restored[step.StepIndex] && !pending[step.StepIndex] {
-				skipped = true
-				continue
-			}
-			kept = append(kept, step)
-		}
-		if skipped {
-			left := false
-			for _, step := range kept {
-				if step.Capturable && step.Success {
-					left = true
-				}
-			}
-			if !left {
-				return nil, &AlreadyRestoredError{TransactionID: record.ID, Status: record.Status, ByStep: true,
-					Unrestorable: resolution != nil && resolution.Unrestorable}
-			}
-			applyResults = kept
-		}
-	}
-
-	// Last, the newer-transaction check: refuse while another transaction on
-	// the host still holds a change made over this one.
-	if err := e.newerRevertibleRefusal(ctx, keys, record.ID); err != nil {
-		return nil, fmt.Errorf("manual rollback refused: %w", err)
-	}
 
 	rbResults := e.rollback(ctx, transport, applyResults, preStates, "manual")
 
@@ -355,26 +285,33 @@ func (e *Engine) rollbackTransaction(ctx context.Context, transport api.Transpor
 // rollbackStoreChecks makes a manual rollback's refusals of record that
 // the store decides, after its target check, with observed the identity
 // that check established: another transaction's unfinished work or gates
-// on the host, a safety record that cannot be read, unknown quiescence,
-// and pending steps that cannot be checked or restored. It returns the
-// safety record and, when the rollback also restores the record's pending
-// steps, their set. The rollback and its pre-write check
-// ([Engine.RollbackPreWriteRefusal]) both call it, so they refuse alike.
-func (e *Engine) rollbackStoreChecks(ctx context.Context, transport api.Transport, record *api.TransactionRecord, observed *api.TargetIdentity) (*store.Resolution, map[int]bool, error) {
+// on the host, a safety record that cannot be read, unknown quiescence, a
+// transaction already restored or with a runtime-residue outcome, pending
+// steps that cannot be checked or restored, every restorable step already
+// restored, and a newer transaction on the host that may still hold a
+// change. It returns the safety record, the set of the record's pending
+// steps when the rollback also restores them, and the steps to roll back.
+// The rollback and its pre-write check ([Engine.RollbackPreWriteRefusal])
+// both call it, so they refuse alike.
+func (e *Engine) rollbackStoreChecks(ctx context.Context, transport api.Transport, record *api.TransactionRecord, observed *api.TargetIdentity) (*store.Resolution, map[int]bool, []api.StepResult, error) {
 	// A manual rollback is refused while its host has another unfinished
 	// transaction, naming the command that finishes that one; while the
 	// transaction waits on its own idle restoration gate, naming the plain
 	// recover that finishes it; and beside running gates or recorded
-	// timers. The unfinished transaction itself passes.
-	if err := e.manualRollbackRefusal(ctx, hostKeys(transport, record.HostID), record.ID, observed); err != nil {
-		return nil, nil, fmt.Errorf("manual rollback refused: %w", err)
+	// timers. The unfinished transaction itself passes. The newer-transaction
+	// check comes later, after the refusals about this transaction's own
+	// state, so a transaction already restored is told so rather than sent
+	// to undo a newer change.
+	keys := hostKeys(transport, record.HostID)
+	if err := e.manualRollbackRefusal(ctx, keys, record.ID, observed); err != nil {
+		return nil, nil, nil, fmt.Errorf("manual rollback refused: %w", err)
 	}
 
 	var resolution *store.Resolution
 	if rs, ok := e.store.(resolutionStore); ok {
 		marker, err := rs.LoadResolution(ctx, record.ID)
 		if err != nil {
-			return nil, nil, fmt.Errorf("manual rollback refused before any change: load rollback safety: %w%s", err, rollbackFault(err))
+			return nil, nil, nil, fmt.Errorf("manual rollback refused before any change: load rollback safety: %w%s", err, rollbackFault(err))
 		}
 		resolution = marker
 		if marker != nil && marker.QuiescenceUnknown {
@@ -382,9 +319,34 @@ func (e *Engine) rollbackStoreChecks(ctx context.Context, transport api.Transpor
 			if record.HostID != "" {
 				command = fmt.Sprintf("kensa recover --host %s --txn %s --acknowledge-quiescence", record.HostID, record.ID)
 			}
-			return nil, nil, fmt.Errorf("manual rollback refused: remote quiescence unknown; %s, then use %s", store.QuiescenceAcknowledgmentPrecondition, command)
+			return nil, nil, nil, fmt.Errorf("manual rollback refused: remote quiescence unknown; %s, then use %s", store.QuiescenceAcknowledgmentPrecondition, command)
 		}
 	}
+
+	// A transaction already rolled back or recovered, with nothing left on
+	// its safety record, has had its pre-state written back. Rollbacks of
+	// older transactions on the host may have run since, so writing that
+	// pre-state again could put their changes back. Nothing is run. A
+	// record that still lists pending steps, or is not clear, goes on: the
+	// rollback that restores them is the one the operator is told to run.
+	if (record.Status == api.StatusRolledBack || record.Status == api.StatusRecovered) && resolutionClear(resolution) {
+		return nil, nil, nil, &AlreadyRestoredError{TransactionID: record.ID, Status: record.Status}
+	}
+
+	// A runtime-residue outcome is final; see ResidueRecordedError.
+	if rs, ok := e.store.(runtimeResidueStore); ok {
+		standing, err := rs.RuntimeResidueStanding(ctx, record.ID)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("manual rollback refused before any change: read the outcome of an earlier rollback of %s: %w%s", record.ID, err, rollbackFault(err))
+		}
+		if standing {
+			return nil, nil, nil, &ResidueRecordedError{TransactionID: record.ID}
+		}
+	}
+
+	// Build a slice of StepResult from the record's step outcomes.
+	applyResults := make([]api.StepResult, len(record.Steps))
+	copy(applyResults, record.Steps)
 
 	// A run's own outcome whose safety record still lists pending steps
 	// also restores those steps, from their captured pre-states, with the
@@ -399,14 +361,57 @@ func (e *Engine) rollbackStoreChecks(ctx context.Context, transport api.Transpor
 	if ownPending(record, resolution) {
 		problem, err := e.pendingProblem(ctx, record, resolution)
 		if err != nil {
-			return nil, nil, fmt.Errorf("manual rollback refused before any change: the pending steps could not be checked: %w; nothing was changed; run it again, and if the read keeps failing, check the store", err)
+			return nil, nil, nil, fmt.Errorf("manual rollback refused before any change: the pending steps could not be checked: %w; nothing was changed; run it again, and if the read keeps failing, check the store", err)
 		}
 		if problem != "" {
-			return nil, nil, fmt.Errorf("manual rollback refused before any change: %s", problem)
+			return nil, nil, nil, fmt.Errorf("manual rollback refused before any change: %s", problem)
 		}
 		pending, _ = pendingSet(resolution.Pending, record.PreStates)
+		applyResults = withPending(applyResults, record.PreStates, pending)
 	}
-	return resolution, pending, nil
+
+	// A step its run's own rollback, or an earlier manual rollback, already
+	// restored is not run again: the newer-transaction check treats it as
+	// restored and lets older rollbacks run under it, so its pre-state may
+	// now hold their changes. Both decide with the store's RestoredSteps. A
+	// step still pending on the safety record is run. When nothing is left,
+	// the rollback is refused before any change.
+	if rs, ok := e.store.(restoredStepsStore); ok {
+		restored, err := rs.RestoredSteps(ctx, record.ID)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("manual rollback refused before any change: read which steps of %s are already restored: %w%s", record.ID, err, rollbackFault(err))
+		}
+		kept := applyResults[:0:0]
+		skipped := false
+		for _, step := range applyResults {
+			if step.Capturable && step.Success && restored[step.StepIndex] && !pending[step.StepIndex] {
+				skipped = true
+				continue
+			}
+			kept = append(kept, step)
+		}
+		if skipped {
+			left := false
+			for _, step := range kept {
+				if step.Capturable && step.Success {
+					left = true
+				}
+			}
+			if !left {
+				return nil, nil, nil, &AlreadyRestoredError{TransactionID: record.ID, Status: record.Status, ByStep: true,
+					Unrestorable: resolution != nil && resolution.Unrestorable}
+			}
+			applyResults = kept
+		}
+	}
+
+	// Last, the newer-transaction check: refuse while another transaction on
+	// the host still holds a change made over this one.
+	if err := e.newerRevertibleRefusal(ctx, keys, record.ID); err != nil {
+		return nil, nil, nil, fmt.Errorf("manual rollback refused: %w", err)
+	}
+
+	return resolution, pending, applyResults, nil
 }
 
 // RollbackPreWriteRefusal makes, writing nothing, the refusals of
@@ -422,7 +427,7 @@ func (e *Engine) RollbackPreWriteRefusal(ctx context.Context, transport api.Tran
 	if record == nil || observed == nil {
 		return fmt.Errorf("manual rollback pre-write check: no record or no observation")
 	}
-	_, _, err := e.rollbackStoreChecks(ctx, transport, record, observed)
+	_, _, _, err := e.rollbackStoreChecks(ctx, transport, record, observed)
 	return err
 }
 

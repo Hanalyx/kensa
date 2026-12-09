@@ -682,8 +682,10 @@ func TestTargetIdentity_AC04_AC05_LegacyEntryNeedsBoundToken(t *testing.T) {
 	t.Log("// @spec target-identity\n// @ac AC-04\n// @ac AC-05")
 	f := newIdentityFixture(t)
 	a := newMachine(t, "a-before\n")
-	rec := f.remediate(t, a, "127.0.0.1")
+	// rec is the newer, so no newer transaction on the host holds its
+	// rollback back.
 	other := f.remediate(t, a, "127.0.0.1")
+	rec := f.remediate(t, a, "127.0.0.1")
 	legacy := *rec
 	legacy.TargetIdentity = nil
 	c := checked(t, f.engine)
