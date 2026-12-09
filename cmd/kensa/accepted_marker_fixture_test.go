@@ -231,9 +231,9 @@ func printedCommands(t *testing.T, out, dbPath string) [][]string {
 	return commands
 }
 
-// runPrinted runs one printed command with --quiet and returns its error and
-// stderr.
-func runPrinted(t *testing.T, ctx context.Context, dbPath string, words []string) (error, string) {
+// runPrinted runs one printed command with --quiet and returns its stderr
+// and its error.
+func runPrinted(ctx context.Context, t *testing.T, dbPath string, words []string) (string, error) {
 	t.Helper()
 	var err error
 	out := captureStderr(t, func() {
@@ -247,7 +247,7 @@ func runPrinted(t *testing.T, ctx context.Context, dbPath string, words []string
 			t.Fatalf("printed command is not a rollback or a recover: %v", words)
 		}
 	})
-	return err, out
+	return out, err
 }
 
 // tokenFor is the token a refusal of txn prints for an unmarked fixture

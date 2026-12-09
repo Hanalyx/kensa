@@ -65,7 +65,7 @@ func TestCLIRollbackStartRefusesASessionRecordedWithoutIdentity(t *testing.T) {
 				t.Fatalf("command %d carries a token %v, want %v: %s", k, !refused, refused, line)
 			}
 		}
-		if rounds := followSession(t, ctx, dbPath, sessID, ids, func() bool { return true }); len(rounds) != 1 || rounds[0] != 3 {
+		if rounds := followSession(ctx, t, dbPath, sessID, ids, func() bool { return true }); len(rounds) != 1 || rounds[0] != 3 {
 			t.Fatalf("want one listing of 3 commands, got %v", rounds)
 		}
 		expectFiles(t, paths, "before")
@@ -79,7 +79,7 @@ func TestCLIRollbackStartRefusesASessionRecordedWithoutIdentity(t *testing.T) {
 		installMarkRoutes(t, dir, a, a)
 		t.Setenv("KENSA_NO_AGENT", "1")
 		marked := func() bool { return a.markerValue(t) != "" }
-		if rounds := followSession(t, ctx, dbPath, sessID, ids, marked); len(rounds) != 1 || rounds[0] != 3 {
+		if rounds := followSession(ctx, t, dbPath, sessID, ids, marked); len(rounds) != 1 || rounds[0] != 3 {
 			t.Fatalf("want one listing of all three commands, got %v", rounds)
 		}
 		unmarkedUntouched(t, a)
@@ -93,7 +93,7 @@ func TestCLIRollbackStartRefusesASessionRecordedWithoutIdentity(t *testing.T) {
 		installMarkRoutes(t, dir, a, a)
 		agent := installFakeAgent(t)
 		marked := func() bool { return a.markerValue(t) != "" }
-		if rounds := followSession(t, ctx, dbPath, sessID, ids, marked); len(rounds) != 2 || rounds[0] != 1 || rounds[1] != 2 {
+		if rounds := followSession(ctx, t, dbPath, sessID, ids, marked); len(rounds) != 2 || rounds[0] != 1 || rounds[1] != 2 {
 			t.Fatalf("want one command, then the other two once the machine is marked, got %v", rounds)
 		}
 		markedOnce(t, a)
@@ -128,7 +128,7 @@ func TestCLIRollbackStartRefusesASessionRecordedWithoutIdentity(t *testing.T) {
 // listing against the print rule for the machine's marker state when it was
 // printed (a single remaining transaction prints only its own command), and
 // returns how many rollback --txn commands each listing held.
-func followSession(t *testing.T, ctx context.Context, dbPath string, sessID uuid.UUID, ids []uuid.UUID, marked func() bool) []int {
+func followSession(ctx context.Context, t *testing.T, dbPath string, sessID uuid.UUID, ids []uuid.UUID, marked func() bool) []int {
 	t.Helper()
 	queue := [][]string{{"rollback", "--start", sessID.String(), "--host", "fixture.invalid", "--user", "fixture"}}
 	var rounds []int
@@ -145,7 +145,7 @@ func followSession(t *testing.T, ctx context.Context, dbPath string, sessID uuid
 				committed++
 			}
 		}
-		err, out := runPrinted(t, ctx, dbPath, words)
+		out, err := runPrinted(ctx, t, dbPath, words)
 		if !strings.Contains(" "+strings.Join(words, " ")+" ", " --start ") {
 			if err != nil {
 				t.Fatalf("printed command %v failed: %v\n%s", words, err, out)
@@ -165,20 +165,21 @@ func followSession(t *testing.T, ctx context.Context, dbPath string, sessID uuid
 				starts++
 			}
 		}
-		if committed == 1 {
+		switch {
+		case committed == 1:
 			// One transaction left: its refusal prints its own command,
 			// and there is nothing to list after it.
 			if txns != 1 || starts != 0 {
 				t.Fatalf("the last transaction's refusal must print its one command: %v\n%s", err, out)
 			}
-		} else if wasMarked || os.Getenv("KENSA_NO_AGENT") == "1" {
+		case wasMarked || os.Getenv("KENSA_NO_AGENT") == "1":
 			// Without the agent no marker is written, so no command
 			// changes the other tokens: every command is listed.
 			if txns != committed || starts != 0 || !strings.Contains(err.Error(), "run the commands listed above one at a time, in the order shown") {
 				t.Fatalf("a marked machine must list all %d commands and no --start: %v\n%s", committed, err, out)
 			}
-		} else if txns != 1 || starts != 1 || !strings.Contains(out, "in agent mode that command can write Kensa's instance marker first") || commands[1][1] != "--start" || commands[1][2] != sessID.String() ||
-			!strings.Contains(err.Error(), "run the command listed above, then the kensa rollback --start command after it again") {
+		case txns != 1 || starts != 1 || !strings.Contains(out, "in agent mode that command can write Kensa's instance marker first") || commands[1][1] != "--start" || commands[1][2] != sessID.String() ||
+			!strings.Contains(err.Error(), "run the command listed above, then the kensa rollback --start command after it again"):
 			t.Fatalf("an unmarked machine must list one command, then the --start command: %v\n%s", err, out)
 		}
 		rounds = append(rounds, txns)

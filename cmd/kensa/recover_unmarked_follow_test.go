@@ -38,7 +38,7 @@ func TestCLIRecoverOnAnUnmarkedMachinePrintsOneTokenCommandAtATime(t *testing.T)
 		words := queue[0]
 		queue = queue[1:]
 		wasMarked := a.markerValue(t) != ""
-		err, out := runPrinted(t, ctx, dbPath, words)
+		out, err := runPrinted(ctx, t, dbPath, words)
 		if strings.Contains(" "+strings.Join(words, " ")+" ", " --txn ") {
 			if err != nil {
 				t.Fatalf("printed command %v failed: %v\n%s", words, err, out)
@@ -102,12 +102,12 @@ func TestCLIRecoverPrintsTheAcknowledgmentOnlyForAFlaggedEntry(t *testing.T) {
 	installMarkRoutes(t, dir, a, a)
 	installFakeAgent(t)
 
-	err, out := runPrinted(t, ctx, dbPath, []string{"recover", "--host", "fixture.invalid", "--user", "fixture", "--txn", ids[0].String(), "--acknowledge-quiescence"})
+	out, err := runPrinted(ctx, t, dbPath, []string{"recover", "--host", "fixture.invalid", "--user", "fixture", "--txn", ids[0].String(), "--acknowledge-quiescence"})
 	commands := printedCommands(t, out, dbPath)
 	if err == nil || len(commands) != 1 || strings.Contains(strings.Join(commands[0], " "), "--acknowledge-quiescence") {
 		t.Fatalf("want one printed command without the acknowledgment: %v\n%s", err, out)
 	}
-	if err, out := runPrinted(t, ctx, dbPath, commands[0]); err != nil {
+	if out, err := runPrinted(ctx, t, dbPath, commands[0]); err != nil {
 		t.Fatalf("the printed command failed: %v\n%s", err, out)
 	}
 	expectFiles(t, paths, "before")
@@ -132,7 +132,7 @@ func TestCLIRollbackStartOnAHostWithoutAnIdentity(t *testing.T) {
 	agent := installFakeAgent(t)
 	start := []string{"rollback", "--start", sessID.String(), "--host", "fixture.invalid", "--user", "fixture"}
 
-	err, out := runPrinted(t, ctx, dbPath, start)
+	out, err := runPrinted(ctx, t, dbPath, start)
 	if err == nil || len(printedCommands(t, out, dbPath)) != 0 || strings.Contains(out, "no Kensa instance marker") ||
 		!strings.Contains(out+err.Error(), "answered the identity read without an identity") || !strings.Contains(out+err.Error(), "KENSA_NO_AGENT=1") ||
 		!strings.Contains(err.Error(), "/etc/audit/audit.rules.prev") {
@@ -144,7 +144,7 @@ func TestCLIRollbackStartOnAHostWithoutAnIdentity(t *testing.T) {
 	unmarkedUntouched(t, a)
 
 	t.Setenv("KENSA_NO_AGENT", "1")
-	err, out = runPrinted(t, ctx, dbPath, start)
+	out, err = runPrinted(ctx, t, dbPath, start)
 	commands := printedCommands(t, out, dbPath)
 	if err == nil || len(commands) != 2 || strings.Contains(out, "no Kensa instance marker") || !strings.Contains(out, "      KENSA_NO_AGENT=1 kensa ") {
 		t.Fatalf("without the agent every command must be listed, with KENSA_NO_AGENT=1: %v\n%s", err, out)
@@ -174,7 +174,7 @@ func TestCLIRecoverWithoutTheAgentListsEveryTokenCommand(t *testing.T) {
 	installMarkRoutes(t, dir, a, a)
 	t.Setenv("KENSA_NO_AGENT", "1")
 
-	err, out := runPrinted(t, ctx, dbPath, []string{"recover", "--host", "fixture.invalid", "--user", "fixture"})
+	out, err := runPrinted(ctx, t, dbPath, []string{"recover", "--host", "fixture.invalid", "--user", "fixture"})
 	commands := printedCommands(t, out, dbPath)
 	if err == nil || len(commands) != 2 || strings.Contains(out, "Kensa's instance marker first") ||
 		!strings.Contains(out, "      KENSA_NO_AGENT=1 kensa ") {
@@ -184,7 +184,7 @@ func TestCLIRecoverWithoutTheAgentListsEveryTokenCommand(t *testing.T) {
 		if !strings.Contains(" "+strings.Join(c, " ")+" ", " --txn ") {
 			t.Fatalf("a listed command is not a transaction's: %v\n%s", c, out)
 		}
-		if err, out := runPrinted(t, ctx, dbPath, c); err != nil {
+		if out, err := runPrinted(ctx, t, dbPath, c); err != nil {
 			t.Fatalf("printed command %v failed: %v\n%s", c, err, out)
 		}
 	}
@@ -218,13 +218,13 @@ func TestCLIRecoverSaysAFlaggedEntryNeedsTheAcknowledgment(t *testing.T) {
 	installMarkRoutes(t, dir, a, a)
 	agent := installFakeAgent(t)
 
-	err, out := runPrinted(t, ctx, dbPath, []string{"recover", "--host", "fixture.invalid", "--user", "fixture"})
+	out, err := runPrinted(ctx, t, dbPath, []string{"recover", "--host", "fixture.invalid", "--user", "fixture"})
 	commands := printedCommands(t, out, dbPath)
 	if err == nil || len(commands) != 1 || strings.Contains(strings.Join(commands[0], " "), "--acknowledge-quiescence") ||
 		!strings.Contains(out, "recovery refuses this entry without --acknowledge-quiescence") {
 		t.Fatalf("a flagged entry's command must come with the acknowledgment line: %v\n%s", err, out)
 	}
-	err, out = runPrinted(t, ctx, dbPath, commands[0])
+	out, err = runPrinted(ctx, t, dbPath, commands[0])
 	if err == nil || !strings.Contains(err.Error()+out, "--acknowledge-quiescence") {
 		t.Fatalf("the command as printed was not refused for the acknowledgment: %v\n%s", err, out)
 	}
@@ -264,7 +264,7 @@ func TestCLIRecoverDoesNotAskTheAcknowledgmentForLegsAlone(t *testing.T) {
 	installMarkRoutes(t, dir, a, a)
 	agent := installFakeAgent(t)
 
-	err, out := runPrinted(t, ctx, dbPath, []string{"recover", "--host", "fixture.invalid", "--user", "fixture"})
+	out, err := runPrinted(ctx, t, dbPath, []string{"recover", "--host", "fixture.invalid", "--user", "fixture"})
 	commands := printedCommands(t, out, dbPath)
 	if err == nil || len(commands) != 1 || strings.Contains(strings.Join(commands[0], " "), "--acknowledge-quiescence") ||
 		strings.Contains(out, "without --acknowledge-quiescence") {
@@ -305,13 +305,13 @@ func TestCLIRecoverAsksTheAcknowledgmentForUnknownQuiescenceWithoutLegs(t *testi
 	installMarkRoutes(t, dir, a, a)
 	agent := installFakeAgent(t)
 
-	err, out := runPrinted(t, ctx, dbPath, []string{"recover", "--host", "fixture.invalid", "--user", "fixture"})
+	out, err := runPrinted(ctx, t, dbPath, []string{"recover", "--host", "fixture.invalid", "--user", "fixture"})
 	commands := printedCommands(t, out, dbPath)
 	if err == nil || len(commands) != 1 || strings.Contains(strings.Join(commands[0], " "), "--acknowledge-quiescence") ||
 		!strings.Contains(out, "recovery refuses this entry without --acknowledge-quiescence") {
 		t.Fatalf("an entry with unknown quiescence and no legs must come with the acknowledgment line: %v\n%s", err, out)
 	}
-	err, out = runPrinted(t, ctx, dbPath, commands[0])
+	out, err = runPrinted(ctx, t, dbPath, commands[0])
 	if err == nil || !strings.Contains(err.Error()+out, "--acknowledge-quiescence") {
 		t.Fatalf("the command as printed was not refused for the acknowledgment: %v\n%s", err, out)
 	}

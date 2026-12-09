@@ -61,7 +61,7 @@ func TestCLIAcceptedTokenOnAnUnmarkedMachineWorksInAgentMode(t *testing.T) {
 		installMarkRoutes(t, dir, a, a)
 		agent := installFakeAgent(t)
 
-		err, out := runPrinted(t, ctx, dbPath, []string{"recover", "--host", "fixture.invalid", "--user", "fixture"})
+		out, err := runPrinted(ctx, t, dbPath, []string{"recover", "--host", "fixture.invalid", "--user", "fixture"})
 		commands := printedCommands(t, out, dbPath)
 		if err == nil || len(commands) != 1 || commands[0][0] != "recover" {
 			t.Fatalf("default recovery did not refuse with one printed command: %v\n%s", err, out)
@@ -72,7 +72,7 @@ func TestCLIAcceptedTokenOnAnUnmarkedMachineWorksInAgentMode(t *testing.T) {
 		}
 		expectFiles(t, paths, "changed")
 
-		err, out = runPrinted(t, ctx, dbPath, commands[0])
+		out, err = runPrinted(ctx, t, dbPath, commands[0])
 		if err != nil {
 			t.Fatalf("the printed command failed in agent mode: %v\n%s", err, out)
 		}
@@ -99,14 +99,14 @@ func TestCLIAcceptedTokenOnAnUnmarkedMachineWorksInAgentMode(t *testing.T) {
 		installMarkRoutes(t, dir, a, a)
 		agent := installFakeAgent(t)
 
-		err, out := runPrinted(t, ctx, dbPath, []string{"rollback", "--txn", ids[0].String(), "--host", "fixture.invalid", "--user", "fixture"})
+		out, err := runPrinted(ctx, t, dbPath, []string{"rollback", "--txn", ids[0].String(), "--host", "fixture.invalid", "--user", "fixture"})
 		commands := printedCommands(t, out, dbPath)
 		if !errors.Is(err, api.ErrTargetUnverified) || len(commands) != 1 {
 			t.Fatalf("rollback did not refuse with one printed command: %v\n%s", err, out)
 		}
 		unmarkedUntouched(t, a)
 
-		err, out = runPrinted(t, ctx, dbPath, commands[0])
+		out, err = runPrinted(ctx, t, dbPath, commands[0])
 		if err != nil {
 			t.Fatalf("the printed command failed in agent mode: %v\n%s", err, out)
 		}
@@ -139,12 +139,12 @@ func TestCLIAcceptedTokenOnAMarkedMachineRefusesItsTwins(t *testing.T) {
 
 	// The first accepted command marks A and rolls back transaction 1.
 	cmd := []string{"rollback", "--txn", ids[1].String(), "--host", "fixture.invalid", "--user", "fixture", "--accept-target", tokenFor(ids[1], unmarkedFixture())}
-	if err, out := runPrinted(t, ctx, dbPath, cmd); err != nil {
+	if out, err := runPrinted(ctx, t, dbPath, cmd); err != nil {
 		t.Fatalf("the first accepted command: %v\n%s", err, out)
 	}
 	marker := markedOnce(t, a)
 	// A refusal for transaction 0 on marked A prints a token for A.
-	err, out := runPrinted(t, ctx, dbPath, []string{"rollback", "--txn", ids[0].String(), "--host", "fixture.invalid", "--user", "fixture"})
+	out, err := runPrinted(ctx, t, dbPath, []string{"rollback", "--txn", ids[0].String(), "--host", "fixture.invalid", "--user", "fixture"})
 	commands := printedCommands(t, out, dbPath)
 	if !errors.Is(err, api.ErrTargetUnverified) || len(commands) != 1 || !strings.Contains(strings.Join(commands[0], " "), "--accept-target ") {
 		t.Fatalf("no token printed on marked A: %v\n%s", err, out)
@@ -157,7 +157,7 @@ func TestCLIAcceptedTokenOnAMarkedMachineRefusesItsTwins(t *testing.T) {
 	for _, b := range []*markRoute{markedTwin, unmarkedTwin} {
 		wantMarker := b.markerValue(t)
 		installMarkRoutes(t, dir, b, b)
-		err, out := runPrinted(t, ctx, dbPath, commands[0])
+		out, err := runPrinted(ctx, t, dbPath, commands[0])
 		if !errors.Is(err, api.ErrTargetUnverified) || !strings.Contains(err.Error(), "the supplied override token does not match") {
 			t.Fatalf("a token printed on A was not refused on a twin: %v\n%s", err, out)
 		}
@@ -200,7 +200,7 @@ func TestCLIRollbackMarkerWriteAndWorkingConnectionMustBeOneMachine(t *testing.T
 	agent := installFakeAgent(t)
 	before := storeRows(t, dbPath)
 
-	err, out := runPrinted(t, ctx, dbPath, []string{"rollback", "--txn", ids[0].String(), "--host", "fixture.invalid", "--user", "fixture", "--accept-target", tokenFor(ids[0], unmarkedFixture())})
+	out, err := runPrinted(ctx, t, dbPath, []string{"rollback", "--txn", ids[0].String(), "--host", "fixture.invalid", "--user", "fixture", "--accept-target", tokenFor(ids[0], unmarkedFixture())})
 	if !errors.Is(err, api.ErrTargetUnverified) || !strings.Contains(err.Error(), "the supplied override token does not match") ||
 		!strings.Contains(err.Error(), "Kensa wrote its instance marker "+targetid.MarkerPath+" with the value "+a.markerValue(t)+" to the machine its first identity read reached") ||
 		strings.Contains(err.Error(), "to this machine") {
@@ -255,7 +255,7 @@ func TestCLIAcceptedTokenOnATargetThatCannotHoldAMarker(t *testing.T) {
 			installMarkRoutes(t, dir, plain, agentRoute)
 			agent := installFakeAgent(t)
 			before := storeRows(t, dbPath)
-			err, out := runPrinted(t, ctx, dbPath, []string{"rollback", "--txn", ids[0].String(), "--host", "fixture.invalid", "--user", "fixture", "--accept-target", tokenFor(ids[0], tc.plain)})
+			out, err := runPrinted(ctx, t, dbPath, []string{"rollback", "--txn", ids[0].String(), "--host", "fixture.invalid", "--user", "fixture", "--accept-target", tokenFor(ids[0], tc.plain)})
 			if len(plain.preparesSent(t)) != 1 || plain.markerValue(t) != "" {
 				t.Fatalf("want one marker write attempt and no marker, got %d", len(plain.preparesSent(t)))
 			}
@@ -299,7 +299,7 @@ func TestCLIAcceptedTokenWithoutTheAgentWritesNoMarker(t *testing.T) {
 		a.exec = true
 		installMarkRoutes(t, dir, a, a)
 		t.Setenv("KENSA_NO_AGENT", "1")
-		if err, out := runPrinted(t, ctx, dbPath, []string{"recover", "--txn", ids[0].String(), "--host", "fixture.invalid", "--user", "fixture", "--accept-target", tokenFor(ids[0], unmarkedFixture())}); err != nil {
+		if out, err := runPrinted(ctx, t, dbPath, []string{"recover", "--txn", ids[0].String(), "--host", "fixture.invalid", "--user", "fixture", "--accept-target", tokenFor(ids[0], unmarkedFixture())}); err != nil {
 			t.Fatalf("%v\n%s", err, out)
 		}
 		unmarkedUntouched(t, a)
@@ -312,7 +312,7 @@ func TestCLIAcceptedTokenWithoutTheAgentWritesNoMarker(t *testing.T) {
 		a.exec = true
 		installMarkRoutes(t, dir, a, a)
 		t.Setenv("KENSA_NO_AGENT", "1")
-		if err, out := runPrinted(t, ctx, dbPath, []string{"rollback", "--txn", ids[0].String(), "--host", "fixture.invalid", "--user", "fixture", "--accept-target", tokenFor(ids[0], unmarkedFixture())}); err != nil {
+		if out, err := runPrinted(ctx, t, dbPath, []string{"rollback", "--txn", ids[0].String(), "--host", "fixture.invalid", "--user", "fixture", "--accept-target", tokenFor(ids[0], unmarkedFixture())}); err != nil {
 			t.Fatalf("%v\n%s", err, out)
 		}
 		unmarkedUntouched(t, a)
@@ -433,7 +433,7 @@ func TestCLIAcceptedTokenRefusesBeforeTheMarkerWrite(t *testing.T) {
 			if tc.ack {
 				args = append(args, "--acknowledge-quiescence")
 			}
-			err, out := runPrinted(t, ctx, dbPath, args)
+			out, err := runPrinted(ctx, t, dbPath, args)
 			if err == nil || !strings.Contains(err.Error()+out, tc.want) {
 				t.Fatalf("want a refusal naming %q: %v\n%s", tc.want, err, out)
 			}

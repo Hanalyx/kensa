@@ -44,7 +44,7 @@ func TestPreWriteChecksJudgeTheWouldBeObservation(t *testing.T) {
 	if res, err := e.Run(ctx, b, first, false); err != nil || res.Status != api.StatusCommitted {
 		t.Fatalf("new work on the cleared machine: %+v %v", res, err)
 	}
-	rec, err := is.SQLite.Get(ctx, first.ID)
+	rec, err := is.Get(ctx, first.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
