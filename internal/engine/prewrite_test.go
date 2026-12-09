@@ -21,9 +21,9 @@ import (
 // with the check on each.
 //
 // @spec target-identity
-// @ac AC-22
+// @ac AC-30
 func TestPreWriteChecksJudgeTheWouldBeObservation(t *testing.T) {
-	t.Log("// @spec target-identity\n// @ac AC-22")
+	t.Log("// @spec target-identity\n// @ac AC-30")
 	ctx := context.Background()
 	e, is := fakeIdentityEngine(t)
 	old := finishedWithLeg(t, e, is)

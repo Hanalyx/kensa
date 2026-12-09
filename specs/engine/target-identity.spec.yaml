@@ -934,6 +934,36 @@ spec:
                   it set, it lists every command with that prefix.
           references_constraints: [C-10]
           priority: high
+        - id: AC-30
+          description: |
+              With a token that accepts a first observation without a marker, a
+              manual rollback or recovery makes the refusals the store decides
+              before the marker is written, judged against the observation that
+              write will produce.
+          inputs:
+              fixture: |
+                  kensa recover --txn and kensa rollback --txn with such a token on an
+                  unmarked target, for each refusal the store decides: unloadable
+                  pre-states, a damaged safety record, mismatched pending steps, a
+                  newer entry, another transaction's retained deadman work,
+                  quiescence unknown, an unfinished transaction on the host, and a
+                  newer transaction that may hold a change. In the engine, the
+                  pre-write check beside the rollback for a newer transaction, an
+                  already restored one, one whose every restorable step its run
+                  restored, and one with recorded residue; and a gate clearance
+                  judged against an unmarked and a freshly marked observation of the
+                  cleared machine.
+          expected_output:
+              assertions: |
+                  Each CLI case refuses with its own reason; no marker write reaches
+                  the target, nothing runs on it, the agent is not started, and the
+                  store is unchanged. The pre-write check refuses with the rollback's
+                  own refusal text in each engine case and runs no handler. The
+                  clearance admits the cleared machine's marked observation and
+                  refuses the unmarked and freshly marked ones, as the recovery
+                  itself does.
+          references_constraints: [C-11]
+          priority: critical
 
     depends_on:
         - spec_id: recovery-replay

@@ -332,8 +332,9 @@ func readFile(p string) (string, error) {
 //
 // @spec target-identity
 // @ac AC-04
+// @ac AC-30
 func TestCLIAcceptedTokenRefusesBeforeTheMarkerWrite(t *testing.T) {
-	t.Log("// @spec target-identity\n// @ac AC-04")
+	t.Log("// @spec target-identity\n// @ac AC-04\n// @ac AC-30")
 	ctx := context.Background()
 	type setup func(t *testing.T, dbPath string, ids []uuid.UUID)
 	sqlEdit := func(query string, which int) setup {
@@ -401,6 +402,8 @@ func TestCLIAcceptedTokenRefusesBeforeTheMarkerWrite(t *testing.T) {
 			edit: sqlEdit(`UPDATE transaction_resolution SET resolved=0, quiescence_unknown=1 WHERE txn_id=?`, 0), want: "remote quiescence unknown"},
 		{name: "rollback: pending steps that cannot be restored", verb: "rollback", committed: 1,
 			edit: sqlEdit(`UPDATE transaction_resolution SET resolved=0, pending_json='[7]' WHERE txn_id=?`, 0), want: "cannot all be restored by Kensa"},
+		{name: "rollback: a newer transaction on the host may hold a change", verb: "rollback", committed: 2,
+			edit: func(t *testing.T, dbPath string, ids []uuid.UUID) {}, want: "newer transactions on the same host may still hold changes made over it"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var dbPath string
