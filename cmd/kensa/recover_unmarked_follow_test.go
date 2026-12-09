@@ -18,9 +18,9 @@ import (
 // transaction command succeeds.
 //
 // @spec target-identity
-// @ac AC-04
+// @ac AC-29
 func TestCLIRecoverOnAnUnmarkedMachinePrintsOneTokenCommandAtATime(t *testing.T) {
-	t.Log("// @spec target-identity\n// @ac AC-04")
+	t.Log("// @spec target-identity\n// @ac AC-29")
 	ctx := context.Background()
 	dbPath, paths, ids, _ := interruptedFixture(t, []*api.TargetIdentity{nil, nil}, false)
 	dir := filepath.Dir(dbPath)
@@ -60,6 +60,10 @@ func TestCLIRecoverOnAnUnmarkedMachinePrintsOneTokenCommandAtATime(t *testing.T)
 		if !wasMarked && (txns != 1 || reruns != 1 || !strings.Contains(out, "this machine has no Kensa instance marker")) {
 			t.Fatalf("an unmarked machine must print one transaction command, then the recovery to run again: %v\n%s", err, out)
 		}
+		// The one command printed is the newest entry's.
+		if !wasMarked && !strings.Contains(" "+strings.Join(commands[0], " ")+" ", " --txn "+ids[len(ids)-1].String()+" ") {
+			t.Fatalf("the command printed on an unmarked machine is not the newest entry's: %v\n%s", commands[0], out)
+		}
 		queue = append(queue, commands...)
 	}
 	markedOnce(t, a)
@@ -87,9 +91,9 @@ func TestCLIRecoverOnAnUnmarkedMachinePrintsOneTokenCommandAtATime(t *testing.T)
 // runs as printed instead of failing as "not marked quiescence unknown".
 //
 // @spec target-identity
-// @ac AC-04
+// @ac AC-29
 func TestCLIRecoverPrintsTheAcknowledgmentOnlyForAFlaggedEntry(t *testing.T) {
-	t.Log("// @spec target-identity\n// @ac AC-04")
+	t.Log("// @spec target-identity\n// @ac AC-29")
 	ctx := context.Background()
 	dbPath, paths, ids, _ := interruptedFixture(t, []*api.TargetIdentity{nil}, false)
 	dir := filepath.Dir(dbPath)
@@ -115,9 +119,9 @@ func TestCLIRecoverPrintsTheAcknowledgmentOnlyForAFlaggedEntry(t *testing.T) {
 // without the agent it lists every transaction's command, newest first.
 //
 // @spec target-identity
-// @ac AC-04
+// @ac AC-29
 func TestCLIRollbackStartOnAHostWithoutAnIdentity(t *testing.T) {
-	t.Log("// @spec target-identity\n// @ac AC-04")
+	t.Log("// @spec target-identity\n// @ac AC-29")
 	ctx := context.Background()
 	dbPath, _, _, sessID := committedFixture(t, []*api.TargetIdentity{nil, nil}, true)
 	dir := filepath.Dir(dbPath)
@@ -129,7 +133,8 @@ func TestCLIRollbackStartOnAHostWithoutAnIdentity(t *testing.T) {
 
 	err, out := runPrinted(t, ctx, dbPath, start)
 	if err == nil || len(printedCommands(t, out, dbPath)) != 0 || strings.Contains(out, "no Kensa instance marker") ||
-		!strings.Contains(out+err.Error(), "answered the identity read without an identity") || !strings.Contains(out+err.Error(), "KENSA_NO_AGENT=1") {
+		!strings.Contains(out+err.Error(), "answered the identity read without an identity") || !strings.Contains(out+err.Error(), "KENSA_NO_AGENT=1") ||
+		!strings.Contains(err.Error(), "/etc/audit/audit.rules.prev") {
 		t.Fatalf("agent mode on a host without an identity: %v\n%s", err, out)
 	}
 	if opened, _ := agent.counts(); opened != 0 {
@@ -140,8 +145,8 @@ func TestCLIRollbackStartOnAHostWithoutAnIdentity(t *testing.T) {
 	t.Setenv("KENSA_NO_AGENT", "1")
 	err, out = runPrinted(t, ctx, dbPath, start)
 	commands := printedCommands(t, out, dbPath)
-	if err == nil || len(commands) != 2 || strings.Contains(out, "no Kensa instance marker") {
-		t.Fatalf("without the agent every command must be listed: %v\n%s", err, out)
+	if err == nil || len(commands) != 2 || strings.Contains(out, "no Kensa instance marker") || !strings.Contains(out, "      KENSA_NO_AGENT=1 kensa ") {
+		t.Fatalf("without the agent every command must be listed, with KENSA_NO_AGENT=1: %v\n%s", err, out)
 	}
 	for _, c := range commands {
 		if !strings.Contains(" "+strings.Join(c, " ")+" ", " --txn ") {
@@ -149,4 +154,82 @@ func TestCLIRollbackStartOnAHostWithoutAnIdentity(t *testing.T) {
 		}
 	}
 	unmarkedUntouched(t, a)
+}
+
+// Without the agent no instance marker is written, so no printed command
+// changes another entry's token: default recovery on an unmarked machine
+// lists every token command, each carrying KENSA_NO_AGENT=1, and following
+// them restores every entry with no marker written.
+//
+// @spec target-identity
+// @ac AC-29
+func TestCLIRecoverWithoutTheAgentListsEveryTokenCommand(t *testing.T) {
+	t.Log("// @spec target-identity\n// @ac AC-29")
+	ctx := context.Background()
+	dbPath, paths, ids, _ := interruptedFixture(t, []*api.TargetIdentity{nil, nil}, false)
+	dir := filepath.Dir(dbPath)
+	a := newMarkRoute(t, dir, "a", unmarkedFixture())
+	a.exec = true
+	installMarkRoutes(t, dir, a, a)
+	t.Setenv("KENSA_NO_AGENT", "1")
+
+	err, out := runPrinted(t, ctx, dbPath, []string{"recover", "--host", "fixture.invalid", "--user", "fixture"})
+	commands := printedCommands(t, out, dbPath)
+	if err == nil || len(commands) != 2 || strings.Contains(out, "writes Kensa's instance marker first") ||
+		!strings.Contains(out, "      KENSA_NO_AGENT=1 kensa ") {
+		t.Fatalf("without the agent every token command must be listed with KENSA_NO_AGENT=1: %v\n%s", err, out)
+	}
+	for _, c := range commands {
+		if !strings.Contains(" "+strings.Join(c, " ")+" ", " --txn ") {
+			t.Fatalf("a listed command is not a transaction's: %v\n%s", c, out)
+		}
+		if err, out := runPrinted(t, ctx, dbPath, c); err != nil {
+			t.Fatalf("printed command %v failed: %v\n%s", c, err, out)
+		}
+	}
+	unmarkedUntouched(t, a)
+	expectFiles(t, paths, "before")
+	s, err := store.OpenSQLite(ctx, dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, id := range ids {
+		if rec, err := s.Get(ctx, id); err != nil || rec.Status != api.StatusRecovered {
+			t.Fatalf("entry %s was not recorded recovered: %+v %v", id, rec, err)
+		}
+	}
+}
+
+// A token command printed by default recovery for a flagged entry (unknown
+// quiescence or recorded deadman legs), in a run without the
+// acknowledgment, is refused as printed until the acknowledgment is added;
+// the output says so, and running it as printed changes nothing.
+//
+// @spec target-identity
+// @ac AC-29
+func TestCLIRecoverSaysAFlaggedEntryNeedsTheAcknowledgment(t *testing.T) {
+	t.Log("// @spec target-identity\n// @ac AC-29")
+	ctx := context.Background()
+	dbPath, paths, _, _ := interruptedFixture(t, []*api.TargetIdentity{nil}, true)
+	dir := filepath.Dir(dbPath)
+	a := newMarkRoute(t, dir, "a", unmarkedFixture())
+	installMarkRoutes(t, dir, a, a)
+	agent := installFakeAgent(t)
+
+	err, out := runPrinted(t, ctx, dbPath, []string{"recover", "--host", "fixture.invalid", "--user", "fixture"})
+	commands := printedCommands(t, out, dbPath)
+	if err == nil || len(commands) != 1 || strings.Contains(strings.Join(commands[0], " "), "--acknowledge-quiescence") ||
+		!strings.Contains(out, "this entry is flagged") {
+		t.Fatalf("a flagged entry's command must come with the acknowledgment line: %v\n%s", err, out)
+	}
+	err, out = runPrinted(t, ctx, dbPath, commands[0])
+	if err == nil || !strings.Contains(err.Error()+out, "--acknowledge-quiescence") {
+		t.Fatalf("the command as printed was not refused for the acknowledgment: %v\n%s", err, out)
+	}
+	unmarkedUntouched(t, a)
+	if opened, rollbacks := agent.counts(); opened != 0 || rollbacks != 0 {
+		t.Fatalf("a refused command opened the agent (%d) or restored (%d)", opened, rollbacks)
+	}
+	expectFiles(t, paths, "changed")
 }

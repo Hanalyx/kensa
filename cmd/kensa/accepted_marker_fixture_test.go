@@ -206,6 +206,16 @@ func printedCommands(t *testing.T, out, dbPath string) [][]string {
 	t.Helper()
 	var commands [][]string
 	for _, line := range strings.Split(out, "\n") {
+		// A command printed in direct SSH mode carries KENSA_NO_AGENT=1;
+		// it must be printed only when the run itself was in that mode.
+		if rest, ok := strings.CutPrefix(line, "      KENSA_NO_AGENT=1 kensa "); ok {
+			if os.Getenv("KENSA_NO_AGENT") != "1" {
+				t.Fatalf("a command printed in agent mode carries KENSA_NO_AGENT=1: %s", line)
+			}
+			line = "      kensa " + rest
+		} else if strings.HasPrefix(line, "      kensa ") && os.Getenv("KENSA_NO_AGENT") == "1" {
+			t.Fatalf("a command printed in direct SSH mode lacks KENSA_NO_AGENT=1: %s", line)
+		}
 		if !strings.HasPrefix(line, "      kensa ") {
 			continue
 		}

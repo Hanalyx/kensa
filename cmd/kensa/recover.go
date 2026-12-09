@@ -458,7 +458,7 @@ func renderRecoverBody(out, errOut io.Writer, report *engine.RecoveryReport, cc 
 			}
 		}
 	}
-	oneAtATime := tokens > 1 && report.Refusals[first].Target.Observed != nil && report.Refusals[first].Target.Observed.InstanceID == ""
+	oneAtATime := tokens > 1 && !directSSH() && report.Refusals[first].Target.Observed != nil && report.Refusals[first].Target.Observed.InstanceID == ""
 	retryable := false
 	for i, rf := range report.Refusals {
 		fmt.Fprintf(errOut, "  refused %s  rule=%s  (nothing was restored; the entry stays open)\n",
@@ -473,6 +473,9 @@ func renderRecoverBody(out, errOut io.Writer, report *engine.RecoveryReport, cc 
 				fmt.Fprintln(errOut, "    its command is printed by the recovery run again below, after the command above")
 			} else {
 				printTargetRefusal(errOut, rf.Target, "recover", rcc)
+				if rf.Acknowledgeable && !cc.Acknowledge && rf.Target.Token != "" {
+					fmt.Fprintln(errOut, "    this entry is flagged (quiescence unknown, or deadman legs recorded), so the command above is refused without --acknowledge-quiescence; add it once you have confirmed the host is quiescent")
+				}
 			}
 			retryable = true
 			continue
@@ -493,7 +496,7 @@ func renderRecoverBody(out, errOut io.Writer, report *engine.RecoveryReport, cc 
 			len(report.Refusals), host)
 	}
 	if oneAtATime {
-		fmt.Fprintf(errOut, "  this machine has no Kensa instance marker, and the command printed for %s can write one, which changes the tokens of the others; after it, run recovery again with:\n", report.Refusals[first].TransactionID)
+		fmt.Fprintf(errOut, "  this machine has no Kensa instance marker; in agent mode the command printed for %s writes Kensa's instance marker first, which changes the tokens of the others; after it, run recovery again with:\n", report.Refusals[first].TransactionID)
 		fmt.Fprintf(errOut, "      %s\n", connectionCommand("recover", cc))
 	}
 	fmt.Fprintln(errOut, "  Before running recovery again for a refused transaction, check whether the host")
