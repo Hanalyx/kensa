@@ -87,7 +87,7 @@ kensa rollback --txn <txn-uuid> -H rhel9-host.example.com -u admin --sudo
 | `--start SESSION_ID` | Execute rollback for **every** committed transaction in the session. Needs `--host`. |
 | `-T, --txn TXN_UUID` | Legacy: roll back a single transaction by UUID. Needs `--host`. |
 | `--accept-target TOKEN` | With `--txn` only: accept one target-identity refusal, by the token it printed. |
-| `--accept-kept-outputs=UUID` | With `--txn UUID` only, the same id: accept as final a direct SSH `audit_rule_set` rollback that kept the audit outputs. See below. |
+| `--accept-kept-outputs=UUID` | With `--txn UUID` only, the same id, and `KENSA_NO_AGENT=1`: roll the transaction back again and, if that ends with only the audit outputs kept, record it as final. See below. |
 
 `--start` reverses a whole **session** and is the primary path, including for
 a `kensa remediate` you ran on the CLI, which records a session you can find
@@ -121,9 +121,11 @@ SSH rollback path (no agent), an `audit_rule_set` rollback that left
 `/etc/audit/audit.rules` or `/etc/audit/audit.rules.prev` other than as
 captured, for example after another reload of the audit rules since the
 change, does not report that, and it stops `--start` like any other partial.
-Through the agent, the rollback does not check those two files, and
-`/etc/audit/audit.rules` may still hold the rolled-back rule until it is
-rebuilt from the restored rules at the next boot or reload. An agent from an
+Through the agent, a rollback over audit netlink does not check those two
+files, and `/etc/audit/audit.rules` may still hold the rolled-back rule until
+it is rebuilt from the restored rules at the next boot or reload. Where audit
+netlink is unavailable, the agent rolls back over the shell and checks them,
+but a partial from there stops `--start` and offers no way to accept it. An agent from an
 earlier release reports no partial that way. Kensa does not reconcile those: follow the remedy
 the warning names. A reboot covers only part of it. It reloads the restored
 files, which is not always the value captured before the change: a value set
@@ -142,33 +144,42 @@ still come after `--start` has rolled back part of it.
 
 ### Accepting kept audit outputs
 
-On the direct SSH rollback path only, an `audit_rule_set` rollback can
-restore the rule's drop-in and still leave `/etc/audit/audit.rules` or
-`/etc/audit/audit.rules.prev` other than as captured: after another reload of
-the audit rules since the change, or for a transaction remediated by a release
-that did not record those files. Rolling it back again ends the same way, so
-on its own it would hold every older rollback on the host back. When those
-two files are the only state on disk the rollback left, and its record is
-clear, the partial names each file as it is, with its full sha256, and the
-command that accepts it:
+On the direct SSH rollback path only (`KENSA_NO_AGENT=1`), an
+`audit_rule_set` rollback can restore the rule's drop-in and still leave
+`/etc/audit/audit.rules` or `/etc/audit/audit.rules.prev` other than as
+captured. It counts them as kept when, after it finished, they differ in any
+way from what was captured: their content (another reload of the audit rules
+since the change, or the rollback's own reload), a file absent, or its mode,
+owner or SELinux label. For a transaction remediated by a release that did not
+record those files, it counts them as kept whenever it can read them. Rolling
+it back again usually ends the same way, so on its own it would hold every
+older rollback on the host back. When those two files are the only state on
+disk the rollback left, and its record is clear, the partial names each file
+as it is, with its full sha256, and the command that accepts it:
 
 ```bash
-kensa rollback --txn UUID --host HOST --accept-kept-outputs=UUID
+KENSA_NO_AGENT=1 kensa rollback --txn UUID --host HOST --accept-kept-outputs=UUID
 ```
 
 Add your usual connection flags. The command rolls the transaction back
-again and, only if it ends the same way, records the outcome as final: the
-two files stay as that run names them, the transaction keeps its status, older
-rollbacks on the host go on, and the transaction is not rolled back again.
-`--info`, `--list --detail`, `--start` and `kensa history` label it
-"rolled back except audit outputs kept, accepted with --accept-kept-outputs",
-with the files and their sha256; the JSON output does not. The flag is
-refused before any change without `--txn`, with `--start`, for an id other
-than the one given to `--txn`, for more than one id, together with
-`--accept-unrestorable`, and when no rollback of the transaction ended that
-way. A rollback through the agent does not check
-those two files, so it never offers this. A program using Kensa as a library
-cannot accept the files.
+again. If that rerun again ends with only the two files kept, it records the
+rerun's outcome as final, naming the files as the rerun left them, which may
+differ from the ones the earlier partial named: read them in the output
+before relying on them. The transaction keeps its status, older rollbacks on
+the host go on, and the transaction is not rolled back again. If the rerun
+instead restores the files and leaves only running state, that outcome is
+recorded as final, as it would be without the flag, and nothing is accepted.
+If it ends any other way, nothing is recorded as final. The command prints
+which of these happened, and exits 0 only when the acceptance was recorded or
+the rerun restored everything. `--info`, `--list --detail` and
+`kensa history` label an accepted transaction "rolled back except audit
+outputs kept, accepted with --accept-kept-outputs", with the files and their
+sha256; `--start` lists it by rule and transaction; the JSON output does not
+label it. The flag is refused before any change without `--txn`, with
+`--start`, without `KENSA_NO_AGENT=1`, for an id other than the one given to
+`--txn`, for more than one id, together with `--accept-unrestorable`, and when
+no rollback of the transaction ended with only those files kept. A program
+using Kensa as a library cannot accept the files.
 
 Output: `--format text` (default) or `json`; `-q/--quiet` suppresses it.
 
