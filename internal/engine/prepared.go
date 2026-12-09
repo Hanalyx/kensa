@@ -218,9 +218,11 @@ func (e *Engine) executePrepared(ctx context.Context, tr api.Transport, txn *api
 		// gap. Successful/unconfirmed Arm replaces it with concrete leg IDs;
 		// confirmed no-arm and inert Arm clear it before host mutation.
 		// An agent arm's timer would live in the agent process, so its
-		// sentinel is held like an agent leg, with the boot id.
+		// sentinel is held like an agent leg, with the boot id. The kind
+		// follows the armer that was handed the agent client: an armer
+		// that was not arms over the shell.
 		sentinel := store.DeadmanLeg{Scheduler: "arming", JobID: txn.ID.String()}
-		if e.agentClient != nil {
+		if e.agentArms {
 			sentinel = store.DeadmanLeg{Scheduler: store.AgentArmingScheduler, JobID: txn.ID.String(), BootID: bootID}
 		}
 		x.setDeadman(store.RetainedDeadman{

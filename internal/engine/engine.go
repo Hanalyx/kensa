@@ -81,6 +81,10 @@ type Engine struct {
 	// the controller — the agent process does. L-014
 	// deliverable.
 	agentClient AgentClient
+	// agentArms reports that the deadman armer was handed agentClient, so
+	// its timers live in the kensa agent process. The arm's sentinel kind
+	// follows it, not agentClient alone.
+	agentArms bool
 	// agentRequired is set via WithAgentRequired: agent mode was asked for,
 	// so restoration never falls back to the shell handlers.
 	agentRequired bool
@@ -322,6 +326,7 @@ func New(opts ...Option) *Engine {
 	if e.agentClient != nil {
 		if ada, ok := e.deadman.(AgentAwareDeadmanArmer); ok {
 			ada.UseAgentClient(e.agentClient)
+			e.agentArms = true
 		}
 	}
 	return e

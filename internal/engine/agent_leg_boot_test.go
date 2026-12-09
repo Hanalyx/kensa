@@ -64,6 +64,21 @@ func (d *agentLegTimer) Cancel(ctx context.Context, _ api.Transport, id uuid.UUI
 	return nil
 }
 
+// UseAgentClient makes agentLegTimer an agent-aware armer, as the deadman
+// armer is.
+func (d *agentLegTimer) UseAgentClient(DeadmanAgentClient) {}
+
+// shellOnlyTimer is an armer that was not handed the agent client: it arms
+// over the shell even when the engine has one.
+type shellOnlyTimer struct{ inner *agentLegTimer }
+
+func (d shellOnlyTimer) Arm(ctx context.Context, tr api.Transport, id uuid.UUID, pre []api.PreState) (string, int64, error) {
+	return d.inner.Arm(ctx, tr, id, pre)
+}
+func (d shellOnlyTimer) Cancel(ctx context.Context, tr api.Transport, id uuid.UUID) error {
+	return d.inner.Cancel(ctx, tr, id)
+}
+
 func (d *agentLegTimer) DeadmanState(id uuid.UUID) (store.RetainedDeadman, bool) {
 	return store.RetainedDeadman{TransactionID: id, Legs: []store.DeadmanLeg{{Scheduler: "agent", JobID: id.String()}}}, true
 }
@@ -110,6 +125,26 @@ func TestAgentModeArmRecordsTheBootID(t *testing.T) {
 		}
 		if len(timer.recorded) != 1 || timer.recorded[0].Scheduler != "agent" || timer.recorded[0].BootID != FakeBootID {
 			t.Fatalf("the agent leg was recorded without the boot id: %+v", timer.recorded)
+		}
+	})
+	t.Run("an armer not handed the agent client keeps the shell sentinel", func(t *testing.T) {
+		s, err := store.OpenSQLite(ctx, filepath.Join(t.TempDir(), "store.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { s.Close() })
+		h := &FakeHandler{HandlerName: "command_exec", IsCapturable: true}
+		reg := handler.NewRegistry()
+		reg.Register(h)
+		tr := NewFakeTransport()
+		timer := &agentLegTimer{store: s, tr: tr}
+		txn := &api.Transaction{ID: uuid.New(), HostID: "h", RuleID: "shell-arm", Transactional: true,
+			Steps: []api.Step{{Index: 0, Mechanism: h.Name()}}}
+		if _, err := New(WithStore(s), WithRegistry(reg), WithDeadman(shellOnlyTimer{timer}), WithAgentClient(&bootAgentClient{})).Run(ctx, tr, txn, false); err != nil {
+			t.Fatal(err)
+		}
+		if timer.arms != 1 || len(timer.sentinel) != 1 || timer.sentinel[0].Scheduler != "arming" || store.IsAgentHeld(timer.sentinel[0]) {
+			t.Fatalf("an arm over the shell recorded an agent sentinel: arms=%d %+v", timer.arms, timer.sentinel)
 		}
 	})
 	t.Run("the arm's sentinel is held like an agent leg, with the boot id", func(t *testing.T) {
