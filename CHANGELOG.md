@@ -663,18 +663,26 @@ any pair).
 
 ### Fixed
 
-- **An `audit_rule_set` rollback that kept `/etc/audit/audit.rules` or
-  `audit.rules.prev` no longer lets `kensa rollback --start` continue.** Such
-  a rollback restores the rule's drop-in but leaves a file other than as
-  captured, for example after another reload of the audit rules since the
-  change. It was recorded as "files restored, running state pending", and
-  `--start` went on to roll back older transactions. It is now a partial that
-  stops `--start` and `--txn` of older transactions, as any partial that may
-  leave a file unrestored does. A partial of `audit_rule_set`, `sysctl_set`,
-  `mount_option_set` or `kernel_module_disable` counts as files restored only
-  when the handler reports it, at each place it reports one after restoring
-  the file. An agent from an earlier release does not report it, so with an
-  older agent every such partial stops `--start`.
+- **On the direct SSH rollback path, an `audit_rule_set` rollback that kept
+  `/etc/audit/audit.rules` or `audit.rules.prev` no longer lets
+  `kensa rollback --start` continue.** On that path (no agent, as with
+  `KENSA_NO_AGENT=1`) such a rollback restores the rule's drop-in but leaves
+  a file other than as captured, for example after another reload of the
+  audit rules since the change. It was recorded as "files restored, running
+  state pending", and `--start` went on to roll back older transactions. It
+  is now a partial that stops `--start` and `--txn` of older transactions. A
+  partial of `audit_rule_set`, `sysctl_set`, `mount_option_set` or
+  `kernel_module_disable` counts as files restored only when the handler
+  reports it. An agent from an earlier release does not report it, so with an
+  older agent every such partial stops `--start`. When the two kept files are
+  the only state on disk such a rollback left, its partial names each with its
+  full sha256 and the command
+  `kensa rollback --txn ID --accept-kept-outputs=ID`, which rolls the
+  transaction back again and, if it ends the same way, records that outcome as
+  final, so rollbacks of older transactions on the host go on. This includes
+  a transaction remediated by a release that did not record those files.
+  The text of `--info`, `--list --detail`, `--start` and `kensa history`
+  labels such a transaction; the JSON output does not.
 
 - **A remediation whose captured pre-state holds text that is not valid
   UTF-8 is refused before any change.** The transaction log cannot store such

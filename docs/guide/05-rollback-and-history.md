@@ -87,6 +87,7 @@ kensa rollback --txn <txn-uuid> -H rhel9-host.example.com -u admin --sudo
 | `--start SESSION_ID` | Execute rollback for **every** committed transaction in the session. Needs `--host`. |
 | `-T, --txn TXN_UUID` | Legacy: roll back a single transaction by UUID. Needs `--host`. |
 | `--accept-target TOKEN` | With `--txn` only: accept one target-identity refusal, by the token it printed. |
+| `--accept-kept-outputs=UUID` | With `--txn UUID` only, the same id: accept as final a direct SSH `audit_rule_set` rollback that kept the audit outputs. See below. |
 
 `--start` reverses a whole **session** and is the primary path, including for
 a `kensa remediate` you ran on the CLI, which records a session you can find
@@ -115,12 +116,15 @@ one of `audit_rule_set`, `sysctl_set`, `mount_option_set` or
 `kernel_module_disable` that reports the files the change wrote restored, with
 no step failed, on a transaction whose record has nothing pending or
 unresolved, and whose outcome was recorded: these leave
-only the running state, and files rebuilt from them at boot (such as
-`/etc/audit/audit.rules`). An `audit_rule_set` rollback that left
+only the running state, and files rebuilt from them at boot. On the direct
+SSH rollback path (no agent), an `audit_rule_set` rollback that left
 `/etc/audit/audit.rules` or `/etc/audit/audit.rules.prev` other than as
 captured, for example after another reload of the audit rules since the
 change, does not report that, and it stops `--start` like any other partial.
-An agent from an earlier release reports no partial that way. Kensa does not reconcile those: follow the remedy
+Through the agent, the rollback does not check those two files, and
+`/etc/audit/audit.rules` may still hold the rolled-back rule until it is
+rebuilt from the restored rules at the next boot or reload. An agent from an
+earlier release reports no partial that way. Kensa does not reconcile those: follow the remedy
 the warning names. A reboot covers only part of it. It reloads the restored
 files, which is not always the value captured before the change: a value set
 by hand at runtime is not set again, and a module loaded by hand is not loaded
@@ -135,6 +139,36 @@ refused before anything changes; the output says what the order was taken
 from. A session recorded before this release whose transactions all kept a
 start order is ordered by it, and a refusal by the newer-transaction check can
 still come after `--start` has rolled back part of it.
+
+### Accepting kept audit outputs
+
+On the direct SSH rollback path only, an `audit_rule_set` rollback can
+restore the rule's drop-in and still leave `/etc/audit/audit.rules` or
+`/etc/audit/audit.rules.prev` other than as captured: after another reload of
+the audit rules since the change, or for a transaction remediated by a release
+that did not record those files. Rolling it back again ends the same way, so
+on its own it would hold every older rollback on the host back. When those
+two files are the only state on disk the rollback left, and its record is
+clear, the partial names each file as it is, with its full sha256, and the
+command that accepts it:
+
+```bash
+kensa rollback --txn UUID --host HOST --accept-kept-outputs=UUID
+```
+
+Add your usual connection flags. The command rolls the transaction back
+again and, only if it ends the same way, records the outcome as final: the
+two files stay as that run names them, the transaction keeps its status, older
+rollbacks on the host go on, and the transaction is not rolled back again.
+`--info`, `--list --detail`, `--start` and `kensa history` label it
+"rolled back except audit outputs kept, accepted with --accept-kept-outputs",
+with the files and their sha256; the JSON output does not. The flag is
+refused before any change without `--txn`, with `--start`, for an id other
+than the one given to `--txn`, for more than one id, together with
+`--accept-unrestorable`, and when no rollback of the transaction ended that
+way. A rollback through the agent does not check
+those two files, so it never offers this. A program using Kensa as a library
+cannot accept the files.
 
 Output: `--format text` (default) or `json`; `-q/--quiet` suppresses it.
 
