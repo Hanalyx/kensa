@@ -217,9 +217,15 @@ func (e *Engine) executePrepared(ctx context.Context, tr api.Transport, txn *api
 		// before its reply is recorded. A durable arming sentinel closes that
 		// gap. Successful/unconfirmed Arm replaces it with concrete leg IDs;
 		// confirmed no-arm and inert Arm clear it before host mutation.
+		// An agent arm's timer would live in the agent process, so its
+		// sentinel is held like an agent leg, with the boot id.
+		sentinel := store.DeadmanLeg{Scheduler: "arming", JobID: txn.ID.String()}
+		if e.agentClient != nil {
+			sentinel = store.DeadmanLeg{Scheduler: store.AgentArmingScheduler, JobID: txn.ID.String(), BootID: bootID}
+		}
 		x.setDeadman(store.RetainedDeadman{
 			TransactionID: txn.ID,
-			Legs:          []store.DeadmanLeg{{Scheduler: "arming", JobID: txn.ID.String()}},
+			Legs:          []store.DeadmanLeg{sentinel},
 		})
 		pc, done := safetyContext(ctx)
 		preArmErr := x.persistDeadman(pc)

@@ -44,11 +44,16 @@ type agentLegTimer struct {
 	bootRead bool
 	tr       *FakeTransport
 	recorded []store.DeadmanLeg
+	// sentinel is what the store held when the arm was asked for.
+	sentinel []store.DeadmanLeg
 }
 
-func (d *agentLegTimer) Arm(context.Context, api.Transport, uuid.UUID, []api.PreState) (string, int64, error) {
+func (d *agentLegTimer) Arm(ctx context.Context, _ api.Transport, id uuid.UUID, _ []api.PreState) (string, int64, error) {
 	d.arms++
 	d.bootRead = len(d.tr.BootRuns) > 0
+	if m, err := d.store.LoadResolution(ctx, id); err == nil && m != nil {
+		d.sentinel = append([]store.DeadmanLeg(nil), m.DeadmanLegs...)
+	}
 	return "agent", time.Now().Add(time.Hour).Unix(), nil
 }
 
@@ -107,6 +112,13 @@ func TestAgentModeArmRecordsTheBootID(t *testing.T) {
 			t.Fatalf("the agent leg was recorded without the boot id: %+v", timer.recorded)
 		}
 	})
+	t.Run("the arm's sentinel is held like an agent leg, with the boot id", func(t *testing.T) {
+		_, timer, _, _, id := run(t, FakeBootID, true)
+		want := store.DeadmanLeg{Scheduler: store.AgentArmingScheduler, JobID: id.String(), BootID: FakeBootID}
+		if len(timer.sentinel) != 1 || timer.sentinel[0] != want || !store.IsAgentHeld(timer.sentinel[0]) {
+			t.Fatalf("an agent arm's sentinel was not recorded as an agent-held leg with the boot id before the arm: %+v", timer.sentinel)
+		}
+	})
 	t.Run("an unreadable boot id refuses before the arm", func(t *testing.T) {
 		result, timer, client, s, id := run(t, "", true)
 		if result.Status != api.StatusErrored || !result.HostUnchanged || result.Error == nil || !strings.Contains(result.Error.Error(), "boot_id") {
@@ -123,6 +135,9 @@ func TestAgentModeArmRecordsTheBootID(t *testing.T) {
 		result, timer, _, _, _ := run(t, "", false)
 		if result.Status != api.StatusCommitted || timer.bootRead || len(timer.tr.BootRuns) != 0 {
 			t.Fatalf("a direct-SSH arm read the boot id or failed for it: status=%s reads=%d err=%v", result.Status, len(timer.tr.BootRuns), result.Error)
+		}
+		if len(timer.sentinel) != 1 || timer.sentinel[0].Scheduler != "arming" || store.IsAgentHeld(timer.sentinel[0]) {
+			t.Fatalf("a direct-SSH arm's sentinel is not the shell arming leg: %+v", timer.sentinel)
 		}
 	})
 }

@@ -372,6 +372,19 @@ func RestorationGate(id uuid.UUID) DeadmanLeg {
 // IsRestorationGate reports whether leg is a restoration gate.
 func IsRestorationGate(leg DeadmanLeg) bool { return leg.Scheduler == RestorationGateScheduler }
 
+// AgentArmingScheduler is the kind of the sentinel an agent-mode arm
+// records before it asks the kensa agent for a timer. The agent may have
+// set the timer when the controller died before the reply was recorded, so
+// the sentinel is held like an agent leg, with the target's boot id.
+const AgentArmingScheduler = "agent-arming"
+
+// IsAgentHeld reports whether leg may be a timer in the memory of the kensa
+// agent process: an agent leg, or the sentinel of an agent arm. No command
+// on the host can cancel it.
+func IsAgentHeld(leg DeadmanLeg) bool {
+	return leg.Scheduler == "agent" || leg.Scheduler == AgentArmingScheduler
+}
+
 // BeginRestoration gates the host before a recovery sends its first
 // restoring command. In one write it replaces the entry's recorded legs,
 // which the caller has confirmed gone, with the restoration gate, and marks
