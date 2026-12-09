@@ -36,6 +36,7 @@ import (
 	"github.com/Hanalyx/kensa/internal/agent"
 	"github.com/Hanalyx/kensa/internal/agent/wirev1"
 	"github.com/Hanalyx/kensa/internal/completion"
+	"github.com/Hanalyx/kensa/internal/restoration"
 )
 
 // Sentinel errors callers can match via errors.Is.
@@ -496,6 +497,9 @@ func (c *Client) Rollback(ctx context.Context, preState api.PreState) (*api.Roll
 	if err != nil {
 		completion.Unknown(ctx, err)
 		return nil, fmt.Errorf("client: decode RollbackResult: %w", err)
+	}
+	if rollbackResp.RollbackResp.GetRollbackResult().GetRunningStateOnly() {
+		restoration.RunningStateOnly(ctx)
 	}
 	return &rr, nil
 }

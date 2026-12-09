@@ -202,6 +202,13 @@ message WireRollbackResult {
   bool partial_restore = 5;
   string source = 6;
   google.protobuf.Timestamp executed_at = 7;
+  // running_state_only is set when the agent's handler said, at a partial
+  // restore, that the step's state on disk is restored and only running
+  // state is left (package restoration). It is not a field of
+  // api.RollbackResult: the controller's client records it for the
+  // engine, which counts such a partial as runtime residue. An agent that
+  // never sets it reports every partial as possibly leaving state on disk.
+  bool running_state_only = 8;
 }
 
 // ─── Version handshake (L-012) ───────────────────────────────

@@ -1162,8 +1162,15 @@ type WireRollbackResult struct {
 	PartialRestore bool                   `protobuf:"varint,5,opt,name=partial_restore,json=partialRestore,proto3" json:"partial_restore,omitempty"`
 	Source         string                 `protobuf:"bytes,6,opt,name=source,proto3" json:"source,omitempty"`
 	ExecutedAt     *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=executed_at,json=executedAt,proto3" json:"executed_at,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// running_state_only is set when the agent's handler said, at a partial
+	// restore, that the step's state on disk is restored and only running
+	// state is left (package restoration). It is not a field of
+	// api.RollbackResult: the controller's client records it for the
+	// engine, which counts such a partial as runtime residue. An agent that
+	// never sets it reports every partial as possibly leaving state on disk.
+	RunningStateOnly bool `protobuf:"varint,8,opt,name=running_state_only,json=runningStateOnly,proto3" json:"running_state_only,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *WireRollbackResult) Reset() {
@@ -1243,6 +1250,13 @@ func (x *WireRollbackResult) GetExecutedAt() *timestamppb.Timestamp {
 		return x.ExecutedAt
 	}
 	return nil
+}
+
+func (x *WireRollbackResult) GetRunningStateOnly() bool {
+	if x != nil {
+		return x.RunningStateOnly
+	}
+	return false
 }
 
 // HandshakeRequest is the controller's protocol-version
@@ -1705,7 +1719,7 @@ const file_internal_agent_wirev1_wire_proto_rawDesc = "" +
 	"capturable\x12+\n" +
 	"\x04data\x18\x04 \x01(\v2\x17.google.protobuf.StructR\x04data\x12;\n" +
 	"\vcaptured_at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
-	"capturedAt\"\x81\x02\n" +
+	"capturedAt\"\xaf\x02\n" +
 	"\x12WireRollbackResult\x12\x1d\n" +
 	"\n" +
 	"step_index\x18\x01 \x01(\x05R\tstepIndex\x12\x1c\n" +
@@ -1715,7 +1729,8 @@ const file_internal_agent_wirev1_wire_proto_rawDesc = "" +
 	"\x0fpartial_restore\x18\x05 \x01(\bR\x0epartialRestore\x12\x16\n" +
 	"\x06source\x18\x06 \x01(\tR\x06source\x12;\n" +
 	"\vexecuted_at\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\n" +
-	"executedAt\"T\n" +
+	"executedAt\x12,\n" +
+	"\x12running_state_only\x18\b \x01(\bR\x10runningStateOnly\"T\n" +
 	"\x10HandshakeRequest\x12\x14\n" +
 	"\x05major\x18\x01 \x01(\rR\x05major\x12\x14\n" +
 	"\x05minor\x18\x02 \x01(\rR\x05minor\x12\x14\n" +
