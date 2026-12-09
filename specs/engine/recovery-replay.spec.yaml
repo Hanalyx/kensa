@@ -854,6 +854,8 @@ spec:
               assertions: |
                   Both are recorded recovered. The command_exec one has HostUnchanged false;
                   the file_content one, whose step recovery restored, has HostUnchanged true.
+                  kensa recover does not list the command_exec one as recovered, names its
+                  step as one that may have run and no rollback restores, and exits nonzero.
           references_constraints: [C-02]
           priority: critical
 
