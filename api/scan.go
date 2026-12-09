@@ -75,9 +75,8 @@ const (
 	// scope for this host.
 	SkipPlatformNotApplicable SkipReason = "platform_not_applicable"
 
-	// SkipImplementationUnavailable: the rule applies to the host, but none
-	// of its implementations matches the host's capabilities and it declares
-	// no default. A gap in the rule, not in the host.
+	// SkipImplementationUnavailable: no implementation of the rule could be
+	// selected for this host.
 	SkipImplementationUnavailable SkipReason = "implementation_unavailable"
 
 	// SkipConfigurationRequired: the check needs a value only the operator

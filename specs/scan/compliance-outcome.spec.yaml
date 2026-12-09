@@ -166,7 +166,8 @@ spec:
         - id: C-10
           description: |
               Every api.RuleOutcome whose Status is ComplianceSkipped MUST
-              carry an api.SkipReason that says why it has no verdict, and
+              carry an api.SkipReason that says why it has no verdict where
+              the cause is known, and
               every other outcome MUST carry SkipUnspecified (the empty
               string). The reasons are decided where the skip is decided:
               the platform gate gives platform_not_applicable; a rule with

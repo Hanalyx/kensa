@@ -3,6 +3,7 @@ package output
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -182,9 +183,27 @@ func TestJSONScanWriterMirrorMatchesScanResult(t *testing.T) {
 				t.Errorf("field %s: api type %s, mirror %s", a.Name, a.Type, m.Type)
 			}
 		}
-		o, m := reflect.TypeOf(api.RuleOutcome{}), reflect.TypeOf(outcomeJSON{})
-		if o.NumField() != m.NumField() || o.Field(o.NumField()-1).Name != "SkipReason" {
-			t.Errorf("api.RuleOutcome changed shape; recheck outcomeJSON's key order")
+		// A skipped outcome with a reason and every other field set encodes
+		// byte for byte as encoding/json encodes the api type. A field added
+		// to api.RuleOutcome after SkipReason would move SkipReason in the
+		// mirror's encoding and fail here.
+		full := api.RuleOutcome{
+			RuleID: "r", Status: api.ComplianceSkipped, Severity: "high", Detail: "d",
+			FrameworkRefs: []api.FrameworkRef{{FrameworkID: "nist_800_53_r5", ControlID: "AC-6"}},
+			Evidence:      []api.CheckEvidence{{Method: "command", Command: "true"}},
+			Err:           errors.New("e"),
+			SkipReason:    api.SkipEvidenceUnavailable,
+		}
+		want, err := json.Marshal(full)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := json.Marshal(outcomeJSON(full))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != string(want) {
+			t.Errorf("the mirror encodes a skipped outcome differently:\n got %s\nwant %s", got, want)
 		}
 	})
 }

@@ -22,8 +22,8 @@ any pair).
   `SkipReason` field of the new type `api.SkipReason`. It is set only when
   the status is `skipped`, and is empty on every other outcome. The values
   are `platform_not_applicable` (the rule's platforms exclude the host),
-  `implementation_unavailable` (no implementation matches the host and the
-  rule has no default), `configuration_required` (a set comparison has no
+  `implementation_unavailable` (no implementation of the rule could be
+  selected for this host), `configuration_required` (a set comparison has no
   declared members), `evidence_unavailable` (the host cannot be read for the
   fact, such as the audit ruleset without `auditctl`) and
   `ambiguous_evidence` (the check cannot prove the state either way). Two

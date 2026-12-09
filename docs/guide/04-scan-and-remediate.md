@@ -251,7 +251,7 @@ evidence output). The key is left out when there is no reason:
 | Skip reason | Meaning |
 |---|---|
 | `platform_not_applicable` | The rule's platforms do not include this host's OS (see [Platform gating](#platform-gating)). The rule is out of scope for this host. |
-| `implementation_unavailable` | The rule applies, but none of its implementations matches the host's capabilities and it has no default. |
+| `implementation_unavailable` | No implementation of the rule could be selected for this host. |
 | `configuration_required` | The check needs a value only you can declare, such as the members of an authorized set. Declare it and the rule gets a verdict. |
 | `evidence_unavailable` | The host cannot be read for the fact the check needs, for example the loaded audit ruleset when `auditctl` is not installed. |
 | `ambiguous_evidence` | The host holds something that may already satisfy the rule, and the check cannot prove it either way. |
