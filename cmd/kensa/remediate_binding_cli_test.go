@@ -17,13 +17,14 @@ import (
 )
 
 // Agent-mode remediation binds the agent before any agent file is copied:
-// a read-only connection like the transactions' and the agent's own
-// connection must reach one machine, and new work must be admitted there.
-// A gate refusal, two machines with markers, or two machines without one
-// refuse the whole run with no agent command, no PREPARE probe, no marker
-// written and the store unchanged. One machine, with or without a marker,
-// passes the binding and reaches the agent's bootstrap, still with no
-// marker written.
+// a connection like the transactions' and the agent's own connection must
+// reach one machine, and new work must be admitted there. A target with no
+// instance marker is marked first, once, by the PREPARE write, and then
+// bound by all three parts; a refusal after that write says the marker is
+// the only change. Two machines, or two clones of one image, are refused
+// with no agent command and the store unchanged; one machine, marked or
+// not, with or without a machine-id, reaches the agent's bootstrap. A
+// marker that cannot be written refuses, with no unmarked binding.
 //
 // @spec target-identity
 // @ac AC-26
@@ -31,31 +32,41 @@ func TestCLIRemediateBindsTheAgentBeforeInstallingIt(t *testing.T) {
 	t.Log("// @spec target-identity\n// @ac AC-26")
 	ctx := context.Background()
 	other := *otherMachine()
+	noMachineID := unmarkedFixture()
+	noMachineID.MachineID = ""
+	marked := cliFixtureIdentity().InstanceID
 	for _, tc := range []struct {
-		name               string
-		unfinished         bool
-		plain, agent       api.TargetIdentity
-		plainMark, agentMk string
-		want               string
-		reachesAgent       bool
-		noIdentity         bool
-		unreadableMarker   bool
+		name                         string
+		unfinished                   bool
+		plain, agent                 api.TargetIdentity
+		plainMark, agentMk           string
+		same                         bool // one machine: both connections reach the same route
+		want                         string
+		reachesAgent, writesMarker   bool
+		noIdentity, unreadableMarker bool
+		cannotHold                   bool
 	}{
-		{name: "an unfinished entry on the host refuses before the agent", unfinished: true,
-			plain: unmarkedFixture(), agent: unmarkedFixture(), plainMark: cliFixtureIdentity().InstanceID, agentMk: cliFixtureIdentity().InstanceID,
+		{name: "an unfinished entry on a marked host refuses before the agent", unfinished: true,
+			plain: unmarkedFixture(), agent: unmarkedFixture(), plainMark: marked, agentMk: marked,
 			want: "This refuses the whole remediation, rules that already pass included"},
-		{name: "two machines with markers", plain: unmarkedFixture(), agent: other, plainMark: cliFixtureIdentity().InstanceID, agentMk: other.InstanceID,
+		{name: "an unfinished entry on an unmarked host refuses after the marker write", unfinished: true, same: true,
+			plain: unmarkedFixture(), writesMarker: true,
+			want: "This refuses the whole remediation, rules that already pass included"},
+		{name: "two machines with markers", plain: unmarkedFixture(), agent: other, plainMark: marked, agentMk: other.InstanceID,
 			want: "the agent connection reached a different machine from the one whose identity was checked"},
-		{name: "two machines without markers", plain: unmarkedFixture(), agent: other,
+		{name: "two machines without markers", plain: unmarkedFixture(), agent: other, writesMarker: true,
+			want: "the agent connection reached a different machine from the one whose identity was checked"},
+		{name: "two clones of one image without markers", plain: unmarkedFixture(), agent: unmarkedFixture(), writesMarker: true,
 			want: "the agent connection reached a different machine from the one whose identity was checked"},
 		{name: "an identity that cannot be read", plain: unmarkedFixture(), agent: unmarkedFixture(), noIdentity: true,
 			want: "agent mode: target fixture.invalid cannot be bound to one machine for the agent: its identity could not be read"},
 		{name: "a marker that cannot be read", plain: unmarkedFixture(), agent: unmarkedFixture(), unreadableMarker: true,
 			want: "agent mode: target fixture.invalid cannot be bound to one machine for the agent: its instance marker /var/lib/kensa/instance-id is present but cannot be read by this account (run it again with --sudo"},
-		{name: "no marker and no machine-id", plain: func() api.TargetIdentity { id := unmarkedFixture(); id.MachineID = ""; return id }(), agent: unmarkedFixture(),
-			want: "agent mode: target fixture.invalid cannot be bound to one machine for the agent: it has no instance marker yet, and its identity"},
-		{name: "one machine with a marker", plain: unmarkedFixture(), agent: unmarkedFixture(), plainMark: cliFixtureIdentity().InstanceID, agentMk: cliFixtureIdentity().InstanceID, reachesAgent: true},
-		{name: "one machine without a marker", plain: unmarkedFixture(), agent: unmarkedFixture(), reachesAgent: true},
+		{name: "a marker that cannot be written", plain: unmarkedFixture(), same: true, cannotHold: true,
+			want: "agent mode: target fixture.invalid cannot be bound to one machine for the agent: Kensa could not write and read back its instance marker /var/lib/kensa/instance-id"},
+		{name: "one machine with a marker", plain: unmarkedFixture(), plainMark: marked, same: true, reachesAgent: true},
+		{name: "one machine without a marker", plain: unmarkedFixture(), same: true, reachesAgent: true, writesMarker: true},
+		{name: "one machine without a marker or a machine-id", plain: noMachineID, same: true, reachesAgent: true, writesMarker: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var dbPath string
@@ -77,15 +88,20 @@ func TestCLIRemediateBindsTheAgentBeforeInstallingIt(t *testing.T) {
 				t.Fatal(err)
 			}
 			writeMinimalRule(t, rules, "a.yml", "rule-a")
-			plain, agent := newMarkRoute(t, dir, "plain", tc.plain), newMarkRoute(t, dir, "agent", tc.agent)
+			plain := newMarkRoute(t, dir, "plain", tc.plain)
+			agent := plain
+			if !tc.same {
+				agent = newMarkRoute(t, dir, "agent", tc.agent)
+			}
 			if tc.plainMark != "" {
 				plain.mark(t, tc.plainMark)
 			}
-			if tc.agentMk != "" {
+			if tc.agentMk != "" && !tc.same {
 				agent.mark(t, tc.agentMk)
 			}
 			plain.noIdentity = tc.noIdentity
 			plain.unreadableMarker = tc.unreadableMarker
+			plain.cannotHold = tc.cannotHold
 			installMarkRoutes(t, dir, plain, agent)
 			before := storeRows(t, dbPath)
 
@@ -93,29 +109,104 @@ func TestCLIRemediateBindsTheAgentBeforeInstallingIt(t *testing.T) {
 			if code == 0 {
 				t.Fatalf("remediation did not stop: %s\n%s", out, errOut)
 			}
+			done := remediateNotStarted
+			if tc.writesMarker || tc.cannotHold {
+				done = remediateAfterMark
+			}
 			if tc.reachesAgent {
-				if b, _ := os.ReadFile(agent.commands); len(b) == 0 || strings.Contains(errOut, remediateNotStarted) {
+				if b, _ := os.ReadFile(agent.commands); len(b) == 0 || strings.Contains(errOut, remediateNotStarted) || strings.Contains(errOut, remediateAfterMark) {
 					t.Fatalf("the binding refused one machine; the agent bootstrap was not reached:\n%s\nagent route:\n%s", errOut, b)
 				}
 			} else {
-				if !strings.Contains(errOut, tc.want) || !strings.Contains(errOut, remediateNotStarted) ||
+				if !strings.Contains(errOut, tc.want) || !strings.Contains(errOut, done) ||
 					(strings.Contains(tc.want, "cannot be bound") && !strings.Contains(errOut, remediateNoAgentRoute)) {
-					t.Fatalf("want a refusal naming %q and %q:\n%s", tc.want, remediateNotStarted, errOut)
+					t.Fatalf("want a refusal naming %q and %q:\n%s", tc.want, done, errOut)
+				}
+				if strings.Contains(errOut, "nothing was written") || strings.Contains(errOut, "nothing was restored") || (done == remediateAfterMark && strings.Contains(errOut, remediateNotStarted)) {
+					t.Fatalf("a refusal after the marker write says nothing was changed:\n%s", errOut)
 				}
 				noCommands(t, agent.commands)
 				noCommands(t, plain.commands)
 			}
-			if len(plain.preparesSent(t)) != 0 || len(agent.preparesSent(t)) != 0 {
-				t.Fatal("a PREPARE probe was sent")
+			wantWrites := 0
+			if tc.writesMarker || tc.cannotHold {
+				wantWrites = 1
 			}
-			if plain.markerValue(t) != tc.plainMark || agent.markerValue(t) != tc.agentMk {
-				t.Fatalf("a marker was written: plain %q, agent %q", plain.markerValue(t), agent.markerValue(t))
+			if got := len(plain.preparesSent(t)); got != wantWrites {
+				t.Fatalf("want %d marker write(s) over the identity connection, got %d", wantWrites, got)
+			}
+			if !tc.same && len(agent.preparesSent(t)) != 0 {
+				t.Fatal("a marker write reached the agent's connection")
+			}
+			switch got := plain.markerValue(t); {
+			case tc.writesMarker && (got == "" || got == tc.plainMark):
+				t.Fatalf("no new marker was written: %q", got)
+			case !tc.writesMarker && got != tc.plainMark:
+				t.Fatalf("a marker was written: %q", got)
+			}
+			if !tc.same && agent.markerValue(t) != tc.agentMk {
+				t.Fatalf("the agent's machine was marked: %q", agent.markerValue(t))
 			}
 			if after := storeRows(t, dbPath); after != before {
 				t.Fatalf("the store changed:\nbefore:\n%s\nafter:\n%s", before, after)
 			}
 		})
 	}
+}
+
+// Two machines made from one image share their machine-id and SSH host
+// keys. Each binding run alone on one of them marks it with its own marker,
+// so the two get distinct identities, and a run whose two connections then
+// reach one each is refused with no further marker write.
+//
+// @spec target-identity
+// @ac AC-26
+func TestCLIRemediateTellsClonesOfOneImageApart(t *testing.T) {
+	t.Log("// @spec target-identity\n// @ac AC-26")
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "store.db")
+	s, err := store.OpenSQLite(ctx, dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Dir(dbPath)
+	rules := filepath.Join(dir, "rules")
+	if err := os.MkdirAll(rules, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeMinimalRule(t, rules, "a.yml", "rule-a")
+	a, b := newMarkRoute(t, dir, "a", unmarkedFixture()), newMarkRoute(t, dir, "b", unmarkedFixture())
+	run := func(plain, agent *markRoute) string {
+		installMarkRoutes(t, dir, plain, agent)
+		_, _, errOut := runCLICapture(t, "--db", dbPath, "remediate", "--host", "fixture.invalid", "--user", "fixture", "--rules-dir", rules)
+		return errOut
+	}
+	for _, m := range []*markRoute{a, b} {
+		if errOut := run(m, m); strings.Contains(errOut, remediateAfterMark) || strings.Contains(errOut, remediateNotStarted) {
+			t.Fatalf("one clone alone was refused:\n%s", errOut)
+		}
+	}
+	ma, mb := a.markerValue(t), b.markerValue(t)
+	if ma == "" || mb == "" || ma == mb {
+		t.Fatalf("the clones were not given distinct markers: %q, %q", ma, mb)
+	}
+	for _, m := range []*markRoute{a, b} {
+		if err := os.Remove(m.commands); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+	}
+	errOut := run(a, b)
+	if !strings.Contains(errOut, "the agent connection reached a different machine from the one whose identity was checked") || !strings.Contains(errOut, remediateNotStarted) {
+		t.Fatalf("two marked clones were not told apart:\n%s", errOut)
+	}
+	if a.markerValue(t) != ma || b.markerValue(t) != mb || len(a.preparesSent(t)) != 1 || len(b.preparesSent(t)) != 1 {
+		t.Fatal("a marker was written again or replaced")
+	}
+	noCommands(t, a.commands)
+	noCommands(t, b.commands)
 }
 
 // captureAgent stands in for the on-host agent in a remediation: it

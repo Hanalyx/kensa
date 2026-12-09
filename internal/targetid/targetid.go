@@ -169,6 +169,14 @@ const markWriteTail = "; the write may have created " + MarkerPath + ", and noth
 // marker another writer created first. A target that answers without an
 // identity fails with an error wrapping [ErrCannotHoldMarker].
 func MarkAccepted(ctx context.Context, t api.Transport, before *api.TargetIdentity, newID uuid.UUID) (*api.TargetIdentity, error) {
+	return MarkWith(ctx, t, before, newID, markWriteTail)
+}
+
+// MarkWith is [MarkAccepted] with tail ending each failure, so a caller
+// states its own consequence. The write is the PREPARE probe's: only when
+// the marker is absent, by a hard link that never replaces one, and read
+// back.
+func MarkWith(ctx context.Context, t api.Transport, before *api.TargetIdentity, newID uuid.UUID, tail string) (*api.TargetIdentity, error) {
 	if before == nil || before.InstanceID != "" || newID == uuid.Nil {
 		return nil, fmt.Errorf("instance marker write refused: the observation before it is missing or already has a marker; nothing was written or restored")
 	}
@@ -179,13 +187,13 @@ func MarkAccepted(ctx context.Context, t api.Transport, before *api.TargetIdenti
 		if err != nil {
 			why = err.Error()
 		}
-		return nil, fmt.Errorf("%w (%s)%s", ErrCannotHoldMarker, why, markWriteTail)
+		return nil, fmt.Errorf("%w (%s)%s", ErrCannotHoldMarker, why, tail)
 	case outcome != Observed || marked == nil:
-		return nil, fmt.Errorf("the instance marker write could not be confirmed (%s%s)%s", outcome, errSuffix(err), markWriteTail)
+		return nil, fmt.Errorf("the instance marker write could not be confirmed (%s%s)%s", outcome, errSuffix(err), tail)
 	case marked.InstanceID != newID.String():
-		return nil, fmt.Errorf("the instance marker write found another marker (%s), which Kensa did not write in this run%s", marked.InstanceID, markWriteTail)
+		return nil, fmt.Errorf("the instance marker write found another marker (%s), which Kensa did not write in this run%s", marked.InstanceID, tail)
 	case marked.MachineID != before.MachineID || marked.HostKeysSHA256 != before.HostKeysSHA256 || marked.HostKeysUnreadable != before.HostKeysUnreadable:
-		return nil, fmt.Errorf("the target's machine-id or SSH host keys changed between the identity read and the instance marker write (before: %s; after: %s)%s", Describe(before), Describe(marked), markWriteTail)
+		return nil, fmt.Errorf("the target's machine-id or SSH host keys changed between the identity read and the instance marker write (before: %s; after: %s)%s", Describe(before), Describe(marked), tail)
 	}
 	return marked, nil
 }
