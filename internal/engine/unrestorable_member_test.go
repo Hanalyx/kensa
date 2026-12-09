@@ -352,3 +352,34 @@ func TestARollbackFoundAlreadyPartialReadsNewerChangesOnlyForAnAcceptance(t *tes
 		t.Fatalf("the capturable step was restored %d times, want 1", f.fc.RollbackCalls)
 	}
 }
+
+// A runtime-residue partial in a transaction that also has a step no
+// rollback restores is never recorded as runtime residue: that record says
+// the transaction's files are restored and names nothing left in place, so
+// rollback --start would count the transaction as restored. Whatever the
+// outcome (see the open defect on this shape), the rollback is not a
+// success, no runtime-residue record is written, and the transaction's
+// status does not become a restored one.
+//
+// @spec cli-rollback-session-aware
+// @ac AC-24
+func TestAResiduePartialBesideAStepNoRollbackRestoresIsNotRecordedAsResidue(t *testing.T) {
+	t.Run("cli-rollback-session-aware/AC-24", func(t *testing.T) {})
+	f := newMemberFixture(t)
+	rec := f.run(t, api.StatusCommitted, "sysctl_set", "command_exec")
+	f.sc.RollbackResult = &api.RollbackResult{Success: false, PartialRestore: true, Detail: "runtime not reconciled"}
+	res, err := f.e.RollbackTransaction(f.ctx, NewFakeTransport(), rec)
+	if err == nil && (res == nil || res.Success) {
+		t.Fatalf("the rollback reported success: %+v", res)
+	}
+	if standing, serr := f.s.RuntimeResidueStanding(f.ctx, rec.ID); serr != nil || standing {
+		t.Fatalf("runtime residue was recorded over a step no rollback restores: %v, %v", standing, serr)
+	}
+	after, gerr := f.s.Get(f.ctx, rec.ID)
+	if gerr != nil {
+		t.Fatal(gerr)
+	}
+	if after.Status == api.StatusRolledBack || after.Status == api.StatusRecovered {
+		t.Fatalf("the transaction's status became %s", after.Status)
+	}
+}
