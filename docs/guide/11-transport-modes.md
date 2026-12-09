@@ -57,10 +57,11 @@ leaves it. When the agent was not started, they refuse instead of restoring
 through the shell handlers.
 
 `kensa remediate` makes the same check before the agent is copied, between
-a separate read-only connection and the agent's connection, and accepts a
-machine without the marker by an equal machine-id and complete SSH host-key
-digest, which cannot tell apart machines made from one image. A target whose
-identity cannot be read is refused. Each transaction's own connection must
+a separate connection and the agent's connection. On a machine without the
+marker it first writes the marker over the separate connection, so two
+machines made from one image get different markers and are told apart; a
+marker it cannot write refuses. A target whose identity cannot be read is
+refused. Each transaction's own connection must
 then reach that machine when it records the transaction, or the transaction
 is refused before any change. With `KENSA_NO_AGENT=1` no agent starts and
 these checks do not run. See

@@ -75,15 +75,18 @@ any pair).
 
 ### Changed
 
-- **Agent-mode `kensa remediate` now refuses a target whose identity
-  cannot be read.** Before the agent is copied, it refuses a target whose
-  identity read fails, whose instance marker `/var/lib/kensa/instance-id`
-  is present but cannot be read by the connecting account, or which has no
-  marker and lacks a machine-id or a complete SSH host-key digest. Before,
+- **Agent-mode `kensa remediate` now writes Kensa's instance marker before
+  the agent starts, and refuses a target it cannot identify.** On a target
+  with no instance marker `/var/lib/kensa/instance-id`, it writes the marker
+  before the agent is copied (the write the first transaction used to
+  make), then binds the agent to that marked machine. The marker is the only
+  thing written before the agent starts. It refuses a target whose identity
+  read fails, whose marker is present but cannot be read by the connecting
+  account, or on which it cannot write and read back the marker. Before,
   such a target was remediated and its transactions recorded no identity.
-  The refusal names the target and the reason, and says nothing was
-  changed. `KENSA_NO_AGENT=1` remediates it without the agent; an
-  unreadable marker is read with `--sudo`.
+  The refusal names the target and the reason, and says whether the marker
+  was written. `KENSA_NO_AGENT=1` remediates it without the agent; an
+  unreadable or unwritable marker usually needs `--sudo`.
 - **Unchecked `api.Kensa.Rollback` now waits for the host's lock.** While a
   remediation run by the same engine holds the per-host lock,
   `Kensa.Rollback` (and so `pkg/kensa.Service`, which embeds it) waits for it instead of
@@ -669,9 +672,10 @@ any pair).
     connection for the agent. Before the agent is copied or started, they
     read the identity over that connection and refuse unless it reaches the
     machine whose identity was checked, naming both. `kensa remediate` reads
-    it, before the agent is copied, over a separate read-only connection and
-    over the agent's connection, and refuses unless both reach one machine
-    and new work is admitted on the host; the refusal stops the whole run,
+    it, before the agent is copied, over a separate connection, writing the
+    instance marker first when there is none, and over the agent's
+    connection, and refuses unless both reach one machine and new work is
+    admitted on the host; the refusal stops the whole run,
     rules that already pass included. Each remediation transaction must then
     reach that machine at PREPARE, or it is refused before any change.
     Recovery and manual rollback in agent mode refuse when the agent was not

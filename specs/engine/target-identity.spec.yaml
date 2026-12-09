@@ -334,22 +334,26 @@ spec:
           enforcement: error
         - id: C-12
           description: |
-              In agent mode, kensa remediate reads the target's identity, read-only,
-              over a separate connection and over the agent's bootstrap connection
-              before any agent file is copied, and refuses unless both reach one
-              machine: all three parts, with the instance marker present on both,
-              or, with no marker on either, an equal machine-id and an equal
-              complete SSH host-key digest, which cannot tell apart machines made
-              from one image. A target whose identity read fails, whose marker is
-              present but cannot be read, or which has no marker and lacks a
-              machine-id or a complete host-key digest is refused, naming the
-              target, the reason and KENSA_NO_AGENT=1 as the way through (a
-              behavior change: such a target used to be remediated with no
-              identity recorded). It then makes new work's admission
-              check under the host name against that observation: retained deadman
-              work, then unfinished transactions, with gate clearances (C-13). A
-              refusal stops the whole run, rules that already pass included,
-              before the agent is copied, and nothing is written on the target.
+              In agent mode, kensa remediate reads the target's identity over a
+              separate connection before any agent file is copied. A target with
+              no instance marker is marked first, over that connection, by the
+              PREPARE write (only when absent, never replacing a marker, read back
+              with the same machine-id and host-key digest); a write that fails
+              refuses, and there is no unmarked binding. The agent's bootstrap
+              connection must then read all three parts with the same marker, so
+              machines made from one image, each with its own marker, are told
+              apart. A target whose identity read fails, whose marker is present
+              but cannot be read, or on which Kensa cannot write and read back the
+              marker is refused, naming the target, the reason and KENSA_NO_AGENT=1
+              as the way through (a behavior change: such a target used to be
+              remediated with no identity recorded). It then makes new work's
+              admission check under the host name against that observation:
+              retained deadman work, then unfinished transactions, with gate
+              clearances (C-13). A refusal stops the whole run, rules that already
+              pass included, before the agent is copied. Only Kensa's instance
+              marker may be written before the agent starts: a refusal after the
+              marker write says nothing on the host was changed except that marker,
+              and one before it says nothing was changed.
               Each transaction's PREPARE probe must then reach the bound machine by
               the same rule, with the machine parts read again, read-only, when the
               target cannot hold the marker; otherwise the transaction is refused
@@ -919,24 +923,33 @@ spec:
               fixture: |
                   kensa remediate in agent mode with a separate connection and the
                   agent's connection reaching: one machine with a marker, one
-                  without, two machines with markers, two without, a target whose
-                  identity cannot be read, one whose marker is present but cannot be
-                  read, one with no marker and no machine-id, and one machine with
-                  an unfinished entry
-                  on its host name; a remediation whose PREPARE probe reaches another
+                  without, one with neither a marker nor a machine-id, two machines
+                  with markers, two without, two clones of one image without
+                  markers, a target whose identity cannot be read, one whose marker
+                  is present but cannot be read, one on which the marker cannot be
+                  written, and one machine, marked and unmarked, with an unfinished
+                  entry on its host name; two clones of one image each bound alone,
+                  then together; an older transaction that recorded no identity,
+                  rolled back and recovered after the binding's marker write and
+                  after a PREPARE marker write; a remediation whose PREPARE probe reaches another
                   machine after the binding, and the bound one. In the engine, a
                   bound run whose PREPARE reaches the bound machine or another, for a
                   binding with and without a marker, including a target that cannot
                   hold the marker.
           expected_output:
               assertions: |
-                  Every refusal names its reason and that nothing was changed and the
-                  agent was not started, and never says the target was changed; an
-                  unbindable target's refusal names the target and KENSA_NO_AGENT=1;
-                  no agent command, no PREPARE probe and no
-                  marker write reaches either machine, and the store is unchanged.
-                  One machine, with or without a marker, reaches the agent bootstrap
-                  with no marker written. A PREPARE on another machine is refused
+                  Every refusal names its reason and that the agent was not started:
+                  after a marker write, that nothing on the host was changed except
+                  Kensa's instance marker; before one, that nothing was changed. An
+                  unbindable target's refusal names the target and KENSA_NO_AGENT=1.
+                  No agent command reaches either machine, at most one marker write
+                  reaches the identity connection's machine and none the agent's, and
+                  the store is unchanged. One machine, with or without a marker or a
+                  machine-id, reaches the agent bootstrap, marked once when it had no
+                  marker. Two clones get distinct markers and are then refused
+                  together with no further write. The older transaction's rollback
+                  and recovery are the same after either marker write: refused with a
+                  token, then restored with it. A PREPARE on another machine is refused
                   before its journal write with the target file unchanged and no
                   identity or step recorded; on the bound machine it proceeds. A
                   marked binding refuses the same machine parts under another marker.
