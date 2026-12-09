@@ -772,7 +772,9 @@ spec:
               failed step is on another file; C-13 counts a
               failed step that may have written what a
               rollback restores, a member of the session's
-              included). Where the
+              included), and names the failed member, whose
+              record cannot show it wrote nothing, exiting
+              non-zero (C-14). Where the
               refusal names a rollback to run first,
               running it unblocks the older rollback; the
               advice names only --txn commands, newest

@@ -397,8 +397,7 @@ for it, stops there, and lists the older members as not attempted.
 committed or staged, or whose files an earlier rollback restored) that may
 have changed the host and is not known to be restored. It states only what
 the member's record shows: a step no rollback restores; a step recorded as
-failed, which may have written (a `service_enabled` step whose unit failed to
-start, for one); an applied step no rollback restored; a run left unfinished
+failed, which may have written; an applied step no rollback restored; a run left unfinished
 on the host, with the command that finishes it; or a `rollback_failed`
 status. It counts the member in `partial` but not in `attempted` (in JSON, a
 `per_txn` entry with `rule_id`, `success` false, `partial` true and

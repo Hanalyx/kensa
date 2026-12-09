@@ -155,6 +155,10 @@ func TestRollback_AMemberOutsideThePlanWithAStepNoRollbackRestoresIsNamed(t *tes
 			return engineMember(t, dbPath, host, []engine.Option{engine.WithSigner(signFails{})}, &engine.FakeHandler{HandlerName: "file_permissions", IsCapturable: true}), "errored",
 				"step 0 (file_permissions) was applied and is not known to be restored"
 		}, true, "", ""},
+		{"rollback_failed: a command_exec whose apply failed", func(t *testing.T, dbPath string) (*api.TransactionResult, string, string) {
+			return engineMember(t, dbPath, host, nil, &engine.FakeHandler{HandlerName: "command_exec", ApplyResult: &api.StepResult{Mechanism: "command_exec", Success: false, Detail: "injected: exit 1"}}), "rollback_failed",
+				"step 0 (command_exec) failed and may have changed the host; no rollback restores it"
+		}, true, "", ""},
 		{"rollback_failed: a service_enabled step whose apply failed", func(t *testing.T, dbPath string) (*api.TransactionResult, string, string) {
 			return engineMember(t, dbPath, host, nil, fail("service_enabled")), "rollback_failed",
 				"step 0 (service_enabled) failed and may have written; not restored"
