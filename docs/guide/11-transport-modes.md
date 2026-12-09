@@ -53,8 +53,8 @@ identities, and starts no agent. A machine that cannot hold the marker is
 bound instead by an equal machine-id and an equal complete SSH host-key digest.
 When a token accepts a machine without the marker, `kensa recover --txn` and
 `kensa rollback --txn` write the marker before this check; a later refusal
-leaves it. When the agent was not started, they refuse instead of restoring
-through the shell handlers.
+leaves it. When the agent was not started, recovery refuses instead of
+restoring through the shell handlers.
 
 `kensa remediate` makes the same check before the agent is copied, between
 a separate connection and the agent's connection. On a machine without the

@@ -455,19 +455,28 @@ at(1) reuses numbers; a job without the marker is never removed. Timers
 held by the kensa agent process cannot be canceled. In agent mode, a run
 that arms them first reads the target's boot id
 (`/proc/sys/kernel/random/boot_id`) and records it with them; when the
-boot id cannot be read, nothing is armed and no change is applied. The
-acknowledgment releases those timers only when the target now reports a
-different boot id, that is, after the host rebooted: they can no longer
-fire, but the agent may have run the inverses before or during that
-reboot's shutdown, so nothing is recorded as restored and the transaction
-keeps its status. The reason is recorded and named in a note under the
+boot id cannot be read, nothing is armed and no change is applied. While the arm is in progress, the record it keeps carries the boot id too
+and is held the same way. The acknowledgment releases those timers only
+when the target now reports a different boot id: they can no longer fire,
+but the agent may have run the inverses before or during the reboot's
+shutdown, so the release itself records no restoration. A finished
+transaction keeps its status; an interrupted entry then resumes its
+recovery, which records its own outcome. The boot id is compared on the
+machine the identity check accepted, where a different one means that
+machine rebooted. A clone of the machine made after it was marked passes
+that check and always reports another boot id, so the comparison cannot
+tell it from a reboot. A container reports its host's boot id, so
+restarting the container never changes it: for a container target,
+reboot the container's physical host. The reason is recorded and named in a note under the
 `kensa history` text listing; `history --txn` and the JSON, jsonl and csv
 formats do not carry it. With the same boot id, or one that cannot be
 read, the acknowledgment is refused: reboot the host, then acknowledge
 again. Timers recorded without a boot id are refused: restore the host by
-hand to its state before the transaction, from the captured pre-states
-that `kensa history --txn` shows; no command in this release clears that
-record, so the store keeps refusing new work on the host.
+hand to its state before the transaction. `kensa history --txn` shows the
+captured pre-states of a transaction with a recorded outcome; no command in
+this release shows those of an interrupted entry. No command in this
+release clears that record, so the store keeps refusing new work on the
+host.
 If a timer's rollback already ran, recovery reports that it fired, not
 that it was canceled. Whether that rollback restored the host is not
 recorded. After a confirmed cancel, recovery leaves the timer's rollback
@@ -640,9 +649,9 @@ machine-id and an equal complete SSH host-key digest, with no marker on
 either connection. The refusal names both identities and says that nothing was
 restored and the agent was not started. Recovery starts no agent when no
 transaction it would act on matches the host or is accepted by a token. In
-agent mode, a recovery that would restore an entry, and a manual rollback,
-refuse when the agent was not started, before anything is canceled,
-recorded or restored, instead of restoring without it. With
+agent mode, a recovery that would restore an entry refuses when the agent
+was not started, before anything is canceled, recorded or restored,
+instead of restoring without it. With
 `KENSA_NO_AGENT=1` no agent starts and this check does not run.
 
 When a token accepts a machine that has no marker, as for a transaction
@@ -821,7 +830,9 @@ deadline. An unrestored or uncertain step keeps its deadman armed on a failure
 path, when one was scheduled. Before remote Arm, Kensa stores an arming sentinel; before first Apply it
 replaces that sentinel with exact scheduler identities. A successful inert Arm
 clears the sentinel, but a crash in that reply window leaves a conservative
-gate for acknowledgment. Fire time is informational only. The default timer
+gate for acknowledgment. In agent mode the sentinel records the target's
+boot id and is held like a timer of the kensa agent process: the
+acknowledgment releases it only by the boot-id rule. Fire time is informational only. The default timer
 stays 120 seconds. Failure to confirm arm cleanup or cancellation, including
 nil completion, exit below zero or exit 255, is unknown, never a clean unchanged
 host.

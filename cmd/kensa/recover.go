@@ -381,7 +381,7 @@ func printLegLines(errOut io.Writer, report *engine.RecoveryReport) {
 	}
 	for _, r := range report.AgentLegsAfterReboot {
 		if acknowledgedIn(report, r.TransactionID) {
-			fmt.Fprintf(errOut, "kensa recover: the deadman legs of %s held by the kensa agent process can no longer fire: the host has rebooted since they were armed (boot id %s, now %s); they may have run before or during that reboot, so nothing says whether the host was restored\n", r.TransactionID, r.ArmedBootID, r.BootIDNow)
+			fmt.Fprintf(errOut, "kensa recover: the deadman legs of %s held by the kensa agent process can no longer fire: the target the identity check accepted reports a boot id other than the one recorded when they were armed (%s, now %s); they may have run before or during that reboot, so nothing says whether the host was restored\n", r.TransactionID, r.ArmedBootID, r.BootIDNow)
 		}
 	}
 	for _, id := range report.LegsCanceled {
@@ -523,8 +523,9 @@ rollback or is gone without running, use --txn UUID with
 --acknowledge-quiescence to clear one flag and its host-admission gate.
 Retained deadman legs are canceled on the host first, and the clearance is
 refused unless each one is confirmed gone; this needs the host reachable.
-Legs held by the kensa agent process are not checked: they rest on your
-confirmation that the agent process has ended, for example after a reboot.
+Legs held by the kensa agent process cannot be canceled: the acknowledgment
+releases them only when the target reports a boot id other than the one
+recorded at their arm, and otherwise refuses.
 For a recovery that did not finish, the acknowledgment then resumes its
 pending steps. For any other terminal transaction it only records an unsigned
 clearance timestamp: no inverse runs. Then use kensa rollback --txn UUID as a

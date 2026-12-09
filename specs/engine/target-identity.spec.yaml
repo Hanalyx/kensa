@@ -345,15 +345,18 @@ spec:
               apart. A target whose identity read fails, whose marker is present
               but cannot be read, or on which Kensa cannot write and read back the
               marker is refused, naming the target, the reason and KENSA_NO_AGENT=1
-              as the way through (a behavior change: such a target used to be
-              remediated with no identity recorded). It then makes new work's
+              as the way through (a behavior change from v0.13.0, which checked no
+              target identity). A marker that is present but does not hold a valid
+              instance id is refused as its own cause, with nothing written. It then makes new work's
               admission check under the host name against that observation:
               retained deadman work, then unfinished transactions, with gate
-              clearances (C-13). A refusal stops the whole run, rules that already
+              clearances (C-13), made before the marker write on an unmarked target
+              and again after it. A refusal stops the whole run, rules that already
               pass included, before the agent is copied. Only Kensa's instance
-              marker may be written before the agent starts: a refusal after the
-              marker write says nothing on the host was changed except that marker,
-              and one before it says nothing was changed.
+              marker, and its directory /var/lib/kensa when missing, may be written
+              before the agent starts: a refusal after the marker write says nothing
+              on the host was changed except that marker and its directory, and one
+              before it says nothing was changed.
               Each transaction's PREPARE probe must then reach the bound machine by
               the same rule, with the machine parts read again, read-only, when the
               target cannot hold the marker; otherwise the transaction is refused
@@ -471,9 +474,10 @@ spec:
         - id: C-15
           description: |
               When agent mode was requested and the agent was not started, recovery
-              refuses an entry it would restore, and a manual rollback refuses,
-              before anything is canceled, recorded or restored, instead of
-              restoring through the shell handlers in the agent's place.
+              refuses an entry it would restore before anything is canceled,
+              recorded or restored, instead of restoring through the shell
+              handlers in the agent's place. The engine's manual rollback makes
+              the same refusal for a caller that requires the agent.
           type: security
           enforcement: error
         - id: C-16

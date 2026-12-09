@@ -77,16 +77,20 @@ any pair).
 
 - **Agent-mode `kensa remediate` now writes Kensa's instance marker before
   the agent starts, and refuses a target it cannot identify.** On a target
-  with no instance marker `/var/lib/kensa/instance-id`, it writes the marker
-  before the agent is copied (the write the first transaction used to
-  make), then binds the agent to that marked machine. The marker is the only
-  thing written before the agent starts. It refuses a target whose identity
-  read fails, whose marker is present but cannot be read by the connecting
-  account, or on which it cannot write and read back the marker. Before,
-  such a target was remediated and its transactions recorded no identity.
-  The refusal names the target and the reason, and says whether the marker
-  was written. `KENSA_NO_AGENT=1` remediates it without the agent; an
-  unreadable or unwritable marker usually needs `--sudo`.
+  with no instance marker `/var/lib/kensa/instance-id`, it writes the marker,
+  creating `/var/lib/kensa` when it is missing, before the agent is copied,
+  then binds the agent to that marked machine. The marker and its directory
+  are the only things written before the agent starts. A host whose stored
+  unfinished or retained work refuses new work is refused before the marker
+  write. It refuses a target whose identity read fails, whose marker is
+  present but cannot be read by the connecting account, whose marker is
+  present but does not hold a valid instance id, or on which it cannot
+  write and read back the marker. v0.13.0 checked no target identity and
+  remediated such a target. The refusal names the target and the reason,
+  and says whether the marker was written. `KENSA_NO_AGENT=1` remediates it
+  without the agent; an unreadable or unwritable marker usually needs
+  `--sudo`, and a malformed one is never replaced, so it must be checked and
+  removed by hand.
 - **Unchecked `api.Kensa.Rollback` now waits for the host's lock.** While a
   remediation run by the same engine holds the per-host lock,
   `Kensa.Rollback` (and so `pkg/kensa.Service`, which embeds it) waits for it instead of
@@ -176,9 +180,8 @@ any pair).
   or a directory it cannot search keeps the timers. An at(1) timer is found
   by the marker its queued job carries, never by its job number alone, since
   at(1) reuses numbers; a job without the marker is never removed. Timers
-  held by the kensa agent process are not checked: the
-  acknowledgment rests on the operator's confirmation, which is safe only once
-  the host has rebooted since the connection was lost. A timer whose rollback
+  held by the kensa agent process cannot be canceled; the acknowledgment
+  releases them only by the boot-id rule described below. A timer whose rollback
   already ran is reported as fired, not canceled. A timer reads as gone on any
   machine without it; recovery does not check that the connection reached the
   machine that armed it. There is no way to clear the record of a host that
@@ -626,8 +629,9 @@ any pair).
     read-only admission check and before the final one, which runs under the
     store's write lock, so a first transaction refused there can leave the
     marker and `/var/lib/kensa` behind. In agent-mode `kensa remediate` the
-    identity is read over the transaction's connection, while the agent's
-    own connection, which captures and applies, is not checked against it.
+    identity is read over the transaction's connection, and the agent's own
+    connection, which captures and applies, is bound to that machine before
+    the agent is copied (see Agent mode below).
   - **What is checked.** `kensa recover`, `kensa rollback --txn` and
     `--start`, and engine recovery read the identity again before any
     restoration; the read writes nothing. A different marker or machine-id, or a recorded
@@ -678,8 +682,8 @@ any pair).
     admitted on the host; the refusal stops the whole run,
     rules that already pass included. Each remediation transaction must then
     reach that machine at PREPARE, or it is refused before any change.
-    Recovery and manual rollback in agent mode refuse when the agent was not
-    started, instead of restoring through the shell handlers.
+    Recovery in agent mode refuses an entry it would restore when the agent
+    was not started, instead of restoring through the shell handlers.
   - **A replaced machine.** An unfinished transaction on a host name refuses
     new work under that name. When the machine now behind the name is
     refused as a different machine, `kensa recover --host H --txn ID
@@ -702,15 +706,21 @@ any pair).
 - **An acknowledgment no longer releases deadman timers held by the kensa
   agent process on the operator's word alone.** In agent mode, a run that
   arms them now reads the target's boot id first and records it with them,
-  and refuses with nothing armed or changed when it cannot be read.
+  and with the record it keeps while the arm is in progress, and refuses
+  with nothing armed or changed when it cannot be read.
   `kensa recover --txn ID --acknowledge-quiescence` releases them only when
-  the target reports a different boot id, after a reboot: they can no
-  longer fire, but they may have run before or during that reboot, so the
-  transaction keeps its status and no restoration is recorded. The reason
+  the machine the identity check accepted reports a different boot id: they
+  can no longer fire, but they may have run before or during the reboot,
+  so the release itself records no restoration. A finished transaction
+  keeps its status; an interrupted one then resumes its recovery, which
+  records its own outcome. A different boot id does not show a reboot on
+  a clone of the machine made after it was marked, which always reports
+  another one. A container reports its host's boot id, so restarting the
+  container never changes it: reboot the container's physical host. The reason
   is recorded with the acknowledgment and named in a note under the
   `kensa history` text listing. With the same boot id, or one that cannot
   be read, the acknowledgment is refused; timers recorded without a boot id
-  are refused, naming the restore by hand from the captured pre-states.
+  are refused, naming the restore by hand.
 - **`Kensa.Remediate` transactions now carry their host and fleet, so
   `kensa recover --host` finds an interrupted one; `Service.RemediateWithProgress`
   transactions now also carry the fleet.** The scanner `pkg/kensa` wires into `api.Kensa`

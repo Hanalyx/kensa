@@ -363,15 +363,16 @@ Before the agent is copied, `remediate` reads the target's identity over a
 separate connection and over the agent's own connection, and refuses unless
 both reach one machine (see [11 · Transport modes](11-transport-modes.md)).
 On a target without Kensa's instance marker, it first writes the marker,
-the write the first transaction used to make; only that marker may be
-written before the agent starts. It also refuses when new work is not
-admitted on the host, for example while an earlier transaction there is
-unfinished, and when the target cannot be identified: the read fails, the
-instance marker is present but this account cannot read it, or the marker
-cannot be written and read back (run it again with `--sudo`). These
-refusals are new; such a target used to be remediated with no identity
-recorded. A refusal after the marker write says the marker is the only
-change. `KENSA_NO_AGENT=1` remediates the target without the agent. Any of these refusals stops the whole run, rules that already
+creating `/var/lib/kensa` when it is missing; only the marker and that
+directory may be written before the agent starts. It refuses, before the
+marker write, when new work is not admitted on the host, for example while
+an earlier transaction there is unfinished. It also refuses when the
+target cannot be identified: the read fails, the instance marker is
+present but this account cannot read it, or the marker cannot be written
+and read back (run it again with `--sudo`), or the marker is present but
+does not hold a valid instance id (Kensa never replaces it; check it and
+remove it by hand). A refusal after the marker write says the marker and
+its directory are the only change. `KENSA_NO_AGENT=1` remediates the target without the agent. Any of these refusals stops the whole run, rules that already
 pass included, because the agent is bound before any rule is checked;
 `kensa check` runs the checks without the agent. In agent mode, a
 remediation that arms a deadman also reads the target's boot id and

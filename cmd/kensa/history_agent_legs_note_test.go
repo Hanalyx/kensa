@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -11,9 +12,9 @@ import (
 )
 
 // The history text listing names a transaction whose agent deadman legs an
-// acknowledgment released after a reboot, with the recorded reason, and
-// keeps its status: the legs may have run, and nothing says they did or
-// that the host was restored. The JSON listing is unchanged.
+// acknowledgment released after a reboot, with the recorded reason; a
+// finished transaction keeps its status: the legs may have run, and nothing
+// says they did or that the host was restored. The JSON listing is unchanged.
 //
 // @spec recovery-replay
 // @ac AC-23
@@ -41,7 +42,7 @@ func TestHistoryNotesAgentLegsReleasedAfterAReboot(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("history exited %d: %s", code, errOut)
 	}
-	head := "agent deadman legs released after a reboot (status kept; they may have run, so check the host with kensa check):"
+	head := "agent deadman legs released after a reboot (the release restored nothing; they may have run, so check the host with kensa check):"
 	i := strings.Index(out, head)
 	if i < 0 || !strings.Contains(out[i:], "  "+ids[0].String()+"  "+reason) || strings.Contains(out[i:], ids[1].String()) {
 		t.Fatalf("the note does not name exactly the released transaction with its reason:\n%s", out)
@@ -57,5 +58,53 @@ func TestHistoryNotesAgentLegsReleasedAfterAReboot(t *testing.T) {
 	code, js, _ := runCLICapture(t, "--db", dbPath, "history", "--format", "json")
 	if code != 0 || strings.Contains(js, "agent deadman legs released") || strings.Contains(js, "may have run") {
 		t.Fatalf("the JSON listing changed: %d\n%s", code, js)
+	}
+}
+
+// An interrupted entry whose agent deadman legs an acknowledgment releases
+// after a reboot resumes its recovery, which records its own outcome. The
+// history note says the release restored nothing, and the table shows the
+// outcome the recovery recorded, not a kept status.
+//
+// @spec recovery-replay
+// @ac AC-23
+func TestHistoryNotesAgentLegsReleasedForAnInterruptedEntry(t *testing.T) {
+	t.Log("// @spec recovery-replay\n// @ac AC-23")
+	ctx := context.Background()
+	dbPath, paths, ids, _ := interruptedFixture(t, []*api.TargetIdentity{cliFixtureIdentity()}, false)
+	s, err := store.OpenSQLite(ctx, dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// No real boot id is the all-ones one, so the target reports another.
+	const armed = "11111111-1111-4111-8111-111111111111"
+	if err := s.RecordDeadman(ctx, ids[0], []store.DeadmanLeg{{Scheduler: "agent", JobID: ids[0].String(), BootID: armed}}, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	installFakeAgent(t)
+	var rerr error
+	stderr := captureStderr(t, func() {
+		rerr = runRecover(ctx, dbPath, []string{"--host", "fixture.invalid", "--user", "fixture", "--txn", ids[0].String(), "--acknowledge-quiescence"})
+	})
+	if rerr != nil || !strings.Contains(stderr, "can no longer fire") || !strings.Contains(stderr, armed) {
+		t.Fatalf("the acknowledgment did not release the agent legs: %v\n%s", rerr, stderr)
+	}
+	if b, _ := os.ReadFile(paths[0]); string(b) != "before-0\n" {
+		t.Fatalf("the interrupted entry's recovery did not resume: %q", b)
+	}
+	code, out, errOut := runCLICapture(t, "--db", dbPath, "history")
+	if code != 0 {
+		t.Fatalf("history exited %d: %s", code, errOut)
+	}
+	head := "agent deadman legs released after a reboot (the release restored nothing; they may have run, so check the host with kensa check):"
+	i := strings.Index(out, head)
+	if i < 0 || !strings.Contains(out[i:], ids[0].String()) {
+		t.Fatalf("the note does not name the released interrupted entry:\n%s", out)
+	}
+	if strings.Contains(out, "status kept") || !strings.Contains(out[:i], "recovered") {
+		t.Fatalf("the listing does not show the recovery's own outcome:\n%s", out)
 	}
 }
