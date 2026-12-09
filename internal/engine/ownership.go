@@ -280,8 +280,11 @@ func (e *Engine) retainedDeadmanRefusal(ctx context.Context, keys []string, excl
 // or errored outcome with pending steps, whoever wrote it. The refusal names
 // the newer entry and how it is restored: by recovery when it has no
 // terminal record or a recovery wrote its outcome. A run's own outcome
-// would need its manual rollback, which this unfinished entry refuses, so
-// the refusal says neither is restored. The admission gate keeps a host
+// needs its manual rollback: beside a gate clearance the newer run's
+// checked rollback is admitted on the replacement machine, after which this
+// entry recovers; in a store written without the admission gate this
+// unfinished entry refuses that rollback, so the refusal says neither is
+// restored there. The admission gate keeps a host
 // name to one unfinished transaction except beside a gate clearance, which
 // admits new work on a replacement machine while the cleared entry stays
 // unfinished; this ordering matters there and for a store written without
@@ -323,9 +326,11 @@ func (e *Engine) newerRestorationRefusal(ctx context.Context, keys []string, id 
 				return refuse(fmt.Sprintf("transaction %s, prepared after this one, could not be read: %v%s", other, err, readFault(err)))
 			}
 			if !ResumableRestoration(record, marker) {
-				// Its manual rollback is refused beside this unfinished
-				// entry, and this entry cannot restore under its change.
-				first = "its manual rollback is refused while this entry is unfinished, and this entry cannot restore under its change, so Kensa restores neither here: restoring either one first could write over the other's change. Two unfinished transactions are recorded under one host name when a gate clearance admitted new work on a replacement machine beside this entry, or when the store was written without the one-unfinished-transaction-per-host rule"
+				// This entry cannot restore under its change. Beside a gate
+				// clearance its checked rollback is admitted on the
+				// replacement machine; otherwise it is refused beside this
+				// unfinished entry.
+				first = "this entry cannot restore under its change. If a gate clearance admitted that run on a replacement machine beside this entry, its checked rollback on that machine is admitted, and this entry recovers after it. In a store written without the one-unfinished-transaction-per-host rule, its manual rollback is refused while this entry is unfinished, so Kensa restores neither here: restoring either one first could write over the other's change"
 			}
 		}
 	}

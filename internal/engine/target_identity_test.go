@@ -1487,3 +1487,69 @@ func TestTargetIdentity_ClearanceRefusesAMachineThatChangedWhileMarked(t *testin
 	}
 	f.assertOpen(t, id)
 }
+
+// Beside a gate clearance a host name holds two unfinished transactions: the
+// cleared entry on its machine and the run the clearance admitted on the
+// replacement. When that run ends with a step to restore, recovery of the
+// cleared entry is refused and says the run's checked rollback on the
+// replacement is admitted; that rollback succeeds there, and the cleared
+// entry then recovers on its own machine.
+//
+// @spec recovery-replay
+// @ac AC-27
+func TestTargetIdentity_ClearedEntryRecoversAfterTheAdmittedRunIsRolledBack(t *testing.T) {
+	t.Log("// @spec recovery-replay\n// @ac AC-27")
+	ctx := context.Background()
+	f := newIdentityFixture(t)
+	const host = "shared"
+	a, b := newMachine(t, "a-before\n"), newReplacement(t, "b-state\n")
+	x := f.remediateInterrupted(t, a, host)
+	if report, err := f.engine.RecoverSelected(ctx, b, host, x, engine.RecoverOptions{AcknowledgeQuiescence: true}); err != nil || len(report.ClearedWithoutRestore) != 1 {
+		t.Fatalf("no gate clearance for B: %+v %v", report, err)
+	}
+	// The run the clearance admits on B ends with its own rollback failed
+	// and a step to restore.
+	yID := f.remediateInterrupted(t, b, host)
+	pres, err := f.sqlite.LoadPreStates(ctx, yID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	applied := []api.StepResult{{StepIndex: 0, Mechanism: "file_content", Capturable: true, Success: true}}
+	failed := &api.TransactionResult{TransactionID: yID, Status: api.StatusRollbackFailed, StartedAt: now, FinishedAt: now, Steps: applied, PreStates: pres,
+		RollbackResults: []api.RollbackResult{{StepIndex: 0, Mechanism: "file_content", Detail: "restore failed", Source: "auto", ExecutedAt: now}},
+		Envelope: &api.EvidenceEnvelope{SchemaVersion: "v2", TransactionID: yID, RuleID: "target-identity-fixture", HostID: host,
+			Decision: api.StatusRollbackFailed, ApplySteps: applied, StartedAt: now, FinishedAt: now, Signature: []byte{}}}
+	if err := f.sqlite.PersistOutcome(ctx, failed, store.Resolution{Pending: []int{0}}); err != nil {
+		t.Fatal(err)
+	}
+
+	report, err := f.engine.RecoverReport(ctx, a, host)
+	if err != nil || len(report.Results) != 0 || len(report.Refusals) != 1 || report.Refusals[0].TransactionID != x {
+		t.Fatalf("recovery of the cleared entry beside the admitted run: %+v %v", report, err)
+	}
+	if d := report.Refusals[0].Findings[0].Detail; !strings.Contains(d, yID.String()) ||
+		!strings.Contains(d, "its checked rollback on that machine is admitted, and this entry recovers after it") {
+		t.Fatalf("the refusal does not say the run's checked rollback is admitted on the replacement: %s", d)
+	}
+	if a.read(t, fixtureFile) != "changed\n" || b.read(t, fixtureFile) != "changed\n" {
+		t.Fatalf("a refused recovery wrote a machine: A=%q B=%q", a.read(t, fixtureFile), b.read(t, fixtureFile))
+	}
+	failedRec, err := f.sqlite.Get(ctx, yID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rb, err := checked(t, f.engine).RollbackTransactionChecked(ctx, b, failedRec, api.RollbackTargetOptions{}); err != nil || !rb.Success {
+		t.Fatalf("the admitted run's checked rollback on B: %+v %v", rb, err)
+	}
+	if got := b.read(t, fixtureFile); got != "b-state\n" {
+		t.Fatalf("B after its rollback: %q", got)
+	}
+	report, err = f.engine.RecoverReport(ctx, a, host)
+	if err != nil || len(report.Refusals) != 0 || len(report.Results) != 1 || report.Results[0].TransactionID != x || report.Results[0].Status != api.StatusRecovered {
+		t.Fatalf("the cleared entry did not recover after the run's rollback: %+v %v", report, err)
+	}
+	if got := a.read(t, fixtureFile); got != "a-before\n" {
+		t.Fatalf("A after recovery: %q", got)
+	}
+}

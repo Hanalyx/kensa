@@ -604,11 +604,12 @@ spec:
               An entry is refused while a newer entry on its host has steps still to restore,
               whoever wrote its outcome, and the refusal names that entry and how to restore
               it first. Its acknowledgment still lands. Beside a newer run's own outcome with
-              a step pending, a state only a store written without the admission rule holds,
-              neither is restored and the refusal says so. Note: in such a store an older
-              entry beside a newer committed change to the same target is not refused; it is
-              restored under that change, and the newer transaction stays committed. No
-              released store reaches this state: v0.13 stores with open entries are refused
+              a step pending, the refusal says that when a gate clearance admitted that run
+              on a replacement machine, its checked rollback there is admitted and this entry
+              recovers after it (target-identity C-13), and that in a store written without
+              the admission rule neither is restored. Note: in such a store an older entry beside a newer committed change
+              to the same target is not refused; it is restored under that change, and the
+              newer transaction stays committed. A v0.13 store with open entries is refused
               at migration.
           inputs:
               fixture: |
