@@ -49,10 +49,16 @@ func (f *gateFixture) runFailing(t *testing.T, host, m string, transactional boo
 // when a path one names is, contains or lies under a path the other names
 // (with /etc/fstab for mount_option_set), or when both name the same
 // resource no path names (a sysctl key), or, for config_set and
-// mount_option_set against their own kind, the same line. A step on another
-// file, key or mount does not count, and a mount point is not a path the
-// step writes. A failed step a rollback_events row records as restored does
-// not count; no shipped handler restores a failed apply. Accepted by name,
+// mount_option_set against their own kind, the same line. Any package
+// step reaches any package rollback, any unit step any unit rollback, and
+// any audit_rule_set step any audit_rule_set rollback (relations among
+// them are not known, so this fails closed); a sysctl key matches written
+// with "/" or ".", and the forwarding keys of one IP family are one key; a
+// kernel module matches with "-" or "_". A step on another file, key,
+// module or mount does not count, and a mount point is not a path the step
+// writes. A failed step a rollback_events row records as restored does
+// not count (the row is inserted here; TestAFailedStepAManualRollbackRestoredNoLongerHoldsAnOlderOne
+// writes it through a manual rollback). Accepted by name,
 // the older rollback runs and is partial.
 //
 // @spec cli-rollback-session-aware
@@ -85,6 +91,18 @@ func TestANewerFailedCapturableStepCountsAgainstWhatItMayHaveWritten(t *testing.
 		{"another sysctl key", side{"sysctl_set", map[string]interface{}{"key": "net.ipv4.ip_forward", "persist_file": "/etc/sysctl.d/a.conf"}}, side{"sysctl_set", map[string]interface{}{"key": "kernel.dmesg_restrict", "persist_file": "/etc/sysctl.d/b.conf"}}, true, false, false},
 		{"an unrelated resource", issue, side{"sysctl_set", map[string]interface{}{"key": "net.ipv4.ip_forward", "persist_file": "/etc/sysctl.d/99-kensa.conf"}}, true, false, false},
 		{"a failed step recorded as restored", issue, issue, false, true, false},
+		{"a failed apt install against another package's removal", side{"apt_absent", map[string]interface{}{"name": "systemd-timesyncd"}}, side{"apt_present", map[string]interface{}{"name": "chrony"}}, true, false, true},
+		{"a failed package removal against another package's removal", side{"package_absent", map[string]interface{}{"name": "nfs-utils"}}, side{"package_absent", map[string]interface{}{"name": "gssproxy"}}, true, false, true},
+		{"a failed unit enable against another unit's mask", side{"service_masked", map[string]interface{}{"name": "nftables"}}, side{"service_enabled", map[string]interface{}{"name": "firewalld"}}, true, false, true},
+		{"a unit named with and without .service", side{"service_disabled", map[string]interface{}{"name": "sshd"}}, side{"service_enabled", map[string]interface{}{"name": "sshd.service"}}, true, false, true},
+		{"a kernel module named with - and _", side{"kernel_module_disable", map[string]interface{}{"module": "usb-storage", "path": "/etc/modprobe.d/usb-storage.conf"}}, side{"kernel_module_disable", map[string]interface{}{"module": "usb_storage", "path": "/etc/modprobe.d/usb_storage.conf"}}, true, false, true},
+		{"another kernel module", side{"kernel_module_disable", map[string]interface{}{"module": "usb-storage", "path": "/etc/modprobe.d/usb-storage.conf"}}, side{"kernel_module_disable", map[string]interface{}{"module": "cramfs", "path": "/etc/modprobe.d/cramfs.conf"}}, true, false, false},
+		{"a sysctl key named with / and .", side{"sysctl_set", map[string]interface{}{"key": "net.ipv4.ip_forward", "persist_file": "/etc/sysctl.d/a.conf"}}, side{"sysctl_set", map[string]interface{}{"key": "net/ipv4/ip_forward", "persist_file": "/etc/sysctl.d/b.conf"}}, true, false, true},
+		{"ip_forward against conf.all.forwarding", side{"sysctl_set", map[string]interface{}{"key": "net.ipv4.conf.all.forwarding", "persist_file": "/etc/sysctl.d/a.conf"}}, side{"sysctl_set", map[string]interface{}{"key": "net.ipv4.ip_forward", "persist_file": "/etc/sysctl.d/b.conf"}}, true, false, true},
+		{"ipv4 conf.default.forwarding against conf.all.forwarding", side{"sysctl_set", map[string]interface{}{"key": "net.ipv4.conf.default.forwarding", "persist_file": "/etc/sysctl.d/a.conf"}}, side{"sysctl_set", map[string]interface{}{"key": "net.ipv4.conf.all.forwarding", "persist_file": "/etc/sysctl.d/b.conf"}}, true, false, true},
+		{"ipv6 conf.default.forwarding against conf.all.forwarding", side{"sysctl_set", map[string]interface{}{"key": "net.ipv6.conf.default.forwarding", "persist_file": "/etc/sysctl.d/a.conf"}}, side{"sysctl_set", map[string]interface{}{"key": "net.ipv6.conf.all.forwarding", "persist_file": "/etc/sysctl.d/b.conf"}}, true, false, true},
+		{"ipv4 forwarding against ipv6 forwarding", side{"sysctl_set", map[string]interface{}{"key": "net.ipv6.conf.all.forwarding", "persist_file": "/etc/sysctl.d/a.conf"}}, side{"sysctl_set", map[string]interface{}{"key": "net.ipv4.ip_forward", "persist_file": "/etc/sysctl.d/b.conf"}}, true, false, false},
+		{"two audit rule steps on different files", side{"audit_rule_set", map[string]interface{}{"path": "/etc/audit/rules.d/50-a.rules"}}, side{"audit_rule_set", map[string]interface{}{"path": "/etc/audit/rules.d/60-b.rules"}}, true, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			caps := map[string]map[string]interface{}{tc.target.m: tc.target.d, tc.newer.m: tc.newer.d}
@@ -168,9 +186,11 @@ func TestAStoredCheckDoesNotHoldARollback(t *testing.T) {
 	}
 }
 
-// TestRecoverCutChild is the process cutAndRecover cuts off: it runs one
-// transaction on web1 whose one step is of the mechanism named, and exits
-// when the run is about to record its outcome. Run alone, it does nothing.
+// TestRecoverCutChild is the process cutRun cuts off: it runs one
+// transaction on web1 with a step of each mechanism named, in order,
+// transactional unless one is command_exec (as preflight requires), and
+// exits when the run is about to record its outcome. Run alone, it does
+// nothing.
 func TestRecoverCutChild(t *testing.T) {
 	db := os.Getenv("KENSA_TEST_RECOVER_CUT_DB")
 	if db == "" {
@@ -180,18 +200,21 @@ func TestRecoverCutChild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mech := os.Getenv("KENSA_TEST_RECOVER_CUT_MECH")
+	mechs := strings.Split(os.Getenv("KENSA_TEST_RECOVER_CUT_MECH"), ",")
 	e := New(WithStore(recoverCutStore{s}), WithRegistry(recoverFixtureRegistry()))
-	txn := &api.Transaction{ID: uuid.MustParse(os.Getenv("KENSA_TEST_RECOVER_CUT_ID")), HostID: "web1", RuleID: "rule-" + mech, StartedAt: time.Now().UTC(),
-		Transactional: mech != "command_exec", Steps: []api.Step{{Index: 0, Mechanism: mech}}}
-	_, err = e.Run(context.Background(), NewFakeTransport(), txn, false)
-	t.Fatalf("the run was not cut off: %v", err)
+	txn := &api.Transaction{ID: uuid.MustParse(os.Getenv("KENSA_TEST_RECOVER_CUT_ID")), HostID: "web1", RuleID: "rule-" + strings.Join(mechs, "-"), StartedAt: time.Now().UTC(),
+		Transactional: !strings.Contains(os.Getenv("KENSA_TEST_RECOVER_CUT_MECH"), "command_exec")}
+	for i, m := range mechs {
+		txn.Steps = append(txn.Steps, api.Step{Index: i, Mechanism: m})
+	}
+	res, err := e.Run(context.Background(), NewFakeTransport(), txn, false)
+	t.Fatalf("the run was not cut off: %+v %v", res, err)
 }
 
-// cutAndRecover runs, in a child process on the store at path, a
-// transaction id whose one step is of mechanism mech, cut off after the
-// step ran, then finishes it with recover and returns the report.
-func cutAndRecover(t *testing.T, e *Engine, path string, id uuid.UUID, mech string) *RecoveryReport {
+// cutRun runs, in a child process on the store at path, a transaction id
+// with a step of each of mechs (comma-separated), cut off after its steps
+// ran and before its outcome was recorded.
+func cutRun(t *testing.T, path string, id uuid.UUID, mechs string) {
 	t.Helper()
 	ctx := context.Background()
 	binary, err := os.Executable()
@@ -201,11 +224,19 @@ func cutAndRecover(t *testing.T, e *Engine, path string, id uuid.UUID, mech stri
 	cctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(cctx, binary, "-test.run=^TestRecoverCutChild$")
-	cmd.Env = append(os.Environ(), "KENSA_TEST_RECOVER_CUT_DB="+path, "KENSA_TEST_RECOVER_CUT_ID="+id.String(), "KENSA_TEST_RECOVER_CUT_MECH="+mech)
+	cmd.Env = append(os.Environ(), "KENSA_TEST_RECOVER_CUT_DB="+path, "KENSA_TEST_RECOVER_CUT_ID="+id.String(), "KENSA_TEST_RECOVER_CUT_MECH="+mechs)
 	out, err := cmd.CombinedOutput()
 	if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 77 {
 		t.Fatalf("the run was not cut off at its outcome: %v\n%s", err, out)
 	}
+}
+
+// cutAndRecover cuts off a run of one step of mechanism mech (see cutRun),
+// then finishes it with recover and returns the report.
+func cutAndRecover(t *testing.T, e *Engine, path string, id uuid.UUID, mech string) *RecoveryReport {
+	t.Helper()
+	ctx := context.Background()
+	cutRun(t, path, id, mech)
 	report, err := e.RecoverReport(ctx, NewFakeTransport(), "web1")
 	if err != nil {
 		t.Fatal(err)
@@ -245,6 +276,53 @@ func TestARecoveredUnrestorableStepIsNotReportedHostUnchanged(t *testing.T) {
 			report := cutAndRecover(t, e, path, uuid.New(), tc.mech)
 			if got := report.Results[0].HostUnchanged; got != tc.unchanged {
 				t.Fatalf("HostUnchanged = %v, want %v, for a recovered %s: %+v", got, tc.unchanged, tc.mech, report.Results[0])
+			}
+		})
+	}
+}
+
+// A cut run of a capturable step and a command_exec whose first recovery
+// failed to restore the capturable step is resumed by a later recovery and
+// recorded rolled back; that outcome is not reported as leaving the host
+// unchanged, since the command_exec may have run and no rollback restores
+// it. A resumed run of capturable steps only still is.
+//
+// @spec recovery-replay
+// @ac AC-33
+func TestAResumedRestorationUnderAnUnrestorableStepIsNotReportedHostUnchanged(t *testing.T) {
+	t.Run("recovery-replay/AC-33", func(t *testing.T) {})
+	for _, tc := range []struct {
+		mechs     string
+		unchanged bool
+	}{{"file_content,command_exec", false}, {"file_content", true}} {
+		t.Run(tc.mechs, func(t *testing.T) {
+			ctx := context.Background()
+			path := filepath.Join(t.TempDir(), "s.db")
+			s, err := store.OpenSQLite(ctx, path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			file := &FakeHandler{HandlerName: "file_content", IsCapturable: true, CapturePreState: &api.PreState{Mechanism: "file_content", Data: map[string]interface{}{"path": "/etc/issue"}},
+				RollbackErr: errors.New("injected: restore failed")}
+			reg := handler.NewRegistry()
+			reg.Register(file)
+			reg.Register(&FakeHandler{HandlerName: "command_exec", IsCapturable: false})
+			e := New(WithStore(s), WithRegistry(reg))
+			id := uuid.New()
+			cutRun(t, path, id, tc.mechs)
+
+			first, err := e.RecoverReport(ctx, NewFakeTransport(), "web1")
+			if err != nil || len(first.Results) != 1 || first.Results[0].Status != api.StatusRollbackFailed || first.Results[0].HostUnchanged {
+				t.Fatalf("the first recovery did not fail its restore: %+v %v", first, err)
+			}
+			file.RollbackErr = nil
+			second, err := e.RecoverReport(ctx, NewFakeTransport(), "web1")
+			if err != nil || len(second.Results) != 1 || second.Results[0].Status != api.StatusRolledBack {
+				t.Fatalf("the second recovery did not resume the restoration: %+v %v", second, err)
+			}
+			if got := second.Results[0].HostUnchanged; got != tc.unchanged {
+				t.Fatalf("HostUnchanged = %v, want %v, for a resumed %s: %+v", got, tc.unchanged, tc.mechs, second.Results[0])
 			}
 		})
 	}

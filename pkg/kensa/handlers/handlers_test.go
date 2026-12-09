@@ -113,15 +113,42 @@ func TestEveryHandlerKensaCannotRestoreIsCounted(t *testing.T) {
 	}
 }
 
-// Every registered capturable handler is compared, when a newer step of it
-// failed, by the paths its saved state names, by a resource key, or both:
-// a new capturable handler must be classified, or the comparison would fall
-// back to its mechanism alone.
+// Every registered capturable handler's failed step is compared by what it
+// may have written: from a pre-state with the fields that handler
+// captures, it names a path or a resource key, and it reaches an older
+// target of the same resource, so an older rollback under it is refused. A
+// new capturable handler needs a sample here, or this test fails.
 //
 // @spec cli-rollback-session-aware
 // @ac AC-23
 func TestEveryCapturableHandlerHasAFailedStepScope(t *testing.T) {
 	t.Run("cli-rollback-session-aware/AC-23", func(t *testing.T) {})
+	samples := map[string]map[string]interface{}{
+		"apt_absent":                {"name": "telnet", "pkg_installed": true},
+		"apt_present":               {"name": "aide", "pkg_installed": false},
+		"audit_rule_set":            {"path": "/etc/audit/rules.d/50-kensa.rules", "added_rules": []interface{}{"-w /etc/passwd -p wa -k identity"}},
+		"authselect_feature_enable": {"feature": "with-faillock", "prior_output": "sssd\n"},
+		"config_append":             {"path": "/etc/security/limits.conf", "line": "* hard core 0", "prior_content": "x\n"},
+		"config_set":                {"file": "/etc/ssh/sshd_config", "key": "PermitRootLogin", "prior_line": "PermitRootLogin yes"},
+		"config_set_dropin":         {"path": "/etc/ssh/sshd_config.d/00-kensa.conf", "prior_content": ""},
+		"cron_job":                  {"path": "/etc/cron.d/kensa-aide", "prior_content": ""},
+		"crypto_policy_set":         {"prior_policy": "DEFAULT"},
+		"dconf_set":                 {"file_path": "/etc/dconf/db/local.d/00-kensa", "lock_path": "/etc/dconf/db/local.d/locks/00-kensa", "db_dir": "/etc/dconf/db/local.d"},
+		"file_absent":               {"path": "/etc/hosts.equiv", "content": "x\n"},
+		"file_content":              {"path": "/etc/issue", "content": "x\n"},
+		"file_permissions":          {"path": "/etc/passwd", "mode": "0644"},
+		"kernel_module_disable":     {"module": "cramfs", "path": "/etc/modprobe.d/cramfs.conf"},
+		"mount_option_set":          {"mount_point": "/tmp", "option": "nodev", "prior_line": "tmpfs /tmp tmpfs defaults 0 0"},
+		"pam_module_arg":            {"files_content": map[string]interface{}{"/etc/pam.d/system-auth": "auth required pam_env.so\n"}},
+		"pam_module_configure":      {"path": "/etc/pam.d/su", "prior_content": "x\n"},
+		"package_absent":            {"name": "telnet-server", "pkg_installed": true},
+		"package_present":           {"name": "aide", "pkg_installed": false},
+		"selinux_boolean_set":       {"boolean": "deny_ptrace", "prior_value": "off"},
+		"service_disabled":          {"name": "telnet.socket"},
+		"service_enabled":           {"name": "auditd"},
+		"service_masked":            {"name": "ctrl-alt-del.target"},
+		"sysctl_set":                {"key": "kernel.dmesg_restrict", "persist_file": "/etc/sysctl.d/99-kensa.conf"},
+	}
 	reg := handler.Default()
 	n := 0
 	for _, name := range reg.Names() {
@@ -130,8 +157,16 @@ func TestEveryCapturableHandlerHasAFailedStepScope(t *testing.T) {
 			continue
 		}
 		n++
-		if !engine.WrittenScopeKnown(name) {
-			t.Errorf("capturable handler %q has no failed-step scope", name)
+		data, ok := samples[name]
+		if !ok {
+			t.Errorf("capturable handler %q has no sample pre-state here", name)
+			continue
+		}
+		if paths, keys := engine.WrittenScopeOf(name, data); len(paths) == 0 && len(keys) == 0 {
+			t.Errorf("a failed %s step names no path and no resource key: %+v", name, data)
+		}
+		if !engine.WrittenReaches([]store.WrittenStep{{Mechanism: name, Data: data}}, []engine.RestoreTarget{{Mechanism: name, Data: data}}) {
+			t.Errorf("a failed %s step does not reach an older %s target of the same resource", name, name)
 		}
 	}
 	if n == 0 {

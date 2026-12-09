@@ -435,10 +435,10 @@ func renderRecoverBody(out, errOut io.Writer, report *engine.RecoveryReport, cc 
 		if r.Error != nil {
 			fmt.Fprintf(errOut, "  transaction %s: %v\n", r.TransactionID, r.Error)
 		}
-		// A recovered transaction whose step Kensa cannot restore may have
-		// run is not reported unchanged; say which step, since no rollback
-		// result names it.
-		if r.Status == api.StatusRecovered && !r.HostUnchanged {
+		// A recovered or resumed transaction whose step Kensa cannot
+		// restore may have run is not reported unchanged; say which step,
+		// since no rollback result names it.
+		if (r.Status == api.StatusRecovered || r.Status == api.StatusRolledBack) && !r.HostUnchanged {
 			for _, p := range r.PreStates {
 				if !p.Capturable && store.IsHostUnrestorable(p.Mechanism) {
 					fmt.Fprintf(errOut, "  transaction %s: step %d (%s) may have run before the run was cut off, and no rollback restores it\n", r.TransactionID, p.StepIndex, p.Mechanism)

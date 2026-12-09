@@ -403,13 +403,26 @@ spec:
               authselect_feature_enable, is, contains or
               lies under a path the other names or lists
               (a mount point is not such a path); or when
-              both name the same package, systemd unit,
-              SELinux boolean, sysctl key, kernel module or
-              mount; or, for two config_set or two
+              both are package steps (any package against
+              any package), systemd unit steps (any unit
+              against any unit) or audit_rule_set steps
+              (one kernel rule set), since how one such
+              resource changes another is not known here;
+              or when both name the same SELinux boolean,
+              mount, kernel module ("-" and "_" the same)
+              or sysctl key ("/" and "." the same, and
+              net.ipv4.ip_forward with every
+              net.ipv4.conf.*.forwarding as one key, and
+              every net.ipv6.conf.*.forwarding as one);
+              or, for two config_set or two
               mount_option_set steps, only when they are on
               the same line. Only when one of them names
-              none of these does a match of mechanism, or
-              of package or service family, decide it.
+              none of these does a match of mechanism
+              decide it. A failed package step therefore
+              holds every older package rollback on the
+              host, a failed unit step every older unit
+              rollback, and a failed audit_rule_set step
+              every older audit_rule_set rollback.
               These are the paths compared, not every path
               a mechanism writes. The refusal names
               each such transaction (id, rule, status and
@@ -738,14 +751,24 @@ spec:
               after its run was cut off. A newer capturable
               step recorded as failed counts, transactional
               or not, over the same path, the same sysctl
-              key, the same config_set key line, or
-              /etc/fstab for mount_option_set; not over
-              another file, another key of the same file,
-              another sysctl key, another mount, or a path
-              under a remounted mount point. A failed step
-              a rollback_events row records as restored
-              does not count; no shipped handler restores
-              a failed apply. A newer manual step,
+              key (also written with "/", and a coupled
+              forwarding key), the same config_set key
+              line, /etc/fstab for mount_option_set, the
+              same kernel module written with "-" or "_",
+              any package against any package (an apt
+              install against another package's removal, a
+              package removal against another's), any unit
+              against any unit, and any audit_rule_set
+              against any; not over another file, another
+              key of the same file, another sysctl key,
+              the other IP family's forwarding key, another
+              kernel module, another mount, or a path under
+              a remounted mount point. A failed step a
+              manual rollback restored, as a step its run's
+              safety record left pending, which records it
+              restored in rollback_events, does not count,
+              and the older rollback then runs. A newer
+              manual step,
               any step of a mechanism that runs nothing on
               the host, checks stored by kensa check
               --store before or after the target, a change
@@ -775,8 +798,9 @@ spec:
               TestRollback_StoredChecksDoNotHoldIt,
               TestHistory_ListsAnAcceptedRollbackWhateverStatusItKept,
               TestThePreCheckCountsAMembersPendingSteps,
-              TestEveryHandlerKensaCannotRestoreIsCounted
-              and TestEveryCapturableHandlerHasAFailedStepScope.
+              TestEveryHandlerKensaCannotRestoreIsCounted,
+              TestEveryCapturableHandlerHasAFailedStepScope
+              and TestAFailedStepAManualRollbackRestoredNoLongerHoldsAnOlderOne.
           references_constraints: [C-13]
           priority: critical
     tags: [cli, rollback, session, store, phase-4, c-049]

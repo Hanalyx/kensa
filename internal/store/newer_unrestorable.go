@@ -79,8 +79,10 @@ func unrestorableMarker() string {
 }
 
 // writtenStep is the SQL test, on steps aliased s, for a capturable step
-// recorded as failed that no rollback_events row records as restored. No
-// shipped handler restores a failed apply, so today no row does.
+// recorded as failed that no rollback_events row records as restored. A
+// manual rollback that restores a step its run's safety record left
+// pending writes such a row; a run's own rollback does not restore a
+// failed apply.
 const writtenStep = `s.capturable = 1 AND s.success = 0
 	AND NOT EXISTS (SELECT 1 FROM rollback_events r
 	                 WHERE r.transaction_id = s.transaction_id AND r.step_index = s.step_index AND r.success = 1)`

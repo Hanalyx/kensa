@@ -65,10 +65,13 @@ spec:
               Durably resolved transactions must not be compensated again, even if journal
               deletion failed. Compensation of validated captured state is idempotent only
               within the qualified/established restoration contract; an acknowledgment flag is
-              not evidence that the host was restored. A recovered outcome reports the host
-              unchanged only when its pre-state markers hold no step Kensa cannot restore that
-              runs on the host (command_exec, grub_parameter_set, grub_parameter_remove,
+              not evidence that the host was restored. A recovered outcome, and a resumed
+              restoration recorded rolled back, report the host unchanged only when the
+              pre-state markers hold no step Kensa cannot restore that runs on the host
+              (command_exec, grub_parameter_set, grub_parameter_remove,
               crypto_policy_subpolicy): such a step may have run before the run was cut off.
+              The markers are read, not the journal cursor, so a step past the point where
+              the run stopped, which did not run, is counted too (an over-report).
           type: security
           enforcement: error
         - id: C-03
@@ -849,13 +852,20 @@ spec:
               fixture: |
                   A run of one command_exec step, and separately a run of one capturable
                   file_content step, each cut off in a child process after its step ran and
-                  before its outcome was recorded, then finished by recover.
+                  before its outcome was recorded, then finished by recover. Then a run of a
+                  file_content step and a command_exec step (not transactional), and one of a
+                  file_content step alone, each cut off the same way, whose first recovery
+                  fails to restore the file_content step, and whose second recovery resumes
+                  it.
           expected_output:
               assertions: |
-                  Both are recorded recovered. The command_exec one has HostUnchanged false;
-                  the file_content one, whose step recovery restored, has HostUnchanged true.
-                  kensa recover does not list the command_exec one as recovered, names its
-                  step as one that may have run and no rollback restores, and exits nonzero.
+                  The first two are recorded recovered. The command_exec one has
+                  HostUnchanged false; the file_content one, whose step recovery restored, has
+                  HostUnchanged true. The resumed two are recorded rolled back; the one with a
+                  command_exec has HostUnchanged false, the file_content one true. kensa
+                  recover lists neither command_exec outcome as recovered, recovered or rolled
+                  back, names the command_exec step as one that may have run and no rollback
+                  restores (and no capturable step), and exits nonzero.
           references_constraints: [C-02]
           priority: critical
 

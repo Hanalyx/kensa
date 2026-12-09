@@ -323,11 +323,17 @@ unreleased development build of this change) or one edited by hand. There:
     state names, or `/etc/fstab` for `mount_option_set` (and the policy and
     PAM files for `crypto_policy_set` and `authselect_feature_enable`), is,
     contains or lies under a path the older change's saved state names; or
-    when both name the same package, unit, SELinux boolean, sysctl key, kernel
-    module or mount. Two `config_set` steps count only on the same key line,
-    and two `mount_option_set` steps only on the same mount. A mount point is
-    not a path these compare. These are the paths compared, not every path a
-    mechanism writes.
+    when both name the same SELinux boolean, mount, kernel module (`-` and `_`
+    the same) or sysctl key (`/` and `.` the same; `net.ipv4.ip_forward` and
+    every `net.ipv4.conf.*.forwarding` are one key, as are every
+    `net.ipv6.conf.*.forwarding`). Two `config_set` steps count only on the
+    same key line, and two `mount_option_set` steps only on the same mount. A
+    mount point is not a path these compare. These are the paths compared, not
+    every path a mechanism writes. How one package, systemd unit or audit rule
+    changes another is not known here, so a failed package step holds every
+    older package rollback on the host, a failed unit step every older unit
+    rollback, and a failed `audit_rule_set` step every older `audit_rule_set`
+    rollback.
 
   A `manual` step and the checks `kensa check --store` records run nothing on
   the host and do not count. No rollback undoes these changes, so rolling the

@@ -330,26 +330,35 @@ func TestOpenIDClearanceCannotInventHost(t *testing.T) {
 }
 
 // kensa recover does not report a transaction whose command_exec may have
-// run as a clean recovery: it names that step and exits nonzero.
+// run as a clean recovery, whether recover finished it (recovered) or
+// resumed its restoration (rolled back): it names that step and exits
+// nonzero.
 //
 // @spec recovery-replay
 // @ac AC-33
 func TestRecoverNamesAStepItCannotRestore(t *testing.T) {
 	t.Run("recovery-replay/AC-33", func(t *testing.T) {})
-	id := uuid.New()
-	report := &engine.RecoveryReport{Results: []*api.TransactionResult{{
-		TransactionID: id, Status: api.StatusRecovered, HostUnchanged: false,
-		PreStates: []api.PreState{{StepIndex: 0, Mechanism: "command_exec", Capturable: false}},
-	}}}
-	var out, errout bytes.Buffer
-	err := renderRecoverReport(&out, &errout, report, "fixture")
-	if err == nil {
-		t.Fatal("recover exited zero over a command_exec that may have run")
-	}
-	if strings.Contains(out.String(), "  recovered "+id.String()) {
-		t.Errorf("reported as a clean recovery: %s", out.String())
-	}
-	if want := "step 0 (command_exec) may have run before the run was cut off, and no rollback restores it"; !strings.Contains(errout.String(), want) {
-		t.Errorf("the step is not named: %s", errout.String())
+	for _, status := range []api.TransactionStatus{api.StatusRecovered, api.StatusRolledBack} {
+		t.Run(string(status), func(t *testing.T) {
+			id := uuid.New()
+			report := &engine.RecoveryReport{Results: []*api.TransactionResult{{
+				TransactionID: id, Status: status, HostUnchanged: false,
+				PreStates: []api.PreState{{StepIndex: 0, Mechanism: "file_content", Capturable: true}, {StepIndex: 1, Mechanism: "command_exec", Capturable: false}},
+			}}}
+			var out, errout bytes.Buffer
+			err := renderRecoverReport(&out, &errout, report, "fixture")
+			if err == nil {
+				t.Fatal("recover exited zero over a command_exec that may have run")
+			}
+			if strings.Contains(out.String(), "  recovered "+id.String()) {
+				t.Errorf("reported as a clean recovery: %s", out.String())
+			}
+			if want := "step 1 (command_exec) may have run before the run was cut off, and no rollback restores it"; !strings.Contains(errout.String(), want) {
+				t.Errorf("the step is not named: %s", errout.String())
+			}
+			if strings.Contains(errout.String(), "(file_content) may have run") {
+				t.Errorf("a capturable step is named as one no rollback restores: %s", errout.String())
+			}
+		})
 	}
 }

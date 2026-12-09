@@ -174,7 +174,9 @@ func rollbackSession(ctx context.Context) (string, bool) {
 // line of a file (see [lineKeyOf]) reach each other only on the same line.
 // Otherwise it does when a path one of them names is, contains or
 // lies under a path the other names (see [resourcePaths]), or when both name
-// the same resource of a kind no path names (see [resourceKeys]). Only when
+// the same resource of a kind no path names (see [resourceKeyOf], which
+// makes every package, systemd unit or audit rule step reach every other of
+// its kind). Only when
 // one of them names neither does a match of mechanism, or of the package or
 // service family, decide it. The check reads no host state.
 func WrittenReaches(written []store.WrittenStep, targets []RestoreTarget) bool {
@@ -228,16 +230,6 @@ func mechanismFamily(m string) string {
 	return m
 }
 
-// pathMechanisms are the capturable mechanisms compared by the paths their
-// captured pre-state names, plus their [impliedPaths]. A test keeps every
-// registered capturable handler in this list or in [resourceKeyOf], or
-// both.
-var pathMechanisms = []string{
-	"audit_rule_set", "authselect_feature_enable", "config_append", "config_set", "config_set_dropin",
-	"cron_job", "crypto_policy_set", "dconf_set", "file_absent", "file_content", "file_permissions",
-	"kernel_module_disable", "mount_option_set", "pam_module_arg", "pam_module_configure", "sysctl_set",
-}
-
 // impliedPaths are paths a mechanism writes that its captured pre-state
 // does not name, for the mechanisms listed here only.
 var impliedPaths = map[string][]string{
@@ -247,22 +239,69 @@ var impliedPaths = map[string][]string{
 }
 
 // resourceKeyOf names, for the mechanisms listed, a resource a step of the
-// mechanism changes that no path names: a package, a systemd unit, an
-// SELinux boolean, a kernel parameter at runtime, a loaded kernel module, a
-// mount's options. Keys of one kind match across the mechanisms that share
-// it.
+// mechanism changes that no path names. Keys of one kind match across the
+// mechanisms that share it. Where one resource can change another and the
+// relation is not known here, the key is the kind alone, so every step of
+// the kind reaches every other (it fails closed): any package step reaches
+// any package rollback (a package's install or removal can remove, pull in
+// or replace another through conflicts and dependencies), any systemd unit
+// step any unit rollback (Conflicts=, Requires=, aliases), and any
+// audit_rule_set step any audit_rule_set rollback (one kernel rule set). A
+// sysctl key is compared by name, with the kernel's coupled forwarding keys
+// as one (see [sysctlKey]); a kernel module by name with "-" and "_" the
+// same; an SELinux boolean and a mount by name.
 var resourceKeyOf = map[string]func(map[string]interface{}) string{
-	"package_present":       keyed("package", "name"),
-	"package_absent":        keyed("package", "name"),
-	"apt_present":           keyed("package", "name"),
-	"apt_absent":            keyed("package", "name"),
-	"service_enabled":       keyed("service", "name"),
-	"service_disabled":      keyed("service", "name"),
-	"service_masked":        keyed("service", "name"),
+	"package_present":       kindOnly("package"),
+	"package_absent":        kindOnly("package"),
+	"apt_present":           kindOnly("package"),
+	"apt_absent":            kindOnly("package"),
+	"service_enabled":       kindOnly("service"),
+	"service_disabled":      kindOnly("service"),
+	"service_masked":        kindOnly("service"),
+	"audit_rule_set":        kindOnly("audit_rules"),
 	"selinux_boolean_set":   keyed("selinux_boolean", "boolean"),
-	"sysctl_set":            keyed("sysctl", "key"),
-	"kernel_module_disable": keyed("kernel_module", "module", "name"),
+	"sysctl_set":            sysctlKey,
+	"kernel_module_disable": moduleKey,
 	"mount_option_set":      keyed("mount", "mount_point"),
+}
+
+// kindOnly keys every step of a mechanism by kind alone.
+func kindOnly(kind string) func(map[string]interface{}) string {
+	return func(map[string]interface{}) string { return kind + ":*" }
+}
+
+// sysctlKey is a sysctl_set step's key, written with "." whether it was
+// given with "." or "/". net.ipv4.ip_forward and every
+// net.ipv4.conf.<interface>.forwarding are one key, since writing one
+// writes the others; so are every net.ipv6.conf.<interface>.forwarding.
+func sysctlKey(d map[string]interface{}) string {
+	k, _ := d["key"].(string)
+	k = strings.ReplaceAll(strings.Trim(k, "/"), "/", ".")
+	if k == "" {
+		return ""
+	}
+	parts := strings.Split(k, ".")
+	switch {
+	case k == "net.ipv4.ip_forward":
+		return "sysctl:net.ipv4.forwarding"
+	case len(parts) == 5 && parts[0] == "net" && parts[2] == "conf" && parts[4] == "forwarding" &&
+		(parts[1] == "ipv4" || parts[1] == "ipv6"):
+		return "sysctl:net." + parts[1] + ".forwarding"
+	}
+	return "sysctl:" + k
+}
+
+// moduleKey is a kernel_module_disable step's module name, with "-"
+// written as "_", as the kernel treats them.
+func moduleKey(d map[string]interface{}) string {
+	m, _ := d["module"].(string)
+	if m == "" {
+		m, _ = d["name"].(string)
+	}
+	if m == "" {
+		return ""
+	}
+	return "kernel_module:" + strings.ReplaceAll(m, "-", "_")
 }
 
 // lineKeyOf names the line of a file a step of the mechanism writes and its
@@ -297,18 +336,12 @@ func keyed(kind string, fields ...string) func(map[string]interface{}) string {
 	}
 }
 
-// WrittenScopeKnown reports whether a failed step of capturable mechanism m
-// is compared by path, by resource key, or both (see [WrittenReaches]).
-func WrittenScopeKnown(m string) bool {
-	if _, ok := resourceKeyOf[m]; ok {
-		return true
-	}
-	for _, p := range pathMechanisms {
-		if p == m {
-			return true
-		}
-	}
-	return false
+// WrittenScopeOf is what [WrittenReaches] compares for a step of
+// capturable mechanism m with captured pre-state data: the paths it names
+// and the resource keys it changes. When both are empty, only a match of
+// mechanism or family decides.
+func WrittenScopeOf(m string, data map[string]interface{}) (paths, keys []string) {
+	return resourcePaths(m, data), resourceKeys(m, data)
 }
 
 // resourceKeys is the resource a step of mechanism m with captured
