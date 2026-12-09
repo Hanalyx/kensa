@@ -276,3 +276,48 @@ func TestCLIRecoverDoesNotAskTheAcknowledgmentForLegsAlone(t *testing.T) {
 	}
 	expectFiles(t, paths, "changed")
 }
+
+// An entry whose quiescence is unknown and that has no recorded legs needs
+// the acknowledgment too: its token command comes with the line, and run as
+// printed it is refused with nothing changed.
+//
+// @spec target-identity
+// @ac AC-29
+func TestCLIRecoverAsksTheAcknowledgmentForUnknownQuiescenceWithoutLegs(t *testing.T) {
+	t.Log("// @spec target-identity\n// @ac AC-29")
+	ctx := context.Background()
+	dbPath, paths, ids, _ := interruptedFixture(t, []*api.TargetIdentity{nil}, false)
+	s, err := store.OpenSQLite(ctx, dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MarkQuiescenceUnknown(ctx, ids[0], store.Resolution{QuiescenceUnknown: true, WorkQuiescenceUnknown: true, Pending: []int{0}}); err != nil {
+		t.Fatal(err)
+	}
+	if m, err := s.LoadResolution(ctx, ids[0]); err != nil || m == nil || !m.QuiescenceUnknown || len(m.DeadmanLegs) != 0 {
+		t.Fatalf("the fixture is not unknown quiescence without legs: %+v %v", m, err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Dir(dbPath)
+	a := newMarkRoute(t, dir, "a", unmarkedFixture())
+	installMarkRoutes(t, dir, a, a)
+	agent := installFakeAgent(t)
+
+	err, out := runPrinted(t, ctx, dbPath, []string{"recover", "--host", "fixture.invalid", "--user", "fixture"})
+	commands := printedCommands(t, out, dbPath)
+	if err == nil || len(commands) != 1 || strings.Contains(strings.Join(commands[0], " "), "--acknowledge-quiescence") ||
+		!strings.Contains(out, "recovery refuses this entry without --acknowledge-quiescence") {
+		t.Fatalf("an entry with unknown quiescence and no legs must come with the acknowledgment line: %v\n%s", err, out)
+	}
+	err, out = runPrinted(t, ctx, dbPath, commands[0])
+	if err == nil || !strings.Contains(err.Error()+out, "--acknowledge-quiescence") {
+		t.Fatalf("the command as printed was not refused for the acknowledgment: %v\n%s", err, out)
+	}
+	unmarkedUntouched(t, a)
+	if opened, rollbacks := agent.counts(); opened != 0 || rollbacks != 0 {
+		t.Fatalf("a refused command opened the agent (%d) or restored (%d)", opened, rollbacks)
+	}
+	expectFiles(t, paths, "changed")
+}

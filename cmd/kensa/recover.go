@@ -474,7 +474,7 @@ func renderRecoverBody(out, errOut io.Writer, report *engine.RecoveryReport, cc 
 			} else {
 				printTargetRefusal(errOut, rf.Target, "recover", rcc)
 				if rf.NeedsAcknowledgment && !cc.Acknowledge && rf.Target.Token != "" {
-					fmt.Fprintln(errOut, "    recovery refuses this entry without --acknowledge-quiescence (its quiescence is unknown, or it has recorded deadman legs and is not restored), so the command above is refused as printed; add the flag once you have confirmed the host is quiescent")
+					fmt.Fprintln(errOut, "    recovery refuses this entry without --acknowledge-quiescence (its quiescence is unknown), so the command above is refused as printed; add the flag once you have confirmed the host is quiescent")
 				}
 			}
 			retryable = true

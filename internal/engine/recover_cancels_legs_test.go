@@ -217,11 +217,12 @@ func TestIdentityRefusalSaysWhenRecoveryNeedsTheAcknowledgment(t *testing.T) {
 	ctx := context.Background()
 	legs := []store.DeadmanLeg{{Scheduler: "at", JobID: "42", Marker: "/m"}}
 	for _, tc := range []struct {
-		name           string
-		unknown, needs bool
+		name                     string
+		unknown, withLegs, needs bool
 	}{
-		{"recorded legs only", false, false},
-		{"unknown quiescence with legs", true, true},
+		{"recorded legs only", false, true, false},
+		{"unknown quiescence with legs", true, true, true},
+		{"unknown quiescence without legs", true, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, err := store.OpenSQLite(ctx, filepath.Join(t.TempDir(), "s.db"))
@@ -240,13 +241,20 @@ func TestIdentityRefusalSaysWhenRecoveryNeedsTheAcknowledgment(t *testing.T) {
 			if err := e.prepare(ctx, txn, []api.PreState{{StepIndex: 0, Mechanism: h.Name(), Capturable: true, Data: map[string]interface{}{"fake": true}}}, nil, nil); err != nil {
 				t.Fatal(err)
 			}
-			if err := s.RecordDeadman(ctx, txn.ID, legs, time.Time{}); err != nil {
-				t.Fatal(err)
-			}
-			if tc.unknown {
-				if err := s.MarkQuiescenceUnknown(ctx, txn.ID, store.Resolution{QuiescenceUnknown: true, DeadmanLegs: legs}); err != nil {
+			var recorded []store.DeadmanLeg
+			if tc.withLegs {
+				recorded = legs
+				if err := s.RecordDeadman(ctx, txn.ID, legs, time.Time{}); err != nil {
 					t.Fatal(err)
 				}
+			}
+			if tc.unknown {
+				if err := s.MarkQuiescenceUnknown(ctx, txn.ID, store.Resolution{QuiescenceUnknown: true, DeadmanLegs: recorded}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if m, err := s.LoadResolution(ctx, txn.ID); err != nil || m == nil || m.QuiescenceUnknown != tc.unknown || (len(m.DeadmanLegs) > 0) != tc.withLegs {
+				t.Fatalf("the fixture record is not the case: %+v %v", m, err)
 			}
 			report, err := e.RecoverReport(ctx, NewFakeTransport(), "h")
 			if err != nil || len(report.Refusals) != 1 || report.Refusals[0].Target == nil || report.Refusals[0].Target.Token == "" {
