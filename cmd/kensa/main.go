@@ -1527,7 +1527,14 @@ func runRemediate(ctx context.Context, dbPath string, args []string) error {
 		}
 		defer func() { _ = bootstrapTransport.Close() }()
 
-		agentClient, cleanup, err := dispatcher.OpenAgent(ctx, bootstrapTransport, host, dispatcher.Options{
+		// Before any agent file is copied: both connections reach one
+		// machine, and new work is admitted on it.
+		bound, err := bindRemediateAgent(ctx, dbPath, hostCfg, host, bootstrapTransport)
+		if err != nil {
+			return err
+		}
+
+		agentClient, cleanup, err := openAgent(ctx, bootstrapTransport, host, dispatcher.Options{
 			User:         user,
 			Sudo:         hostCfg.Sudo,
 			SudoPassword: hostCfg.SudoPassword,
@@ -1537,7 +1544,7 @@ func runRemediate(ctx context.Context, dbPath string, args []string) error {
 			return fmt.Errorf("agent mode: %w", err)
 		}
 		defer cleanup()
-		engineOpts = append(engineOpts, engine.WithAgentClient(agentClient))
+		engineOpts = append(engineOpts, engine.WithAgentClient(agentClient), engine.WithTargetBinding(bound))
 	}
 
 	svc, err := kensa.DefaultWithEngineOptions(ctx, dbPath, engineOpts...)
@@ -1756,7 +1763,7 @@ func openAgentBound(ctx context.Context, hostCfg api.HostConfig, bind func(conte
 		_ = bootstrapTransport.Close()
 		return nil, noop, fmt.Errorf("agent mode: %w", err)
 	}
-	return []engine.Option{engine.WithAgentClient(agentClient)}, func() {
+	return []engine.Option{engine.WithAgentClient(agentClient), engine.WithAgentRequired()}, func() {
 		cleanup()
 		_ = bootstrapTransport.Close()
 	}, nil
@@ -2226,6 +2233,7 @@ func runHistory(ctx context.Context, dbPath string, args []string) error {
 	// breaking the output file.
 	if w.Format() == "text" {
 		writeFilesRestoredNote(ctx, out, svc, result.Transactions)
+		writeAgentLegsAfterRebootNote(ctx, out, svc, result.Transactions)
 		// Trailer is part of the human-readable body; --quiet suppresses
 		// it alongside the table itself.
 		fmt.Fprintf(out, "\n%d of %d transactions shown\n", len(result.Transactions), result.Total)
@@ -2762,5 +2770,30 @@ func writeFilesRestoredNote(ctx context.Context, w io.Writer, svc *kensa.Service
 	fmt.Fprintln(w, "\nfiles restored by a rollback, running state not reconciled (status kept):")
 	for _, id := range ids {
 		fmt.Fprintf(w, "  %s\n", id)
+	}
+}
+
+// writeAgentLegsAfterRebootNote names, under the history table, the
+// transactions whose deadman legs held by the kensa agent process were
+// released by an acknowledgment because the target reported a boot id other
+// than the one recorded at their arm, with the latest recorded reason. The
+// legs may have run before the boot id changed, so
+// the release records no restoration: a finished transaction keeps its
+// status, and an interrupted one shows the outcome its resumed recovery
+// recorded. A
+// transaction whose reasons cannot be read is left out of the note.
+func writeAgentLegsAfterRebootNote(ctx context.Context, w io.Writer, svc *kensa.Service, txns []api.TransactionRecord) {
+	var lines []string
+	for _, t := range txns {
+		if notes, err := svc.AgentLegReleaseNotes(ctx, t.ID); err == nil && len(notes) > 0 {
+			lines = append(lines, fmt.Sprintf("  %s  %s", t.ID, notes[len(notes)-1]))
+		}
+	}
+	if len(lines) == 0 {
+		return
+	}
+	fmt.Fprintln(w, "\nagent deadman legs released on a changed boot id (the release restored nothing; they may have run, so check the host with kensa check):")
+	for _, l := range lines {
+		fmt.Fprintln(w, l)
 	}
 }

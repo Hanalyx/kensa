@@ -1,6 +1,6 @@
 spec:
     id: recovery-replay
-    version: 0.6.0
+    version: 0.7.0
     status: draft
     tier: 1
 
@@ -520,6 +520,13 @@ spec:
                   Arms: the host confirms every timer gone; the host gives no usable answer; no
                   connection; an unreachable host through the CLI; agent timers alone and mixed
                   with others under acknowledgment; a timer whose rollback already fired.
+                  Agent timers, and the sentinel of an agent arm, recorded with a boot id
+                  under acknowledgment: the target now reports another boot id, the same
+                  one, or none; agent timers recorded without a boot id; the sentinel of an
+                  agent arm against a host that shows no timer; a store that cannot record
+                  the reason; the reason row read by the newer-transaction check and the
+                  restored-steps read; the kensa history text and JSON listings after a
+                  release, for a finished transaction and an interrupted entry.
           expected_output:
               assertions: |
                   Restoration or acknowledgment happens only after every recorded timer, other
@@ -527,9 +534,23 @@ spec:
                   cleared and new work on the host is admitted. Otherwise the entry is refused,
                   its record and unknown flag are unchanged, new work stays refused, and the
                   refusal says the host was not reached or did not confirm and the gate stays.
-                  Without acknowledgment an agent timer keeps the entry refused; under
-                  acknowledgment it is reported as not checked, with the reboot safe point, and a
-                  failed mixed acknowledgment keeps every timer. A fired timer is reported as
+                  Without acknowledgment an agent timer keeps the entry refused. Under
+                  acknowledgment, agent timers are released only when the target reports a
+                  boot id other than the one recorded with them: they can no longer fire, the
+                  report says they may have run before the boot id changed and records no
+                  restoration, and the reason is written in the same store transaction as the
+                  acknowledgment, as a rollback event that is not a restoration, or nothing is
+                  written. The same boot id, or one that cannot be read, refuses with "reboot
+                  the host, then acknowledge again"; timers recorded without a boot id refuse
+                  naming the restore by hand. The sentinel of an agent arm is held as an
+                  agent timer, never counted gone from the host's answer. Neither the
+                  newer-transaction check nor the restored-steps read counts the reason as a
+                  restoration. The kensa history text listing names the released transaction
+                  with its reason under the table, saying the release restored nothing; a
+                  finished transaction keeps its status, and an interrupted entry shows the
+                  outcome of the recovery the acknowledgment resumed; history --txn and the
+                  JSON listing do not carry it. A failed mixed acknowledgment keeps every
+                  timer. A fired timer is reported as
                   fired, never as canceled. A terminal entry with recorded timers is not cleared
                   from the store alone.
           references_constraints: [C-01, C-06, C-07]

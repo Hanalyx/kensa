@@ -20,9 +20,9 @@ func TestAnAcknowledgmentPrintsItsCancelBeforeItsReceipt(t *testing.T) {
 	t.Log("// @spec recovery-replay\n// @ac AC-23")
 	id := uuid.New()
 	for name, report := range map[string]*engine.RecoveryReport{
-		"canceled":        {Acknowledged: []uuid.UUID{id}, LegsCanceled: []uuid.UUID{id}},
-		"fired":           {Acknowledged: []uuid.UUID{id}, Fired: []uuid.UUID{id}},
-		"agent unchecked": {Acknowledged: []uuid.UUID{id}, AgentLegsUnchecked: []uuid.UUID{id}},
+		"canceled":                  {Acknowledged: []uuid.UUID{id}, LegsCanceled: []uuid.UUID{id}},
+		"fired":                     {Acknowledged: []uuid.UUID{id}, Fired: []uuid.UUID{id}},
+		"agent legs after a reboot": {Acknowledged: []uuid.UUID{id}, AgentLegsAfterReboot: []engine.AgentLegsReboot{{TransactionID: id, ArmedBootID: "a", BootIDNow: "b"}}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var out, errOut bytes.Buffer

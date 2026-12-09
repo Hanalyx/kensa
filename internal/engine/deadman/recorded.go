@@ -37,8 +37,9 @@ type RecordedCancel = engine.RecordedCancel
 // machine other than the one that armed it. This does not establish which
 // machine the transport reached.
 //
-// Agent legs live in the memory of the kensa agent process on the host and
-// cannot be canceled from here; they always remain.
+// Agent legs, and the sentinel of an agent arm, live in the memory of the
+// kensa agent process on the host and cannot be canceled from here; they
+// always remain.
 func (a *Armer) CancelRecorded(ctx context.Context, transport api.Transport, txnID uuid.UUID, legs []store.DeadmanLeg) (RecordedCancel, error) {
 	out := RecordedCancel{}
 	if len(legs) == 0 {
@@ -62,7 +63,7 @@ func (a *Armer) CancelRecorded(ctx context.Context, transport api.Transport, txn
 	}
 	hostLegs := false
 	for _, leg := range legs {
-		hostLegs = hostLegs || leg.Scheduler != "agent"
+		hostLegs = hostLegs || !store.IsAgentHeld(leg)
 	}
 	if hostLegs {
 		if err := requireRoot(ctx, transport); err != nil {
@@ -85,10 +86,11 @@ func (a *Armer) CancelRecorded(ctx context.Context, transport api.Transport, txn
 	script := fmt.Sprintf("%s/kensa-rollback-%s.sh", scriptDir, txnID)
 	for _, leg := range legs {
 		var problem error
-		switch leg.Scheduler {
-		case "agent":
+		if store.IsAgentHeld(leg) {
 			keep(leg, "an agent leg cannot be canceled by recovery")
 			continue
+		}
+		switch leg.Scheduler {
 		case string(schedulerSystemdRun):
 			problem = cancelRecordedUnit(ctx, transport, leg.JobID)
 		case string(schedulerAt):

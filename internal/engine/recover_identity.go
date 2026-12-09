@@ -27,6 +27,9 @@ const (
 	// FindingTargetProbeUnknown: the target's identity could not be read
 	// reliably.
 	FindingTargetProbeUnknown RecoveryFindingCode = RecoveryFindingCode(api.TargetProbeUnknown)
+	// FindingAgentNotStarted: agent mode was asked for and the agent did not
+	// start, so the entry is not restored through the shell handlers.
+	FindingAgentNotStarted RecoveryFindingCode = "agent_not_started"
 	// FindingResolutionInvalid refuses malformed private recovery metadata.
 	FindingResolutionInvalid RecoveryFindingCode = "resolution_invalid"
 	// FindingPreStatesUnloadable: the pre-state bundle could not be read.
@@ -86,6 +89,19 @@ type RecoveryRefusal struct {
 	NeedsAcknowledgment bool
 }
 
+// agentNotStartedDetail is the refusal when agent mode was asked for and no
+// agent client was given.
+const agentNotStartedDetail = "agent mode was requested and the kensa agent was not started, so nothing was restored through the shell handlers, which are not the agent's exact inverse for every mechanism, and nothing was canceled, acknowledged or recorded; run the command again once the agent can start"
+
+// AgentLegsReboot names an acknowledged transaction whose agent-held legs
+// can no longer fire: the target's boot id differs from the one recorded
+// when they were armed.
+type AgentLegsReboot struct {
+	TransactionID uuid.UUID
+	ArmedBootID   string
+	BootIDNow     string
+}
+
 // RecoveryReport is everything one recovery run did: the transactions it
 // compensated, and the ones it refused.
 type RecoveryReport struct {
@@ -98,10 +114,12 @@ type RecoveryReport struct {
 	// Fired are transactions whose deadman rollback ran on the host: the
 	// fired marker is present. Whether it restored the host is not recorded.
 	Fired []uuid.UUID
-	// AgentLegsUnchecked are acknowledged transactions with legs held by
-	// the kensa agent process, which recovery cannot check: they rest on
-	// the operator's confirmation.
-	AgentLegsUnchecked []uuid.UUID
+	// AgentLegsAfterReboot are acknowledged transactions whose legs were
+	// held by the kensa agent process. Recovery cannot cancel such a leg;
+	// it acknowledges one only when the target's boot id differs from the
+	// one recorded at the arm, so the leg can no longer fire. It may have
+	// run before the boot id changed.
+	AgentLegsAfterReboot []AgentLegsReboot
 	// Unconfirmed names, per transaction, the steps whose restoration
 	// completion was lost: whether they restored is not known, so they are
 	// not reported as unrestored. The cut text names them.

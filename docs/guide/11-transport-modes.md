@@ -53,8 +53,18 @@ identities, and starts no agent. A machine that cannot hold the marker is
 bound instead by an equal machine-id and an equal complete SSH host-key digest.
 When a token accepts a machine without the marker, `kensa recover --txn` and
 `kensa rollback --txn` write the marker before this check; a later refusal
-leaves it. With `KENSA_NO_AGENT=1` no agent starts and
-this check does not run. See
+leaves it. When the agent was not started, recovery refuses instead of
+restoring through the shell handlers.
+
+`kensa remediate` makes the same check before the agent is copied, between
+a separate connection and the agent's connection. On a machine without the
+marker it first writes the marker over the separate connection, so two
+machines made from one image get different markers and are told apart; a
+marker it cannot write refuses. A target whose identity cannot be read is
+refused. Each transaction's own connection must
+then reach that machine when it records the transaction, or the transaction
+is refused before any change. With `KENSA_NO_AGENT=1` no agent starts and
+these checks do not run. See
 [05 · Target identity](05-rollback-and-history.md#target-identity).
 
 ### Where connection settings come from

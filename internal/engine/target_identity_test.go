@@ -1555,3 +1555,75 @@ func TestTargetIdentity_ClearedEntryRecoversAfterTheAdmittedRunIsRolledBack(t *t
 		t.Fatalf("A after recovery: %q", got)
 	}
 }
+
+// A replacement whose instance marker is present but not a valid instance
+// id gets no clearance, and the refusal says the marker was left unchanged,
+// never that the probe may have created it.
+//
+// @spec target-identity
+// @ac AC-22
+func TestTargetIdentity_NoClearanceForAMalformedMarker(t *testing.T) {
+	t.Log("// @spec target-identity\n// @ac AC-22")
+	ctx := context.Background()
+	f := newIdentityFixture(t)
+	a := newMachine(t, "a-before\n")
+	id := f.remediateInterrupted(t, a, "shared")
+	replacement := newReplacement(t, "b-state\n")
+	if err := os.MkdirAll(replacement.path(targetid.MarkerDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	replacement.write(t, targetid.MarkerPath, "not-a-uuid\n")
+	report, err := f.engine.RecoverSelected(ctx, replacement, "shared", id, engine.RecoverOptions{AcknowledgeQuiescence: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tie := targetRefusal(t, report, id)
+	if !strings.Contains(tie.Reason, "is present but does not hold a valid instance id, and Kensa left it unchanged") ||
+		strings.Contains(tie.Reason, "has no instance marker") || strings.Contains(tie.Reason, "may have created") ||
+		len(report.ClearedWithoutRestore) != 0 {
+		t.Fatalf("a malformed marker's refusal does not say it was left unchanged, or a clearance was recorded: %q %+v", tie.Reason, report)
+	}
+	if replacement.read(t, targetid.MarkerPath) != "not-a-uuid\n" || replacement.read(t, fixtureFile) != "b-state\n" {
+		t.Fatal("the malformed marker or the replacement's file changed")
+	}
+	if m, _ := f.sqlite.LoadResolution(ctx, id); m == nil || m.GateClearance != nil {
+		t.Fatalf("clearance recorded: %+v", m)
+	}
+	f.assertOpen(t, id)
+}
+
+// NewWorkRefusal admits new work on a gate-cleared machine only through the
+// observation it is given: the cleared machine's marked observation is
+// admitted, while no observation, or another machine's, is refused. The
+// agent-mode binding relies on it to admit a cleared machine.
+//
+// @spec target-identity
+// @ac AC-22
+func TestTargetIdentity_NewWorkRefusalAdmitsOnlyTheClearedObservation(t *testing.T) {
+	t.Log("// @spec target-identity\n// @ac AC-22")
+	ctx := context.Background()
+	f := newIdentityFixture(t)
+	const host = "shared"
+	a, b := newMachine(t, "a-before\n"), newReplacement(t, "b-state\n")
+	id := f.remediateInterrupted(t, a, host)
+	if report, err := f.engine.RecoverSelected(ctx, b, host, id, engine.RecoverOptions{AcknowledgeQuiescence: true}); err != nil || len(report.ClearedWithoutRestore) != 1 {
+		t.Fatalf("no clearance for B: %+v %v", report, err)
+	}
+	outcome, cleared, err := targetid.Probe(ctx, b, false)
+	if err != nil || outcome != targetid.Observed || cleared == nil || cleared.InstanceID == "" {
+		t.Fatalf("B was not read as a marked machine: %v %+v %v", outcome, cleared, err)
+	}
+	if err := f.engine.NewWorkRefusal(ctx, b, host, cleared); err != nil {
+		t.Fatalf("the cleared machine's observation was refused: %v", err)
+	}
+	if err := f.engine.NewWorkRefusal(ctx, b, host, nil); err == nil {
+		t.Fatal("new work was admitted with no observation while the entry is unfinished")
+	}
+	_, other, err := targetid.Probe(ctx, a, false)
+	if err != nil || other == nil {
+		t.Fatalf("A was not read: %+v %v", other, err)
+	}
+	if err := f.engine.NewWorkRefusal(ctx, b, host, other); err == nil {
+		t.Fatal("new work was admitted with the observation of a machine that was not cleared")
+	}
+}

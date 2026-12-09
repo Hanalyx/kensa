@@ -165,6 +165,9 @@ func (e *Engine) rollbackTransaction(ctx context.Context, transport api.Transpor
 			return nil, err
 		}
 	}
+	if e.agentRequired && e.agentClient == nil {
+		return nil, fmt.Errorf("manual rollback of %s refused: %s", record.ID, agentNotStartedDetail)
+	}
 	resolution, pending, applyResults, err := e.rollbackStoreChecks(ctx, transport, record, observed)
 	if err != nil {
 		return nil, err

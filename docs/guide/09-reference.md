@@ -352,7 +352,8 @@ needs `--txn`. For one transaction with detected unknown quiescence, supply
 every listed timer completed its rollback or is gone without running. That
 form cancels recorded timers on the host first and is refused unless the host
 confirms each one gone, so it needs the host reachable; timers held by the
-kensa agent process are not checked. It then resumes a recovery that did not
+kensa agent process are released only when the target reports a boot id
+other than the one recorded at their arm, and otherwise refused. It then resumes a recovery that did not
 finish. For any other terminal transaction it records metadata only and runs
 no inverse; with no recorded timers it can omit `--host` and makes no host
 connection. Manual rollback is a separate command and reports any pending
@@ -373,7 +374,7 @@ kensa recover [flags]
 | | `--sudo-password` | `string` | | Sudo password for non-NOPASSWD hosts |
 | | `--strict-host-keys` | | | Verify SSH host keys; reject unknown |
 | | `--txn` | `UUID` | | Act on one transaction; requires `--acknowledge-quiescence`, `--accept-target`, or both |
-| | `--acknowledge-quiescence` | | | Assert remote work stopped and every listed timer completed its rollback or is gone without running; recorded timers are canceled on the host first; requires `--txn` |
+| | `--acknowledge-quiescence` | | | Assert remote work stopped and every listed timer completed its rollback or is gone without running; recorded timers are canceled on the host first, and timers held by the kensa agent process are released only when the target reports a boot id other than the one recorded at their arm; requires `--txn` |
 | | `--accept-target` | `TOKEN` | | Accept one target-identity refusal, by the token it printed; requires `--txn` |
 | `-q` | `--quiet` | | | Suppress default output |
 | `-D` | `--db` | `string` | `.kensa/results.db` | SQLite transaction-log path |

@@ -52,12 +52,13 @@ spec:
                 - Identity checks in engine recovery and manual rollback, kensa recover (--host and --txn), and kensa rollback (--txn and --start)
                 - The additive api surface (TargetIdentity, TargetIdentityError, RollbackCheckedTarget, TargetCheckedRollbacker, and the TargetIdentity fields of TransactionRecord and JournalEntry)
                 - The override token and its --accept-target flag
-                - The identity check of the agent connection in kensa recover and kensa rollback
+                - The identity check of the agent connection in kensa recover, kensa rollback and kensa remediate, and the binding of each agent-mode remediation transaction to that machine
+                - Refusing restoration in agent mode when the agent was not started
+                - The target's boot id, recorded with each deadman leg the kensa agent process holds
                 - A gate clearance that admits new work on a replacement machine under the same host name
                 - The blocking, context-honoring per-host lock in manual rollback, which api.Kensa.Rollback now also waits for
             excludes:
                 - A target-identity check in api.Kensa.Rollback; it performs none, and no gate clearance applies to it
-                - An identity check of the agent connection kensa remediate opens
                 - Admission, locks and gates keyed by target identity; they stay keyed by host name
                 - Resolving an unfinished transaction without restoring it; a gate clearance admits other work beside it and leaves it unfinished
                 - Recording identity over a transport that answers the probe without one (the transaction proceeds and records none, C-02)
@@ -331,6 +332,38 @@ spec:
               With KENSA_NO_AGENT=1 no agent starts and this check does not run.
           type: security
           enforcement: error
+        - id: C-12
+          description: |
+              In agent mode, kensa remediate reads the target's identity over a
+              separate connection before any agent file is copied. A target with
+              no instance marker is marked first, over that connection, by the
+              PREPARE write (only when absent, never replacing a marker, read back
+              with the same machine-id and host-key digest); a write that fails
+              refuses, and there is no unmarked binding. The agent's bootstrap
+              connection must then read all three parts with the same marker, so
+              machines made from one image, each with its own marker, are told
+              apart. A target whose identity read fails, whose marker is present
+              but cannot be read, or on which Kensa cannot write and read back the
+              marker is refused, naming the target, the reason and KENSA_NO_AGENT=1
+              as the way through (a behavior change from v0.13.0, which checked no
+              target identity). A marker that is present but does not hold a valid
+              instance id is refused as its own cause, with nothing written. It then makes new work's
+              admission check under the host name against that observation:
+              retained deadman work, then unfinished transactions, with gate
+              clearances (C-13), made before the marker write on an unmarked target
+              and again after it. A refusal stops the whole run, rules that already
+              pass included, before the agent is copied. Nothing outside
+              /var/lib/kensa may be written before the agent starts: the marker, the
+              directory when missing, and, if the write is cut off, a temporary
+              .instance-id.* file. A refusal after the marker write says so, and one
+              before it says nothing was changed.
+              Each transaction's PREPARE probe must then reach the bound machine by
+              the same rule, with the machine parts read again, read-only, when the
+              target cannot hold the marker; otherwise the transaction is refused
+              before its journal write and before any change, and only the instance
+              marker may have been created. With KENSA_NO_AGENT=1 none of this runs.
+          type: security
+          enforcement: error
         - id: C-13
           description: |
               A gate clearance lets new work proceed under a host name on a
@@ -436,6 +469,27 @@ spec:
               checks in PREPARE and in the store stay as a second barrier after
               the probe; a refusal there, like every refusal after the probe,
               says that only Kensa's instance marker may have been created.
+          type: security
+          enforcement: error
+        - id: C-15
+          description: |
+              When agent mode was requested and the agent was not started, recovery
+              refuses an entry it would restore before anything is canceled,
+              recorded or restored, instead of restoring through the shell
+              handlers in the agent's place. The engine's manual rollback makes
+              the same refusal for a caller that requires the agent.
+          type: security
+          enforcement: error
+        - id: C-16
+          description: |
+              An agent-mode run that arms a deadman reads the target's boot id
+              (/proc/sys/kernel/random/boot_id) before anything is armed or changed
+              and records it with each leg the kensa agent process holds; a boot id
+              that cannot be read refuses the run with nothing armed and no change
+              applied. The boot id is not part of the target identity, so a reboot
+              changes no override token. An acknowledgment uses it to release those
+              legs only when the target reports a boot id other than the one recorded
+              at their arm (recovery-replay AC-23).
           type: security
           enforcement: error
 
@@ -866,6 +920,52 @@ spec:
                   a record; an absent marker is a mismatch.
           references_constraints: [C-02, C-05]
           priority: critical
+        - id: AC-26
+          description: |
+              Agent-mode remediation binds the agent to one machine before
+              installing it, and each transaction's PREPARE to that machine.
+          inputs:
+              fixture: |
+                  kensa remediate in agent mode with a separate connection and the
+                  agent's connection reaching: one machine with a marker, one
+                  without, one with neither a marker nor a machine-id, two machines
+                  with markers, two without, two clones of one image without
+                  markers, a target whose identity cannot be read, one whose marker
+                  is present but cannot be read, one on which the marker cannot be
+                  written, one whose marker is malformed, one where another writer's
+                  marker is found, and one machine, marked and unmarked, with an unfinished
+                  entry on its host name; two clones of one image each bound alone,
+                  then together; an older transaction that recorded no identity,
+                  rolled back and recovered after the binding's marker write and
+                  after a PREPARE marker write; a remediation whose PREPARE probe reaches another
+                  machine after the binding, and the bound one. In the engine, a
+                  bound run whose PREPARE reaches the bound machine or another, for a
+                  binding with and without a marker, including a target that cannot
+                  hold the marker.
+          expected_output:
+              assertions: |
+                  Every refusal names its reason and that the agent was not started:
+                  after a marker write, that nothing on the host was changed outside
+                  Kensa's own directory /var/lib/kensa, naming the marker, the directory
+                  and a possible temporary .instance-id.* file; before one, that nothing
+                  was changed. An unbindable target's refusal names the target and
+                  KENSA_NO_AGENT=1. A malformed marker is refused as its own cause with
+                  no --sudo hint, and --sudo is offered only when the marker could not be
+                  held, for example a denied write, not when another writer's marker is
+                  found.
+                  No agent command reaches either machine, at most one marker write
+                  reaches the identity connection's machine and none the agent's, and
+                  the store is unchanged. One machine, with or without a marker or a
+                  machine-id, reaches the agent bootstrap, marked once when it had no
+                  marker. Two clones get distinct markers and are then refused
+                  together with no further write. The older transaction's rollback
+                  and recovery are the same after either marker write: refused with a
+                  token, then restored with it. A PREPARE on another machine is refused
+                  before its journal write with the target file unchanged and no
+                  identity or step recorded; on the bound machine it proceeds. A
+                  marked binding refuses the same machine parts under another marker.
+          references_constraints: [C-12]
+          priority: critical
         - id: AC-27
           description: |
               kensa recover never acts on a finished transaction for a token alone.
@@ -963,6 +1063,42 @@ spec:
                   refuses the unmarked and freshly marked ones, as the recovery
                   itself does.
           references_constraints: [C-11]
+          priority: critical
+        - id: AC-31
+          description: |
+              In agent mode, recovery and manual rollback never restore through the
+              shell handlers when the agent was not started.
+          inputs:
+              fixture: |
+                  An engine with agent mode required and no agent client: recovery of
+                  an interrupted entry and a manual rollback of a committed
+                  transaction. kensa recover in agent mode where the first identity
+                  read reaches another machine, so the agent is not started, and the
+                  engine's own read reaches the recorded machine.
+          expected_output:
+              assertions: |
+                  Each refuses naming that the agent was not started; no handler
+                  runs, no leg is canceled, nothing is recorded, the files keep their
+                  changed content and the entry stays open.
+          references_constraints: [C-15]
+          priority: critical
+        - id: AC-32
+          description: |
+              An agent-mode arm records the target's boot id, refuses when it
+              cannot be read, and the boot id never changes an override token.
+          inputs:
+              fixture: |
+                  An agent-mode run that arms over a target with a boot id and over
+                  one whose boot id cannot be read; boot id reads that print a valid
+                  id, a malformed one, nothing, or a valid id with a nonzero exit;
+                  tokens for one transaction and observation before and after a boot
+                  id change.
+          expected_output:
+              assertions: |
+                  The leg records the boot id; an unreadable boot id refuses before
+                  anything is armed or applied. Only a well-formed id read with exit
+                  zero is accepted. The token is the same across the boot change.
+          references_constraints: [C-16]
           priority: critical
 
     depends_on:

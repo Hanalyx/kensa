@@ -258,6 +258,13 @@ func (e *Engine) recoverReport(ctx context.Context, transport api.Transport, hos
 				continue
 			}
 		}
+		// Agent mode was asked for and no agent started: restoring through
+		// the shell handlers is not the agent's exact inverse for every
+		// mechanism. Nothing is gated, canceled, acknowledged or restored.
+		if restoring && e.agentRequired && e.agentClient == nil {
+			refuse([]RecoveryFinding{{Code: FindingAgentNotStarted, StepIndex: -1, Detail: agentNotStartedDetail}})
+			continue
+		}
 		// The host stays gated from the first restoring command until a
 		// write records the restoration's outcome with nothing pending: the
 		// gate is marked running before that command, in the write that
@@ -333,10 +340,21 @@ func (e *Engine) recoverReport(ctx context.Context, transport api.Transport, hos
 			// legs, confirmed gone, are replaced by the entry's idle
 			// restoration gate, which keeps new work out while the
 			// restoration waits its turn.
+			// Agent-held legs are released only with their reason recorded
+			// in the same write.
+			note := agentLegsNote(report, entry.TxnID)
+			noted, canNote := e.store.(notedAcknowledger)
+			if note != "" && !canNote {
+				refuse([]RecoveryFinding{{Code: FindingQuiescenceUnknown, StepIndex: -1, Detail: "the deadman legs held by the kensa agent process can no longer fire, but this store cannot record why they were released, so nothing was acknowledged and the gate stays"}})
+				continue
+			}
 			pc, done := ownedPhase(ctx, persistBudget)
-			if restoring && gating {
+			switch {
+			case note != "":
+				err = noted.AcknowledgeQuiescenceNoted(pc, entry.TxnID, hostID, restoring && gating, note)
+			case restoring && gating:
 				err = gs.AcknowledgeQuiescenceForRestoration(pc, entry.TxnID, hostID)
-			} else {
+			default:
 				err = e.store.(resolutionStore).AcknowledgeQuiescence(pc, entry.TxnID, hostID)
 			}
 			done()
@@ -494,6 +512,23 @@ func (e *Engine) recoveryStoreChecks(ctx context.Context, entry api.JournalEntry
 // the entry is no longer flagged.
 func cancelsOwnLegsFirst(marker *store.Resolution, acknowledging, restoring bool) bool {
 	return marker != nil && !marker.QuiescenceUnknown && len(marker.DeadmanLegs) > 0 && !acknowledging && restoring
+}
+
+// notedAcknowledger records an acknowledgment together with its reason, in
+// one write (store.SQLite).
+type notedAcknowledger interface {
+	AcknowledgeQuiescenceNoted(ctx context.Context, id uuid.UUID, host string, forRestoration bool, note string) error
+}
+
+// agentLegsNote is the recorded reason an acknowledgment of txnID releases
+// legs held by the kensa agent process, or empty when it releases none.
+func agentLegsNote(report *RecoveryReport, txnID uuid.UUID) string {
+	for _, r := range report.AgentLegsAfterReboot {
+		if r.TransactionID == txnID {
+			return fmt.Sprintf("the deadman legs held by the kensa agent process were released by an acknowledgment because they can no longer fire: the target's boot id was %s when they were armed and %s at the acknowledgment; they may have run before the boot id changed, so this records no restoration", r.ArmedBootID, r.BootIDNow)
+		}
+	}
+	return ""
 }
 
 // recoveryFlagged reports whether an entry needs an acknowledgment before
@@ -725,6 +760,11 @@ func (e *Engine) clearGate(ctx context.Context, tr api.Transport, entry api.Jour
 		if outcome != targetid.Observed || marked == nil || observed == nil ||
 			marked.MachineID != observed.MachineID || marked.HostKeysSHA256 != observed.HostKeysSHA256 ||
 			targetid.CannotTellApart(entry.TargetIdentity, marked) {
+			if errors.Is(err, targetid.ErrMarkerMalformed) {
+				// The probe writes only when the marker is absent: nothing
+				// was written.
+				return fmt.Sprintf("; no gate clearance was recorded: this machine's instance marker %s is present but does not hold a valid instance id, and Kensa left it unchanged; nothing was canceled, restored or recorded for this transaction", targetid.MarkerPath), false, nil
+			}
 			why := outcome.String()
 			if err != nil {
 				why += ": " + err.Error()

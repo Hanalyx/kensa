@@ -94,14 +94,45 @@ func (e *Engine) prepareTargetIdentity(ctx context.Context, tr api.Transport) (*
 	outcome, identity, err := targetid.Probe(ctx, tr, true)
 	switch outcome {
 	case targetid.Observed:
+		if err := e.checkBoundTarget(identity); err != nil {
+			return nil, err
+		}
 		return identity, nil
 	case targetid.CannotHold:
+		if e.boundTarget != nil {
+			// No identity is recorded, so the binding reads the machine
+			// parts again, read-only.
+			_, seen, _ := targetid.Probe(ctx, tr, false)
+			if err := e.checkBoundTarget(seen); err != nil {
+				return nil, err
+			}
+		}
 		return nil, nil
 	}
 	if err == nil {
 		err = errors.New("no usable result")
 	}
 	return nil, fmt.Errorf("target identity unknown before PREPARE, so no change was applied; the probe may have created Kensa's instance marker (%s): %w", targetid.MarkerPath, err)
+}
+
+// checkBoundTarget refuses a PREPARE observation that is not the machine
+// WithTargetBinding names. See WithTargetBinding.
+func (e *Engine) checkBoundTarget(seen *api.TargetIdentity) error {
+	b := e.boundTarget
+	if b == nil {
+		return nil
+	}
+	same := false
+	if b.InstanceID != "" {
+		same = targetid.SameMachine(b, seen)
+	} else {
+		same = seen != nil && b.MachineID != "" && b.HostKeysSHA256 != "" && !b.HostKeysUnreadable && !seen.HostKeysUnreadable &&
+			seen.MachineID == b.MachineID && seen.HostKeysSHA256 == b.HostKeysSHA256
+	}
+	if same {
+		return nil
+	}
+	return fmt.Errorf("the transaction connection reached a different machine from the one the agent was bound to (bound: %s; this connection: %s), so no change was applied; only Kensa's instance marker (%s) may have been created; the name or address reaches more than one machine (DNS, NAT, a load balancer or a reassigned address); make it reach one machine, then rerun", targetid.Describe(b), targetid.Describe(seen), targetid.MarkerPath)
 }
 
 // errMissingArmHost refuses an arm with no host identity: its record could
@@ -169,14 +200,34 @@ func (e *Engine) executePrepared(ctx context.Context, tr api.Transport, txn *api
 		// anything is recorded or armed.
 		return e.errored(ctx, txn, start, api.PhaseCapture, errMissingArmHost)
 	}
+	// An agent leg lives in the agent process's memory and recovery cannot
+	// cancel it; only a later boot shows it can no longer fire. Its arm
+	// records the target's boot id, and without one nothing is armed or
+	// changed.
+	bootID := ""
+	if arm && e.agentClient != nil {
+		id, err := targetid.ReadBootID(ctx, tr)
+		if err != nil {
+			return e.errored(ctx, txn, start, api.PhaseCapture, fmt.Errorf("agent mode: %w, so the agent's deadman legs could not later be shown unable to fire; nothing was armed and no change was applied", err))
+		}
+		bootID = id
+	}
 	if arm {
 		// The controller can die after the remote scheduler accepts a timer but
 		// before its reply is recorded. A durable arming sentinel closes that
 		// gap. Successful/unconfirmed Arm replaces it with concrete leg IDs;
 		// confirmed no-arm and inert Arm clear it before host mutation.
+		// An agent arm's timer would live in the agent process, so its
+		// sentinel is held like an agent leg, with the boot id. The kind
+		// follows the armer that was handed the agent client: an armer
+		// that was not arms over the shell.
+		sentinel := store.DeadmanLeg{Scheduler: "arming", JobID: txn.ID.String()}
+		if e.agentArms {
+			sentinel = store.DeadmanLeg{Scheduler: store.AgentArmingScheduler, JobID: txn.ID.String(), BootID: bootID}
+		}
 		x.setDeadman(store.RetainedDeadman{
 			TransactionID: txn.ID,
-			Legs:          []store.DeadmanLeg{{Scheduler: "arming", JobID: txn.ID.String()}},
+			Legs:          []store.DeadmanLeg{sentinel},
 		})
 		pc, done := safetyContext(ctx)
 		preArmErr := x.persistDeadman(pc)
@@ -193,6 +244,11 @@ func (e *Engine) executePrepared(ctx context.Context, tr api.Transport, txn *api
 		var unsafeArm interface{ UnconfirmedDeadman() bool }
 		unsafe = unsafe || (errors.As(err, &unsafeArm) && unsafeArm.UnconfirmedDeadman())
 		state, known := e.armState(txn.ID, fire, unsafe || err == nil)
+		for i := range state.Legs {
+			if state.Legs[i].Scheduler == "agent" {
+				state.Legs[i].BootID = bootID
+			}
+		}
 		if unsafe && known && len(state.Legs) == 0 {
 			// An unconfirmed arm may have set a timer its state does not
 			// name. It is recorded by transaction, and never cleared as an

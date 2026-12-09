@@ -26,19 +26,25 @@ import (
 // equal and the instance marker present on both sides. It runs before the
 // agent is started, and on a refusal nothing was restored or started.
 func checkAgentChannel(ctx context.Context, bootstrap api.Transport, outcome targetid.Outcome, observed *api.TargetIdentity) error {
+	return checkAgentChannelFor(ctx, bootstrap, outcome, observed, restoreNotStarted)
+}
+
+// checkAgentChannelFor is checkAgentChannel with the run's consequence
+// stated in each refusal.
+func checkAgentChannelFor(ctx context.Context, bootstrap api.Transport, outcome targetid.Outcome, observed *api.TargetIdentity, done string) error {
 	if outcome != targetid.Observed || observed == nil || observed.InstanceID == "" {
 		hint := ""
 		if outcome != targetid.Unknown {
 			hint = "; KENSA_NO_AGENT=1 runs without the agent, over the shell handlers"
 		}
-		return fmt.Errorf("agent mode: the target's identity, read before the agent starts, is %s (%s), so the agent connection cannot be shown to reach the same machine; nothing was restored and the agent was not started%s", identityState(outcome, observed), targetid.Describe(observed), hint)
+		return fmt.Errorf("agent mode: the target's identity, read before the agent starts, is %s (%s), so the agent connection cannot be shown to reach the same machine; %s%s", identityState(outcome, observed), targetid.Describe(observed), done, hint)
 	}
 	bootOutcome, viaBootstrap, err := targetid.Probe(ctx, bootstrap, false)
 	if bootOutcome != targetid.Observed {
-		return fmt.Errorf("agent mode: the agent connection's target identity is %s (checked machine: %s); nothing was restored and the agent was not started%s", bootOutcome, targetid.Describe(observed), errSuffix(err))
+		return fmt.Errorf("agent mode: the agent connection's target identity is %s (checked machine: %s); %s%s", bootOutcome, targetid.Describe(observed), done, errSuffix(err))
 	}
 	if !targetid.SameMachine(observed, viaBootstrap) {
-		return fmt.Errorf("agent mode: the agent connection reached a different machine from the one whose identity was checked (checked: %s; agent connection: %s); nothing was restored and the agent was not started", targetid.Describe(observed), targetid.Describe(viaBootstrap))
+		return fmt.Errorf("agent mode: the agent connection reached a different machine from the one whose identity was checked (checked: %s; agent connection: %s); %s", targetid.Describe(observed), targetid.Describe(viaBootstrap), done)
 	}
 	return nil
 }
@@ -51,19 +57,29 @@ func checkAgentChannel(ctx context.Context, bootstrap api.Transport, outcome tar
 // state. Machines from one image share these parts, so this binding cannot
 // tell such machines apart.
 func checkAgentChannelByMachine(ctx context.Context, bootstrap api.Transport, observed *api.TargetIdentity) error {
+	return checkAgentChannelByMachineFor(ctx, bootstrap, observed, restoreNotStarted)
+}
+
+// checkAgentChannelByMachineFor is checkAgentChannelByMachine with the run's
+// consequence stated in each refusal.
+func checkAgentChannelByMachineFor(ctx context.Context, bootstrap api.Transport, observed *api.TargetIdentity, done string) error {
 	if observed == nil || observed.MachineID == "" || observed.HostKeysSHA256 == "" || observed.HostKeysUnreadable {
-		return fmt.Errorf("agent mode: this target cannot hold Kensa's instance marker, and its identity read before the agent starts (%s) lacks a machine-id or a complete SSH host-key digest, so the agent connection cannot be shown to reach the same machine; nothing was restored and the agent was not started; KENSA_NO_AGENT=1 runs without the agent, over the shell handlers", targetid.Describe(observed))
+		return fmt.Errorf("agent mode: this target cannot hold Kensa's instance marker, and its identity read before the agent starts (%s) lacks a machine-id or a complete SSH host-key digest, so the agent connection cannot be shown to reach the same machine; %s; KENSA_NO_AGENT=1 runs without the agent, over the shell handlers", targetid.Describe(observed), done)
 	}
 	bootOutcome, viaBootstrap, err := targetid.Probe(ctx, bootstrap, false)
 	if bootOutcome != targetid.Observed || viaBootstrap == nil {
-		return fmt.Errorf("agent mode: the agent connection's target identity is %s (checked machine: %s); nothing was restored and the agent was not started%s", bootOutcome, targetid.Describe(observed), errSuffix(err))
+		return fmt.Errorf("agent mode: the agent connection's target identity is %s (checked machine: %s); %s%s", bootOutcome, targetid.Describe(observed), done, errSuffix(err))
 	}
 	if viaBootstrap.InstanceID != observed.InstanceID || viaBootstrap.MachineID != observed.MachineID ||
 		viaBootstrap.HostKeysSHA256 != observed.HostKeysSHA256 || viaBootstrap.HostKeysUnreadable {
-		return fmt.Errorf("agent mode: the agent connection reached a different machine from the one whose identity was checked (checked: %s; agent connection: %s); nothing was restored and the agent was not started", targetid.Describe(observed), targetid.Describe(viaBootstrap))
+		return fmt.Errorf("agent mode: the agent connection reached a different machine from the one whose identity was checked (checked: %s; agent connection: %s); %s", targetid.Describe(observed), targetid.Describe(viaBootstrap), done)
 	}
 	return nil
 }
+
+// restoreNotStarted is what a refused recover or rollback agent binding
+// leaves: no restoration ran and no agent started.
+const restoreNotStarted = "nothing was restored and the agent was not started"
 
 // openAgent starts the on-host agent over the bootstrap connection.
 var openAgent = func(ctx context.Context, bootstrap api.Transport, host string, opts dispatcher.Options) (engine.AgentClient, func(), error) {
@@ -87,6 +103,9 @@ type acceptedTarget struct {
 	// byMachine: the target cannot hold the marker; the agent connection
 	// is bound by machine-id and host-key digest, and the token is kept.
 	byMachine bool
+	// malformed: the marker write found a marker that is not a valid
+	// instance id, and left it unchanged.
+	malformed bool
 }
 
 // markAcceptedTarget gives an unmarked target whose observation a token
@@ -115,6 +134,7 @@ func markAcceptedTarget(ctx context.Context, tr api.Transport, txnID uuid.UUID, 
 	marked, err := targetid.MarkAccepted(ctx, tr, observed, newID)
 	if errors.Is(err, targetid.ErrCannotHoldMarker) {
 		in.byMachine = true
+		in.malformed = errors.Is(err, targetid.ErrMarkerMalformed)
 		return in, nil
 	}
 	if err != nil {
@@ -141,8 +161,10 @@ func (a acceptedTarget) note(err error) error {
 		// Named by the marked observation, not "this machine": a refusal
 		// of another machine reached later would read as that one marked.
 		return fmt.Errorf("%w; before this failure, Kensa wrote its instance marker %s with the value %s to the machine its first identity read reached (%s); this run marked no other machine", err, targetid.MarkerPath, a.observed.InstanceID, targetid.Describe(a.observed))
+	case a.byMachine && a.malformed:
+		return fmt.Errorf("%w; the file at the marker path %s on the machine its first identity read reached (%s) is present but does not hold a valid instance id, and Kensa left it unchanged", err, targetid.MarkerPath, targetid.Describe(a.observed))
 	case a.byMachine:
-		return fmt.Errorf("%w; the attempt to write Kensa's instance marker %s before this failure, on the machine its first identity read reached (%s), may have created it or its directory", err, targetid.MarkerPath, targetid.Describe(a.observed))
+		return fmt.Errorf("%w; the attempt to write Kensa's instance marker %s before this failure, on the machine its first identity read reached (%s), may have created it, its directory or a temporary %s/.instance-id.* file", err, targetid.MarkerPath, targetid.Describe(a.observed), targetid.MarkerDir)
 	}
 	return err
 }

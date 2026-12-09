@@ -192,6 +192,9 @@ func runRecover(ctx context.Context, dbPath string, args []string) error {
 	engineOpts := []engine.Option{engine.WithStore(s), engine.WithDeadman(deadman.New(0, nil))}
 	var accepted acceptedTarget
 	if os.Getenv("KENSA_NO_AGENT") != "1" {
+		// Agent mode: whether or not the agent starts below, the engine
+		// never restores an entry through the shell handlers in its place.
+		engineOpts = append(engineOpts, engine.WithAgentRequired())
 		// One read-only observation of the restoration connection's target
 		// decides both whether the agent starts and whether the agent's
 		// connection reaches that machine.
@@ -376,9 +379,9 @@ func printLegLines(errOut io.Writer, report *engine.RecoveryReport) {
 	for _, id := range report.Fired {
 		fmt.Fprintf(errOut, "kensa recover: the deadman rollback of %s ran on the host (its fired marker is present); its legs are not reported as canceled, and any pending step recovery restores is written back from the state captured before the change\n", id)
 	}
-	for _, id := range report.AgentLegsUnchecked {
-		if acknowledgedIn(report, id) {
-			fmt.Fprintf(errOut, "kensa recover: the deadman legs of %s held by the kensa agent process were not checked; the acknowledgment rests on your confirmation, which is safe only once the host has rebooted since the connection was lost, and the agent may run the inverses during that reboot's shutdown\n", id)
+	for _, r := range report.AgentLegsAfterReboot {
+		if acknowledgedIn(report, r.TransactionID) {
+			fmt.Fprintf(errOut, "kensa recover: the deadman legs of %s held by the kensa agent process can no longer fire: the target the identity check accepted reports a boot id other than the one recorded when they were armed (%s, now %s); they may have run before the boot id changed, so nothing says whether the host was restored\n", r.TransactionID, r.ArmedBootID, r.BootIDNow)
 		}
 	}
 	for _, id := range report.LegsCanceled {
@@ -520,8 +523,9 @@ rollback or is gone without running, use --txn UUID with
 --acknowledge-quiescence to clear one flag and its host-admission gate.
 Retained deadman legs are canceled on the host first, and the clearance is
 refused unless each one is confirmed gone; this needs the host reachable.
-Legs held by the kensa agent process are not checked: they rest on your
-confirmation that the agent process has ended, for example after a reboot.
+Legs held by the kensa agent process cannot be canceled: the acknowledgment
+releases them only when the target reports a boot id other than the one
+recorded at their arm, and otherwise refuses.
 For a recovery that did not finish, the acknowledgment then resumes its
 pending steps. For any other terminal transaction it only records an unsigned
 clearance timestamp: no inverse runs. Then use kensa rollback --txn UUID as a

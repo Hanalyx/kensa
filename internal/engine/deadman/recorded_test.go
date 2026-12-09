@@ -100,6 +100,10 @@ func TestCancelRecordedCountsOnlyPositiveAnswers(t *testing.T) {
 				return nil, nil, false
 			}}, 1, false, true},
 		{"an agent leg", []store.DeadmanLeg{{Scheduler: "agent", JobID: txn.String()}}, []func(string) (*api.CommandResult, error, bool){notFired}, 1, false, true},
+		// The host shows nothing for an agent arm's sentinel: its timer
+		// would be in the agent's memory. It stays.
+		{"an agent arm's sentinel with nothing on the host", []store.DeadmanLeg{{Scheduler: store.AgentArmingScheduler, JobID: txn.String(), BootID: "b"}},
+			[]func(string) (*api.CommandResult, error, bool){notFired, hasCtl, stopOK, unitGone, noAtJobs}, 1, false, true},
 		{"an opaque leg with nothing on the host", []store.DeadmanLeg{{Scheduler: "opaque", JobID: txn.String()}},
 			[]func(string) (*api.CommandResult, error, bool){notFired, hasCtl, stopOK, unitGone, noAtJobs}, 0, false, false},
 		{"an opaque leg whose at job is found by its script", []store.DeadmanLeg{{Scheduler: "opaque", JobID: txn.String()}},
