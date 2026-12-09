@@ -140,8 +140,8 @@ func TestARollbackThatLeavesAnUnrestorableStepIsNotASuccess(t *testing.T) {
 				}
 			}
 			idx := len(tc.mechs) - 1
-			if rows := f.notRestoredRows(t, rec.ID); len(rows) == 0 || rows[0] != idx {
-				t.Fatalf("the log records no not-restored row for step %d: %v", idx, rows)
+			if rows := f.notRestoredRows(t, rec.ID); len(rows) != 1 || rows[0] != idx {
+				t.Fatalf("after two rollbacks the log does not record step %d left in place once: %v", idx, rows)
 			}
 			if tc.restored > 0 {
 				restored, err := f.s.RestoredSteps(f.ctx, rec.ID)
