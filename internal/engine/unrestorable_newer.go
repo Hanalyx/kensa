@@ -270,30 +270,40 @@ func kindOnly(kind string) func(map[string]interface{}) string {
 	return func(map[string]interface{}) string { return kind + ":*" }
 }
 
-// sysctlKey is a sysctl_set step's key, written with "." whether it was
-// given with "." or "/". net.ipv4.ip_forward, every
-// net.ipv4.conf.<interface>.forwarding and every
-// net.ipv4.conf.<interface>.accept_redirects are one key, since writing
-// IPv4 forwarding writes the others (the kernel's inet_forward_change also
-// rewrites accept_redirects; from a reading of the kernel code); so are
-// every net.ipv6.conf.<interface>.forwarding.
+// sysctlKey is a sysctl_set step's key, trimmed of spaces and written
+// with "." whether it was given with "." or "/" (an interface name with a
+// dot is written with "/" in the dotted form and with "." in the slash
+// form, so both spellings become the same string). Writing
+// net.ipv4.ip_forward, or any IPv4 forwarding key, makes the kernel rewrite
+// net.ipv4.conf.all.accept_redirects, conf.default.forwarding and each
+// device's forwarding (from a reading of the kernel's inet_forward_change):
+// so net.ipv4.ip_forward and every net.ipv4.conf.<interface>.forwarding
+// are one key, and every net.ipv4.conf.<interface>.accept_redirects is
+// grouped with them as well, the ones the kernel does not rewrite to fail
+// closed. The net.ipv6.conf.<interface>.forwarding keys are one key.
 func sysctlKey(d map[string]interface{}) string {
 	k, _ := d["key"].(string)
-	k = strings.ReplaceAll(strings.Trim(k, "/"), "/", ".")
+	k = strings.ReplaceAll(strings.Trim(strings.TrimSpace(k), "/"), "/", ".")
 	if k == "" {
 		return ""
 	}
-	parts := strings.Split(k, ".")
 	switch {
-	case k == "net.ipv4.ip_forward":
+	case k == "net.ipv4.ip_forward",
+		confKey(k, "ipv4", "forwarding"),
+		confKey(k, "ipv4", "accept_redirects"):
 		return "sysctl:net.ipv4.forwarding"
-	case len(parts) == 5 && parts[0] == "net" && parts[1] == "ipv4" && parts[2] == "conf" && parts[4] == "accept_redirects":
-		return "sysctl:net.ipv4.forwarding"
-	case len(parts) == 5 && parts[0] == "net" && parts[2] == "conf" && parts[4] == "forwarding" &&
-		(parts[1] == "ipv4" || parts[1] == "ipv6"):
-		return "sysctl:net." + parts[1] + ".forwarding"
+	case confKey(k, "ipv6", "forwarding"):
+		return "sysctl:net.ipv6.forwarding"
 	}
 	return "sysctl:" + k
+}
+
+// confKey reports whether k, written with ".", is
+// net.<family>.conf.<interface>.<last> for some non-empty interface name,
+// which may itself hold dots.
+func confKey(k, family, last string) bool {
+	prefix, suffix := "net."+family+".conf.", "."+last
+	return strings.HasPrefix(k, prefix) && strings.HasSuffix(k, suffix) && len(k) > len(prefix)+len(suffix)
 }
 
 // moduleKey is a kernel_module_disable step's module name, with "-"

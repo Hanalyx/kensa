@@ -113,11 +113,13 @@ func TestEveryHandlerKensaCannotRestoreIsCounted(t *testing.T) {
 	}
 }
 
-// Every registered capturable handler's failed step is compared by what it
-// may have written: from a pre-state with the fields that handler
-// captures, it names a path or a resource key, and it reaches an older
-// target of the same resource, so an older rollback under it is refused. A
-// new capturable handler needs a sample here, or this test fails.
+// Every registered capturable handler's failed step is classified for the
+// failed-step comparison. The samples are hand-written, one per handler,
+// with field names taken from the handler's code; they are not produced by
+// the handler's capture. For each, the test proves classification (a path
+// or a resource key is compared) and self-reach (a failed step reaches an
+// older target with the same saved state). A new capturable handler needs a
+// sample here, or this test fails.
 //
 // @spec cli-rollback-session-aware
 // @ac AC-23

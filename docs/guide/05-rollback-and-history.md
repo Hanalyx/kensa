@@ -324,12 +324,14 @@ unreleased development build of this change) or one edited by hand. There:
     PAM files for `crypto_policy_set` and `authselect_feature_enable`), is,
     contains or lies under a path the older change's saved state names; or
     when both name the same SELinux boolean, mount, kernel module (`-` and `_`
-    the same) or sysctl key (`/` and `.` the same; `net.ipv4.ip_forward`, every
-    `net.ipv4.conf.*.forwarding` and every `net.ipv4.conf.*.accept_redirects`
-    are one key, since the kernel rewrites `accept_redirects` when IPv4
-    forwarding is written, as read from the kernel code; every
-    `net.ipv6.conf.*.forwarding` are one key). Two `config_set` steps count only on the
-    same key line, and two `mount_option_set` steps only on the same mount. A
+    the same) or sysctl key (`/` and `.` the same, spaces trimmed). Writing IPv4
+    forwarding makes the kernel rewrite `net.ipv4.conf.all.accept_redirects`,
+    `conf.default.forwarding` and each device's forwarding, as read from the
+    kernel code, so `net.ipv4.ip_forward` and the `net.ipv4.conf.*.forwarding`
+    keys are one key, and the `net.ipv4.conf.*.accept_redirects` keys are
+    grouped with them (the others to fail closed); the
+    `net.ipv6.conf.*.forwarding` keys are one key. Two `config_set` steps count
+    only on the same key line, and two `mount_option_set` steps only on the same mount. A
     mount point is not a path these compare. These are the paths compared, not
     every path a mechanism writes. How one package, systemd unit or audit rule
     changes another is not known here, so a failed package step holds every

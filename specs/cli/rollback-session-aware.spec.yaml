@@ -410,14 +410,18 @@ spec:
               resource changes another is not known here;
               or when both name the same SELinux boolean,
               mount, kernel module ("-" and "_" the same)
-              or sysctl key ("/" and "." the same, and
-              net.ipv4.ip_forward with every
-              net.ipv4.conf.*.forwarding and every
-              net.ipv4.conf.*.accept_redirects as one key,
-              since the kernel rewrites accept_redirects
-              when IPv4 forwarding is written (from a
-              reading of the kernel code), and every
-              net.ipv6.conf.*.forwarding as one);
+              or sysctl key ("/" and "." the same; spaces
+              trimmed; net.ipv4.ip_forward and the
+              net.ipv4.conf.*.forwarding keys as one key,
+              since writing IPv4 forwarding makes the
+              kernel rewrite
+              net.ipv4.conf.all.accept_redirects,
+              conf.default.forwarding and each device's
+              forwarding (from a reading of the kernel
+              code); the net.ipv4.conf.*.accept_redirects
+              keys grouped with them, the others to fail
+              closed; and the net.ipv6.conf.*.forwarding
+              keys as one key);
               or, for two config_set or two
               mount_option_set steps, only when they are on
               the same line. Only when one of them names
