@@ -545,7 +545,9 @@ func TestRollbackStart_AFilesRestoredTransactionIsNotRestoredAgain(t *testing.T)
 // A session holds a good change, then a rule whose apply failed and changed
 // nothing, then another good change. The failed transaction holds nothing
 // Kensa could restore, so it does not hold the older change back: --start
-// restores both good changes.
+// restores both good changes. Its record cannot show that the failed write
+// changed nothing, so --start names it as a member that may have written
+// and exits non-zero.
 //
 // @spec cli-rollback-session-aware
 // @ac AC-22
@@ -602,8 +604,9 @@ func TestRollbackStart_AFailedApplyInTheSessionDoesNotLockItOut(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := runRollback(ctx, dbPath, []string{"--start", sid.String(), "--host=" + host, "--quiet"}); err != nil {
-		t.Fatalf("--start: %v", err)
+	if err := runRollback(ctx, dbPath, []string{"--start", sid.String(), "--host=" + host, "--quiet"}); err == nil ||
+		!strings.Contains(err.Error(), "0 failed and 0 partial of 2 transaction rollback(s) attempted") || !strings.Contains(err.Error(), "1 member(s) not rolled back may have changed the host") {
+		t.Fatalf("--start does not restore both good changes and name the failed member: %v", err)
 	}
 	for _, p := range []string{first, last, blocked} {
 		if b, _ := os.ReadFile(p); string(b) != "original\n" {
@@ -692,7 +695,9 @@ func contentStep(path, content string) api.RemediationStep {
 // A newer transaction whose own run restored its step holds nothing, so
 // --start rolls the older one back under it. A --txn of the newer one is
 // then refused, before any change, as already restored: running its step
-// again would put the older rule's content back. The shape here is
+// again would put the older rule's content back. Its failed step's record
+// cannot show it wrote nothing, so each --start names it and exits non-zero.
+// The shape here is
 // rollback_failed (a later step failed to apply). The partially_applied and
 // errored shapes are covered at engine level
 // (TestARunRestoredTransactionIsNotRestoredAgain): the local stand-in host
@@ -769,8 +774,11 @@ func TestRollback_ARunRestoredTransactionIsNotRestoredAgain(t *testing.T) {
 				}
 			}
 			holds("A\n", "after remediate")
-			if err := runRollback(ctx, dbPath, []string{"--start", sid.String(), "--host=" + host, "--quiet"}); err != nil {
-				t.Fatalf("--start: %v", err)
+			named := func(err error) bool {
+				return err != nil && strings.Contains(err.Error(), "1 member(s) not rolled back may have changed the host")
+			}
+			if err := runRollback(ctx, dbPath, []string{"--start", sid.String(), "--host=" + host, "--quiet"}); !named(err) || !strings.Contains(err.Error(), "of 1 transaction rollback(s) attempted") {
+				t.Fatalf("--start does not roll back the older member and name the newer one: %v", err)
 			}
 			holds("original\n", "after --start")
 			err = runRollback(ctx, dbPath, []string{"--txn", newer.String(), "--host=" + host, "--quiet"})
@@ -778,7 +786,7 @@ func TestRollback_ARunRestoredTransactionIsNotRestoredAgain(t *testing.T) {
 				t.Fatalf("--txn of the run-restored transaction was not refused as already restored: %v", err)
 			}
 			holds("original\n", "after the refused --txn")
-			if err := runRollback(ctx, dbPath, []string{"--start", sid.String(), "--host=" + host, "--quiet"}); err != nil {
+			if err := runRollback(ctx, dbPath, []string{"--start", sid.String(), "--host=" + host, "--quiet"}); !named(err) {
 				t.Fatalf("second --start: %v", err)
 			}
 			holds("original\n", "after a second --start")

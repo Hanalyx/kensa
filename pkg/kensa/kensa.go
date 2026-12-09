@@ -239,11 +239,18 @@ func (s *Service) AgentLegReleaseNotes(ctx context.Context, txnID uuid.UUID) ([]
 	return s.store.AcknowledgmentNotes(ctx, txnID)
 }
 
-// UnrestorableHoldersForSession returns the transactions outside session
-// sessID, on its host, that hold a change no rollback restores that a
-// rollback of refs (the session's plan) may write over, newest first. It is
-// checked against the oldest of refs, so it covers what the engine checks
-// for each of them.
+// UnrestorableHoldersForSession returns the transactions on session sessID's
+// host that hold a change no rollback restores that a rollback of refs (the
+// session's plan, newest first) may write over, newest first. Only a
+// transaction started after the oldest of refs, or not ordered against it,
+// is considered, so it covers what the engine checks for each of them. A
+// transaction in refs counts only against the refs older than it. Any other
+// such transaction counts against every one of refs: one outside the
+// session, and also a member of the session that is not in refs (one whose
+// status is not committed or staged, or whose files an earlier rollback
+// restored), which may over-refuse for a ref newer than it. A member not in
+// refs that is older than every ref is not returned; see
+// [Service.MembersNotRestored].
 func (s *Service) UnrestorableHoldersForSession(ctx context.Context, sessID uuid.UUID, refs []store.TxnRef) ([]store.NewerUnrestorable, error) {
 	if s.store == nil {
 		return nil, fmt.Errorf("kensa: service has no store")
@@ -255,8 +262,14 @@ func (s *Service) UnrestorableHoldersForSession(ctx context.Context, sessID uuid
 	if err != nil {
 		return nil, err
 	}
-	var targets []engine.RestoreTarget
-	for _, ref := range refs {
+	// refs is newest first. A transaction in refs counts only against the
+	// refs older than it; any other transaction newer than the oldest ref,
+	// or not ordered against it, a member of the session not in refs
+	// included, against all.
+	member := map[uuid.UUID]int{}
+	targetsOf := make([][]engine.RestoreTarget, len(refs))
+	for i, ref := range refs {
+		member[ref.TxnID] = i
 		rec, err := s.store.Get(ctx, ref.TxnID)
 		if err != nil {
 			return nil, fmt.Errorf("kensa: read transaction %s: %w", ref.TxnID, err)
@@ -265,9 +278,157 @@ func (s *Service) UnrestorableHoldersForSession(ctx context.Context, sessID uuid
 		if err != nil {
 			return nil, fmt.Errorf("kensa: read the safety record of %s: %w", ref.TxnID, err)
 		}
-		targets = append(targets, engine.RestoreTargetsForRecord(rec, marker)...)
+		targetsOf[i] = engine.RestoreTargetsForRecord(rec, marker)
 	}
-	return engine.UnrestorableHolders(found, targets, sessID.String()), nil
+	var holders []store.NewerUnrestorable
+	for _, n := range found {
+		older := refs
+		if i, ok := member[n.TransactionID]; ok {
+			older = refs[i+1:]
+		}
+		var targets []engine.RestoreTarget
+		for _, ref := range older {
+			targets = append(targets, targetsOf[member[ref.TxnID]]...)
+		}
+		holders = append(holders, engine.UnrestorableHolders([]store.NewerUnrestorable{n}, targets)...)
+	}
+	return holders, nil
+}
+
+// NotRestored returns the steps of txnID a manual rollback left in place
+// because no rollback restores them, each as "step N (mechanism)", or nil.
+func (s *Service) NotRestored(ctx context.Context, txnID uuid.UUID) ([]string, error) {
+	if s.store == nil {
+		return nil, fmt.Errorf("kensa: service has no store")
+	}
+	return s.store.NotRestored(ctx, txnID)
+}
+
+// MemberNotRestored is a member of a session that rollback --start does not
+// roll back, and that may have changed the host and is not known to be
+// restored (see [Service.MembersNotRestored]).
+type MemberNotRestored struct {
+	Ref    store.TxnRef
+	Status string
+	// Lines states, one per step or condition, only what the record shows.
+	Lines []string
+	// UnfinishedOnly is set when the only line is the one naming the run
+	// as unfinished on the host and the status is not rollback_failed:
+	// nothing else in the record says the member may have changed the host.
+	UnfinishedOnly bool
+}
+
+// MembersNotRestored returns, newest first, the members of session sessID
+// that are not in plan and may have changed the host while nothing records
+// them restored:
+//   - a recorded step of a mechanism no rollback restores (command_exec, grub,
+//     crypto subpolicy), whatever its recorded success;
+//   - a capturable step that no rollback restored (see
+//     [store.SQLite.RestoredSteps]: a manual rollback's row, or the run's own
+//     rollback in its evidence): a failed one may have written, an applied
+//     one was not undone by its run's rollback;
+//   - for a member that records no step and is not errored, a pre-state
+//     marker of a step no rollback restores;
+//   - a run that is unfinished on its host (see [store.SQLite.UnfinishedOn]),
+//     with the command that finishes it, whatever its status;
+//   - a rollback_failed status that none of the above explains.
+//
+// An errored member that records no step gets no step or marker line: its
+// run stopped before any step ran, or, in a legacy record, it is a demoted
+// recovery whose marker is then not named. Only an unfinished run names it
+// (its deadman timer may not be confirmed gone), and it is not named when
+// its run is finished on the host.
+//
+// A member whose runtime-residue outcome is recorded has its files restored,
+// so its capturable steps count as restored. A manual step runs nothing on
+// the host.
+func (s *Service) MembersNotRestored(ctx context.Context, sessID uuid.UUID, plan []store.TxnRef) ([]MemberNotRestored, error) {
+	if s.store == nil {
+		return nil, fmt.Errorf("kensa: service has no store")
+	}
+	members, err := s.store.SessionMemberRecords(ctx, sessID)
+	if err != nil {
+		return nil, err
+	}
+	inPlan := map[uuid.UUID]bool{}
+	for _, ref := range plan {
+		inPlan[ref.TxnID] = true
+	}
+	unfinished := map[string]map[uuid.UUID]store.Unfinished{}
+	var out []MemberNotRestored
+	for _, m := range members {
+		if inPlan[m.Ref.TxnID] {
+			continue
+		}
+		var lines []string
+		unfinishedOnly := false
+		if m.Status != string(api.StatusErrored) || len(m.Steps) > 0 {
+			if lines, err = s.recordLines(ctx, m); err != nil {
+				return nil, err
+			}
+		}
+		if _, ok := unfinished[m.HostID]; !ok {
+			found, err := s.store.UnfinishedOn(ctx, []string{m.HostID}, uuid.Nil)
+			if err != nil {
+				return nil, err
+			}
+			unfinished[m.HostID] = map[uuid.UUID]store.Unfinished{}
+			for _, u := range found {
+				unfinished[m.HostID][u.TransactionID] = u
+			}
+		}
+		if u, ok := unfinished[m.HostID][m.Ref.TxnID]; ok {
+			route := fmt.Sprintf("its run is unfinished; run kensa rollback --txn %s to see what finishes it", m.Ref.TxnID)
+			if fr, ok := s.eng.(interface {
+				FinishRoute(context.Context, store.Unfinished) string
+			}); ok {
+				route = "its run is unfinished: " + fr.FinishRoute(ctx, u)
+			}
+			// A rollback_failed member's own rollback failed: its status
+			// says it may have changed the host, whatever its lines show.
+			unfinishedOnly = len(lines) == 0 && m.Status != string(api.StatusRollbackFailed)
+			lines = append(lines, route)
+		}
+		if len(lines) == 0 && m.Status == string(api.StatusRollbackFailed) {
+			lines = append(lines, "its run's rollback did not complete (status rollback_failed); what it changed is not known to be restored")
+		}
+		if len(lines) > 0 {
+			out = append(out, MemberNotRestored{Ref: m.Ref, Status: m.Status, Lines: lines, UnfinishedOnly: unfinishedOnly})
+		}
+	}
+	return out, nil
+}
+
+// recordLines states, for member m, each step and pre-state marker its
+// record shows may have changed the host and is not known to be restored.
+func (s *Service) recordLines(ctx context.Context, m store.MemberRecord) ([]string, error) {
+	restored, err := s.store.RestoredSteps(ctx, m.Ref.TxnID)
+	if err != nil {
+		return nil, err
+	}
+	residue, err := s.store.RuntimeResidueStanding(ctx, m.Ref.TxnID)
+	if err != nil {
+		return nil, err
+	}
+	var lines []string
+	for _, st := range m.Steps {
+		name := fmt.Sprintf("step %d (%s)", st.Index, st.Mechanism)
+		switch {
+		case !st.Capturable && store.IsHostUnrestorable(st.Mechanism) && st.Success:
+			lines = append(lines, name+" was not restored: no rollback restores it")
+		case !st.Capturable && store.IsHostUnrestorable(st.Mechanism):
+			lines = append(lines, name+" failed and may have changed the host; no rollback restores it")
+		case !st.Capturable || restored[st.Index] || residue:
+		case !st.Success:
+			lines = append(lines, name+" failed and may have written; not known to be restored")
+		default:
+			lines = append(lines, name+" was applied and is not known to be restored")
+		}
+	}
+	for _, st := range m.Markers {
+		lines = append(lines, fmt.Sprintf("step %d (%s) may have run before its run stopped; no rollback restores it", st.Index, st.Mechanism))
+	}
+	return lines, nil
 }
 
 // UnrestorableAccepted returns the notes recorded for txnID by a manual

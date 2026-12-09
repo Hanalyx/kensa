@@ -2013,8 +2013,10 @@ Roll back transactions using captured pre-state. Pick ONE mode:
   --info SESSION_ID       show session detail (txns + statuses)
   --start SESSION_ID      roll back the session's committed and staged
                           transactions newest first, stopping at the
-                          first that fails, or is partial and not kept
-                          as files restored (needs --host)
+                          first that fails, or is partial other than as
+                          files restored, restored past accepted
+                          changes, or leaving steps no rollback
+                          restores (needs --host)
   --txn TXN_UUID          legacy: single-transaction rollback (needs --host)
   --accept-unrestorable ID[,ID]
                           with --start or --txn: roll back past these
@@ -2029,13 +2031,46 @@ once before the first step; the refusal names the --txn rollbacks to run
 first. It is also refused when every restorable step the transaction
 applied is already restored, by its run's own rollback or an earlier one
 (a rolled back or recovered transaction counts only when its safety
-record is clear). With --txn in agent mode, the agent is started before
-these refusals. A rollback is also refused when a newer transaction on
-the host may hold a change no rollback restores (a command_exec, for
-one, even one recorded as failed, finished by kensa recover, or stopped
-before its first step; or a step recorded as failed after it may have
-written) that the rollback may write over; the refusal names the command
-with --accept-unrestorable that rolls it back anyway, reported partial.
+record is clear), unless an earlier rollback recorded a step of it that
+no rollback restores: it is then partial again. With --txn in agent
+mode, the agent is started before these refusals. A rollback is also
+refused when a newer transaction on the host may hold a change no
+rollback restores (a command_exec, for one, even one recorded as failed,
+finished by kensa recover, or stopped before its first step; or a step
+recorded as failed after it may have written) that the rollback may
+write over; the refusal names the command with --accept-unrestorable
+that rolls it back anyway, reported partial. With --start, a member of
+the session it does not roll back counts as such a newer transaction
+when it is newer than the oldest member --start rolls back, or cannot
+be ordered against it, and then against every member --start rolls
+back; an older one is named instead (below).
+
+No rollback restores a transaction's own command_exec, grub or crypto
+subpolicy step. When the transaction has one, is not rolled back or
+recovered, its safety record is clear and no other step fails or is
+partial, its rollback restores the other steps, is reported partial
+naming each such step on a "not restored:" line, and the transaction
+keeps its status; --start goes on to the older transactions. When that
+outcome cannot be recorded, the rollback is partial and says so, --start
+prints no "not restored:" line for it, stops there and lists the older
+transactions as not attempted. Otherwise the rollback is reported as
+the other step or the safety record gives.
+
+--start also names each member of the session it does not roll back (one
+that is not committed or staged, or whose files an earlier rollback
+restored) that may have changed the host and is not known to be
+restored: a step no rollback restores, a step recorded as failed, an
+applied step no rollback restored, a run unfinished on the host (with
+the command that finishes it), or a rollback_failed status. It prints
+what the record shows on a "not restored:" line, counts the member in
+partial but not in attempted (in JSON, a per_txn entry with rule_id,
+success false, partial true and the warning), and exits non-zero; every
+later --start names it again. While such a member's run is unfinished
+on the host, the members --start rolls back are refused until it is
+finished. An errored member with no step recorded
+is named only while its run is unfinished on the host, with the command
+that finishes it, and not when its run is finished.
+
 A partial rollback of audit_rule_set, sysctl_set, mount_option_set or
 kernel_module_disable on a clear record, with no step failed, that
 restored the files the change wrote is kept as "files restored; running
@@ -2269,6 +2304,7 @@ func runHistory(ctx context.Context, dbPath string, args []string) error {
 		writeFilesRestoredNote(ctx, out, svc, result.Transactions)
 		writeAgentLegsAfterRebootNote(ctx, out, svc, result.Transactions)
 		writeAcceptedUnrestorableNote(ctx, out, svc, result.Transactions)
+		writeNotRestoredNote(ctx, out, svc, result.Transactions)
 		// Trailer is part of the human-readable body; --quiet suppresses
 		// it alongside the table itself.
 		fmt.Fprintf(out, "\n%d of %d transactions shown\n", len(result.Transactions), result.Total)
@@ -2854,6 +2890,26 @@ func writeAcceptedUnrestorableNote(ctx context.Context, w io.Writer, svc *kensa.
 		return
 	}
 	fmt.Fprintf(w, "\nrolled back %s (reported partial; check the host with kensa check):\n", acceptedUnrestorableLabel)
+	for _, l := range lines {
+		fmt.Fprintln(w, l)
+	}
+}
+
+// writeNotRestoredNote names, under the history table, the steps a manual
+// rollback left in place because no rollback restores them, with their
+// transactions, whatever status those kept. A transaction whose record
+// cannot be read is left out of the note.
+func writeNotRestoredNote(ctx context.Context, w io.Writer, svc *kensa.Service, txns []api.TransactionRecord) {
+	var lines []string
+	for _, t := range txns {
+		if steps, err := svc.NotRestored(ctx, t.ID); err == nil && len(steps) > 0 {
+			lines = append(lines, fmt.Sprintf("  %s  %s", t.ID, strings.Join(steps, ", ")))
+		}
+	}
+	if len(lines) == 0 {
+		return
+	}
+	fmt.Fprintln(w, "\nleft in place by a rollback, since no rollback restores them (check the host with kensa check):")
 	for _, l := range lines {
 		fmt.Fprintln(w, l)
 	}

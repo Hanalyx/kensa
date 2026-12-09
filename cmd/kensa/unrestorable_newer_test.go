@@ -123,7 +123,7 @@ func TestRollback_AnUnrestorableNewerChangeNeedsTheNamedAcceptance(t *testing.T)
 			}
 		})
 	}
-	t.Run("a newer member of the same session", func(t *testing.T) {
+	t.Run("a newer member of the same session is refused, then accepted", func(t *testing.T) {
 		localSSH(t)
 		dir := t.TempDir()
 		if err := os.Chmod(dir, 0o755); err != nil {
@@ -158,10 +158,18 @@ func TestRollback_AnUnrestorableNewerChangeNeedsTheNamedAcceptance(t *testing.T)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := runRollback(ctx, dbPath, []string{"--start", sid.String(), "--host=" + host, "--quiet"}); err != nil {
-			t.Fatalf("--start was refused for a newer change of its own session: %v", err)
+		// A newer member of the session counts as a newer transaction
+		// outside it does: refused before any change, and accepted by name.
+		err = runRollback(ctx, dbPath, []string{"--start", sid.String(), "--host=" + host, "--quiet"})
+		if err == nil || !strings.Contains(err.Error(), "nothing was changed") || !strings.Contains(err.Error(), ce.TransactionID.String()) {
+			t.Fatalf("--start was not refused for a newer change of its own session: %v", err)
 		}
-		holds(t, path, "original\n", "after --start")
+		holds(t, path, "A\n", "after the refusal")
+		err = runRollback(ctx, dbPath, []string{"--start", sid.String(), "--accept-unrestorable=" + ce.TransactionID.String(), "--host=" + host, "--quiet"})
+		if err == nil {
+			t.Fatal("the accepted --start was not reported partial")
+		}
+		holds(t, path, "original\n", "after the accepted --start")
 	})
 	t.Run("stale or misplaced", func(t *testing.T) {
 		dbPath, path, sid, newer := setup(t)

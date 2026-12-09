@@ -118,6 +118,9 @@ func sessionTxnMarks(t store.SessionTxn) string {
 	if t.AcceptedUnrestorable {
 		marks = append(marks, acceptedUnrestorableLabel)
 	}
+	if t.NotRestored != "" {
+		marks = append(marks, t.NotRestored+" not restored; no rollback restores it")
+	}
 	if len(marks) == 0 {
 		return ""
 	}
@@ -244,12 +247,17 @@ func writeRollbackInfoText(w io.Writer, sess *store.Session, txns []store.Sessio
 
 // rollbackStartResult is the JSON shape returned by --start.
 type rollbackStartResult struct {
-	SessionID string                  `json:"session_id"`
-	Attempted int                     `json:"attempted"`
-	Succeeded int                     `json:"succeeded"`
-	Partial   int                     `json:"partial"`
-	Failed    int                     `json:"failed"`
-	PerTxn    []rollbackStartTxnEntry `json:"per_txn"`
+	SessionID string `json:"session_id"`
+	// Attempted counts the rollbacks --start ran.
+	Attempted int `json:"attempted"`
+	Succeeded int `json:"succeeded"`
+	// Partial counts the rollbacks that ran partial and also the members
+	// --start did not roll back that may have changed the host and are not
+	// known to be restored, which Attempted does not count (see
+	// [addOutsideMembers]).
+	Partial int                     `json:"partial"`
+	Failed  int                     `json:"failed"`
+	PerTxn  []rollbackStartTxnEntry `json:"per_txn"`
 	// Order is what the newest-first order was taken from: "start_order",
 	// or "start_time" for a session holding a transaction with start order
 	// 0 (recorded before the start order existed). Empty when nothing is
@@ -262,6 +270,12 @@ type rollbackStartResult struct {
 	// already restored the files of, leaving running state not reconciled.
 	// They are not rolled back again.
 	FilesRestored []rollbackStartSkipped `json:"files_restored,omitempty"`
+	// outside counts the members of Partial that --start did not roll back
+	// because they are not in its plan (see [addOutsideMembers]).
+	outside int
+	// unfinishedOnly counts the members of outside named only because their
+	// run is unfinished on the host.
+	unfinishedOnly int
 }
 
 // rollbackStartSkipped is a transaction --start did not attempt.
@@ -273,6 +287,13 @@ type rollbackStartSkipped struct {
 type rollbackStartTxnEntry struct {
 	RuleID  string `json:"rule_id"`
 	Success bool   `json:"success"`
+	// TransactionID and NotRestored name, in the text output only, what is
+	// not restored, one line each: a partial rollback's steps left in place
+	// because no rollback restores them, or what the record of a member
+	// --start did not roll back shows. The JSON output carries them in
+	// warning.
+	TransactionID string   `json:"-"`
+	NotRestored   []string `json:"-"`
 	// Partial marks a rollback that ran without error but did NOT fully revert
 	// the host (RollbackResult.PartialRestore) — e.g. a staged audit rule the
 	// host loaded after a reboot cannot be unloaded until the next reboot. The
@@ -295,17 +316,18 @@ type rollbackStartTxnEntry struct {
 }
 
 // validateRollbackStart rejects a session that must not be rolled back and
-// returns its revertible transactions, newest first.
+// returns its revertible transactions, newest first, and the members outside
+// them that may have changed the host and are not known to be restored.
 //
 // It runs BEFORE any host connection is opened, and deliberately opens its own
 // short-lived store handle to do so. A usage error (wrong subcommand, missing
 // or mismatched hostname) must never reach out to a host: connecting first
 // would make an invalid request cost an SSH round trip, and would touch a host
 // the operator is not entitled to target with this session.
-func validateRollbackStart(ctx context.Context, dbPath string, sessID uuid.UUID, hostCfg api.HostConfig) (store.SessionRollbackPlan, error) {
+func validateRollbackStart(ctx context.Context, dbPath string, sessID uuid.UUID, hostCfg api.HostConfig) (store.SessionRollbackPlan, []kensa.MemberNotRestored, error) {
 	svc, err := kensa.Default(ctx, dbPath)
 	if err != nil {
-		return store.SessionRollbackPlan{}, fmt.Errorf("open store: %w", err)
+		return store.SessionRollbackPlan{}, nil, fmt.Errorf("open store: %w", err)
 	}
 	defer func() { _ = svc.Close() }()
 
@@ -314,7 +336,7 @@ func validateRollbackStart(ctx context.Context, dbPath string, sessID uuid.UUID,
 	// than a second SQLite handle on the same WAL database.
 	sess, err := svc.GetSession(ctx, sessID)
 	if err != nil {
-		return store.SessionRollbackPlan{}, cleanSessionLookupError(sessID, err, "try 'kensa rollback --list' or 'kensa list sessions'")
+		return store.SessionRollbackPlan{}, nil, cleanSessionLookupError(sessID, err, "try 'kensa rollback --list' or 'kensa list sessions'")
 	}
 	// Defense-in-depth: peer review caught that
 	// `kensa check --store` sessions write committed for
@@ -324,7 +346,7 @@ func validateRollbackStart(ctx context.Context, dbPath string, sessID uuid.UUID,
 	// these out of --list, but a direct `--start <check-id>`
 	// would still reach this path. Reject explicitly.
 	if sess.Subcommand != "remediate" {
-		return store.SessionRollbackPlan{}, NewUsageError(fmt.Sprintf(
+		return store.SessionRollbackPlan{}, nil, NewUsageError(fmt.Sprintf(
 			"session %s was created by 'kensa %s', not 'remediate' — only remediate sessions have pre-state to roll back",
 			sessID, sess.Subcommand))
 	}
@@ -335,17 +357,45 @@ func validateRollbackStart(ctx context.Context, dbPath string, sessID uuid.UUID,
 	// names — exactly the wrong-state-on-wrong-host risk
 	// C-03 names as a usage error. R1 peer review.
 	if sess.Hostname == "" {
-		return store.SessionRollbackPlan{}, NewUsageError(fmt.Sprintf(
+		return store.SessionRollbackPlan{}, nil, NewUsageError(fmt.Sprintf(
 			"session %s has no recorded hostname (legacy backfill?); cannot safely target it for rollback",
 			sessID))
 	}
 	if sess.Hostname != hostCfg.Hostname {
-		return store.SessionRollbackPlan{}, NewUsageError(fmt.Sprintf(
+		return store.SessionRollbackPlan{}, nil, NewUsageError(fmt.Sprintf(
 			"hostname mismatch: session was on %q but --host is %q (rolling back across hosts is rejected)",
 			sess.Hostname, hostCfg.Hostname))
 	}
 
-	return sessionRollbackPlan(ctx, svc, sessID)
+	plan, err := sessionRollbackPlan(ctx, svc, sessID)
+	if err != nil {
+		return plan, nil, err
+	}
+	outside, err := svc.MembersNotRestored(ctx, sessID, plan.Refs)
+	if err != nil {
+		return store.SessionRollbackPlan{}, nil, fmt.Errorf("refusing to roll back session %s; nothing was changed: could not read whether the members it does not roll back are restored: %w", sessID, err)
+	}
+	return plan, outside, nil
+}
+
+// addOutsideMembers counts each member in outside partial, not succeeded,
+// stating what its record shows. --start did not roll it back, and does not
+// count it in Attempted: Partial counts it, and PerTxn lists it with its
+// rule, success false, partial true and the warning.
+func addOutsideMembers(result *rollbackStartResult, outside []kensa.MemberNotRestored) {
+	for _, m := range outside {
+		result.Partial++
+		result.outside++
+		if m.UnfinishedOnly {
+			result.unfinishedOnly++
+		}
+		result.PerTxn = append(result.PerTxn, rollbackStartTxnEntry{
+			RuleID: m.Ref.RuleID, Success: false, Partial: true,
+			Warning: fmt.Sprintf("not rolled back by --start (status %s); %s; check the host with kensa check",
+				m.Status, strings.Join(m.Lines, "; ")),
+			TransactionID: m.Ref.TxnID.String(), NotRestored: m.Lines,
+		})
+	}
 }
 
 // sessionRollbackPlan reads the session's revertible transactions newest
@@ -384,11 +434,12 @@ func sessionRollbackPlan(ctx context.Context, svc *kensa.Service, sessID uuid.UU
 	if last >= 0 {
 		return store.SessionRollbackPlan{}, errors.New(engine.NewerRevertibleSessionAdvice(sessID.String(), found[:last+1]))
 	}
-	// A transaction outside the session that may hold a change no rollback
-	// restores, which rolling the session back may write over, is refused
-	// unless --accept-unrestorable names exactly those transactions. Checked
-	// here against the whole session, so no member is refused for it after
-	// another was rolled back.
+	// A transaction that may hold a change no rollback restores, which
+	// rolling the session back may write over, is refused unless
+	// --accept-unrestorable names exactly those transactions: one outside the
+	// session, a member not in the plan, and a member of the plan newer than
+	// another. Checked here against the whole session, so no member is
+	// refused for it after another was rolled back.
 	holders, err := svc.UnrestorableHoldersForSession(ctx, sessID, plan.Refs)
 	if err != nil {
 		return store.SessionRollbackPlan{}, fmt.Errorf("refusing to roll back session %s; nothing was changed: could not check for newer changes no rollback restores on the host: %w", sessID, err)
@@ -416,6 +467,10 @@ type hostRollback struct {
 	// as restored past newer changes no rollback restores, accepted with
 	// --accept-unrestorable.
 	acceptedStanding residueReader
+	// notRestored returns the steps of a transaction a manual rollback left
+	// in place because no rollback restores them (see
+	// [kensa.Service.NotRestored]).
+	notRestored func(ctx context.Context, txnID uuid.UUID) ([]string, error)
 }
 
 // openTxnRollbacker connects to the host and returns the rollbacker --start
@@ -451,6 +506,7 @@ var openTxnRollbacker = func(ctx context.Context, dbPath string, sessID uuid.UUI
 			notes, err := svc.UnrestorableAccepted(ctx, txnID)
 			return len(notes) > 0, err
 		},
+		notRestored: svc.NotRestored,
 	}
 	return h, func() { _ = svc.Close(); agentCleanup() }, nil
 }
@@ -483,8 +539,13 @@ func rollbackNewestFirst(ctx context.Context, refs []store.TxnRef, h hostRollbac
 		}
 		if outcome == rollbackPartial {
 			residue, accepted := residueOnly(ctx, h, ref), acceptedOnly(ctx, h, ref)
-			if residue || accepted {
+			left := notRestoredOnly(ctx, h, ref, res)
+			for i := range left {
+				left[i] += " was not restored: no rollback restores it"
+			}
+			if residue || accepted || len(left) > 0 {
 				entry.RuntimePending, entry.AcceptedUnrestorable = residue, accepted
+				entry.TransactionID, entry.NotRestored = ref.TxnID.String(), left
 				result.PerTxn = append(result.PerTxn, entry)
 				continue
 			}
@@ -497,6 +558,22 @@ func rollbackNewestFirst(ctx context.Context, refs []store.TxnRef, h hostRollbac
 			return
 		}
 	}
+}
+
+// notRestoredOnly returns the steps of ref that its partial rollback, res,
+// left in place because no rollback restores them, as the log records them.
+// The rollback restored the rest, and the steps it left were checked against
+// the older members before any change, so --start goes on. A read that fails,
+// or a partial for another reason, returns nothing: --start then stops.
+func notRestoredOnly(ctx context.Context, h hostRollback, ref store.TxnRef, res *api.RollbackResult) []string {
+	if h.notRestored == nil || res == nil || !strings.Contains(res.Detail, "was not restored: no rollback restores it") {
+		return nil
+	}
+	left, err := h.notRestored(ctx, ref.TxnID)
+	if err != nil {
+		return nil
+	}
+	return left
 }
 
 // residueOnly reports whether ref's partial rollback is recorded as runtime
@@ -529,7 +606,7 @@ func acceptedOnly(ctx context.Context, h hostRollback, ref store.TxnRef) bool {
 }
 
 func runRollbackStart(ctx context.Context, dbPath string, sessID uuid.UUID, hostCfg api.HostConfig, format string, quiet bool) error {
-	plan, err := validateRollbackStart(ctx, dbPath, sessID, hostCfg)
+	plan, outside, err := validateRollbackStart(ctx, dbPath, sessID, hostCfg)
 	if err != nil {
 		return err
 	}
@@ -554,6 +631,7 @@ func runRollbackStart(ctx context.Context, dbPath string, sessID uuid.UUID, host
 		rollbackNewestFirst(engine.WithRollbackSession(ctx, sessID.String()), plan.Refs, h, &result)
 		release()
 	}
+	addOutsideMembers(&result, outside)
 
 	out := bodyOut(quiet)
 	if format == "json" {
@@ -569,14 +647,22 @@ func runRollbackStart(ctx context.Context, dbPath string, sessID uuid.UUID, host
 }
 
 // rollbackStartExit is --start's exit: an error, and so a non-zero exit,
-// when any rollback failed or was partial, since the host is then not back
-// at the session's starting state.
+// when any rollback failed or was partial, or a member it did not roll back
+// may have changed the host and is not known to be restored, since the host
+// is then not known to be back at the session's starting state.
 func rollbackStartExit(r *rollbackStartResult) error {
 	if r.Failed == 0 && r.Partial == 0 {
 		return nil
 	}
-	return fmt.Errorf("%d failed and %d partial of %d transaction rollback(s) attempted; %d older transaction(s) not attempted",
-		r.Failed, r.Partial, r.Attempted, len(r.NotAttempted))
+	msg := fmt.Sprintf("%d failed and %d partial of %d transaction rollback(s) attempted; %d older transaction(s) not attempted",
+		r.Failed, r.Partial-r.outside, r.Attempted, len(r.NotAttempted))
+	if n := r.outside - r.unfinishedOnly; n > 0 {
+		msg += fmt.Sprintf("; %d member(s) not rolled back may have changed the host and are not known to be restored", n)
+	}
+	if r.unfinishedOnly > 0 {
+		msg += fmt.Sprintf("; %d member(s) not rolled back have a run unfinished on the host", r.unfinishedOnly)
+	}
+	return errors.New(msg)
 }
 
 func writeRollbackStartText(w io.Writer, r *rollbackStartResult) {
@@ -584,7 +670,9 @@ func writeRollbackStartText(w io.Writer, r *rollbackStartResult) {
 	writeRollbackOrderLine(w, r.Order)
 	fmt.Fprintf(w, "  attempted:  %d\n", r.Attempted)
 	fmt.Fprintf(w, "  succeeded:  %d\n", r.Succeeded)
-	if r.Partial > 0 {
+	if r.Partial > 0 && r.outside > 0 {
+		fmt.Fprintf(w, "  partial:    %d (not fully reverted, %d of them not rolled back by --start; see the warnings)\n", r.Partial, r.outside)
+	} else if r.Partial > 0 {
 		fmt.Fprintf(w, "  partial:    %d (not fully reverted; see the warnings)\n", r.Partial)
 	}
 	fmt.Fprintf(w, "  failed:     %d\n", r.Failed)
@@ -593,10 +681,23 @@ func writeRollbackStartText(w io.Writer, r *rollbackStartResult) {
 			fmt.Fprintf(w, "  warning:    %s: %s\n", e.RuleID, e.Warning)
 		}
 	}
+	left := false
+	for _, e := range r.PerTxn {
+		for _, line := range e.NotRestored {
+			fmt.Fprintf(w, "  not restored: %s %s: %s\n", e.RuleID, e.TransactionID, line)
+			left = true
+		}
+	}
+	if left {
+		fmt.Fprintln(w, "  check the host with kensa check, and remediate again where the change is still needed")
+	}
 	if r.Failed > 0 {
 		fmt.Fprintln(w, "\n  failures:")
+		// A partial entry is not a failure: it is counted in partial and,
+		// for a member --start did not roll back, listed on its "not
+		// restored:" lines.
 		for _, e := range r.PerTxn {
-			if !e.Success {
+			if !e.Success && !e.Partial {
 				fmt.Fprintf(w, "    %s: %s\n", e.RuleID, e.Error)
 			}
 		}

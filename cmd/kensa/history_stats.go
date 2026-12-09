@@ -69,10 +69,16 @@ func writeHistoryStatsText(w io.Writer, st *store.Stats, host, since string) {
 	// (rolled_back = "engine actually rolled back"). Spell it
 	// out for operators new to the surface, since the status
 	// map alone can't disambiguate.
+	// A committed remediate transaction may have had a manual rollback
+	// that restored its other steps and left one no rollback restores, so
+	// committed does not mean untouched.
 	if st.ByStatus["committed"] > 0 || st.ByStatus["rolled_back"] > 0 {
 		fmt.Fprintln(w)
 		fmt.Fprintln(w, "  legend: in check sessions, committed=passed and rolled_back=failed-check;")
-		fmt.Fprintln(w, "          in remediate sessions, committed=remediated and rolled_back=actual rollback")
+		fmt.Fprintln(w, "          in remediate sessions, committed=remediated and not rolled back in full, and")
+		fmt.Fprintln(w, "          rolled_back=actual rollback; a rollback that left a step no rollback restores")
+		fmt.Fprintln(w, "          (command_exec, grub, crypto subpolicy) keeps the transaction committed with")
+		fmt.Fprintln(w, "          its other steps restored, and kensa history names the step left in place")
 	}
 }
 

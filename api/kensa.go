@@ -524,7 +524,9 @@ func remediateWithOptionalOverrides(ctx context.Context, scanner ScannerBackend,
 // --txn rollback for each, newest first when every order is known. A step
 // already restored, by the run's own rollback or an earlier manual one, is
 // not undone again. The rollback is refused before any handler call when no
-// step is left, when txnID is rolled_back or recovered with nothing pending
+// step is left (unless an earlier rollback recorded a step of txnID that no
+// rollback restores: the result is then partial again, as below), when
+// txnID is rolled_back or recovered with nothing pending
 // on its safety record, or when an earlier rollback of txnID recorded a
 // runtime-residue outcome: rollbacks of older transactions may have run
 // since. A rollback whose partial steps all belong to
@@ -542,14 +544,27 @@ func remediateWithOptionalOverrides(ctx context.Context, scanner ScannerBackend,
 // named by a pre-state marker of a transaction that records no step (one
 // kensa recover finished, or one that stopped before its first step); or a
 // capturable step recorded as failed that no rollback restored. A manual
-// step and a stored check do not count. The error names each such transaction and the command with
-// --accept-unrestorable. Under a context from [WithAcceptedUnrestorable]
-// naming exactly those transactions, the rollback proceeds: the result has
-// Success false and PartialRestore set, its detail names them, and the
-// acceptance is recorded in the same write as the rollback's outcome. An
-// acceptance that names any other transaction, or one given when none is
-// needed, is refused before any change.
-// This refusal can return an error even when no inverse ran.
+// step and a stored check do not count. The error names each such
+// transaction and the command with --accept-unrestorable. Under a context
+// from [WithAcceptedUnrestorable] naming exactly those transactions, the
+// rollback proceeds: the result has Success false and PartialRestore set,
+// its detail names them, and the acceptance is recorded in the same write
+// as the rollback's outcome. An acceptance that names any other
+// transaction, or one given when none is needed, is refused before any
+// change. This refusal can return an error even when no inverse ran.
+// No rollback restores txnID's own command_exec, grub or crypto subpolicy
+// step. When txnID has one, its status is not rolled_back or recovered
+// (with a clear safety record, those are refused as already restored),
+// its safety record is clear and no other step fails or is partial, the
+// rollback restores the other steps and returns Success false and
+// PartialRestore set, its detail naming each such step as "step N
+// (mechanism) was not restored: no rollback restores it"; txnID keeps its
+// status, and the restored steps and the steps left in place are recorded
+// in one write. A later rollback restores nothing again and is partial
+// again, its detail saying the other steps were restored earlier. When
+// that write fails, the detail says so, nothing is recorded, and a later
+// rollback restores the other steps again. Otherwise the result is the one
+// the other step or the safety record gives.
 //
 // Rollback does not check that host reaches the machine the transaction
 // changed: a hostname or IP reused by another machine receives this

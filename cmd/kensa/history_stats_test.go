@@ -108,3 +108,19 @@ func TestWriteHistoryStatsText_ScopeLine(t *testing.T) {
 		t.Errorf("scope line missing since: %q", out)
 	}
 }
+
+// The legend does not tell the operator a committed remediate transaction is
+// untouched: a manual rollback that left a step no rollback restores keeps
+// it committed with its other steps restored.
+//
+// @spec cli-rollback-session-aware
+// @ac AC-24
+func TestWriteHistoryStatsText_LegendSaysCommittedMayBePartlyRestored(t *testing.T) {
+	t.Run("cli-rollback-session-aware/AC-24", func(t *testing.T) {})
+	var buf bytes.Buffer
+	writeHistoryStatsText(&buf, &store.Stats{SessionsTotal: 1, TransactionsTotal: 1, ByStatus: map[string]int{"committed": 1}}, "", "")
+	out := buf.String()
+	if !strings.Contains(out, "committed=remediated and not rolled back in full") || !strings.Contains(out, "keeps the transaction committed") {
+		t.Fatalf("the legend still reads committed as untouched:\n%s", out)
+	}
+}
