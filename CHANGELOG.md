@@ -75,6 +75,15 @@ any pair).
 
 ### Changed
 
+- **Agent-mode `kensa remediate` now refuses a target whose identity
+  cannot be read.** Before the agent is copied, it refuses a target whose
+  identity read fails, whose instance marker `/var/lib/kensa/instance-id`
+  is present but cannot be read by the connecting account, or which has no
+  marker and lacks a machine-id or a complete SSH host-key digest. Before,
+  such a target was remediated and its transactions recorded no identity.
+  The refusal names the target and the reason, and says nothing was
+  changed. `KENSA_NO_AGENT=1` remediates it without the agent; an
+  unreadable marker is read with `--sudo`.
 - **Unchecked `api.Kensa.Rollback` now waits for the host's lock.** While a
   remediation run by the same engine holds the per-host lock,
   `Kensa.Rollback` (and so `pkg/kensa.Service`, which embeds it) waits for it instead of

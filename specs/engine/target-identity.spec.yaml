@@ -340,8 +340,12 @@ spec:
               machine: all three parts, with the instance marker present on both,
               or, with no marker on either, an equal machine-id and an equal
               complete SSH host-key digest, which cannot tell apart machines made
-              from one image. A target whose identity cannot be read, or whose
-              marker cannot be read, is refused. It then makes new work's admission
+              from one image. A target whose identity read fails, whose marker is
+              present but cannot be read, or which has no marker and lacks a
+              machine-id or a complete host-key digest is refused, naming the
+              target, the reason and KENSA_NO_AGENT=1 as the way through (a
+              behavior change: such a target used to be remediated with no
+              identity recorded). It then makes new work's admission
               check under the host name against that observation: retained deadman
               work, then unfinished transactions, with gate clearances (C-13). A
               refusal stops the whole run, rules that already pass included,
@@ -916,7 +920,9 @@ spec:
                   kensa remediate in agent mode with a separate connection and the
                   agent's connection reaching: one machine with a marker, one
                   without, two machines with markers, two without, a target whose
-                  identity cannot be read, and one machine with an unfinished entry
+                  identity cannot be read, one whose marker is present but cannot be
+                  read, one with no marker and no machine-id, and one machine with
+                  an unfinished entry
                   on its host name; a remediation whose PREPARE probe reaches another
                   machine after the binding, and the bound one. In the engine, a
                   bound run whose PREPARE reaches the bound machine or another, for a
@@ -925,7 +931,9 @@ spec:
           expected_output:
               assertions: |
                   Every refusal names its reason and that nothing was changed and the
-                  agent was not started; no agent command, no PREPARE probe and no
+                  agent was not started, and never says the target was changed; an
+                  unbindable target's refusal names the target and KENSA_NO_AGENT=1;
+                  no agent command, no PREPARE probe and no
                   marker write reaches either machine, and the store is unchanged.
                   One machine, with or without a marker, reaches the agent bootstrap
                   with no marker written. A PREPARE on another machine is refused

@@ -364,7 +364,12 @@ without writing anything, over a separate connection and over the agent's
 own connection, and refuses unless both reach one machine (see
 [11 · Transport modes](11-transport-modes.md)). It also refuses when new
 work is not admitted on the host, for example while an earlier transaction
-there is unfinished. Either refusal stops the whole run, rules that already
+there is unfinished, and when the target's identity cannot be read: the
+read fails, the instance marker is present but this account cannot read it
+(run it again with `--sudo`), or there is no marker and no machine-id or
+complete SSH host-key digest. This last refusal is new; such a target used
+to be remediated with no identity recorded. `KENSA_NO_AGENT=1` remediates
+it without the agent. Any of these refusals stops the whole run, rules that already
 pass included, because the agent is bound before any rule is checked;
 `kensa check` runs the checks without the agent. In agent mode, a
 remediation that arms a deadman also reads the target's boot id and
