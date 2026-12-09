@@ -11,9 +11,24 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/engine"
 	"github.com/Hanalyx/kensa/internal/store"
 	"github.com/Hanalyx/kensa/pkg/kensa"
 )
+
+// localSSHMarked is [localSSH] on a stand-in machine that already holds the
+// fixture machine's instance marker, as a machine an earlier run marked. A
+// transaction recorded through the fake transport ([commandExecResult])
+// records that machine, so it and every transaction run on the stand-in
+// record one machine, which the target-identity check then accepts.
+func localSSHMarked(t *testing.T) {
+	t.Helper()
+	bin := t.TempDir()
+	r := newMarkRoute(t, bin, "local", engine.FakeTargetIdentity)
+	r.exec = true
+	r.mark(t, engine.FakeTargetIdentity.InstanceID)
+	installShim(t, bin, standInHead+r.fragment())
+}
 
 // commandExecSession records, in the store at dbPath, a remediate session on
 // host with the transactions of rules (run through the local stand-in host)
@@ -87,7 +102,7 @@ func TestRollback_AMemberNoRollbackRestoresIsNotCountedRestored(t *testing.T) {
 	t.Run("cli-rollback-session-aware/AC-24", func(t *testing.T) {})
 	const host = "fixture.invalid"
 	setup := func(t *testing.T) (dbPath, path string) {
-		localSSH(t)
+		localSSHMarked(t)
 		dir := t.TempDir()
 		if err := os.Chmod(dir, 0o755); err != nil {
 			t.Fatal(err)
