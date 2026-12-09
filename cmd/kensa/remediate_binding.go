@@ -41,16 +41,13 @@ func bindRemediateAgent(ctx context.Context, dbPath string, hostCfg api.HostConf
 	}
 	defer func() { _ = idConn.Close() }()
 	outcome, observed, perr := targetid.Probe(ctx, idConn, false)
-	switch {
-	case outcome == targetid.Observed && observed != nil && observed.InstanceID != "":
+	if err := unboundRemediationTarget(host, outcome, observed, perr); err != nil {
+		return nil, err
+	}
+	if observed.InstanceID != "" {
 		err = checkAgentChannelFor(ctx, bootstrap, outcome, observed, remediateNotStarted)
-	case outcome == targetid.Observed && observed != nil:
+	} else {
 		err = checkAgentChannelByMachineFor(ctx, bootstrap, observed, remediateNotStarted)
-	default:
-		err = checkAgentChannelFor(ctx, bootstrap, outcome, observed, remediateNotStarted)
-		if perr != nil {
-			err = fmt.Errorf("%w (%v)", err, perr)
-		}
 	}
 	if err != nil {
 		return nil, err
@@ -64,4 +61,27 @@ func bindRemediateAgent(ctx context.Context, dbPath string, hostCfg api.HostConf
 		return nil, fmt.Errorf("agent mode: %w. This refuses the whole remediation, rules that already pass included, because the agent is bound before any rule is checked; %s; kensa check runs the checks without the agent", err, remediateNotStarted)
 	}
 	return observed, nil
+}
+
+// remediateNoAgentRoute is the way through a refused binding.
+const remediateNoAgentRoute = "KENSA_NO_AGENT=1 runs the remediation without the agent, over the shell handlers, with no agent deadman leg"
+
+// unboundRemediationTarget refuses, before the agent connection is read, a
+// first observation the agent cannot be bound to: an identity read that
+// failed, an instance marker that cannot be read, or, without a marker, a
+// missing machine-id or an incomplete SSH host-key digest. Each refusal
+// names host, the reason and the way through; nothing was changed.
+func unboundRemediationTarget(host string, outcome targetid.Outcome, observed *api.TargetIdentity, perr error) error {
+	var reason string
+	switch {
+	case outcome == targetid.MarkerUnreadable:
+		reason = "its instance marker " + targetid.MarkerPath + " is present but cannot be read by this account (run it again with --sudo, or as the account that remediated)"
+	case outcome != targetid.Observed || observed == nil:
+		reason = "its identity could not be read (" + outcome.String() + errSuffix(perr) + ")"
+	case observed.InstanceID == "" && (observed.MachineID == "" || observed.HostKeysSHA256 == "" || observed.HostKeysUnreadable):
+		reason = "it has no instance marker yet, and its identity (" + targetid.Describe(observed) + ") lacks a machine-id or a complete SSH host-key digest"
+	default:
+		return nil
+	}
+	return fmt.Errorf("agent mode: target %s cannot be bound to one machine for the agent: %s; %s; %s", host, reason, remediateNotStarted, remediateNoAgentRoute)
 }

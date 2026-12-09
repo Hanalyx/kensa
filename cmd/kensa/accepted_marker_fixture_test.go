@@ -42,6 +42,9 @@ type markRoute struct {
 	// noIdentity answers every identity probe with exit 1 and no output,
 	// as a target that answers without an identity.
 	noIdentity bool
+	// unreadableMarker answers the read probe as a target whose instance
+	// marker exists but this account cannot read.
+	unreadableMarker bool
 }
 
 func newMarkRoute(t *testing.T, dir, name string, id api.TargetIdentity) *markRoute {
@@ -83,6 +86,9 @@ func (r *markRoute) fragment() string {
 		"  printf '%s\\n' '" + answer + "'; exit 0;;\n"
 	if r.noIdentity {
 		read = "  echo 'no identity here' >&2; exit 1;;\n"
+	}
+	if r.unreadableMarker {
+		read = "  printf 'instance_unreadable=1\\n'\n  printf '%s\\n' '" + answer + "'; exit 0;;\n"
 	}
 	frag := "case \"$last\" in *'" + targetid.ProbeTag + " prepare'*)\n" + prepare + "esac\n" +
 		"case \"$last\" in *'" + targetid.ProbeTag + "'*)\n" + read + "esac\n"

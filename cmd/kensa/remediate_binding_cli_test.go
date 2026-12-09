@@ -39,6 +39,7 @@ func TestCLIRemediateBindsTheAgentBeforeInstallingIt(t *testing.T) {
 		want               string
 		reachesAgent       bool
 		noIdentity         bool
+		unreadableMarker   bool
 	}{
 		{name: "an unfinished entry on the host refuses before the agent", unfinished: true,
 			plain: unmarkedFixture(), agent: unmarkedFixture(), plainMark: cliFixtureIdentity().InstanceID, agentMk: cliFixtureIdentity().InstanceID,
@@ -48,7 +49,11 @@ func TestCLIRemediateBindsTheAgentBeforeInstallingIt(t *testing.T) {
 		{name: "two machines without markers", plain: unmarkedFixture(), agent: other,
 			want: "the agent connection reached a different machine from the one whose identity was checked"},
 		{name: "an identity that cannot be read", plain: unmarkedFixture(), agent: unmarkedFixture(), noIdentity: true,
-			want: "the target's identity, read before the agent starts, is"},
+			want: "agent mode: target fixture.invalid cannot be bound to one machine for the agent: its identity could not be read"},
+		{name: "a marker that cannot be read", plain: unmarkedFixture(), agent: unmarkedFixture(), unreadableMarker: true,
+			want: "agent mode: target fixture.invalid cannot be bound to one machine for the agent: its instance marker /var/lib/kensa/instance-id is present but cannot be read by this account (run it again with --sudo"},
+		{name: "no marker and no machine-id", plain: func() api.TargetIdentity { id := unmarkedFixture(); id.MachineID = ""; return id }(), agent: unmarkedFixture(),
+			want: "agent mode: target fixture.invalid cannot be bound to one machine for the agent: it has no instance marker yet, and its identity"},
 		{name: "one machine with a marker", plain: unmarkedFixture(), agent: unmarkedFixture(), plainMark: cliFixtureIdentity().InstanceID, agentMk: cliFixtureIdentity().InstanceID, reachesAgent: true},
 		{name: "one machine without a marker", plain: unmarkedFixture(), agent: unmarkedFixture(), reachesAgent: true},
 	} {
@@ -80,6 +85,7 @@ func TestCLIRemediateBindsTheAgentBeforeInstallingIt(t *testing.T) {
 				agent.mark(t, tc.agentMk)
 			}
 			plain.noIdentity = tc.noIdentity
+			plain.unreadableMarker = tc.unreadableMarker
 			installMarkRoutes(t, dir, plain, agent)
 			before := storeRows(t, dbPath)
 
@@ -92,7 +98,8 @@ func TestCLIRemediateBindsTheAgentBeforeInstallingIt(t *testing.T) {
 					t.Fatalf("the binding refused one machine; the agent bootstrap was not reached:\n%s\nagent route:\n%s", errOut, b)
 				}
 			} else {
-				if !strings.Contains(errOut, tc.want) || !strings.Contains(errOut, remediateNotStarted) {
+				if !strings.Contains(errOut, tc.want) || !strings.Contains(errOut, remediateNotStarted) ||
+					(strings.Contains(tc.want, "cannot be bound") && !strings.Contains(errOut, remediateNoAgentRoute)) {
 					t.Fatalf("want a refusal naming %q and %q:\n%s", tc.want, remediateNotStarted, errOut)
 				}
 				noCommands(t, agent.commands)
