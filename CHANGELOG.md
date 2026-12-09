@@ -686,7 +686,10 @@ any pair).
   with only those files kept, records its outcome as final, naming the files as
   the rerun left them, which may differ from the ones named before. Rollbacks
   of older transactions on the host then go on. The flag is refused in agent
-  mode. The text of `--info`, `--list --detail` and `kensa history` labels such
+  mode, and until the partial is accepted, an agent-mode rollback of that
+  transaction (`--txn` or `--start`) is refused before any change, because the
+  agent's rollback does not check those files; it names the direct SSH
+  command. The text of `--info`, `--list --detail` and `kensa history` labels such
   a transaction with the files and their sha256, and `--start` lists it; the
   JSON output does not.
 

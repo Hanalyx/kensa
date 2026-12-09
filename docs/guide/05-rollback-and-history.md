@@ -178,7 +178,12 @@ sha256; `--start` lists it by rule and transaction; the JSON output does not
 label it. The flag is refused before any change without `--txn`, with
 `--start`, without `KENSA_NO_AGENT=1`, for an id other than the one given to
 `--txn`, for more than one id, together with `--accept-unrestorable`, and when
-no rollback of the transaction ended with only those files kept. A program
+no rollback of the transaction ended with only those files kept. Until such a
+partial is accepted, a rollback of that transaction in agent mode (`--txn`, or
+`--start` reaching it) is refused before any change and names the direct SSH
+command: the agent's rollback over audit netlink does not check those files,
+so it would record them as restored. If a target-identity refusal interrupts an
+acceptance, the command it prints keeps `--accept-kept-outputs`. A program
 using Kensa as a library cannot accept the files.
 
 Output: `--format text` (default) or `json`; `-q/--quiet` suppresses it.
