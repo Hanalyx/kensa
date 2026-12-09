@@ -403,7 +403,8 @@ func (e *Engine) recoverReport(ctx context.Context, transport api.Transport, hos
 			attempted = append(attempted, s)
 			x.steps[ps.StepIndex] = &attemptedStep{result: s, classified: e.completionSource(transport) != nil, ack: true}
 		}
-		rb := e.rollback(rc, transport, attempted, preStates, "recovery")
+		rb, _, _, classes := e.rollbackSteps(rc, transport, attempted, preStates, "recovery")
+		report.stepOutcomes(entry.TxnID, rb, classes)
 		if terminal {
 			report.Results = append(report.Results, e.resumeOutcome(rc, entry, record, preStates, rb))
 			report.unconfirmed(entry.TxnID, x.unknownSteps())

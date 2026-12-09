@@ -78,16 +78,22 @@ func (s *SQLite) PersistNotRestored(ctx context.Context, txnID uuid.UUID, restor
 	if n == 0 {
 		return fmt.Errorf("store: PersistNotRestored: no transaction with id %s", txnID)
 	}
+	// A restored step records its outcome; a step no rollback restores ran
+	// no inverse, so its row records none.
 	insert := func(r api.RollbackResult, source string) error {
+		var outcome interface{}
+		if source == "manual" {
+			outcome = recordedOutcome(r, false)
+		}
 		executed := r.ExecutedAt
 		if executed.IsZero() {
 			executed = at
 		}
 		if _, err := tx.ExecContext(ctx, `
             INSERT INTO rollback_events
-                (transaction_id, step_index, source, executed_at, success, detail)
-            VALUES (?, ?, ?, ?, ?, ?)`,
-			txnID.String(), r.StepIndex, source, executed.UTC().Format(time.RFC3339Nano), boolToInt(r.Success && source == "manual"), r.Detail,
+                (transaction_id, step_index, source, executed_at, success, detail, outcome)
+            VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			txnID.String(), r.StepIndex, source, executed.UTC().Format(time.RFC3339Nano), boolToInt(r.Success && source == "manual"), r.Detail, outcome,
 		); err != nil {
 			return fmt.Errorf("store: insert rollback event (step %d): %w", r.StepIndex, err)
 		}

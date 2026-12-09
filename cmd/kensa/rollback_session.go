@@ -14,6 +14,7 @@ import (
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/engine"
 	"github.com/Hanalyx/kensa/internal/output"
+	"github.com/Hanalyx/kensa/internal/rollbackoutcome"
 	"github.com/Hanalyx/kensa/internal/store"
 	"github.com/Hanalyx/kensa/pkg/kensa"
 )
@@ -320,6 +321,9 @@ type rollbackStartTxnEntry struct {
 	// but the rollback outcome could not be written to the transaction log; or,
 	// for a partial restore, the reason the revert is incomplete.
 	Warning string `json:"warning,omitempty"`
+	// Steps says what became of each step's inverse. It is text only: the
+	// JSON keeps its shape.
+	Steps []rollbackoutcome.Step `json:"-"`
 }
 
 // validateRollbackStart rejects a session that must not be rolled back and
@@ -529,8 +533,10 @@ var openTxnRollbacker = func(ctx context.Context, dbPath string, sessID uuid.UUI
 func rollbackNewestFirst(ctx context.Context, refs []store.TxnRef, h hostRollback, result *rollbackStartResult) {
 	for i, ref := range refs {
 		result.Attempted++
-		res, err := h.rollback(ctx, ref.TxnID)
+		observed, report := rollbackoutcome.Begin(ctx)
+		res, err := h.rollback(observed, ref.TxnID)
 		outcome, entry := classifyRollbackOutcome(ref.RuleID, res, err)
+		entry.Steps = report.Steps()
 		switch outcome {
 		case rollbackFailed:
 			result.Failed++
@@ -732,6 +738,7 @@ func writeRollbackStartText(w io.Writer, r *rollbackStartResult) {
 		fmt.Fprintf(w, "\n  restored past accepted changes no rollback restores: %s\n", strings.Join(accepted, ", "))
 		fmt.Fprintln(w, "  next step: check the host with kensa check; each warning names the newer transactions whose changes these rollbacks may have written over, and remediate again where they are needed")
 	}
+	writeStepOutcomes(w, r.PerTxn)
 	if len(r.FilesRestored) > 0 {
 		fmt.Fprintln(w, "\n  restored by an earlier rollback (files restored, running state not reconciled; not rolled back again):")
 		for _, e := range r.FilesRestored {
@@ -751,6 +758,38 @@ func writeRollbackStartText(w io.Writer, r *rollbackStartResult) {
 		}
 		fmt.Fprintf(w, "\n  next step: fix what stopped the rollback above, then run kensa rollback --start %s again; it retries the transaction that stopped it, then the older ones\n", r.SessionID)
 	}
+}
+
+// writeStepOutcomes says what became of each step of every transaction
+// whose rollback did not complete.
+func writeStepOutcomes(w io.Writer, entries []rollbackStartTxnEntry) {
+	header := false
+	for _, e := range entries {
+		if e.Success || len(e.Steps) == 0 {
+			continue
+		}
+		if !header {
+			fmt.Fprintln(w, "\n  what became of each step:")
+			header = true
+		}
+		for _, line := range stepOutcomeLines(e.Steps) {
+			fmt.Fprintf(w, "    %s: %s\n", e.RuleID, line)
+		}
+	}
+}
+
+// stepOutcomeLines says, one line a step, what became of each step's
+// inverse, with the detail of every step not restored.
+func stepOutcomeLines(steps []rollbackoutcome.Step) []string {
+	lines := make([]string, 0, len(steps))
+	for _, st := range steps {
+		line := fmt.Sprintf("step %d %s: %s", st.Index, st.Mechanism, st.Class.Words())
+		if st.Class != rollbackoutcome.Restored && st.Detail != "" {
+			line += ": " + st.Detail
+		}
+		lines = append(lines, line)
+	}
+	return lines
 }
 
 // writeRollbackOrderLine says what the newest-first order was taken from.

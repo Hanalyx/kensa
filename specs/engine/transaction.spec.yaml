@@ -324,6 +324,37 @@ spec:
               bytes, including a byte before the mount point.
           type: security
           enforcement: error
+        - id: C-25
+          description: |
+              Each step's rollback is classed by what reached the host. Not sent: no
+              byte of it left the controller. That is an ssh or scp call refused because
+              Kensa's own ssh transport was already closed, an agent request refused
+              because Kensa's agent client was already closed or that could not be
+              encoded, no call started on a transport that observes its calls with the
+              handler returning an error or a result that is neither a success nor a
+              partial, a compensation after a failed Apply that started no call and had
+              no acknowledgment, no rollback handler, or no pre-state. A request the agent refuses
+              before its handler runs reads failed, since its frame was sent and
+              answered. Unknown: a call was sent and its answer was lost, or a transport
+              that does not observe its calls returned an error; a lost connection reads
+              unknown. Failed: the rollback ran, answered and did not restore, returned no
+              result and no error, or had a call refused after an earlier one started.
+              Partial: it left state on disk unrestored. Runtime pending: a partial whose
+              handler said only running state is left, on a mechanism that can say so;
+              the store records runtime_pending only for a transaction recorded as
+              runtime residue (transaction-log C-12). Restored: none of these. A refusal
+              is not sent only in a rollback or compensation call: there it latches no
+              unknown completion and records no unknown quiescence, and a refused
+              compensation leaves its step pending. In an Apply call a refusal before
+              sending stays unknown completion, as before, so the step stays pending
+              with unknown quiescence. A manual rollback with a step that is neither
+              restored nor partial returns the worst such step, ranking unknown, failed,
+              not sent, the first of its class in the order the steps ran; otherwise
+              its partial steps are handled as before. It says the class of every step
+              to a caller that asks through its context. No field of
+              api.RollbackResult or the evidence envelope changes.
+          type: technical
+          enforcement: error
 
     acceptance_criteria:
         - id: AC-01
@@ -1233,6 +1264,65 @@ spec:
               assertions: |
                   The pre-state records the package installed, with its version.
           references_constraints: [C-24]
+          priority: critical
+        - id: AC-58
+          description: |
+              A rollback step is classed by what reached the host, and a manual rollback
+              with a step neither restored nor partial returns the worst such step.
+          inputs:
+              fixture: |
+                  A rollback handler whose calls are acknowledged, lost or refused before
+                  sending, in turn, and which then answers restored, not restored, partial,
+                  no result, or an error; a transport that does not observe its calls; a
+                  closed ssh transport's Run, Put and Get, a closed agent client, and an agent
+                  request that cannot be encoded, each in a rollback call and in any other
+                  call; a Put whose upload ran before the transport closed; a three-step
+                  file_content transaction whose transport closes after step 1's write, so
+                  step 2's Apply is refused before sending; the same with step 1's Apply
+                  making a second call after its write, which is refused; an agent that
+                  refuses a rollback for a mechanism it has no handler for; a three-step
+                  manual rollback whose steps are not sent, unknown and failed; the
+                  rollback after a failed Apply whose compensation is refused, or loses its
+                  answer; a step with no rollback handler, and one with no pre-state; a
+                  partial from sysctl_set that says only running state is left, one that
+                  does not say so, and one from another mechanism that says so.
+          expected_output:
+              assertions: |
+                  Each step reads the class C-25 gives it, and a success with a refused call
+                  is not restored. In a rollback call, a closed ssh call, a closed agent
+                  request and an unencodable one latch neither acknowledgment nor unknown
+                  completion, run no detection hook and count as refused; in any other call
+                  they are unknown and run the hook. The unencodable request writes no frame
+                  and leaves the client open. The Put whose upload ran is unknown. Each
+                  refused Apply is recorded as unknown completion with nothing unrestorable:
+                  the step refused before sending, and the step whose write was acknowledged
+                  before its refused call, stay pending, and so do the steps whose
+                  compensation the closed transport refused. After the acknowledgment the
+                  manual rollback restores every file to its bytes from before. The agent's
+                  refusal reads failed. Worst ranks every pair of classes and puts an
+                  unrecognized class above every known one. The manual rollback returns the
+                  step whose answer was lost, and every step is in the caller's report. A
+                  refused compensation records no unknown quiescence and leaves its step
+                  pending; a lost answer still records it. A step with no rollback handler
+                  or no pre-state is not sent. Only the sysctl_set partial that says only
+                  running state is left reads runtime_pending; the others read partial. Calls
+                  counts acknowledged and unknown calls as started and refused calls as
+                  refused; outside a rollback a refusal counts as started. Locked by
+                  TestEachRollbackStepIsClassedByWhatReachedTheHost,
+                  TestAManualRollbackReturnsItsWorstStep,
+                  TestARefusedCompensationRecordsNoUnknownQuiescence,
+                  TestARollbackWithNoResultIsFailed, TestAClosedTransportRefusalIsNotSent,
+                  TestAPutWhoseUploadRanIsUnknownWhenItsChmodIsRefused,
+                  TestAClosedClientRefusalIsNotSent, TestAnUnencodableRequestIsNotSent,
+                  TestAnApplyRefusedOnAClosedTransportStaysPendingAndIsRestored,
+                  TestAnApplyRefusedAfterItsWriteStaysPendingAndIsRestored,
+                  TestAnAgentRefusalBeforeItsHandlerRunsReadsFailed,
+                  TestWorstRanksTheClassesAndPutsAnUnknownOneFirst,
+                  TestEachClassHasItsOwnWords, TestAReportKeepsItsStepsInOrder,
+                  TestARollbackStepThatCannotStartIsNotSent,
+                  TestOnlyAMechanismThatCanSayItReadsRunningStatePending and
+                  TestCallsCountsWhatStartedAndWhatWasRefused.
+          references_constraints: [C-25]
           priority: critical
 
     depends_on:

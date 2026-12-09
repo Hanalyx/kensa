@@ -54,6 +54,7 @@ import (
 	"github.com/Hanalyx/kensa/internal/engine"
 	"github.com/Hanalyx/kensa/internal/handler"
 	"github.com/Hanalyx/kensa/internal/output"
+	"github.com/Hanalyx/kensa/internal/rollbackoutcome"
 	"github.com/Hanalyx/kensa/internal/rule"
 	rulespath "github.com/Hanalyx/kensa/internal/rules"
 	"github.com/Hanalyx/kensa/internal/scan"
@@ -1969,7 +1970,8 @@ func runRollback(ctx context.Context, dbPath string, args []string) error {
 		return accepted.note(fmt.Errorf("open store: %w", err))
 	}
 	defer func() { _ = svc.Close() }()
-	result, err := svc.RollbackCheckedTarget(ctx, hostCfg, txnID, api.RollbackTargetOptions{AcceptTarget: accepted.accept})
+	observed, report := rollbackoutcome.Begin(ctx)
+	result, err := svc.RollbackCheckedTarget(observed, hostCfg, txnID, api.RollbackTargetOptions{AcceptTarget: accepted.accept})
 	if err != nil {
 		return accepted.note(engine.RouteStoreFault(namedFault(txnID, err)))
 	}
@@ -1988,6 +1990,9 @@ func runRollback(ctx context.Context, dbPath string, args []string) error {
 		}
 	}
 	if incomplete {
+		for _, line := range stepOutcomeLines(report.Steps()) {
+			fmt.Fprintf(os.Stderr, "kensa rollback --txn %s: %s\n", txnID, line)
+		}
 		return accepted.note(fmt.Errorf("rollback incomplete: %s", result.Detail))
 	}
 	return nil

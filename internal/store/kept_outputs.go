@@ -100,11 +100,11 @@ func (s *SQLite) persistKeptOutputs(ctx context.Context, txnID uuid.UUID, result
 		}
 		if _, err := tx.ExecContext(ctx, `
             INSERT INTO rollback_events
-                (transaction_id, step_index, source, executed_at, success, detail)
-            VALUES (?, ?, ?, ?, ?, ?)`,
+                (transaction_id, step_index, source, executed_at, success, detail, outcome)
+            VALUES (?, ?, ?, ?, ?, ?, ?)`,
 			txnID.String(), r.StepIndex, source,
 			executed.UTC().Format(time.RFC3339Nano),
-			boolToInt(r.Success), r.Detail,
+			boolToInt(r.Success), r.Detail, recordedOutcome(r, false),
 		); err != nil {
 			return s.busy(fmt.Errorf("store: insert rollback event (step %d): %w", r.StepIndex, err))
 		}
