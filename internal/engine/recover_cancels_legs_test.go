@@ -203,3 +203,70 @@ func TestRecoveryCancelsRecordedLegsBeforeItClearsThem(t *testing.T) {
 		}
 	})
 }
+
+// A target-identity refusal in recovery says whether the entry, recovered
+// with the offered token and without an acknowledgment, would be refused for
+// its flag. An entry restored now whose recorded legs are its only flag
+// cancels them first, so it needs no acknowledgment; one whose quiescence is
+// unknown does.
+//
+// @spec target-identity
+// @ac AC-29
+func TestIdentityRefusalSaysWhenRecoveryNeedsTheAcknowledgment(t *testing.T) {
+	t.Log("// @spec target-identity\n// @ac AC-29")
+	ctx := context.Background()
+	legs := []store.DeadmanLeg{{Scheduler: "at", JobID: "42", Marker: "/m"}}
+	for _, tc := range []struct {
+		name           string
+		unknown, needs bool
+	}{
+		{"recorded legs only", false, false},
+		{"unknown quiescence with legs", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, err := store.OpenSQLite(ctx, filepath.Join(t.TempDir(), "s.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { s.Close() })
+			h := &FakeHandler{HandlerName: "owned", IsCapturable: true}
+			reg := handler.NewRegistry()
+			reg.Register(h)
+			timer := &recordedTimer{confirm: true}
+			e := New(WithStore(s), WithRegistry(reg), WithDeadman(timer))
+			txn := &api.Transaction{ID: uuid.New(), HostID: "h", RuleID: "interrupted", Transactional: true, StartedAt: time.Now().UTC(),
+				Steps: []api.Step{{Index: 0, Mechanism: h.Name()}}}
+			// No identity is recorded, so recovery refuses with a token.
+			if err := e.prepare(ctx, txn, []api.PreState{{StepIndex: 0, Mechanism: h.Name(), Capturable: true, Data: map[string]interface{}{"fake": true}}}, nil, nil); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.RecordDeadman(ctx, txn.ID, legs, time.Time{}); err != nil {
+				t.Fatal(err)
+			}
+			if tc.unknown {
+				if err := s.MarkQuiescenceUnknown(ctx, txn.ID, store.Resolution{QuiescenceUnknown: true, DeadmanLegs: legs}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			report, err := e.RecoverReport(ctx, NewFakeTransport(), "h")
+			if err != nil || len(report.Refusals) != 1 || report.Refusals[0].Target == nil || report.Refusals[0].Target.Token == "" {
+				t.Fatalf("no identity refusal with a token: %+v, %v", report, err)
+			}
+			rf := report.Refusals[0]
+			if !rf.Acknowledgeable || rf.NeedsAcknowledgment != tc.needs {
+				t.Fatalf("Acknowledgeable=%v NeedsAcknowledgment=%v, want true and %v", rf.Acknowledgeable, rf.NeedsAcknowledgment, tc.needs)
+			}
+			// The field matches what the engine does with the token alone.
+			report, err = e.RecoverSelected(ctx, NewFakeTransport(), "h", txn.ID, RecoverOptions{AcceptTarget: rf.Target.Token})
+			if err != nil {
+				t.Fatal(err)
+			}
+			refused := len(report.Refusals) == 1 && len(report.Refusals[0].Findings) == 1 && report.Refusals[0].Findings[0].Code == FindingQuiescenceUnknown &&
+				strings.Contains(report.Refusals[0].Findings[0].Detail, "--acknowledge-quiescence")
+			recovered := len(report.Results) == 1 && len(report.Refusals) == 0 && report.Results[0].Status == api.StatusRecovered
+			if (tc.needs && !refused) || (!tc.needs && (!recovered || len(report.LegsCanceled) != 1)) {
+				t.Fatalf("the token without the acknowledgment: %+v (results %d, legs canceled %d)", report.Refusals, len(report.Results), len(report.LegsCanceled))
+			}
+		})
+	}
+}

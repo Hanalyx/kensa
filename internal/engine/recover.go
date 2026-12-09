@@ -253,7 +253,7 @@ func (e *Engine) recoverReport(ctx context.Context, transport api.Transport, hos
 				report.Refusals = append(report.Refusals, RecoveryRefusal{
 					TransactionID: entry.TxnID, HostID: entry.HostID, RuleID: entry.RuleID,
 					Findings: []RecoveryFinding{{Code: RecoveryFindingCode(tie.Class), StepIndex: -1, Detail: tie.Reason}},
-					Target:   tie, Acknowledgeable: recoveryFlagged(marker),
+					Target:   tie, Acknowledgeable: recoveryFlagged(marker), NeedsAcknowledgment: needsAcknowledgment(marker, restoring),
 				})
 				continue
 			}
@@ -500,6 +500,13 @@ func cancelsOwnLegsFirst(marker *store.Resolution, acknowledging, restoring bool
 // it is recovered: unknown quiescence or retained deadman legs.
 func recoveryFlagged(marker *store.Resolution) bool {
 	return marker != nil && (marker.QuiescenceUnknown || len(marker.DeadmanLegs) > 0)
+}
+
+// needsAcknowledgment reports whether recovery without an acknowledgment
+// refuses the entry for its flag: every flagged entry except one that
+// cancels its own legs first.
+func needsAcknowledgment(marker *store.Resolution, restoring bool) bool {
+	return recoveryFlagged(marker) && !cancelsOwnLegsFirst(marker, false, restoring)
 }
 
 // quiescenceFinding refuses a flagged entry recovered without the

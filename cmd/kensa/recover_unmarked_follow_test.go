@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/store"
@@ -220,7 +221,7 @@ func TestCLIRecoverSaysAFlaggedEntryNeedsTheAcknowledgment(t *testing.T) {
 	err, out := runPrinted(t, ctx, dbPath, []string{"recover", "--host", "fixture.invalid", "--user", "fixture"})
 	commands := printedCommands(t, out, dbPath)
 	if err == nil || len(commands) != 1 || strings.Contains(strings.Join(commands[0], " "), "--acknowledge-quiescence") ||
-		!strings.Contains(out, "this entry is flagged") {
+		!strings.Contains(out, "recovery refuses this entry without --acknowledge-quiescence") {
 		t.Fatalf("a flagged entry's command must come with the acknowledgment line: %v\n%s", err, out)
 	}
 	err, out = runPrinted(t, ctx, dbPath, commands[0])
@@ -230,6 +231,48 @@ func TestCLIRecoverSaysAFlaggedEntryNeedsTheAcknowledgment(t *testing.T) {
 	unmarkedUntouched(t, a)
 	if opened, rollbacks := agent.counts(); opened != 0 || rollbacks != 0 {
 		t.Fatalf("a refused command opened the agent (%d) or restored (%d)", opened, rollbacks)
+	}
+	expectFiles(t, paths, "changed")
+}
+
+// An entry restored now whose recorded deadman legs are its only flag
+// cancels them first, so recovery needs no acknowledgment for it: its token
+// command is printed without --acknowledge-quiescence and without the line
+// that says it is refused without it.
+//
+// @spec target-identity
+// @ac AC-29
+func TestCLIRecoverDoesNotAskTheAcknowledgmentForLegsAlone(t *testing.T) {
+	t.Log("// @spec target-identity\n// @ac AC-29")
+	ctx := context.Background()
+	dbPath, paths, ids, _ := interruptedFixture(t, []*api.TargetIdentity{nil}, false)
+	s, err := store.OpenSQLite(ctx, dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordDeadman(ctx, ids[0], []store.DeadmanLeg{{Scheduler: "systemd-run", JobID: "kensa-rollback-cli"}}, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	if m, err := s.LoadResolution(ctx, ids[0]); err != nil || m == nil || m.QuiescenceUnknown || len(m.DeadmanLegs) != 1 {
+		t.Fatalf("the fixture is not legs only: %+v %v", m, err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Dir(dbPath)
+	a := newMarkRoute(t, dir, "a", unmarkedFixture())
+	installMarkRoutes(t, dir, a, a)
+	agent := installFakeAgent(t)
+
+	err, out := runPrinted(t, ctx, dbPath, []string{"recover", "--host", "fixture.invalid", "--user", "fixture"})
+	commands := printedCommands(t, out, dbPath)
+	if err == nil || len(commands) != 1 || strings.Contains(strings.Join(commands[0], " "), "--acknowledge-quiescence") ||
+		strings.Contains(out, "without --acknowledge-quiescence") {
+		t.Fatalf("an entry with legs alone was said to need the acknowledgment: %v\n%s", err, out)
+	}
+	unmarkedUntouched(t, a)
+	if opened, rollbacks := agent.counts(); opened != 0 || rollbacks != 0 {
+		t.Fatalf("a refused recovery opened the agent (%d) or restored (%d)", opened, rollbacks)
 	}
 	expectFiles(t, paths, "changed")
 }

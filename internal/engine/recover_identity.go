@@ -78,6 +78,12 @@ type RecoveryRefusal struct {
 	// entry is flagged (unknown quiescence or recorded deadman legs), so an
 	// acknowledgment applies to it.
 	Acknowledgeable bool
+	// NeedsAcknowledgment reports, for a target-identity refusal, whether
+	// recovery refuses the entry without an acknowledgment: its quiescence
+	// is unknown, or it has recorded deadman legs and is not restored. An
+	// entry restored now whose recorded legs are its only flag cancels them
+	// first and needs no acknowledgment.
+	NeedsAcknowledgment bool
 }
 
 // RecoveryReport is everything one recovery run did: the transactions it
