@@ -240,7 +240,7 @@ func (s *Service) AgentLegReleaseNotes(ctx context.Context, txnID uuid.UUID) ([]
 }
 
 // UnrestorableHoldersForSession returns the transactions outside session
-// sessID, on its host, that ran a step Kensa cannot restore that a
+// sessID, on its host, that hold a change no rollback restores that a
 // rollback of refs (the session's plan) may write over, newest first. It is
 // checked against the oldest of refs, so it covers what the engine checks
 // for each of them.

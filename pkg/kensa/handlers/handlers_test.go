@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/Hanalyx/kensa/internal/handler"
+	"github.com/Hanalyx/kensa/internal/store"
 )
 
 // TestHandlerBundleCompleteness is the drift guard for issue #94: every
@@ -79,5 +80,34 @@ func repoRoot(t *testing.T) string {
 			t.Fatal("no go.mod ancestor")
 		}
 		dir = parent
+	}
+}
+
+// Every registered handler that is not capturable is either manual, which
+// runs nothing on the host, or one of the mechanisms the newer-change gate
+// counts as a change Kensa cannot restore; and every mechanism that gate
+// counts is a registered handler that is not capturable. A new
+// non-capturable handler must be added to the gate's list, or a newer step
+// of it would not stop an older rollback from writing over its change.
+//
+// @spec cli-rollback-session-aware
+// @ac AC-23
+func TestEveryHandlerKensaCannotRestoreIsCounted(t *testing.T) {
+	t.Run("cli-rollback-session-aware/AC-23", func(t *testing.T) {})
+	reg := handler.Default()
+	for _, name := range reg.Names() {
+		h, _ := reg.Get(name)
+		if h.Capturable() {
+			continue
+		}
+		if name != "manual" && !store.IsHostUnrestorable(name) {
+			t.Errorf("handler %q is not capturable and is not counted by the newer-change gate", name)
+		}
+	}
+	for _, name := range store.HostUnrestorableMechanisms {
+		h, ok := reg.Get(name)
+		if !ok || h.Capturable() {
+			t.Errorf("the newer-change gate counts %q, which is not a registered handler that cannot be restored", name)
+		}
 	}
 }

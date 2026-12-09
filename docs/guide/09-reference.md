@@ -274,7 +274,7 @@ kensa rollback [MODE] [flags]
 | | `--start` | `SESSION_ID` | Execute rollback for every committed transaction in the session (needs `--host`) |
 | `-T` | `--txn` | `TXN_UUID` | Legacy: single-transaction rollback (needs `--host`) |
 | | `--accept-target` | `TOKEN` | With `--txn` only: accept one target-identity refusal, by the token it printed |
-| | `--accept-unrestorable` | `ID[,ID]` | With `--start` or `--txn`: roll back past the newer transactions the refusal names, which ran steps Kensa cannot restore; the rollback may write over them and is reported partial |
+| | `--accept-unrestorable` | `ID[,ID]` | With `--start` or `--txn`: roll back past the newer transactions the refusal names, which hold changes no rollback restores; the rollback may write over them and is reported partial |
 | | `--detail` | | Modifier: per-step breakdown that composes with `--list` and `--info` (not `--start` or `--txn`) |
 
 Find session UUIDs first with `kensa list sessions`.

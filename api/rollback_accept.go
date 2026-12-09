@@ -9,7 +9,7 @@ import (
 type acceptedUnrestorableKey struct{}
 
 // WithAcceptedUnrestorable returns a context under which a manual rollback
-// proceeds past newer transactions that ran a step Kensa cannot restore,
+// proceeds past newer transactions that hold a change no rollback restores,
 // when ids names exactly the transactions the refusal named (see
 // [Kensa.Rollback]). A
 // rollback that proceeds this way may write over those changes, and its

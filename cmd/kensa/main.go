@@ -1810,7 +1810,7 @@ func runRollback(ctx context.Context, dbPath string, args []string) error {
 	fs.BoolVar(&detail, "detail", false, "include per-step breakdown (composes with --list / --info)")
 	fs.StringVarP(&txnIDStr, "txn", ShortTransaction, "", "legacy: roll back a single transaction by UUID")
 	fs.StringVar(&acceptTarget, "accept-target", "", "with --txn: accept one target-identity refusal, by the token that refusal printed")
-	fs.StringSliceVar(&acceptUnrestorable, "accept-unrestorable", nil, "roll back past these newer transactions, named by the refusal, which ran steps Kensa cannot restore; the rollback may write over them and is reported partial (with --start or --txn)")
+	fs.StringSliceVar(&acceptUnrestorable, "accept-unrestorable", nil, "roll back past these newer transactions, named by the refusal, which hold changes no rollback restores; the rollback may write over them and is reported partial (with --start or --txn)")
 	fs.StringVarP(&host, "host", ShortHost, "", "target hostname (required for --start and --txn)")
 	fs.StringVarP(&user, "user", ShortUser, "", "SSH user (default: current user)")
 	fs.IntVarP(&port, "port", ShortPort, 22, "SSH port")
@@ -2026,8 +2026,10 @@ applied is already restored, by its run's own rollback or an earlier one
 (a rolled back or recovered transaction counts only when its safety
 record is clear). With --txn in agent mode, the agent is started before
 these refusals. A rollback is also refused when a newer transaction
-on the host ran a step Kensa cannot restore (a command_exec, for one,
-even one recorded as failed) that the rollback may write over; the
+on the host holds a change no rollback restores (a command_exec, for one,
+even one recorded as failed or finished by kensa recover, or a step
+recorded as failed after it may have written) that the rollback may
+write over; the
 refusal names the command with --accept-unrestorable that rolls it back
 anyway, reported partial.
 A partial rollback
@@ -2830,17 +2832,14 @@ func writeAgentLegsAfterRebootNote(ctx context.Context, w io.Writer, svc *kensa.
 
 // writeAcceptedUnrestorableNote names, under the history table, the
 // transactions whose manual rollback ran with --accept-unrestorable, with
-// the recorded note naming the newer transactions it may have written over.
-// Such a transaction reads rolled_back, which holds for its own steps only,
-// or keeps committed or staged when the rollback also left running state
+// the recorded note naming the newer transactions it may have written over,
+// whatever status the transaction has: rolled_back, which holds for its own
+// steps only, or the status it kept when the rollback left running state
 // not reconciled. A transaction whose record cannot be read is left out of
 // the note.
 func writeAcceptedUnrestorableNote(ctx context.Context, w io.Writer, svc *kensa.Service, txns []api.TransactionRecord) {
 	var lines []string
 	for _, t := range txns {
-		if t.Status != api.StatusRolledBack && t.Status != api.StatusCommitted && t.Status != api.StatusStaged {
-			continue
-		}
 		if notes, err := svc.UnrestorableAccepted(ctx, t.ID); err == nil && len(notes) > 0 {
 			lines = append(lines, fmt.Sprintf("  %s  %s", t.ID, notes[len(notes)-1]))
 		}
@@ -2862,22 +2861,6 @@ func rollbackCommandFor(dbPath string) string {
 		return "kensa rollback"
 	}
 	return "kensa --db " + shellWord(dbPath) + " rollback"
-}
-
-// shellWord quotes s for a POSIX shell when it holds anything but letters,
-// digits and _ . / - + : , = @ %.
-func shellWord(s string) string {
-	plain := s != ""
-	for _, r := range s {
-		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("_./-+:,=@%", r)) {
-			plain = false
-			break
-		}
-	}
-	if plain {
-		return s
-	}
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // withAcceptedUnrestorable returns ctx carrying the transactions named by

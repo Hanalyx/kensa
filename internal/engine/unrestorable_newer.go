@@ -28,15 +28,19 @@ type unrestorableScope struct {
 // restore. The kernel command line is written through /etc/default/grub,
 // /etc/kernel (cmdline, read by kernel-install on BLS systems) or the boot
 // entries and grub.cfg under /boot, which /etc/grub2.cfg and
-// /etc/grub2-efi.cfg link to on EL systems; a crypto subpolicy is applied over the
-// policy that crypto_policy_set records, in /etc/crypto-policies. A manual
-// step runs nothing on the host, so it reaches nothing (the store leaves it
-// out already). Any other such mechanism (command_exec, or one this table
-// does not know) may change anything on the host.
+// /etc/grub2-efi.cfg link to on EL systems; the paths named here are those
+// a saved state is compared against, not every path the step writes:
+// bootguard's own files, including /etc/grub.d/11_kensa_bootguard, its
+// confirm unit and /var/lib/kensa/bootguard, are not among them. A crypto subpolicy is applied over the policy that
+// crypto_policy_set records, in /etc/crypto-policies. command_exec may change
+// anything on the host. A mechanism that is not one of
+// [store.HostUnrestorableMechanisms] runs nothing on the host (manual, or
+// the check steps of kensa check --store) and reaches nothing.
 func scopeOf(m string) unrestorableScope {
-	switch m {
-	case "manual":
+	if !store.IsHostUnrestorable(m) {
 		return unrestorableScope{}
+	}
+	switch m {
 	case "grub_parameter_set", "grub_parameter_remove":
 		return unrestorableScope{prefixes: []string{"/etc/default/grub", "/etc/kernel/", "/etc/grub2", "/boot/"}}
 	case "crypto_policy_subpolicy":
@@ -150,8 +154,9 @@ func RollbackCommand(ctx context.Context) string {
 type rollbackSessionKey struct{}
 
 // WithRollbackSession marks ctx as the rollback of session sessID by
-// kensa rollback --start. A newer transaction of that session is part of
-// the run and is not asked about, and the transactions accepted with
+// kensa rollback --start. A newer transaction of that session is not asked
+// about: --start does not refuse for a change of its own session that no
+// rollback restores, and does not undo it. The transactions accepted with
 // [api.WithAcceptedUnrestorable] were checked against the whole session
 // before any change, so each member's rollback needs only a subset of them.
 func WithRollbackSession(ctx context.Context, sessID string) context.Context {
@@ -163,6 +168,100 @@ func rollbackSession(ctx context.Context) (string, bool) {
 	return s, ok && s != ""
 }
 
+// WrittenReaches reports whether one of written, a newer capturable step
+// recorded as failed that no rollback restored, may have changed what one of
+// targets restores. It does when both are of one mechanism family, or when a
+// path one of them names or writes is, contains or lies under a path the
+// other names or writes. Paths are read from the captured pre-states (see
+// [resourcePaths]); the check reads no host state.
+func WrittenReaches(written []store.WrittenStep, targets []RestoreTarget) bool {
+	for _, w := range written {
+		wp := resourcePaths(w.Mechanism, w.Data)
+		for _, t := range targets {
+			if mechanismFamily(w.Mechanism) == mechanismFamily(t.Mechanism) {
+				return true
+			}
+			for _, tp := range resourcePaths(t.Mechanism, t.Data) {
+				for _, p := range wp {
+					if pathsOverlap(p, tp) {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
+// mechanismFamily groups mechanisms that change the same kind of resource
+// through different handlers: packages, and systemd units.
+func mechanismFamily(m string) string {
+	switch m {
+	case "package_present", "package_absent", "apt_present", "apt_absent":
+		return "package"
+	case "service_enabled", "service_disabled", "service_masked", "service_dbus":
+		return "service"
+	}
+	return m
+}
+
+// impliedPaths are the paths a mechanism writes that its captured pre-state
+// does not name.
+var impliedPaths = map[string][]string{
+	"mount_option_set":          {"/etc/fstab"},
+	"crypto_policy_set":         {"/etc/crypto-policies"},
+	"authselect_feature_enable": {"/etc/authselect", "/etc/pam.d", "/etc/nsswitch.conf"},
+}
+
+// resourcePaths is the absolute paths a step of mechanism m with captured
+// pre-state data names or writes: every whole string value or map key in
+// data that is an absolute path on one line, cleaned, plus m's
+// [impliedPaths].
+func resourcePaths(m string, data map[string]interface{}) []string {
+	out := append([]string(nil), impliedPaths[m]...)
+	collectPaths(reflect.ValueOf(data), &out, 0)
+	return out
+}
+
+func collectPaths(v reflect.Value, out *[]string, depth int) {
+	if depth > 64 {
+		return
+	}
+	switch v.Kind() {
+	case reflect.Interface, reflect.Pointer:
+		if !v.IsNil() {
+			collectPaths(v.Elem(), out, depth+1)
+		}
+	case reflect.String:
+		if s := v.String(); strings.HasPrefix(s, "/") && !strings.ContainsAny(s, "\n\x00") {
+			*out = append(*out, path.Clean(s))
+		}
+	case reflect.Map:
+		iter := v.MapRange()
+		for iter.Next() {
+			collectPaths(iter.Key(), out, depth+1)
+			collectPaths(iter.Value(), out, depth+1)
+		}
+	case reflect.Slice, reflect.Array:
+		for i := 0; i < v.Len(); i++ {
+			collectPaths(v.Index(i), out, depth+1)
+		}
+	}
+}
+
+// pathsOverlap reports whether a and b, cleaned absolute paths, are the
+// same path or one lies under the other. The root overlaps only itself, so
+// a mount point "/" does not reach every file.
+func pathsOverlap(a, b string) bool {
+	if a == b {
+		return true
+	}
+	if a == "/" || b == "/" {
+		return false
+	}
+	return strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/")
+}
+
 // UnrestorableHolders returns the transactions of found that may have
 // changed what targets restores, leaving out those of session (when it is
 // not empty), in found's order.
@@ -172,7 +271,7 @@ func UnrestorableHolders(found []store.NewerUnrestorable, targets []RestoreTarge
 		if session != "" && n.SessionID == session {
 			continue
 		}
-		if UnrestorableReaches(n.Mechanisms, targets) {
+		if UnrestorableReaches(n.Mechanisms, targets) || WrittenReaches(n.Written, targets) {
 			out = append(out, n)
 		}
 	}
@@ -202,12 +301,13 @@ func RestoreTargetsOf(applyResults []api.StepResult, preStates []api.PreState) [
 	return out
 }
 
-// RestoreTargetsForRecord is what a manual rollback of record may restore,
-// as [Engine.RollbackTransaction] builds it before its checks: the steps
-// that applied, plus the steps its safety record marker still lists as
-// pending, which the rollback restores from their captured pre-states. The
-// --start pre-check uses it so that it sees every target a member's own
-// check can see.
+// RestoreTargetsForRecord is what a manual rollback of record may restore:
+// the steps that applied, plus the steps its safety record marker still
+// lists as pending, which the rollback restores from their captured
+// pre-states. [Engine.RollbackTransaction] builds its targets with the same
+// helpers and then leaves out steps already restored, so these targets are
+// a superset of each member's. The --start pre-check uses them so that it
+// sees every target a member's own check can see.
 func RestoreTargetsForRecord(record *api.TransactionRecord, marker *store.Resolution) []RestoreTarget {
 	steps := append([]api.StepResult(nil), record.Steps...)
 	if ownPending(record, marker) {
@@ -219,8 +319,8 @@ func RestoreTargetsForRecord(record *api.TransactionRecord, marker *store.Resolu
 
 // unrestorableNewerCheck refuses a manual rollback of target, before any
 // change, while a newer transaction on its host, or one that cannot be
-// ordered against it, ran a step Kensa cannot restore that restoring
-// target may write over, unless the caller accepted exactly those
+// ordered against it, holds a change no rollback restores (see
+// [store.SQLite.NewerUnrestorableOn]) that restoring target may write over, unless the caller accepted exactly those
 // transactions (see [api.WithAcceptedUnrestorable]). Rolling such a
 // transaction back first does not help: no rollback undoes that change.
 // It returns the accepted transactions the rollback proceeds past, which
@@ -285,7 +385,7 @@ func UnrestorableNewerAdvice(subject, command string, holders []store.NewerUnres
 		if h.OrderUnknown {
 			order = ", order against it unknown"
 		}
-		names = append(names, fmt.Sprintf("%s (%s, %s, %s%s)", h.TransactionID, h.RuleID, h.Status, strings.Join(h.Mechanisms, "+"), order))
+		names = append(names, fmt.Sprintf("%s (%s, %s, %s%s)", h.TransactionID, h.RuleID, h.Status, holderSteps(h), order))
 		ids = append(ids, h.TransactionID.String())
 	}
 	sort.Strings(ids)
@@ -293,8 +393,22 @@ func UnrestorableNewerAdvice(subject, command string, holders []store.NewerUnres
 	if len(accepted) > 0 {
 		stale = "; the transactions --accept-unrestorable named do not match these"
 	}
-	return fmt.Sprintf("%s is not rolled back and nothing was changed: newer transactions on the same host ran steps Kensa cannot restore, which may have changed the host even when recorded as failed, and restoring its saved state may write over those changes: %s%s. No rollback undoes those changes, so rolling them back first does not help. To roll it back anyway, accepting that it may write over them, run: %s --accept-unrestorable=%s with the same connection flags; the rollback is then reported partial and names them",
+	return fmt.Sprintf("%s is not rolled back and nothing was changed: newer transactions on the same host ran steps whose changes no rollback restores, which may have changed the host even when recorded as failed or cut off, and restoring its saved state may write over those changes: %s%s. No rollback undoes those changes, so rolling them back first does not help. To roll it back anyway, accepting that it may write over them, run: %s --accept-unrestorable=%s with the same connection flags; the rollback is then reported partial and names them",
 		subject, strings.Join(names, ", "), stale, command, strings.Join(ids, ","))
+}
+
+// holderSteps names the steps that make h a holder: its mechanisms Kensa
+// cannot restore, and each failed capturable step as "failed <mechanism>".
+func holderSteps(h store.NewerUnrestorable) string {
+	parts := append([]string(nil), h.Mechanisms...)
+	seen := map[string]bool{}
+	for _, w := range h.Written {
+		if !seen[w.Mechanism] {
+			seen[w.Mechanism] = true
+			parts = append(parts, "failed "+w.Mechanism)
+		}
+	}
+	return strings.Join(parts, "+")
 }
 
 // UnrestorableAcceptedNote is the detail a rollback that proceeded past

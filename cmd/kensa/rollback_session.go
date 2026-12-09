@@ -102,9 +102,9 @@ func toListSessionRows(ctx context.Context, s *store.SQLite, sessions []*store.S
 }
 
 // acceptedUnrestorableLabel marks, in the text displays, a transaction whose
-// manual rollback ran with --accept-unrestorable: its status reads
-// rolled_back, which holds for its own steps, while the newer changes it
-// was accepted past may have been written over.
+// manual rollback ran with --accept-unrestorable: whatever its status says
+// holds for its own steps only, while the newer changes it was accepted
+// past may have been written over.
 const acceptedUnrestorableLabel = "with --accept-unrestorable past changes Kensa cannot restore"
 
 // sessionTxnMarks is the parenthesized note after a transaction's status in

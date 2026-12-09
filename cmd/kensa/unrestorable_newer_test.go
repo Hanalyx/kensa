@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -358,5 +359,111 @@ func TestRollback_TxnChecksTheAcceptanceBeforeReachingTheHost(t *testing.T) {
 	}
 	if _, serr := os.Stat(touched); serr == nil {
 		t.Fatal("the host was reached before the acceptance was checked")
+	}
+}
+
+// storeChecksOn records, in the store at dbPath, a kensa check --store run
+// on host of two failing checks, through the path kensa check takes.
+func storeChecksOn(t *testing.T, dbPath, host string) {
+	t.Helper()
+	ctx := context.Background()
+	s, err := store.OpenSQLite(ctx, dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	rules, result := makeScanResult(t, []string{"check-a", "check-b"})
+	for i := range result.Transactions {
+		result.Transactions[i].Status = api.StatusRolledBack // what kensa check records for a failing check
+		result.Transactions[i].Steps[0].Success = false
+	}
+	sess := &store.Session{ID: uuid.New(), StartedAt: time.Now().UTC(), Hostname: host, Subcommand: "check"}
+	if _, err := persistScanResult(ctx, s, host, rules, result, sess); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Checks stored with kensa check --store before and after a remediation
+// on the same host do not hold its rollback: a check runs nothing on the
+// host. The rollback runs and restores the file.
+//
+// @spec cli-rollback-session-aware
+// @ac AC-23
+func TestRollback_StoredChecksDoNotHoldIt(t *testing.T) {
+	t.Run("cli-rollback-session-aware/AC-23", func(t *testing.T) {})
+	const host = "fixture.invalid"
+	localSSH(t)
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "issue")
+	if err := os.WriteFile(path, []byte("original\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(t.TempDir(), "store.db")
+	storeChecksOn(t, dbPath, host)
+	sid := remediateSession(t, dbPath, host, writeRule("write-a", path, "A"))
+	storeChecksOn(t, dbPath, host)
+	for _, mode := range []string{"--txn", "--start"} {
+		target := sid
+		if mode == "--txn" {
+			target = txnsOf(t, dbPath, sid)[0].String()
+		}
+		if err := runRollback(context.Background(), dbPath, []string{mode, target, "--host=" + host, "--quiet"}); err != nil {
+			t.Fatalf("%s with stored checks around it was refused: %v", mode, err)
+		}
+		if b, _ := os.ReadFile(path); string(b) != "original\n" {
+			t.Fatalf("%s did not restore the file: %q", mode, b)
+		}
+		if mode == "--txn" {
+			sid = remediateSession(t, dbPath, host, writeRule("write-a", path, "A"))
+			storeChecksOn(t, dbPath, host)
+		}
+	}
+}
+
+// History lists a transaction whose rollback ran with --accept-unrestorable
+// whatever status it kept, partially_applied and rollback_failed among
+// them, with the recorded note.
+//
+// @spec cli-rollback-session-aware
+// @ac AC-23
+func TestHistory_ListsAnAcceptedRollbackWhateverStatusItKept(t *testing.T) {
+	t.Run("cli-rollback-session-aware/AC-23", func(t *testing.T) {})
+	const host = "fixture.invalid"
+	for _, status := range []string{"partially_applied", "rollback_failed", "errored"} {
+		t.Run(status, func(t *testing.T) {
+			localSSH(t)
+			dir := t.TempDir()
+			if err := os.Chmod(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, "a")
+			if err := os.WriteFile(path, []byte("original\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			dbPath := filepath.Join(t.TempDir(), "store.db")
+			sid := remediateSession(t, dbPath, host, writeRule("write-a", path, "A"))
+			target := txnsOf(t, dbPath, sid)[0]
+			newer := uuid.New()
+			db, err := sql.Open("sqlite", dbPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Exec(`UPDATE transactions SET status = ? WHERE id = ?`, status, target.String()); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Exec(`INSERT INTO rollback_events (transaction_id, step_index, source, executed_at, success, detail) VALUES (?, -1, ?, ?, 0, ?)`,
+				target.String(), store.SourceUnrestorableAccepted, time.Now().UTC().Format(time.RFC3339Nano), "it ran with --accept-unrestorable past changes Kensa cannot restore, made by "+newer.String()+" (x), and may have written over them"); err != nil {
+				t.Fatal(err)
+			}
+			_ = db.Close()
+			out, _ := captureRunCLI([]string{"--db", dbPath, "history"}, t)
+			ai := strings.Index(out, "rolled back with --accept-unrestorable")
+			if ai < 0 || !strings.Contains(out[ai:], target.String()) || !strings.Contains(out[ai:], newer.String()) {
+				t.Fatalf("history does not list the accepted rollback of a transaction that kept %s:\n%s", status, out)
+			}
+		})
 	}
 }

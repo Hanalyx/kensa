@@ -160,8 +160,10 @@ func TestAStaleAcceptanceIsRefusedBeforeAnyChange(t *testing.T) {
 // What counts depends on what the newer step can reach: a command_exec
 // reaches anything; a kernel command line change reaches only a step whose
 // saved state names /etc/default/grub or /boot; a crypto subpolicy reaches
-// crypto_policy_set and a step under /etc/crypto-policies. A newer change
-// on another host, an older one, and one that failed to apply never count.
+// crypto_policy_set and a step under /etc/crypto-policies. manual, the
+// check steps of kensa check --store, and any other mechanism that is not
+// one that runs on the host reach nothing. A newer change on another host
+// and an older one do not count; one recorded as failed does.
 //
 // @spec cli-rollback-session-aware
 // @ac AC-23
@@ -176,7 +178,8 @@ func TestOnlyANewerUnrestorableChangeThatCanReachTheRestoredStateCounts(t *testi
 	}{
 		{"command_exec over any file", "file_content", map[string]interface{}{"path": "/etc/issue"}, "command_exec", true},
 		{"manual records no host change", "file_content", map[string]interface{}{"path": "/etc/issue"}, "manual", false},
-		{"an unknown mechanism over any file", "file_content", map[string]interface{}{"path": "/etc/issue"}, "custom_noncap", true},
+		{"a mechanism that runs nothing on the host", "file_content", map[string]interface{}{"path": "/etc/issue"}, "custom_noncap", false},
+		{"a check step", "file_content", map[string]interface{}{"path": "/etc/issue"}, "check", false},
 		{"grub over an ssh key", "file_permissions", map[string]interface{}{"path": "/etc/ssh/ssh_host_rsa_key"}, "grub_parameter_set", false},
 		{"grub over /etc/default/grub", "config_set", map[string]interface{}{"path": "/etc/default/grub", "key": "GRUB_TIMEOUT"}, "grub_parameter_set", true},
 		{"grub over /etc/kernel/cmdline", "file_content", map[string]interface{}{"path": "/etc/kernel/cmdline"}, "grub_parameter_set", true},

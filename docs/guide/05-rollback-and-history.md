@@ -300,7 +300,7 @@ unreleased development build of this change) or one edited by hand. There:
 - a newer transaction recorded under the same host name that still holds a
   change Kensa can restore: a step that applied and that neither its run's
   rollback nor a manual rollback restored. A step that failed to apply does
-  not count. The refusal names the transactions and the `kensa rollback --txn`
+  not count here; the next item covers it. The refusal names the transactions and the `kensa rollback --txn`
   commands that undo them. When the order of each is known they are listed
   newest first; run them in that order. Once each
   rollback succeeds, or ends with its files restored and running state not
@@ -309,32 +309,44 @@ unreleased development build of this change) or one edited by hand. There:
   which of two transactions recorded before this release came last, it
   undoes neither; check the host by hand. The same refusal applies to
   `--start`.
-- a newer transaction recorded under the same host name that ran a step Kensa
-  cannot restore, such as a `command_exec`, which the rollback may write over,
-  even if that step was recorded as failed: it may have changed the host before
-  it failed. A `manual` step runs nothing on the host and does not count. No rollback undoes such a step, so rolling it back first does not
-  help. The refusal names each such transaction, its rule and mechanism, and
-  the command to run instead: the same rollback with
-  `--accept-unrestorable=<id>[,<id>]`, naming exactly those transactions, and
-  with `--db` when the transaction log is not the default one. That
-  rollback restores the older change and is reported partial, naming them; it
-  is never reported as a success. A set that names any other transaction, or
-  one given when none is needed, is refused before anything changes. A
-  `command_exec` step may change anything on the host, so a single
+- a newer transaction recorded under the same host name, or one Kensa cannot
+  order against this one, that holds a change no rollback restores and that
+  the rollback may write over:
+  - a `command_exec`, `grub_parameter_set`, `grub_parameter_remove` or
+    `crypto_policy_subpolicy` step, even one recorded as failed, since it may
+    have changed the host before it failed, and also when `kensa recover`
+    finished its transaction after the run was cut off;
+  - a capturable step recorded as failed that no rollback restored, since its
+    handler may have written before it failed. It counts only against a step
+    of the same mechanism, or of the same package or service family, or one
+    whose path is, contains or lies under a path it names or writes.
+
+  A `manual` step and the checks `kensa check --store` records run nothing on
+  the host and do not count. No rollback undoes these changes, so rolling the
+  newer transaction back first does not help. The refusal names each such
+  transaction, its rule and mechanisms, and the command to run instead: the
+  same rollback with `--accept-unrestorable=<id>[,<id>]`, naming exactly those
+  transactions, and with `--db` when the transaction log is not the default
+  one. That rollback restores the older change and is reported partial,
+  naming them; it is never reported as a success. A set that names any other
+  transaction, or one given when none is needed, is refused before anything
+  changes. A `command_exec` step may change anything on the host, so a single
   newer one makes every older rollback on that host need the flag. A
   `grub_parameter_set` or `grub_parameter_remove` step counts only against a
   change whose saved state names a path under `/etc/default/grub`,
-  `/etc/kernel` or `/boot`, or starting with `/etc/grub2`, and a `crypto_policy_subpolicy` step only against `crypto_policy_set` or a
-  path under `/etc/crypto-policies`. With `--start`, the session's own
-  transactions do not count, the set is checked against the whole session
-  before anything changes, and an accepted rollback is listed as partial and
-  accepted while `--start` goes on to the older transactions. The text output
-  of `kensa history`, `kensa rollback --info` and `kensa rollback --list
-  --detail` marks a transaction rolled back this way, also when its status
-  stays `committed` because running state was not reconciled, and `kensa
-  history` names the newer transactions. Check the host
-  with `kensa check` afterwards, and remediate again where the newer change
-  is still needed.
+  `/etc/kernel` or `/boot`, or starting with `/etc/grub2`. These are the
+  paths compared, not every path a grub step writes. A
+  `crypto_policy_subpolicy` step counts only against `crypto_policy_set` or a
+  path under `/etc/crypto-policies`. With `--start`, a transaction of the
+  session itself does not count: `--start` does not refuse for such a change
+  the session made, and does not undo it. The set is checked against the
+  whole session before anything changes, and an accepted rollback is listed
+  as partial and accepted while `--start` goes on to the older transactions.
+  The text output of `kensa history`, `kensa rollback --info` and `kensa
+  rollback --list --detail` marks a transaction rolled back this way, whatever
+  status it kept, and `kensa history` names the newer transactions. Check the
+  host with `kensa check` afterwards, and remediate again where the newer
+  change is still needed.
 
 A step already restored is not restored again: its pre-state was written
 back, and older transactions may have been rolled back since. A rollback skips
