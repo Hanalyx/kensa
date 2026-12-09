@@ -112,11 +112,15 @@ is not seen.
 transaction in place, lists those as not attempted, and exits non-zero; run
 it again once the cause is fixed. A partial rollback also stops it, except
 one of `audit_rule_set`, `sysctl_set`, `mount_option_set` or
-`kernel_module_disable` with no step failed, on a transaction whose record has
-nothing pending or unresolved, and whose outcome was recorded: these restore
-the files the change wrote and leave
+`kernel_module_disable` that reports the files the change wrote restored, with
+no step failed, on a transaction whose record has nothing pending or
+unresolved, and whose outcome was recorded: these leave
 only the running state, and files rebuilt from them at boot (such as
-`/etc/audit/audit.rules`). Kensa does not reconcile those: follow the remedy
+`/etc/audit/audit.rules`). An `audit_rule_set` rollback that left
+`/etc/audit/audit.rules` or `/etc/audit/audit.rules.prev` other than as
+captured, for example after another reload of the audit rules since the
+change, does not report that, and it stops `--start` like any other partial.
+An agent from an earlier release reports no partial that way. Kensa does not reconcile those: follow the remedy
 the warning names. A reboot covers only part of it. It reloads the restored
 files, which is not always the value captured before the change: a value set
 by hand at runtime is not set again, and a module loaded by hand is not loaded

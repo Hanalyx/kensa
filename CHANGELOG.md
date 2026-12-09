@@ -663,6 +663,19 @@ any pair).
 
 ### Fixed
 
+- **An `audit_rule_set` rollback that kept `/etc/audit/audit.rules` or
+  `audit.rules.prev` no longer lets `kensa rollback --start` continue.** Such
+  a rollback restores the rule's drop-in but leaves a file other than as
+  captured, for example after another reload of the audit rules since the
+  change. It was recorded as "files restored, running state pending", and
+  `--start` went on to roll back older transactions. It is now a partial that
+  stops `--start` and `--txn` of older transactions, as any partial that may
+  leave a file unrestored does. A partial of `audit_rule_set`, `sysctl_set`,
+  `mount_option_set` or `kernel_module_disable` counts as files restored only
+  when the handler reports it, at each place it reports one after restoring
+  the file. An agent from an earlier release does not report it, so with an
+  older agent every such partial stops `--start`.
+
 - **A remediation whose captured pre-state holds text that is not valid
   UTF-8 is refused before any change.** The transaction log cannot store such
   text byte for byte, so a later `kensa rollback` wrote altered bytes and
