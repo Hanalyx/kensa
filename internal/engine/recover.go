@@ -405,7 +405,7 @@ func (e *Engine) recoverReport(ctx context.Context, transport api.Transport, hos
 		}
 		rb := e.rollback(rc, transport, attempted, preStates, "recovery")
 		if terminal {
-			report.Results = append(report.Results, e.resumeOutcome(rc, entry, record, rb))
+			report.Results = append(report.Results, e.resumeOutcome(rc, entry, record, preStates, rb))
 			report.unconfirmed(entry.TxnID, x.unknownSteps())
 			continue
 		}
@@ -679,7 +679,7 @@ func ResumableRestoration(record *api.TransactionRecord, marker *store.Resolutio
 // writes one: restored steps leave the pending list, and the record becomes
 // rolled_back only when nothing is left. A step whose completion is unknown
 // stays pending and the record is marked unknown again.
-func (e *Engine) resumeOutcome(ctx context.Context, entry api.JournalEntry, record *api.TransactionRecord, rb []api.RollbackResult) *api.TransactionResult {
+func (e *Engine) resumeOutcome(ctx context.Context, entry api.JournalEntry, record *api.TransactionRecord, preStates []api.PreState, rb []api.RollbackResult) *api.TransactionResult {
 	x := executionOf(ctx)
 	now := time.Now().UTC()
 	result := &api.TransactionResult{
@@ -726,7 +726,11 @@ func (e *Engine) resumeOutcome(ctx context.Context, entry api.JournalEntry, reco
 		result.Error = errors.Join(result.Error, fmt.Errorf("reload the resumed restoration: %w", err))
 	case marker == nil || marker.Resolved:
 		result.Status = api.StatusRolledBack
-		result.HostUnchanged = true
+		// Resuming restores the capturable steps only. A step Kensa cannot
+		// restore that the cut run may have run stays, so the host is not
+		// provably unchanged; the pre-states let the caller name it.
+		result.PreStates = preStates
+		result.HostUnchanged = !mayHaveRunUnrestorable(preStates)
 		result.RolledBackAt = &now
 		result.Envelope.Decision = api.StatusRolledBack
 	default:

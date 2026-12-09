@@ -153,13 +153,17 @@ var infoFlagGroups = []flagGroup{
 }
 
 // rollbackFlagGroups defines the --help layout for `kensa
-// rollback` (C-049). Mode flags first; Target options gate
-// only the executing modes (--start / --txn); Output applies
-// to all modes.
+// rollback` (C-049). Mode flags first; Rollback options and
+// Target options gate only the executing modes (--start / --txn);
+// Output applies to all modes.
 var rollbackFlagGroups = []flagGroup{
 	{
 		title: "Mode (pick one)",
 		flags: []string{"list", "info", "start", "txn", "accept-target", "detail"},
+	},
+	{
+		title: "Rollback options (with --start or --txn)",
+		flags: []string{"accept-unrestorable"},
 	},
 	{
 		title: "Target options (required for --start and --txn)",

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sort"
 	"strings"
 
 	"github.com/google/uuid"
@@ -192,6 +193,10 @@ type commandContext struct {
 	// so a recover command printed to accept a token repeats
 	// --acknowledge-quiescence and acts as that command did.
 	Acknowledge bool
+	// AcceptUnrestorable is the --accept-unrestorable set of the rollback
+	// --txn being answered, which the rollback command printed to accept a
+	// token repeats, so the two acceptances do not drop each other.
+	AcceptUnrestorable []uuid.UUID
 }
 
 // directSSH reports whether this run is in direct SSH mode
@@ -243,7 +248,21 @@ func targetCommand(verb string, cc commandContext, id uuid.UUID, token string) s
 	if cc.Acknowledge && verb == "recover" {
 		cmd += " --acknowledge-quiescence"
 	}
-	return cmd + " --accept-target " + token
+	cmd += " --accept-target " + token
+	if verb == "rollback" && len(cc.AcceptUnrestorable) > 0 {
+		cmd += " --accept-unrestorable=" + joinIDs(cc.AcceptUnrestorable)
+	}
+	return cmd
+}
+
+// joinIDs is ids, sorted, joined with commas.
+func joinIDs(ids []uuid.UUID) string {
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, id.String())
+	}
+	sort.Strings(out)
+	return strings.Join(out, ",")
 }
 
 // shellWord quotes s for a POSIX shell when it holds anything beyond a
@@ -359,6 +378,12 @@ func precheckRollbackConn(ctx context.Context, dbPath string, hostCfg api.HostCo
 	outcome, observed, probeErr := targetid.Probe(ctx, tr, false)
 	pc.outcome, pc.observed = outcome, observed
 	cc := commandContext{Host: hostCfg, DBPath: dbPath}
+	if sessID == uuid.Nil {
+		// A single --txn: its printed command keeps the operator's
+		// --accept-unrestorable. A session's commands do not take the
+		// session's set: each transaction's own refusal names its own.
+		cc.AcceptUnrestorable = api.AcceptedUnrestorable(ctx)
+	}
 	refusals := make([]*api.TargetIdentityError, len(records))
 	refused, tokenless := 0, 0
 	for i, rec := range records {

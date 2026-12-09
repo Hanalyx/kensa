@@ -297,8 +297,9 @@ spec:
               rollback nor a manual rollback restored; and
               no runtime-residue outcome is recorded for
               it. A step that failed to apply is not
-              counted: Kensa does not reverse it, so no
-              command could clear it. The same host reached
+              counted here: Kensa does not reverse it, so
+              rolling its transaction back would not clear
+              it; C-13 counts it. The same host reached
               under another name is not matched. Order is by start
               order; two transactions recorded before the
               start order existed are ordered by recorded
@@ -348,6 +349,119 @@ spec:
               safety record that is not clear,
               dconf_set included, is not recorded, and a
               failed step outranks a partial one.
+          type: business
+          enforcement: error
+        - id: C-13
+          description: |
+              A manual rollback of a transaction (--start,
+              --txn, or the library's Rollback) MUST be
+              refused, before any step of it is undone,
+              when another transaction recorded under the
+              same host name started after it, or cannot be
+              ordered against it (a transaction with no
+              start order, such as one recorded by kensa
+              check --store, cannot), holds a change no
+              rollback restores, and may have changed what
+              the rollback restores, unless the operator
+              names exactly those transactions with
+              --accept-unrestorable (in the library,
+              api.WithAcceptedUnrestorable). Such a change
+              is one of: a recorded command_exec,
+              grub_parameter_set, grub_parameter_remove or
+              crypto_policy_subpolicy step, whatever its
+              recorded success, since one that failed may
+              have changed the host before it failed; such
+              a step's pre-state marker in a transaction
+              that records no step, such as one kensa
+              recover finished (the step may have run) or
+              one that stopped before its first step (it
+              did not, and this over-refuses); and a
+              capturable step
+              recorded as failed that no rollback restored,
+              since its handler may have written before it
+              failed. The status of that transaction does
+              not matter. A step of any other mechanism
+              that is not capturable runs nothing on the
+              host and does not count (manual, and the
+              check steps of kensa check --store). A
+              command_exec step counts against every
+              rollback; this host-wide scope is why a
+              single newer command_exec makes an older
+              rollback need the acceptance. A
+              grub_parameter_set or grub_parameter_remove
+              step counts only against a step whose saved
+              state names a path under /etc/default/grub,
+              /etc/kernel or /boot, or starting with
+              /etc/grub2; a crypto_policy_subpolicy step
+              counts only against crypto_policy_set and a
+              step whose saved state names a path under
+              /etc/crypto-policies. A failed capturable
+              step counts against a step when a path one's
+              saved state names, or one Kensa lists for
+              mount_option_set (/etc/fstab),
+              crypto_policy_set or
+              authselect_feature_enable, is, contains or
+              lies under a path the other names or lists
+              (a mount point is not such a path); or when
+              both are package steps (any package against
+              any package), systemd unit steps (any unit
+              against any unit) or audit_rule_set steps
+              (one kernel rule set), since how one such
+              resource changes another is not known here;
+              or when both name the same SELinux boolean,
+              mount, kernel module ("-" and "_" the same)
+              or sysctl key ("/" and "." the same; spaces
+              trimmed; net.ipv4.ip_forward and the
+              net.ipv4.conf.*.forwarding keys as one key,
+              since writing IPv4 forwarding makes the
+              kernel rewrite
+              net.ipv4.conf.all.accept_redirects,
+              conf.default.forwarding and each device's
+              forwarding (from a reading of the kernel
+              code); the net.ipv4.conf.*.accept_redirects
+              keys grouped with them, the others to fail
+              closed; and the net.ipv6.conf.*.forwarding
+              keys as one key);
+              or, for two config_set or two
+              mount_option_set steps, only when they are on
+              the same line. Only when one of them names
+              none of these does a match of mechanism
+              decide it. A failed package step therefore
+              holds every older package rollback on the
+              host, a failed unit step every older unit
+              rollback, and a failed audit_rule_set step
+              every older audit_rule_set rollback.
+              These are the paths compared, not every path
+              a mechanism writes. The refusal names
+              each such transaction (id, rule, status and
+              mechanisms, a failed capturable one as
+              "failed <mechanism>") and the exact command
+              with --accept-unrestorable, naming the
+              transaction log with --db when it is not the
+              default. A set that names any other
+              transaction, or any given when none is
+              needed, is refused before any change. With
+              --start, a transaction of the session itself
+              does not count: --start does not refuse for
+              such a change made by the session and does
+              not undo it. The set is checked against the
+              whole session before any change, over a
+              superset of the targets each member's
+              rollback restores. A rollback that proceeds
+              this way MUST be reported partial, never a
+              success, naming those transactions; when its
+              own outcome is recorded, the acceptance is
+              recorded with it, and --start goes on to the
+              older transactions. The acceptance is
+              recorded in the same write as the rollback's
+              outcome, or not at all. The text output of
+              kensa history, rollback --info and rollback
+              --list --detail marks a transaction whose
+              recorded rollback ran this way, whatever
+              status it kept, beside any other recorded
+              outcome mark; history names the newer
+              transactions. This check comes after the one
+              in C-12.
           type: business
           enforcement: error
     acceptance_criteria:
@@ -572,9 +686,10 @@ spec:
               A rollback whose outcome could not be
               recorded keeps older ones waiting. A newer
               transaction whose only open step failed to
-              apply holds nothing: a session of a good
-              change, a failed apply and a good change is
-              rolled back whole by --start. Where the
+              apply holds nothing for this check: a session
+              of a good change, a failed apply and a good
+              change is rolled back whole by --start (C-13
+              counts a failed step outside the session). Where the
               refusal names a rollback to run first,
               running it unblocks the older rollback; the
               advice names only --txn commands, newest
@@ -609,5 +724,93 @@ spec:
               TestTheGateCountsEveryNewerTransactionThatMayHoldAChange
               and TestNewerRevertibleOn.
           references_constraints: [C-12]
+          priority: critical
+        - id: AC-23
+          description: |
+              An older rollback under a newer command_exec
+              transaction on the same host is refused, with
+              nothing changed, naming the newer transaction,
+              its rule and mechanism and the command with
+              --accept-unrestorable, with --db when the log
+              is not the default; that command, run as
+              printed with --txn or --start, restores the
+              older change and is reported partial naming
+              the newer one (--start: partial, accepted, and
+              non-zero exit), with the acceptance recorded
+              in the same write as the outcome: when that
+              write fails, neither is recorded and the
+              command can be run again.
+              A set naming another transaction, one more
+              than needed, or one given when none is needed
+              is refused with nothing changed; the flag
+              outside --start or --txn, or a value that is
+              not an id, is a usage error, given before the
+              host is reached. A newer member of
+              the session being rolled back does not count
+              with --start.
+              A newer grub step counts only over a saved
+              state naming /etc/default/grub, /etc/kernel,
+              /boot or /etc/grub2*, also through "." or ".."
+              (not over file content that mentions /boot), a
+              subpolicy only over crypto_policy_set or
+              /etc/crypto-policies. A newer step recorded
+              as failed counts, and so does a newer
+              command_exec that kensa recover finished
+              after its run was cut off. A newer capturable
+              step recorded as failed counts, transactional
+              or not, over the same path, the same sysctl
+              key (also written with "/", and a coupled
+              forwarding key, including an IPv4
+              accept_redirects step against an older
+              ip_forward), the same config_set key
+              line, /etc/fstab for mount_option_set, the
+              same kernel module written with "-" or "_",
+              any package against any package (an apt
+              install against another package's removal, a
+              package removal against another's), any unit
+              against any unit, and any audit_rule_set
+              against any; not over another file, another
+              key of the same file, another sysctl key,
+              the other IP family's forwarding key, another
+              kernel module, another mount, or a path under
+              a remounted mount point. A failed step a
+              manual rollback restored, as a step its run's
+              safety record left pending, which records it
+              restored in rollback_events, does not count,
+              and the older rollback then runs. A newer
+              manual step,
+              any step of a mechanism that runs nothing on
+              the host, checks stored by kensa check
+              --store before or after the target, a change
+              on another host, and an older change with a
+              known order do not count; a transaction with
+              no start order counts as order unknown. Every
+              registered handler that is not capturable is
+              manual or counted, and every capturable one
+              has a failed-step scope. The --start pre-check
+              counts a member's pending step. The text
+              output of history, --info and --list --detail
+              marks the accepted transaction whatever
+              status it kept, beside the runtime-residue
+              mark when both are recorded, and history
+              names the newer one. Locked by
+              TestRollback_AnUnrestorableNewerChangeNeedsTheNamedAcceptance,
+              TestRollback_TheAcceptedOutcomeIsShownInTheTextDisplays,
+              TestRollback_AnAcceptedRollbackWithRuntimeResidueShowsBoth,
+              TestRollback_TxnChecksTheAcceptanceBeforeReachingTheHost,
+              TestAnOlderRollbackUnderAnUnrestorableNewerChangeIsRefusedOrPartial,
+              TestTheAcceptanceIsRecordedWithTheRollbackOrNotAtAll,
+              TestAStaleAcceptanceIsRefusedBeforeAnyChange,
+              TestOnlyANewerUnrestorableChangeThatCanReachTheRestoredStateCounts,
+              TestANewerFailedCapturableStepCountsAgainstWhatItMayHaveWritten,
+              TestAStoredCheckDoesNotHoldARollback,
+              TestANewerUnrestorableStepFinishedByRecoverCounts,
+              TestRollback_StoredChecksDoNotHoldIt,
+              TestHistory_ListsAnAcceptedRollbackWhateverStatusItKept,
+              TestThePreCheckCountsAMembersPendingSteps,
+              TestEveryHandlerKensaCannotRestoreIsCounted,
+              TestEveryCapturableHandlerHasAFailedStepScope
+              and TestAFailedStepAManualRollbackRestoredNoLongerHoldsAnOlderOne.
+          references_constraints: [C-13]
           priority: critical
     tags: [cli, rollback, session, store, phase-4, c-049]

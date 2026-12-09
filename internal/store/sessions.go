@@ -324,6 +324,10 @@ type SessionTxn struct {
 	// a rollback restored the files the transaction wrote and left
 	// running state not reconciled, and the status was kept.
 	FilesRestored bool
+	// AcceptedUnrestorable is true when a manual rollback of the
+	// transaction ran with --accept-unrestorable past newer changes Kensa
+	// cannot restore, and the acceptance was recorded.
+	AcceptedUnrestorable bool
 }
 
 // TransactionsForSession returns the slim per-rule projection
@@ -339,7 +343,7 @@ type SessionTxn struct {
 // transactions for the same rule within one session.
 func (s *SQLite) TransactionsForSession(ctx context.Context, sessID uuid.UUID) ([]SessionTxn, error) {
 	rows, err := s.db.QueryContext(ctx, `
-        SELECT t.rule_id, t.host_id, t.status, t.severity, `+standingResidue+`
+        SELECT t.rule_id, t.host_id, t.status, t.severity, `+standingResidue+`, `+acceptedUnrestorable+`
         FROM transactions t
         WHERE t.session_id = ?
         ORDER BY t.started_at ASC`,
@@ -353,7 +357,7 @@ func (s *SQLite) TransactionsForSession(ctx context.Context, sessID uuid.UUID) (
 	var out []SessionTxn
 	for rows.Next() {
 		var t SessionTxn
-		if err := markScan(rows.Scan(&t.RuleID, &t.HostID, &t.Status, &t.Severity, &t.FilesRestored)); err != nil {
+		if err := markScan(rows.Scan(&t.RuleID, &t.HostID, &t.Status, &t.Severity, &t.FilesRestored, &t.AcceptedUnrestorable)); err != nil {
 			return nil, fmt.Errorf("store: scan session txn: %w", err)
 		}
 		out = append(out, t)

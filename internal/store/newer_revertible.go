@@ -95,9 +95,10 @@ func startedAfter(c, t orderKey, legacyMax int64) (newer, known bool) {
 // pre-state underneath such a transaction, and that transaction's pre-state
 // later, would leave the state between the two changes.
 //
-// A step that failed to apply is not counted: Kensa does not reverse a
-// failed step, so no command could clear it, and counting it would refuse
-// every older rollback on the host for good.
+// A step that failed to apply is not counted here: Kensa does not reverse a
+// failed step, so rolling its transaction back first would not clear it.
+// [SQLite.NewerUnrestorableOn] counts it instead, as a change no rollback
+// restores, which the operator may accept.
 func (s *SQLite) NewerRevertibleOn(ctx context.Context, keys []string, target uuid.UUID) ([]NewerRevertible, error) {
 	var tk orderKey
 	var tseq sql.NullInt64
@@ -379,6 +380,9 @@ func (s *SQLite) PersistRuntimeResidue(ctx context.Context, txnID uuid.UUID, res
 		); err != nil {
 			return s.busy(fmt.Errorf("store: insert rollback event (step %d): %w", r.StepIndex, err))
 		}
+	}
+	if err := insertAcceptedNote(ctx, tx, txnID, rolledBackAt); err != nil {
+		return s.busy(err)
 	}
 	return s.busy(tx.Commit())
 }

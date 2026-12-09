@@ -1770,6 +1770,7 @@ func openAgentBound(ctx context.Context, hostCfg api.HostConfig, bind func(conte
 }
 
 func runRollback(ctx context.Context, dbPath string, args []string) error {
+	ctx = engine.WithRollbackCommand(ctx, rollbackCommandFor(dbPath))
 	args = rewriteLegacyLongForm(args, map[string]bool{
 		"host": true, "user": true, "port": true, "key": true,
 		"sudo": true, "txn": true, "list": true, "info": true,
@@ -1788,8 +1789,9 @@ func runRollback(ctx context.Context, dbPath string, args []string) error {
 		startSpec string
 		detail    bool
 		// Legacy --txn UUID (preserved):
-		txnIDStr     string
-		acceptTarget string
+		txnIDStr           string
+		acceptTarget       string
+		acceptUnrestorable []string
 		// Target/transport flags (used by --start and --txn):
 		host         string
 		user         string
@@ -1808,6 +1810,7 @@ func runRollback(ctx context.Context, dbPath string, args []string) error {
 	fs.BoolVar(&detail, "detail", false, "include per-step breakdown (composes with --list / --info)")
 	fs.StringVarP(&txnIDStr, "txn", ShortTransaction, "", "legacy: roll back a single transaction by UUID")
 	fs.StringVar(&acceptTarget, "accept-target", "", "with --txn: accept one target-identity refusal, by the token that refusal printed")
+	fs.StringSliceVar(&acceptUnrestorable, "accept-unrestorable", nil, "roll back past these newer transactions, named by the refusal, which hold changes no rollback restores; the rollback may write over them and is reported partial (with --start or --txn)")
 	fs.StringVarP(&host, "host", ShortHost, "", "target hostname (required for --start and --txn)")
 	fs.StringVarP(&user, "user", ShortUser, "", "SSH user (default: current user)")
 	fs.IntVarP(&port, "port", ShortPort, 22, "SSH port")
@@ -1859,6 +1862,9 @@ func runRollback(ctx context.Context, dbPath string, args []string) error {
 	}
 	// --detail is a render modifier — composes with --list and
 	// --info but not the executing modes.
+	if fs.Changed("accept-unrestorable") && startSpec == "" && txnIDStr == "" {
+		return NewUsageError("--accept-unrestorable applies only with --start or --txn")
+	}
 	if detail && (startSpec != "" || txnIDStr != "") {
 		return NewUsageError("--detail is a render modifier; it doesn't compose with --start or --txn (the executing modes)")
 	}
@@ -1876,6 +1882,10 @@ func runRollback(ctx context.Context, dbPath string, args []string) error {
 		}
 		return runRollbackInfo(ctx, dbPath, sessID, detail, format, quiet)
 	case startSpec != "":
+		ctx, err := withAcceptedUnrestorable(ctx, fs, acceptUnrestorable)
+		if err != nil {
+			return err
+		}
 		sessID, err := uuid.Parse(startSpec)
 		if err != nil {
 			return WrapUsageError(fmt.Sprintf("--start %q", startSpec), err)
@@ -1892,6 +1902,17 @@ func runRollback(ctx context.Context, dbPath string, args []string) error {
 	if err != nil {
 		return WrapUsageError("invalid --txn UUID", err)
 	}
+	// Checked before anything reaches the host, the agent bootstrap
+	// included. The acceptance rides on ctx from here, so the pre-write
+	// check before an identity marker is written refuses as the rollback
+	// will.
+	ctx, err = withAcceptedUnrestorable(ctx, fs, acceptUnrestorable)
+	if err != nil {
+		return err
+	}
+	// A rollback command a refusal prints keeps the --accept-target token,
+	// so the two acceptances do not drop each other.
+	ctx = withAcceptTargetCommand(ctx, dbPath, acceptTarget)
 	hostCfg, err := buildRollbackHostCfg(fs, host, user, port, keyPath, sudo, sudoPassword)
 	if err != nil {
 		return err
@@ -1919,6 +1940,8 @@ func runRollback(ctx context.Context, dbPath string, args []string) error {
 	if err != nil {
 		return engine.RouteStoreFault(namedFault(txnID, err))
 	}
+	// A marker written for the token gives the machine a new token.
+	ctx = withAcceptTargetCommand(ctx, dbPath, accepted.accept)
 	engineOpts, agentCleanup, err := openAgentBound(ctx, hostCfg, accepted.bindAgent)
 	if err != nil {
 		return accepted.note(err)
@@ -1993,6 +2016,12 @@ Roll back transactions using captured pre-state. Pick ONE mode:
                           first that fails, or is partial and not kept
                           as files restored (needs --host)
   --txn TXN_UUID          legacy: single-transaction rollback (needs --host)
+  --accept-unrestorable ID[,ID]
+                          with --start or --txn: roll back past these
+                          newer transactions, exactly as the refusal
+                          names them, which may hold changes no
+                          rollback restores; the rollback may write over
+                          them and is reported partial
 
 A rollback is refused before any step is undone when a newer transaction
 recorded under the same host name holds a change Kensa can restore, read
@@ -2001,12 +2030,17 @@ first. It is also refused when every restorable step the transaction
 applied is already restored, by its run's own rollback or an earlier one
 (a rolled back or recovered transaction counts only when its safety
 record is clear). With --txn in agent mode, the agent is started before
-these refusals. A partial rollback
-of audit_rule_set, sysctl_set, mount_option_set or kernel_module_disable
-on a clear record, with no step failed, that restored the files the
-change wrote is kept as "files restored; running state not reconciled":
---start goes on to the older transactions, and no later rollback restores
-those files again.
+these refusals. A rollback is also refused when a newer transaction on
+the host may hold a change no rollback restores (a command_exec, for
+one, even one recorded as failed, finished by kensa recover, or stopped
+before its first step; or a step recorded as failed after it may have
+written) that the rollback may write over; the refusal names the command
+with --accept-unrestorable that rolls it back anyway, reported partial.
+A partial rollback of audit_rule_set, sysctl_set, mount_option_set or
+kernel_module_disable on a clear record, with no step failed, that
+restored the files the change wrote is kept as "files restored; running
+state not reconciled": --start goes on to the older transactions, and no
+later rollback restores those files again.
 
   --detail                modifier: per-step breakdown (composes with
                           --list and --info; not --start or --txn)
@@ -2234,6 +2268,7 @@ func runHistory(ctx context.Context, dbPath string, args []string) error {
 	if w.Format() == "text" {
 		writeFilesRestoredNote(ctx, out, svc, result.Transactions)
 		writeAgentLegsAfterRebootNote(ctx, out, svc, result.Transactions)
+		writeAcceptedUnrestorableNote(ctx, out, svc, result.Transactions)
 		// Trailer is part of the human-readable body; --quiet suppresses
 		// it alongside the table itself.
 		fmt.Fprintf(out, "\n%d of %d transactions shown\n", len(result.Transactions), result.Total)
@@ -2796,4 +2831,66 @@ func writeAgentLegsAfterRebootNote(ctx context.Context, w io.Writer, svc *kensa.
 	for _, l := range lines {
 		fmt.Fprintln(w, l)
 	}
+}
+
+// writeAcceptedUnrestorableNote names, under the history table, the
+// transactions whose manual rollback ran with --accept-unrestorable, with
+// the recorded note naming the newer transactions it may have written over,
+// whatever status the transaction has: rolled_back, which holds for its own
+// steps only, or the status it kept when the rollback left running state
+// not reconciled. A transaction whose record cannot be read is left out of
+// the note.
+func writeAcceptedUnrestorableNote(ctx context.Context, w io.Writer, svc *kensa.Service, txns []api.TransactionRecord) {
+	var lines []string
+	for _, t := range txns {
+		if notes, err := svc.UnrestorableAccepted(ctx, t.ID); err == nil && len(notes) > 0 {
+			lines = append(lines, fmt.Sprintf("  %s  %s", t.ID, notes[len(notes)-1]))
+		}
+	}
+	if len(lines) == 0 {
+		return
+	}
+	fmt.Fprintf(w, "\nrolled back %s (reported partial; check the host with kensa check):\n", acceptedUnrestorableLabel)
+	for _, l := range lines {
+		fmt.Fprintln(w, l)
+	}
+}
+
+// rollbackCommandFor is the command that starts a rollback on the
+// transaction log at dbPath: it names the log unless it is the default one,
+// so a command a refusal prints runs as printed.
+func rollbackCommandFor(dbPath string) string {
+	if dbPath == "" || dbPath == defaultDBPath {
+		return "kensa rollback"
+	}
+	return "kensa --db " + shellWord(dbPath) + " rollback"
+}
+
+// withAcceptTargetCommand returns ctx whose advised rollback command
+// carries --accept-target token, when there is one.
+func withAcceptTargetCommand(ctx context.Context, dbPath, token string) context.Context {
+	if token == "" {
+		return ctx
+	}
+	return engine.WithRollbackCommand(ctx, rollbackCommandFor(dbPath)+" --accept-target "+shellWord(token))
+}
+
+// withAcceptedUnrestorable returns ctx carrying the transactions named by
+// --accept-unrestorable, each a transaction id.
+func withAcceptedUnrestorable(ctx context.Context, fs *pflag.FlagSet, raw []string) (context.Context, error) {
+	if !fs.Changed("accept-unrestorable") {
+		return ctx, nil
+	}
+	ids := make([]uuid.UUID, 0, len(raw))
+	for _, r := range raw {
+		id, err := uuid.Parse(strings.TrimSpace(r))
+		if err != nil {
+			return ctx, WrapUsageError(fmt.Sprintf("--accept-unrestorable %q: must name transaction ids, as the refusal prints them", r), err)
+		}
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 {
+		return ctx, NewUsageError("--accept-unrestorable: name at least one transaction id, as the refusal prints them")
+	}
+	return api.WithAcceptedUnrestorable(ctx, ids...), nil
 }

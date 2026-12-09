@@ -83,6 +83,13 @@ func (e *Engine) finalize(
 	// demotion-to-errored paths.
 	hostUnchanged := status == api.StatusRolledBack || status == api.StatusRecovered ||
 		(status == api.StatusErrored && len(steps) == 0)
+	// A recovered transaction records no step, and recovery restores only
+	// capturable steps. When its pre-state markers hold a step Kensa cannot
+	// restore that runs on the host, that step may have run before the run
+	// was cut off, so the host is not provably unchanged.
+	if status == api.StatusRecovered && mayHaveRunUnrestorable(preStates) {
+		hostUnchanged = false
+	}
 	if x := executionOf(ctx); x != nil {
 		x.mu.Lock()
 		hostUnchanged = hostUnchanged && !x.timerUnsafe
@@ -464,4 +471,16 @@ func (e *Engine) resignAsErrored(
 	envelope.Signature = sig
 	envelope.SigningKeyID = keyID
 	return nil
+}
+
+// mayHaveRunUnrestorable reports whether preStates hold a marker of a step
+// Kensa cannot restore that runs on the host (see
+// [store.HostUnrestorableMechanisms]).
+func mayHaveRunUnrestorable(preStates []api.PreState) bool {
+	for _, p := range preStates {
+		if !p.Capturable && store.IsHostUnrestorable(p.Mechanism) {
+			return true
+		}
+	}
+	return false
 }

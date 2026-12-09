@@ -300,7 +300,7 @@ unreleased development build of this change) or one edited by hand. There:
 - a newer transaction recorded under the same host name that still holds a
   change Kensa can restore: a step that applied and that neither its run's
   rollback nor a manual rollback restored. A step that failed to apply does
-  not count. The refusal names the transactions and the `kensa rollback --txn`
+  not count here; the next item covers it. The refusal names the transactions and the `kensa rollback --txn`
   commands that undo them. When the order of each is known they are listed
   newest first; run them in that order. Once each
   rollback succeeds, or ends with its files restored and running state not
@@ -309,6 +309,62 @@ unreleased development build of this change) or one edited by hand. There:
   which of two transactions recorded before this release came last, it
   undoes neither; check the host by hand. The same refusal applies to
   `--start`.
+- a newer transaction recorded under the same host name, or one Kensa cannot
+  order against this one, that may hold a change no rollback restores and that
+  the rollback may write over:
+  - a `command_exec`, `grub_parameter_set`, `grub_parameter_remove` or
+    `crypto_policy_subpolicy` step, even one recorded as failed, since it may
+    have changed the host before it failed. In a transaction that records no
+    step, such as one `kensa recover` finished after the run was cut off, the
+    step counts from its saved marker; this also counts one that stopped
+    before its first step, though that step never ran;
+  - a capturable step recorded as failed that no rollback restored, since its
+    handler may have written before it failed. It counts when a path its saved
+    state names, or `/etc/fstab` for `mount_option_set` (and the policy and
+    PAM files for `crypto_policy_set` and `authselect_feature_enable`), is,
+    contains or lies under a path the older change's saved state names; or
+    when both name the same SELinux boolean, mount, kernel module (`-` and `_`
+    the same) or sysctl key (`/` and `.` the same, spaces trimmed). Writing IPv4
+    forwarding makes the kernel rewrite `net.ipv4.conf.all.accept_redirects`,
+    `conf.default.forwarding` and each device's forwarding, as read from the
+    kernel code, so `net.ipv4.ip_forward` and the `net.ipv4.conf.*.forwarding`
+    keys are one key, and the `net.ipv4.conf.*.accept_redirects` keys are
+    grouped with them (the others to fail closed); the
+    `net.ipv6.conf.*.forwarding` keys are one key. Two `config_set` steps count
+    only on the same key line, and two `mount_option_set` steps only on the same mount. A
+    mount point is not a path these compare. These are the paths compared, not
+    every path a mechanism writes. How one package, systemd unit or audit rule
+    changes another is not known here, so a failed package step holds every
+    older package rollback on the host, a failed unit step every older unit
+    rollback, and a failed `audit_rule_set` step every older `audit_rule_set`
+    rollback.
+
+  A `manual` step and the checks `kensa check --store` records run nothing on
+  the host and do not count. No rollback undoes these changes, so rolling the
+  newer transaction back first does not help. The refusal names each such
+  transaction, its rule and mechanisms, and the command to run instead: the
+  same rollback with `--accept-unrestorable=<id>[,<id>]`, naming exactly those
+  transactions, and with `--db` when the transaction log is not the default
+  one. That rollback restores the older change and is reported partial,
+  naming them; it is never reported as a success. A set that names any other
+  transaction, or one given when none is needed, is refused before anything
+  changes. A `command_exec` step may change anything on the host, so a single
+  newer one makes every older rollback on that host need the flag. A
+  `grub_parameter_set` or `grub_parameter_remove` step counts only against a
+  change whose saved state names a path under `/etc/default/grub`,
+  `/etc/kernel` or `/boot`, or starting with `/etc/grub2`. These are the
+  paths compared, not every path a grub step writes. A
+  `crypto_policy_subpolicy` step counts only against `crypto_policy_set` or a
+  path under `/etc/crypto-policies`. With `--start`, a transaction of the
+  session itself does not count: `--start` does not refuse for such a change
+  the session made, and does not undo it. The set is checked against the
+  whole session before anything changes, and an accepted rollback is listed
+  as partial and accepted while `--start` goes on to the older transactions.
+  The text output of `kensa history`, `kensa rollback --info` and `kensa
+  rollback --list --detail` marks a transaction rolled back this way, whatever
+  status it kept, and `kensa history` names the newer transactions. Check the
+  host with `kensa check` afterwards, and remediate again where the newer
+  change is still needed.
 
 A step already restored is not restored again: its pre-state was written
 back, and older transactions may have been rolled back since. A rollback skips
