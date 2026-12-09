@@ -143,8 +143,10 @@ func TestAnOlderEntryWaitsForTheNewerOne(t *testing.T) {
 func TestOnlyANewerEntryWithStepsLeftHoldsAnOlderEntry(t *testing.T) {
 	t.Log("// @spec recovery-replay\n// @ac AC-27")
 	ctx := context.Background()
-	// A run's own failed outcome beside an older entry is a state only a
-	// store written without the admission gate holds: neither restores.
+	// A run's own failed outcome beside an older entry is a state a store
+	// written without the admission gate holds, where neither restores, and
+	// one a gate clearance leaves on a replacement machine (covered by the
+	// target-identity tests).
 	held := map[string]string{"a run's own failed outcome": "Kensa restores neither", "a pending recovery": "recover it first"}
 	for _, arm := range []string{"a run's own failed outcome", "another host", "a pending recovery", "a run that restored everything"} {
 		t.Run(arm, func(t *testing.T) {

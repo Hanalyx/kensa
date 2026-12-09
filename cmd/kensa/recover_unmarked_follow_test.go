@@ -176,7 +176,7 @@ func TestCLIRecoverWithoutTheAgentListsEveryTokenCommand(t *testing.T) {
 
 	err, out := runPrinted(t, ctx, dbPath, []string{"recover", "--host", "fixture.invalid", "--user", "fixture"})
 	commands := printedCommands(t, out, dbPath)
-	if err == nil || len(commands) != 2 || strings.Contains(out, "writes Kensa's instance marker first") ||
+	if err == nil || len(commands) != 2 || strings.Contains(out, "Kensa's instance marker first") ||
 		!strings.Contains(out, "      KENSA_NO_AGENT=1 kensa ") {
 		t.Fatalf("without the agent every token command must be listed with KENSA_NO_AGENT=1: %v\n%s", err, out)
 	}

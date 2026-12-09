@@ -734,7 +734,7 @@ func TestRecoverReportPrintsIdentityRefusals(t *testing.T) {
 	}
 	errOut.Reset()
 	printLegLines(&errOut, &engine.RecoveryReport{LegsCanceled: []uuid.UUID{id}})
-	if strings.Contains(errOut.String(), "does not check") || !strings.Contains(errOut.String(), "passed the target-identity check before any leg was canceled") {
+	if strings.Contains(errOut.String(), "does not check") || !strings.Contains(errOut.String(), "passed the target-identity check, or was accepted by --accept-target, before any leg was canceled") {
 		t.Fatalf("leg line: %s", errOut.String())
 	}
 }

@@ -173,19 +173,20 @@ type commandContext struct {
 	Acknowledge bool
 }
 
-// connectionCommand is "kensa [--db PATH] VERB --host HOST" followed by every
-// non-secret connection flag the operator gave. A password or sudo password
-// is never printed, so a command that used one needs it supplied again.
 // directSSH reports whether this run is in direct SSH mode
-// (KENSA_NO_AGENT=1), with no on-host agent and no marker write.
+// (KENSA_NO_AGENT=1), with no on-host agent. In that mode an accepted token
+// writes no instance marker; a run's PREPARE probe and a gate clearance still
+// write one.
 func directSSH() bool { return os.Getenv("KENSA_NO_AGENT") == "1" }
 
 // directSSHLimits says what a restore over direct SSH does not give.
 const directSSHLimits = "direct SSH restores without the agent: file writes are not crash-atomic, and a handler whose implementation needs the agent falls back to shell commands that are not exact inverses (an audit_rule_set rollback runs augenrules --load, which leaves /etc/audit/audit.rules.prev behind)"
 
-// connectionCommand is the command for verb over cc's connection. In direct
-// SSH mode it carries KENSA_NO_AGENT=1, because a token it prints was
-// computed for that mode.
+// connectionCommand is "kensa [--db PATH] VERB --host HOST" followed by every
+// non-secret connection flag the operator gave. A password or sudo password
+// is never printed, so a command that used one needs it supplied again. In
+// direct SSH mode it begins with KENSA_NO_AGENT=1, because a token it prints
+// was computed for that mode.
 func connectionCommand(verb string, cc commandContext) string {
 	cmd := "kensa"
 	if directSSH() {
@@ -371,8 +372,8 @@ func precheckRollbackConn(ctx context.Context, dbPath string, hostCfg api.HostCo
 	// are listed, newest first. They are listed only when every refusal
 	// offers a token: a transaction that offers none cannot be rolled
 	// back on this machine, so neither can the session. On a machine
-	// without an instance marker only the first is listed: running it in
-	// agent mode writes the marker, which changes the observation the
+	// without an instance marker only the first is listed in agent mode:
+	// running it can write the marker, which changes the observation the
 	// other tokens accept, so the session is listed again after it.
 	for _, refusal := range refusals {
 		if refusal != nil {
@@ -388,8 +389,8 @@ func precheckRollbackConn(ctx context.Context, dbPath string, hostCfg api.HostCo
 		// every printed command would be refused before anything runs.
 		return pc, fmt.Errorf("rollback refused: %d of %d transaction(s) in the session failed the target-identity check, so nothing was rolled back; this host answered the identity read without an identity, so Kensa cannot bind its on-host agent to it and lists no command for agent mode; run this command again with KENSA_NO_AGENT=1 to list the commands for direct SSH; %s", refused, len(ids), directSSHLimits)
 	}
-	// Only agent mode writes a marker, so only there does a command change
-	// the other tokens.
+	// Only in agent mode does an accepted token write a marker, so only there
+	// can a printed command change the other tokens.
 	if outcome == targetid.Observed && observed != nil && observed.InstanceID == "" && !directSSH() {
 		printSessionFirstCommand(os.Stderr, records, refusals, cc, sessID)
 		return pc, fmt.Errorf("rollback refused: %d of %d transaction(s) in the session failed the target-identity check, so nothing was rolled back; once you have confirmed this is the machine they changed, run the command listed above, then the kensa rollback --start command after it again", refused, len(ids))
@@ -438,7 +439,7 @@ func printSessionTxnCommands(w io.Writer, records []*api.TransactionRecord, refu
 func printSessionFirstCommand(w io.Writer, records []*api.TransactionRecord, refusals []*api.TargetIdentityError, cc commandContext, sessID uuid.UUID) {
 	fmt.Fprintln(w, "  to roll back this session one transaction at a time, newest first, run the newest transaction's command; its token accepts this observation for that one transaction only:")
 	fmt.Fprintf(w, "      %s\n", sessionTxnCommand(records, refusals, cc, newestFirst(records)[0]))
-	fmt.Fprintln(w, "  this machine has no Kensa instance marker; in agent mode that command writes Kensa's instance marker first, which changes the tokens of the others; after it, list the rest of the session again with:")
+	fmt.Fprintln(w, "  this machine has no Kensa instance marker; in agent mode that command can write Kensa's instance marker first, which changes the tokens of the others (a machine that cannot hold the marker keeps them); after it, list the rest of the session again with:")
 	fmt.Fprintf(w, "      %s\n", connectionCommand("rollback --start "+sessID.String(), cc))
 	if cc.Host.Password != "" || cc.Host.SudoPassword != "" {
 		fmt.Fprintln(w, "    (passwords are not printed; supply them again as you did for this command)")

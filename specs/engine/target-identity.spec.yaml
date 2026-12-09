@@ -189,7 +189,10 @@ spec:
               observed identity. It binds one transaction to what was observed: a
               token for another transaction, or for a target whose observed parts
               changed since the refusal, does not match, and the command refuses
-              again and says why the token was not used. kensa rollback --txn and
+              again and says why the token was not used. When the transaction
+              recorded no identity and the target answered without one, there is
+              no observation to bind: the token is the same for every such target
+              and accepts any of them for that transaction. kensa rollback --txn and
               kensa recover --txn take it as --accept-target TOKEN. It cannot tell
               apart machines that answer identically: when a transaction recorded
               no identity and the target has no marker, machines sharing machine-id
@@ -251,8 +254,9 @@ spec:
               command per transaction, to be run one at a time in that order. In
               agent mode on a target without one, it prints only the newest
               transaction's command, followed by the kensa rollback --start
-              command to run after it, because in agent mode that command writes
-              the marker, which changes the other tokens. In agent mode on a
+              command to run after it, because in agent mode that command can
+              write the marker, which changes the other tokens; a target that
+              cannot hold the marker keeps them. In agent mode on a
               target that answers the identity read without an identity, it lists
               no command, because the agent cannot be bound to that target; it
               names KENSA_NO_AGENT=1 and what direct SSH does not give. The
@@ -272,12 +276,18 @@ spec:
               as --start. A printed recover command repeats
               --acknowledge-quiescence only for an entry that is flagged (unknown
               quiescence or recorded deadman legs) when the run acknowledged;
-              when the run did not, the output says that the flagged entry's
-              command needs --acknowledge-quiescence once quiescence is
-              confirmed. Printed commands repeat the non-secret connection flags
-              and a --db path other than the default, and in direct SSH mode
-              begin with KENSA_NO_AGENT=1; a password or sudo password is never
-              printed, and the output says to supply it again.
+              when the run did not, the output says, for an entry recovery
+              refuses without the acknowledgment (unknown quiescence, or recorded
+              deadman legs on an entry not restored), that its command needs
+              --acknowledge-quiescence once quiescence is confirmed. An entry
+              restored now whose recorded legs are its only flag needs neither,
+              because recovery cancels its legs first. The token commands and the
+              commands to run again that these listings print repeat the
+              non-secret connection flags and a --db path other than the default,
+              and in direct SSH mode begin with KENSA_NO_AGENT=1; other commands
+              named in refusal text, such as the gate-clearance command, carry
+              no such prefix. A password or sudo password is never printed, and
+              the output says to supply it again.
           type: security
           enforcement: error
         - id: C-11
@@ -873,7 +883,8 @@ spec:
           priority: high
         - id: AC-28
           description: |
-              An unstorable pre-state is refused before the identity probe.
+              A pre-state holding text that is not valid UTF-8 is refused before
+              the identity probe.
           inputs:
               fixture: |
                   A pre-state holding text that is not valid UTF-8, through Run,
@@ -891,16 +902,20 @@ spec:
           priority: critical
         - id: AC-29
           description: |
-              Commands printed after identity refusals run as printed in the
-              mode the listing was made in.
+              The commands printed after identity refusals follow the listing's
+              mode: the KENSA_NO_AGENT=1 prefix and every command without the
+              agent, one at a time in agent mode on a target without an instance
+              marker, and --acknowledge-quiescence repeated or asked for only for
+              an entry it applies to.
           inputs:
               fixture: |
                   Default kensa recover on a target without an instance marker with
                   two entries recorded without identity, in agent mode and with
                   KENSA_NO_AGENT=1; recover --txn with --acknowledge-quiescence on
-                  an entry that is not flagged; default recover on a flagged entry;
-                  kensa rollback --start on a target that answers without an
-                  identity, in both modes.
+                  an entry that is not flagged; default recover on an entry with
+                  unknown quiescence and recorded legs, and on one whose recorded
+                  legs are its only flag; kensa rollback --start on a target that
+                  answers without an identity, in both modes.
           expected_output:
               assertions: |
                   In agent mode recover prints one token command, then the recover
@@ -908,9 +923,12 @@ spec:
                   entries with the marker written once. With KENSA_NO_AGENT=1 it
                   lists both commands with that prefix, and following them restores
                   both with no marker written. The unflagged entry's command omits
-                  the acknowledgment and runs as printed. The flagged entry's
-                  command comes with a line that it needs --acknowledge-quiescence,
-                  and run as printed it is refused with nothing changed. --start on
+                  the acknowledgment and runs as printed. The entry with unknown
+                  quiescence comes with a line that recovery refuses it without
+                  --acknowledge-quiescence, and run as printed it is refused with
+                  nothing changed. The entry whose legs are its only flag gets
+                  neither the flag nor that line, and the engine recovers it with
+                  the token alone, canceling its legs first. --start on
                   the target without an identity lists no command in agent mode and
                   names KENSA_NO_AGENT=1 and what direct SSH does not invert; with
                   it set, it lists every command with that prefix.

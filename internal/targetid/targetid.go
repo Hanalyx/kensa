@@ -332,18 +332,18 @@ const hostKeysUnreadableText = "some SSH host public keys under /etc/ssh could n
 // read was incomplete: the recorded machine has host keys the record could
 // not capture, so they cannot be compared, and a regenerated machine-id alone
 // would otherwise tell the recorded machine apart from itself.
-var cannotTellApartKeysNotRecorded = "the transaction could not read all of the recorded machine's SSH host keys, so they cannot be compared and no target with a different or missing instance marker can be shown to be another machine; no gate clearance applies, and this release has no command that resolves this entry without restoring it. Only the recorded machine, with its instance marker in place, can resolve it: run kensa recover --txn there; if that machine lost its marker, nothing in this release resolves the entry"
+var cannotTellApartKeysNotRecorded = "the transaction could not read all of the recorded machine's SSH host keys, so they cannot be compared and no target with a different or missing instance marker can be shown to be another machine; no gate clearance applies, and this release has no command that resolves this entry without restoring it. Only the recorded machine, with its instance marker in place, can resolve it: run kensa recover with --host and --txn for this transaction against it, with the same connection flags and store (--db) as this run; if that machine lost its marker, nothing in this release resolves the entry"
 
 // cannotTellApartWithoutHostKeys refuses every clearance for a transaction
 // whose record holds no host-key digest: the recorded machine had no host
 // public keys under /etc/ssh, so a regenerated machine-id alone would tell
 // the recorded machine apart from itself.
-var cannotTellApartWithoutHostKeys = "the transaction recorded no SSH host keys (the recorded machine had no host public keys under /etc/ssh), so its machine-id is the only recorded part, and regenerating the machine-id would make the recorded machine itself look like another; no target with a different or missing instance marker can be shown to be another machine, no gate clearance applies, and this release has no command that resolves this entry without restoring it. Only the recorded machine, with its instance marker in place, can resolve it: run kensa recover --txn there; if that machine lost its marker, nothing in this release resolves the entry"
+var cannotTellApartWithoutHostKeys = "the transaction recorded no SSH host keys (the recorded machine had no host public keys under /etc/ssh), so its machine-id is the only recorded part, and regenerating the machine-id would make the recorded machine itself look like another; no target with a different or missing instance marker can be shown to be another machine, no gate clearance applies, and this release has no command that resolves this entry without restoring it. Only the recorded machine, with its instance marker in place, can resolve it: run kensa recover with --host and --txn for this transaction against it, with the same connection flags and store (--db) as this run; if that machine lost its marker, nothing in this release resolves the entry"
 
 // cannotTellApartWithoutMachineID refuses every clearance for a transaction
 // recorded without a machine-id. Its host keys alone cannot carry the
 // decision, because the recorded machine's key set changes on its own.
-var cannotTellApartWithoutMachineID = "the transaction recorded no machine-id, so no target with a different or missing instance marker can be shown to be another machine: SSH host keys alone do not tell machines apart, because the recorded machine's own key set changes (sshd generates a missing key type when it starts); no gate clearance applies, and this release has no command that resolves this entry without restoring it. Only the recorded machine, with its instance marker in place, can resolve it: run kensa recover --txn there; if that machine lost its marker, nothing in this release resolves the entry"
+var cannotTellApartWithoutMachineID = "the transaction recorded no machine-id, so no target with a different or missing instance marker can be shown to be another machine: SSH host keys alone do not tell machines apart, because the recorded machine's own key set changes (sshd generates a missing key type when it starts); no gate clearance applies, and this release has no command that resolves this entry without restoring it. Only the recorded machine, with its instance marker in place, can resolve it: run kensa recover with --host and --txn for this transaction against it, with the same connection flags and store (--db) as this run; if that machine lost its marker, nothing in this release resolves the entry"
 
 // Parse decodes probe output. ok is false when the output is incomplete.
 func Parse(out string) (*api.TargetIdentity, bool) {
@@ -433,7 +433,7 @@ func Compare(txnID uuid.UUID, recorded *api.TargetIdentity, outcome Outcome, obs
 	// An unreadable marker is answered by reading it, whatever was recorded:
 	// it never offers a token.
 	if outcome == MarkerUnreadable {
-		return refuse(api.TargetUnverified, false, "the instance marker "+MarkerPath+" exists but this account cannot read it; run the command again with --sudo (or as the account that remediated)")
+		return refuse(api.TargetUnverified, false, "the instance marker "+MarkerPath+" exists but this account cannot read it, or this account cannot search its directory; run the command again with --sudo (or as the account that remediated)")
 	}
 	if recorded == nil || recorded.InstanceID == "" {
 		return refuse(api.TargetUnverified, true, "the transaction recorded no target identity, so this target cannot be shown to be the machine it changed")

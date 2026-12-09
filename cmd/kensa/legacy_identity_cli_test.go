@@ -18,12 +18,12 @@ import (
 // and accepts no token, so it refuses before any inverse. On a machine with
 // Kensa's instance marker its refusal lists one rollback --txn command per
 // transaction, newest first, each refused transaction's command carrying
-// its own token. On a machine without the marker it lists only the newest
-// transaction's command, then the --start command to run again after it,
-// in either mode. Followed literally, as printed, the output restores the
-// session's pre-state: without the agent, one transaction per --start; in
-// agent mode, the first command writes the marker and the next --start
-// lists the rest.
+// its own token. On a machine without the marker it lists, in agent mode,
+// only the newest transaction's command, then the --start command to run
+// again after it; without the agent it lists every command. Followed
+// literally, as printed, the output restores the session's pre-state:
+// without the agent, every transaction from one listing; in agent mode, the
+// first command writes the marker and the next --start lists the rest.
 //
 // @spec target-identity
 // @ac AC-04
@@ -177,7 +177,7 @@ func followSession(t *testing.T, ctx context.Context, dbPath string, sessID uuid
 			if txns != committed || starts != 0 || !strings.Contains(err.Error(), "run the commands listed above one at a time, in the order shown") {
 				t.Fatalf("a marked machine must list all %d commands and no --start: %v\n%s", committed, err, out)
 			}
-		} else if txns != 1 || starts != 1 || !strings.Contains(out, "in agent mode that command writes Kensa's instance marker first") || commands[1][1] != "--start" || commands[1][2] != sessID.String() ||
+		} else if txns != 1 || starts != 1 || !strings.Contains(out, "in agent mode that command can write Kensa's instance marker first") || commands[1][1] != "--start" || commands[1][2] != sessID.String() ||
 			!strings.Contains(err.Error(), "run the command listed above, then the kensa rollback --start command after it again") {
 			t.Fatalf("an unmarked machine must list one command, then the --start command: %v\n%s", err, out)
 		}

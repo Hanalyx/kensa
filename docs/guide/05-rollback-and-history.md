@@ -145,8 +145,9 @@ token. On a machine with Kensa's instance marker, and with
 confirmed the machine, run them one at a time, in that order. In agent
 mode on a machine without the marker it prints only the newest
 transaction's command, then the `kensa rollback --start` command to run
-after it. That first command writes the marker, which changes the other
-tokens, so the second listing prints them again. In agent mode on a
+after it. That first command can write the marker, which changes the
+other tokens, so the second listing prints them again; a machine that
+cannot hold the marker keeps them. In agent mode on a
 machine that answers the identity read without an identity, it lists no
 command, because the agent cannot be bound to that machine; it names
 `KENSA_NO_AGENT=1` and what direct SSH does not give. When any refusal
@@ -278,8 +279,11 @@ order matters there, and for a store written without this rule (an
 unreleased development build of this change) or one edited by hand. There:
 
 - an older interrupted transaction beside a newer run with a step to
-  restore is refused, and Kensa restores neither; restore the host by hand
-  to its state before both;
+  restore is refused. When a gate clearance admitted the newer run on a
+  replacement machine, roll the newer run back there with
+  `kensa rollback --txn`, which the clearance admits, and then recover the
+  older one. In a store written without this rule Kensa restores neither;
+  restore the host by hand to its state before both;
 - an older interrupted transaction beside a newer committed change to the
   same target is restored under that change: recovery writes the older
   pre-state back, and the newer transaction stays recorded as committed.
@@ -572,7 +576,7 @@ identity:
 | `target_mismatch` | Only the host keys differ, as after a key rotation. | Token. |
 | `target_unverified` | The transaction recorded no identity, as for one recorded by an earlier release. | Token. |
 | `target_unverified` | A recorded machine-id or host-key digest cannot be read now. | Token. |
-| `target_unverified` | The marker exists but this account cannot read it. | None; run again with `--sudo`. |
+| `target_unverified` | The marker exists but this account cannot read it, or this account cannot search its directory. | None; run again with `--sudo`. |
 | `target_unverified` | The host answered without an identity, though one was recorded. | None. |
 | `target_probe_unknown` | The read did not complete. | None; run again. |
 
@@ -589,9 +593,11 @@ command that accepts it: `kensa recover --txn` or `kensa rollback --txn`
 with `--accept-target TOKEN`. The command repeats the connection flags you
 gave, and begins with `KENSA_NO_AGENT=1` when that was set. It never prints
 a password; supply it again. A `kensa recover` command repeats
-`--acknowledge-quiescence` only for an entry that needs it; when you did
-not acknowledge, the output says which entry's command needs it once you
-have confirmed quiescence. In agent mode on a machine without the marker,
+`--acknowledge-quiescence` only for an entry it applies to (unknown
+quiescence or recorded deadman legs). When you did not acknowledge, the
+output says which entry's command recovery refuses without it, once you
+have confirmed quiescence. An entry restored now whose recorded legs are
+its only flag needs none: recovery cancels its legs first. In agent mode on a machine without the marker,
 `kensa recover --host` prints the command of the newest refused entry only,
 then the recovery to run again after it, as `--start` does. The token binds one
 transaction to the identity just observed. It is not a secret and not an
@@ -633,7 +639,7 @@ write the marker, read it back, and bind the agent to the marked machine.
 If the run fails after that, the marker stays, and the error names the
 machine that was marked. A machine that cannot hold the marker is bound by its
 machine-id and SSH host keys instead, which cannot tell apart clones that
-share both. With `KENSA_NO_AGENT=1` no marker is written.
+share both. With `KENSA_NO_AGENT=1` this write does not happen.
 
 **A replaced machine.** An unfinished transaction refuses new work under
 its host name (see

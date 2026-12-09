@@ -92,7 +92,10 @@ var ErrTargetUnverified = errors.New("kensa: target identity unverified")
 // recorded identity and the observed identity. It is not a secret and not an
 // authorization: anyone holding the refusal can compute it. Its purpose is
 // that an acceptance cannot be reused for another transaction or silently
-// cover a target whose identity changed after the refusal.
+// cover a target whose observed identity changed after the refusal. When the
+// transaction recorded no identity and the target answered without one, there
+// is no observation to bind: the token is the same for every such target, so
+// it accepts any of them for that transaction.
 type TargetIdentityError struct {
 	// TransactionID is the refused transaction.
 	TransactionID uuid.UUID

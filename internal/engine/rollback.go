@@ -480,9 +480,11 @@ func unresolvedReason(marker *store.Resolution) string {
 // ownPending reports whether a manual rollback of record also restores its
 // safety record's pending steps: a run's own outcome, not a recovery that
 // did not finish (recovery resumes that one), whose record is unresolved
-// and lists pending steps. Only the host's unfinished transaction has
-// such a record, and the admission gate refuses a manual rollback of any
-// other transaction beside it.
+// and lists pending steps. Such a record is the host's unfinished
+// transaction. The admission gate refuses a manual rollback of another
+// transaction beside it, except on a replacement machine that a gate
+// clearance for it admits, where two unfinished transactions share the
+// host name.
 func ownPending(record *api.TransactionRecord, marker *store.Resolution) bool {
 	return marker != nil && !marker.Resolved && len(marker.Pending) > 0 && !ResumableRestoration(record, marker)
 }

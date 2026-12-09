@@ -14,11 +14,15 @@ import (
 )
 
 // The target-identity probe reads, and at PREPARE writes, /var/lib/kensa on
-// the machine it reaches. A fixture that runs commands on this machine's
-// real shell must answer the probe itself (answerIdentityProbe or
-// probeAnswerScript) and pass every command it is about to run through
+// the machine it reaches. A fixture in this package that runs commands on
+// this machine's real shell must answer the probe itself (answerIdentityProbe
+// or probeAnswerScript) and pass every command it is about to run through
 // realShellMayRun (or guardScript, for a fake ssh script). A probe that
-// reaches the real shell anyway is refused, and the test binary fails.
+// reaches a guarded fixture's real shell anyway is refused, and the test
+// binary fails. The target-identity tests' machine fixture is not guarded: it
+// runs the real probe with every path moved under the test's temporary
+// directory. The cmd/kensa and pkg/kensa tests have no such guard; their
+// fixtures answer the probe themselves.
 
 // probesOnRealShell holds every probe that reached a real-shell fixture.
 var probesOnRealShell struct {

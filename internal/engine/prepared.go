@@ -15,9 +15,10 @@ import (
 // prepare writes the PREPARE with the target identity the PREPARE probe
 // observed (nil when the target cannot hold one). On a store with the
 // admission gate it is refused, writing nothing, while another transaction
-// is unfinished on any of keys; the check and the write are one step under
-// the store's write lock, so two processes on one store cannot both be
-// admitted. The probe has already run by then, so every refusal from here
+// is unfinished on any of keys, unless that transaction's gate clearance
+// admits the identity this PREPARE records; the check and the write are one
+// step under the store's write lock, so two processes on one store cannot
+// both be admitted. The probe has already run by then, so every refusal from here
 // says the instance marker may have been written.
 //
 // A pre-state holding text that is not valid UTF-8 is refused before
@@ -49,9 +50,10 @@ func (e *Engine) prepare(ctx context.Context, txn *api.Transaction, pre []api.Pr
 	return afterProbeErr(e.store.PersistPreStates(ctx, txn.ID, pre))
 }
 
-// refuseUnstorable refuses a pre-state bundle the transaction log cannot keep
-// byte for byte. The error names the step, the mechanism and the Data key
-// path, never the bytes.
+// refuseUnstorable refuses a pre-state bundle holding text that is not valid
+// UTF-8, which the transaction log cannot keep byte for byte. It checks
+// nothing else: a value JSON cannot encode is refused by the store. The error
+// names the step, the mechanism and the Data key path, never the bytes.
 func refuseUnstorable(pre []api.PreState) error {
 	if err := prestatecheck.PreStates(pre); err != nil {
 		return fmt.Errorf("refused before any change: %w", err)

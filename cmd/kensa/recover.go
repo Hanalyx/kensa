@@ -382,7 +382,7 @@ func printLegLines(errOut io.Writer, report *engine.RecoveryReport) {
 		}
 	}
 	for _, id := range report.LegsCanceled {
-		fmt.Fprintf(errOut, "kensa recover: the recorded deadman legs of %s were confirmed gone on the host this connection reached, which passed the target-identity check before any leg was canceled\n", id)
+		fmt.Fprintf(errOut, "kensa recover: the recorded deadman legs of %s were confirmed gone on the host this connection reached, which passed the target-identity check, or was accepted by --accept-target, before any leg was canceled\n", id)
 	}
 }
 
@@ -496,7 +496,7 @@ func renderRecoverBody(out, errOut io.Writer, report *engine.RecoveryReport, cc 
 			len(report.Refusals), host)
 	}
 	if oneAtATime {
-		fmt.Fprintf(errOut, "  this machine has no Kensa instance marker; in agent mode the command printed for %s writes Kensa's instance marker first, which changes the tokens of the others; after it, run recovery again with:\n", report.Refusals[first].TransactionID)
+		fmt.Fprintf(errOut, "  this machine has no Kensa instance marker; in agent mode the command printed for %s can write Kensa's instance marker first, which changes the tokens of the others (a machine that cannot hold the marker keeps them); after it, run recovery again with:\n", report.Refusals[first].TransactionID)
 		fmt.Fprintf(errOut, "      %s\n", connectionCommand("recover", cc))
 	}
 	fmt.Fprintln(errOut, "  Before running recovery again for a refused transaction, check whether the host")

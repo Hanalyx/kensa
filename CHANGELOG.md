@@ -100,13 +100,14 @@ any pair).
   and with `KENSA_NO_AGENT=1`, it lists every transaction's `kensa rollback
   --txn` command; run them one at a time, in that order. In agent mode on a
   machine without the marker, it prints only the newest transaction's
-  command, because that command writes the marker and so changes the other
-  tokens, followed by the `kensa rollback --start` command to run after it,
+  command, because that command can write the marker, which changes the
+  other tokens (a machine that cannot hold the marker keeps them), followed by the `kensa rollback --start` command to run after it,
   which lists the rest. `kensa recover --host` follows the same rule when
   more than one refused entry offers a token. In agent mode on a machine that
   answers without an identity, `--start` lists no command: the agent cannot
   be bound to it. It names `KENSA_NO_AGENT=1` and what direct SSH does not
-  give. Commands printed with `KENSA_NO_AGENT=1` set begin with it.
+  give. With `KENSA_NO_AGENT=1` set, the token commands and the commands to
+  run again begin with it.
 
   **Migration:** the store moves to format 5. It adds nullable columns for
   the recorded identity (journal entries and transactions) and for a gate
@@ -632,8 +633,11 @@ any pair).
     one transaction. The refusal prints the exact command with the
     non-secret connection flags you gave, never a password. A printed
     `kensa recover` command repeats `--acknowledge-quiescence` only for an
-    entry that needs it; when the run did not acknowledge, the output says
-    which entry's command needs it once quiescence is confirmed. A token printed
+    entry it applies to (unknown quiescence or recorded deadman legs). When
+    the run did not acknowledge, the output says which entry's command
+    recovery refuses without it, once quiescence is confirmed. An entry
+    restored now whose recorded legs are its only flag needs none: recovery
+    cancels its legs first. A token printed
     for another transaction, or before the target's identity changed, does
     not match. A token confirms an observation, and cannot tell apart two
     machines that answer identically, such as unmarked clones of one image.
@@ -651,7 +655,7 @@ any pair).
     write leaves the marker, and the error names the machine that was
     marked. A machine that cannot hold the marker is bound by machine-id and
     a complete SSH host-key digest instead, which cannot tell apart clones
-    that share both. With `KENSA_NO_AGENT=1` no marker is written.
+    that share both. With `KENSA_NO_AGENT=1` this write does not happen.
   - **Agent mode.** `kensa recover` and `kensa rollback` open a second SSH
     connection for the agent. Before the agent is copied or started, they
     read the identity over that connection and refuse unless it reaches the
