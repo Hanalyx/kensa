@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -53,4 +54,33 @@ func TestCLIRefusedSessionListsCommandsInTheSessionRollbackOrder(t *testing.T) {
 		}
 	}
 	expectFiles(t, paths, "before")
+
+	// On a machine without the marker, in agent mode, only the first
+	// command is listed, then --start again: it too is the newest by start
+	// order, so following the output restores the session.
+	t.Run("unmarked machine in agent mode", func(t *testing.T) {
+		dbPath, paths, ids, sessID := committedFixture(t, []*api.TargetIdentity{nil, nil}, true)
+		db, err := sql.Open("sqlite", dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`UPDATE transactions SET started_at = ? WHERE id = ?`, later, ids[0].String()); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+		dir := filepath.Dir(dbPath)
+		a := newMarkRoute(t, dir, "a", unmarkedFixture())
+		installMarkRoutes(t, dir, a, a)
+		agent := installFakeAgent(t)
+		marked := func() bool { return a.markerValue(t) != "" }
+		if rounds := followSession(ctx, t, dbPath, sessID, ids, marked); len(rounds) != 2 || rounds[0] != 1 || rounds[1] != 1 {
+			t.Fatalf("want one command, then the other once the machine is marked, got %v", rounds)
+		}
+		if _, rollbacks := agent.counts(); rollbacks != 2 {
+			t.Fatalf("want 2 restores through the agent, got %d", rollbacks)
+		}
+		expectFiles(t, paths, "before")
+	})
 }
