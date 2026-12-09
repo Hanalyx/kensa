@@ -1788,8 +1788,9 @@ func runRollback(ctx context.Context, dbPath string, args []string) error {
 		startSpec string
 		detail    bool
 		// Legacy --txn UUID (preserved):
-		txnIDStr     string
-		acceptTarget string
+		txnIDStr           string
+		acceptTarget       string
+		acceptUnrestorable []string
 		// Target/transport flags (used by --start and --txn):
 		host         string
 		user         string
@@ -1808,6 +1809,7 @@ func runRollback(ctx context.Context, dbPath string, args []string) error {
 	fs.BoolVar(&detail, "detail", false, "include per-step breakdown (composes with --list / --info)")
 	fs.StringVarP(&txnIDStr, "txn", ShortTransaction, "", "legacy: roll back a single transaction by UUID")
 	fs.StringVar(&acceptTarget, "accept-target", "", "with --txn: accept one target-identity refusal, by the token that refusal printed")
+	fs.StringSliceVar(&acceptUnrestorable, "accept-unrestorable", nil, "roll back past these newer transactions, named by the refusal, which applied changes Kensa cannot restore; the rollback may write over them and is reported partial (with --start or --txn)")
 	fs.StringVarP(&host, "host", ShortHost, "", "target hostname (required for --start and --txn)")
 	fs.StringVarP(&user, "user", ShortUser, "", "SSH user (default: current user)")
 	fs.IntVarP(&port, "port", ShortPort, 22, "SSH port")
@@ -1859,6 +1861,9 @@ func runRollback(ctx context.Context, dbPath string, args []string) error {
 	}
 	// --detail is a render modifier — composes with --list and
 	// --info but not the executing modes.
+	if fs.Changed("accept-unrestorable") && startSpec == "" && txnIDStr == "" {
+		return NewUsageError("--accept-unrestorable applies only with --start or --txn")
+	}
 	if detail && (startSpec != "" || txnIDStr != "") {
 		return NewUsageError("--detail is a render modifier; it doesn't compose with --start or --txn (the executing modes)")
 	}
@@ -1876,6 +1881,10 @@ func runRollback(ctx context.Context, dbPath string, args []string) error {
 		}
 		return runRollbackInfo(ctx, dbPath, sessID, detail, format, quiet)
 	case startSpec != "":
+		ctx, err := withAcceptedUnrestorable(ctx, fs, acceptUnrestorable)
+		if err != nil {
+			return err
+		}
 		sessID, err := uuid.Parse(startSpec)
 		if err != nil {
 			return WrapUsageError(fmt.Sprintf("--start %q", startSpec), err)
@@ -1891,6 +1900,12 @@ func runRollback(ctx context.Context, dbPath string, args []string) error {
 	txnID, err := uuid.Parse(txnIDStr)
 	if err != nil {
 		return WrapUsageError("invalid --txn UUID", err)
+	}
+	// The acceptance rides on ctx from here, so the pre-write check before
+	// an identity marker is written refuses exactly as the rollback will.
+	ctx, err = withAcceptedUnrestorable(ctx, fs, acceptUnrestorable)
+	if err != nil {
+		return err
 	}
 	hostCfg, err := buildRollbackHostCfg(fs, host, user, port, keyPath, sudo, sudoPassword)
 	if err != nil {
@@ -1993,6 +2008,12 @@ Roll back transactions using captured pre-state. Pick ONE mode:
                           first that fails, or is partial and not kept
                           as files restored (needs --host)
   --txn TXN_UUID          legacy: single-transaction rollback (needs --host)
+  --accept-unrestorable ID[,ID]
+                          with --start or --txn: roll back past these
+                          newer transactions, exactly as the refusal
+                          names them, which applied changes Kensa cannot
+                          restore; the rollback may write over them and
+                          is reported partial
 
 A rollback is refused before any step is undone when a newer transaction
 recorded under the same host name holds a change Kensa can restore, read
@@ -2001,7 +2022,11 @@ first. It is also refused when every restorable step the transaction
 applied is already restored, by its run's own rollback or an earlier one
 (a rolled back or recovered transaction counts only when its safety
 record is clear). With --txn in agent mode, the agent is started before
-these refusals. A partial rollback
+these refusals. A rollback is also refused when a newer transaction
+on the host applied a change Kensa cannot restore (a command_exec, for
+one) that the rollback may write over; the refusal names the command
+with --accept-unrestorable that rolls it back anyway, reported partial.
+A partial rollback
 of audit_rule_set, sysctl_set, mount_option_set or kernel_module_disable
 on a clear record, with no step failed, that restored the files the
 change wrote is kept as "files restored; running state not reconciled":
@@ -2796,4 +2821,24 @@ func writeAgentLegsAfterRebootNote(ctx context.Context, w io.Writer, svc *kensa.
 	for _, l := range lines {
 		fmt.Fprintln(w, l)
 	}
+}
+
+// withAcceptedUnrestorable returns ctx carrying the transactions named by
+// --accept-unrestorable, each a transaction id.
+func withAcceptedUnrestorable(ctx context.Context, fs *pflag.FlagSet, raw []string) (context.Context, error) {
+	if !fs.Changed("accept-unrestorable") {
+		return ctx, nil
+	}
+	ids := make([]uuid.UUID, 0, len(raw))
+	for _, r := range raw {
+		id, err := uuid.Parse(strings.TrimSpace(r))
+		if err != nil {
+			return ctx, WrapUsageError(fmt.Sprintf("--accept-unrestorable %q: must name transaction ids, as the refusal prints them", r), err)
+		}
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 {
+		return ctx, NewUsageError("--accept-unrestorable: name at least one transaction id, as the refusal prints them")
+	}
+	return api.WithAcceptedUnrestorable(ctx, ids...), nil
 }

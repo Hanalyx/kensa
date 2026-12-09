@@ -367,7 +367,10 @@ func (f *gateFixture) run(t *testing.T, e *Engine, host string, transactional bo
 // by the unfinished-transaction gate while its run left steps to restore,
 // and by the newer-transaction gate when it did not. A partially_applied
 // one whose run restored every capturable step holds no change Kensa can
-// restore, and does not hold an older rollback back.
+// restore, and does not hold an older rollback back. Its step Kensa cannot
+// restore is a grub_parameter_set, whose scope does not reach the older
+// transaction's saved state, so the unrestorable-newer check does not count
+// it either (see TestOnlyANewerUnrestorableChangeThatCanReachTheRestoredStateCounts).
 //
 // @spec cli-rollback-session-aware
 // @ac AC-22
@@ -379,7 +382,7 @@ func TestTheGateCountsEveryNewerTransactionThatMayHoldAChange(t *testing.T) {
 		for _, h := range f.handlers {
 			reg.Register(h)
 		}
-		reg.Register(&FakeHandler{HandlerName: "noncap"})
+		reg.Register(&FakeHandler{HandlerName: "grub_parameter_set"})
 		reg.Register(&FakeHandler{HandlerName: "fails", IsCapturable: true, ApplyErr: errors.New("apply failed")})
 		f.e = New(WithStore(f.s), WithRegistry(reg))
 		return f, reg, f.commit(t, "web1", "fake_cap")
@@ -447,7 +450,7 @@ func TestTheGateCountsEveryNewerTransactionThatMayHoldAChange(t *testing.T) {
 	t.Run("partially_applied, restored whole by its run", func(t *testing.T) {
 		f, reg, older := setup(t)
 		validating := New(WithStore(f.s), WithRegistry(reg), WithValidators(failingValidator{}))
-		if res := f.run(t, validating, "web1", false, "noncap", "inner_cap"); res.Status != api.StatusPartiallyApplied {
+		if res := f.run(t, validating, "web1", false, "grub_parameter_set", "inner_cap"); res.Status != api.StatusPartiallyApplied {
 			t.Fatalf("fixture status %s", res.Status)
 		}
 		calls := f.handlers["fake_cap"].RollbackCalls
@@ -599,7 +602,7 @@ func newValueFixture(t *testing.T) *valueFixture {
 	reg := handler.NewRegistry()
 	reg.Register(f.older)
 	reg.Register(f.newer)
-	reg.Register(&FakeHandler{HandlerName: "noncap"})
+	reg.Register(&FakeHandler{HandlerName: "grub_parameter_set"})
 	reg.Register(&FakeHandler{HandlerName: "fails", IsCapturable: true, ApplyErr: errors.New("apply failed")})
 	f.e = New(WithStore(f.s), WithRegistry(reg))
 	f.validating = New(WithStore(f.s), WithRegistry(reg), WithValidators(failingValidator{}))
@@ -624,7 +627,7 @@ func TestARunRestoredTransactionIsNotRestoredAgain(t *testing.T) {
 	}{
 		{api.StatusRollbackFailed, func(f *valueFixture) *api.TransactionResult { return f.run(t, f.e, "web1", true, "val_n", "fails") }, true},
 		{api.StatusPartiallyApplied, func(f *valueFixture) *api.TransactionResult {
-			return f.run(t, f.validating, "web1", false, "noncap", "val_n")
+			return f.run(t, f.validating, "web1", false, "grub_parameter_set", "val_n")
 		}, false},
 		{api.StatusErrored, func(f *valueFixture) *api.TransactionResult {
 			return f.run(t, f.unsign, "web1", true, "val_n", "fails")

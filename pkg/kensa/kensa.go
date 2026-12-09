@@ -239,6 +239,42 @@ func (s *Service) AgentLegReleaseNotes(ctx context.Context, txnID uuid.UUID) ([]
 	return s.store.AcknowledgmentNotes(ctx, txnID)
 }
 
+// UnrestorableHoldersForSession returns the transactions outside session
+// sessID, on its host, that applied a change Kensa cannot restore that a
+// rollback of refs (the session's plan) may write over, newest first. It is
+// checked against the oldest of refs, so it covers what the engine checks
+// for each of them.
+func (s *Service) UnrestorableHoldersForSession(ctx context.Context, sessID uuid.UUID, refs []store.TxnRef) ([]store.NewerUnrestorable, error) {
+	if s.store == nil {
+		return nil, fmt.Errorf("kensa: service has no store")
+	}
+	if len(refs) == 0 {
+		return nil, nil
+	}
+	found, err := s.store.NewerUnrestorableForTxn(ctx, refs[len(refs)-1].TxnID)
+	if err != nil {
+		return nil, err
+	}
+	var targets []engine.RestoreTarget
+	for _, ref := range refs {
+		rec, err := s.store.Get(ctx, ref.TxnID)
+		if err != nil {
+			return nil, fmt.Errorf("kensa: read transaction %s: %w", ref.TxnID, err)
+		}
+		targets = append(targets, engine.RestoreTargetsOf(rec.Steps, rec.PreStates)...)
+	}
+	return engine.UnrestorableHolders(found, targets, sessID.String()), nil
+}
+
+// UnrestorableAccepted returns the notes recorded for txnID by a manual
+// rollback that proceeded past newer changes Kensa cannot restore.
+func (s *Service) UnrestorableAccepted(ctx context.Context, txnID uuid.UUID) ([]string, error) {
+	if s.store == nil {
+		return nil, fmt.Errorf("kensa: service has no store")
+	}
+	return s.store.UnrestorableAccepted(ctx, txnID)
+}
+
 // Close releases owned resources. Safe to call multiple times.
 func (s *Service) Close() error {
 	if s.store != nil {

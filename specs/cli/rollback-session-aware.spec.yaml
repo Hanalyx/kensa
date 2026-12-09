@@ -350,6 +350,51 @@ spec:
               failed step outranks a partial one.
           type: business
           enforcement: error
+        - id: C-13
+          description: |
+              A manual rollback of a transaction (--start,
+              --txn, or the library's Rollback) MUST be
+              refused, before any step of it is undone,
+              when another transaction recorded under the
+              same host name applied a step Kensa cannot
+              restore (not capturable, and successful),
+              started after it or cannot be ordered against
+              it, and may have changed what the rollback
+              restores, unless the operator names exactly
+              those transactions with --accept-unrestorable
+              (in the library, api.WithAcceptedUnrestorable).
+              The status of that transaction does not
+              matter: no rollback undoes such a step. A
+              command_exec, manual or any other such step
+              may change anything on the host, so one of
+              them counts against every rollback; this
+              host-wide scope is why a single newer
+              command_exec makes an older rollback need the
+              acceptance. A grub_parameter_set or
+              grub_parameter_remove step counts only
+              against a step whose saved state names a path
+              under /etc/default/grub, /etc/kernel or /boot; a
+              crypto_policy_subpolicy step counts only
+              against crypto_policy_set and a step whose
+              saved state names a path under
+              /etc/crypto-policies. The refusal names each
+              such transaction (id, rule, status and
+              mechanism) and the exact command with
+              --accept-unrestorable. A set that names any
+              other transaction, or any given when none is
+              needed, is refused before any change. With
+              --start, the session's own transactions are
+              part of the run and do not count, and the
+              set is checked against the whole session
+              before any change. A rollback that proceeds
+              this way MUST be reported partial, never a
+              success, naming those transactions; when its
+              own outcome is recorded, the acceptance is
+              recorded with it, and --start goes on to the
+              older transactions. This check comes after
+              the one in C-12.
+          type: business
+          enforcement: error
     acceptance_criteria:
         - id: AC-01
           description: |
@@ -609,5 +654,35 @@ spec:
               TestTheGateCountsEveryNewerTransactionThatMayHoldAChange
               and TestNewerRevertibleOn.
           references_constraints: [C-12]
+          priority: critical
+        - id: AC-23
+          description: |
+              An older rollback under a newer command_exec
+              transaction on the same host is refused, with
+              nothing changed, naming the newer transaction,
+              its rule and mechanism and the command with
+              --accept-unrestorable; that command, run as
+              printed with --txn or --start, restores the
+              older change and is reported partial naming
+              the newer one (--start: partial, accepted, and
+              non-zero exit), with the acceptance recorded.
+              A set naming another transaction, one more
+              than needed, or one given when none is needed
+              is refused with nothing changed; the flag
+              outside --start or --txn, or a value that is
+              not an id, is a usage error. A newer member of
+              the session being rolled back does not count.
+              A newer grub step counts only over a saved
+              state naming /etc/default/grub, /etc/kernel or /boot (not
+              over file content that mentions /boot), a
+              subpolicy only over crypto_policy_set or
+              /etc/crypto-policies, and a change on another
+              host, an older one, or one that failed to
+              apply never counts. Locked by
+              TestRollback_AnUnrestorableNewerChangeNeedsTheNamedAcceptance,
+              TestAnOlderRollbackUnderAnUnrestorableNewerChangeIsRefusedOrPartial,
+              TestAStaleAcceptanceIsRefusedBeforeAnyChange
+              and TestOnlyANewerUnrestorableChangeThatCanReachTheRestoredStateCounts.
+          references_constraints: [C-13]
           priority: critical
     tags: [cli, rollback, session, store, phase-4, c-049]
