@@ -373,7 +373,8 @@ spec:
               acceptance. A grub_parameter_set or
               grub_parameter_remove step counts only
               against a step whose saved state names a path
-              under /etc/default/grub, /etc/kernel or /boot; a
+              under /etc/default/grub, /etc/kernel or /boot,
+              or starting with /etc/grub2; a
               crypto_policy_subpolicy step counts only
               against crypto_policy_set and a step whose
               saved state names a path under
@@ -673,8 +674,9 @@ spec:
               not an id, is a usage error. A newer member of
               the session being rolled back does not count.
               A newer grub step counts only over a saved
-              state naming /etc/default/grub, /etc/kernel or /boot (not
-              over file content that mentions /boot), a
+              state naming /etc/default/grub, /etc/kernel,
+              /boot or /etc/grub2*, also through "." or ".."
+              (not over file content that mentions /boot), a
               subpolicy only over crypto_policy_set or
               /etc/crypto-policies, and a change on another
               host, an older one, or one that failed to

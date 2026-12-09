@@ -322,8 +322,7 @@ unreleased development build of this change) or one edited by hand. There:
   newer one makes every older rollback on that host need the flag. A
   `grub_parameter_set` or `grub_parameter_remove` step counts only against a
   change whose saved state names a path under `/etc/default/grub`,
-  `/etc/kernel` or `/boot`,
-  and a `crypto_policy_subpolicy` step only against `crypto_policy_set` or a
+  `/etc/kernel` or `/boot`, or starting with `/etc/grub2`, and a `crypto_policy_subpolicy` step only against `crypto_policy_set` or a
   path under `/etc/crypto-policies`. With `--start`, the session's own
   transactions do not count, the set is checked against the whole session
   before anything changes, and an accepted rollback is listed as partial and
