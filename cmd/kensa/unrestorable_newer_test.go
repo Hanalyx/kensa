@@ -144,6 +144,10 @@ func TestRollback_AnUnrestorableNewerChangeNeedsTheNamedAcceptance(t *testing.T)
 		}
 		_ = svc.Close()
 		ce := commandExecResult(t, dbPath, host)
+		// The fake transport records the fake machine's identity; both
+		// members ran on the local stand-in host, so the newer one records
+		// the identity the older one recorded there.
+		sameTargetAs(t, dbPath, out.Transactions[0].TransactionID, ce.TransactionID)
 		out.Transactions = append(out.Transactions, *ce)
 		svc, err = kensa.Default(ctx, dbPath)
 		if err != nil {
@@ -465,5 +469,27 @@ func TestHistory_ListsAnAcceptedRollbackWhateverStatusItKept(t *testing.T) {
 				t.Fatalf("history does not list the accepted rollback of a transaction that kept %s:\n%s", status, out)
 			}
 		})
+	}
+}
+
+// sameTargetAs records on transaction to the target identity transaction
+// from recorded, in the store at dbPath.
+func sameTargetAs(t *testing.T, dbPath string, from, to uuid.UUID) {
+	t.Helper()
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	res, err := db.Exec(`UPDATE transactions SET target_identity_json = (SELECT target_identity_json FROM transactions WHERE id = ?1) WHERE id = ?2`, from.String(), to.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		t.Fatalf("recording the target identity on %s updated %d rows", to, n)
+	}
+	var j sql.NullString
+	if err := db.QueryRow(`SELECT target_identity_json FROM transactions WHERE id = ?`, to.String()).Scan(&j); err != nil || !j.Valid || j.String == "" {
+		t.Fatalf("%s records no target identity after the copy: %v", to, err)
 	}
 }
