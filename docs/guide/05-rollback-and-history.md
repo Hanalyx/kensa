@@ -140,14 +140,18 @@ matching host name is not enough. `--start` checks every transaction of the
 session first and refuses the whole session, with nothing changed, if any
 one fails. It accepts no token. When every refusal offers a token, it prints
 `kensa rollback --txn` commands newest first, each refused one with its
-token. On a machine with Kensa's instance marker it lists one command per
-transaction; once you have confirmed the machine, run them one at a time,
-in that order. On a machine without the marker it prints only the newest
+token. On a machine with Kensa's instance marker, and with
+`KENSA_NO_AGENT=1`, it lists one command per transaction; once you have
+confirmed the machine, run them one at a time, in that order. In agent
+mode on a machine without the marker it prints only the newest
 transaction's command, then the `kensa rollback --start` command to run
-after it. That first command can write the marker, which changes the other
-tokens, so the second listing prints them again. When any refusal offers
-no token, it lists none, and the session cannot be rolled back on that
-machine.
+after it. That first command writes the marker, which changes the other
+tokens, so the second listing prints them again. In agent mode on a
+machine that answers the identity read without an identity, it lists no
+command, because the agent cannot be bound to that machine; it names
+`KENSA_NO_AGENT=1` and what direct SSH does not give. When any refusal
+offers no token, it lists none, and the session cannot be rolled back on
+that machine.
 
 > What rollback restores depends on the mechanism. File mechanisms
 > restore byte-for-byte; reversible mechanisms restore the captured state
@@ -205,7 +209,8 @@ release has no command that clears the gate without restoring the step.
 
 ### One unfinished transaction per host
 
-A host holds at most one unfinished transaction. New work is admitted on a
+A host holds at most one unfinished transaction, apart from the gate
+clearance described at the end of this section. New work is admitted on a
 host only while no other transaction there is unfinished:
 
 - one with no recorded outcome: still running, or interrupted;
@@ -266,9 +271,11 @@ beside the transaction on one replacement machine (see
 [Target identity](#target-identity)).
 
 Interrupted transactions are still restored newest first, by the order in
-which they were prepared. With one unfinished transaction per host that
-order matters only for a store written without this rule (an unreleased
-development build of this change) or one edited by hand. There:
+which they were prepared. This rule keeps a host name to one unfinished
+transaction, except beside a gate clearance, which admits new work on a
+replacement machine while the cleared transaction stays unfinished. The
+order matters there, and for a store written without this rule (an
+unreleased development build of this change) or one edited by hand. There:
 
 - an older interrupted transaction beside a newer run with a step to
   restore is refused, and Kensa restores neither; restore the host by hand
@@ -580,7 +587,13 @@ refuses only the affected entry, recovers the others and exits nonzero.
 **Accepting a token.** A refusal that offers a token prints the exact
 command that accepts it: `kensa recover --txn` or `kensa rollback --txn`
 with `--accept-target TOKEN`. The command repeats the connection flags you
-gave. It never prints a password; supply it again. The token binds one
+gave, and begins with `KENSA_NO_AGENT=1` when that was set. It never prints
+a password; supply it again. A `kensa recover` command repeats
+`--acknowledge-quiescence` only for an entry that needs it; when you did
+not acknowledge, the output says which entry's command needs it once you
+have confirmed quiescence. In agent mode on a machine without the marker,
+`kensa recover --host` prints the command of the newest refused entry only,
+then the recovery to run again after it, as `--start` does. The token binds one
 transaction to the identity just observed. It is not a secret and not an
 authorization. A token printed for another transaction, or before the
 host's identity changed, does not match: the command refuses again and

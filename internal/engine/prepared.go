@@ -261,10 +261,13 @@ func (e *Engine) executePrepared(ctx context.Context, tr api.Transport, txn *api
 		// With a store that implements PrepareAdmitted (every shipped path:
 		// the CLI and pkg/kensa both use *store.SQLite), every PREPARE, armed
 		// or not, was admitted under the store's write lock, so no other
-		// transaction on these hosts is unfinished here. This
-		// check after the arm remains as a defense for a store written without
-		// that rule: a contender that sees another live record refuses before
-		// its first Apply, and two such contenders may both refuse.
+		// transaction on these host names is unfinished here, except one
+		// whose gate clearance admitted this run on a replacement machine;
+		// that one stays unfinished, and this check passes it too, for the
+		// identity the clearance admits. This check after the arm remains
+		// as a defense for a store written without the rule: a contender
+		// that sees another live record refuses before its first Apply, and
+		// two such contenders may both refuse.
 		if err := e.retainedDeadmanRefusal(ctx, hostKeys(tr, txn.HostID), txn.ID, identity); err != nil {
 			_, cancelErr := cancelDeadman()
 			return e.errored(ctx, txn, start, api.PhaseCapture, errors.Join(err, cancelErr))

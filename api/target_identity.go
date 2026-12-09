@@ -9,8 +9,9 @@ import (
 )
 
 // TargetIdentity identifies the machine a transaction changed. It is
-// recorded at PREPARE and compared before any recovery or manual rollback
-// writes captured pre-state back to a target.
+// recorded at PREPARE and compared before recovery, kensa recover, kensa
+// rollback and [Kensa.RollbackCheckedTarget] write captured pre-state back
+// to a target. [Kensa.Rollback] does not compare it.
 //
 // A hostname alone does not identify a machine: the same name can reach a
 // different machine on another port, behind NAT or after reassignment.
@@ -77,9 +78,13 @@ var ErrTargetUnverified = errors.New("kensa: target identity unverified")
 // TargetIdentityError is returned when Kensa refuses to compensate a stored
 // transaction because it cannot establish that the connected target is the
 // machine the transaction changed. The refusal happens before any
-// restoration, marker write or store write, with one exception: a recovery
+// restoration, and before any store write except one: a recovery
 // acknowledgment refused as a different machine may record a gate
-// clearance in the store.
+// clearance in the store. Two refusals can follow a write of Kensa's
+// instance marker to the target: that clearance creates the marker on the
+// connected machine first if it has none, and in agent mode an accepted
+// token for a machine without one writes it before a refusal that comes
+// later in that run.
 //
 // Token, when non-empty, may be passed back as
 // [RollbackTargetOptions.AcceptTarget] to accept this one observation for

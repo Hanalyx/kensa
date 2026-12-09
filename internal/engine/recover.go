@@ -248,7 +248,7 @@ func (e *Engine) recoverReport(ctx context.Context, transport api.Transport, hos
 				if clearable && !(acknowledging && selected == entry.TxnID) && marker != nil && marker.GateClearance != nil && marker.GateClearance.Admits(entry.TargetIdentity, tie.Observed) {
 					tie.Reason += "; a gate clearance already admits new work on this machine beside it"
 				} else if clearable && !(acknowledging && selected == entry.TxnID) {
-					tie.Reason += fmt.Sprintf("; to start new work on this machine beside it, run kensa recover --host %s --txn %s --acknowledge-quiescence against this machine: that records a gate clearance for this machine only, and restores, cancels and resolves nothing", entry.HostID, entry.TxnID)
+					tie.Reason += fmt.Sprintf("; to start new work on this machine beside it, run kensa recover --host %s --txn %s --acknowledge-quiescence against this machine, with the same connection flags and store (--db) as this run: that records a gate clearance for this machine only, and restores, cancels and resolves nothing", entry.HostID, entry.TxnID)
 				}
 				report.Refusals = append(report.Refusals, RecoveryRefusal{
 					TransactionID: entry.TxnID, HostID: entry.HostID, RuleID: entry.RuleID,

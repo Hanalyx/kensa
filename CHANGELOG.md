@@ -96,12 +96,17 @@ any pair).
   machine that has none, as described below, and binds the agent to it.
   `kensa rollback --start` accepts no token, so it refuses a session that
   holds such a transaction before any inverse. When every refusal offers a
-  token, it prints the commands newest first. On a machine with the marker
-  it lists every transaction's `kensa rollback --txn` command; run them one
-  at a time, in that order. On a machine without it, it prints only the
-  newest transaction's command, because that command can write the marker
-  and so change the other tokens, followed by the `kensa rollback --start`
-  command to run after it, which lists the rest.
+  token, it prints the commands newest first. On a machine with the marker,
+  and with `KENSA_NO_AGENT=1`, it lists every transaction's `kensa rollback
+  --txn` command; run them one at a time, in that order. In agent mode on a
+  machine without the marker, it prints only the newest transaction's
+  command, because that command writes the marker and so changes the other
+  tokens, followed by the `kensa rollback --start` command to run after it,
+  which lists the rest. `kensa recover --host` follows the same rule when
+  more than one refused entry offers a token. In agent mode on a machine that
+  answers without an identity, `--start` lists no command: the agent cannot
+  be bound to it. It names `KENSA_NO_AGENT=1` and what direct SSH does not
+  give. Commands printed with `KENSA_NO_AGENT=1` set begin with it.
 
   **Migration:** the store moves to format 5. It adds nullable columns for
   the recorded identity (journal entries and transactions) and for a gate
@@ -228,8 +233,9 @@ any pair).
   fails with a definite error keeps its journal entry while a step is
   pending.
 
-  **One unfinished transaction per host.** A new transaction is admitted on
-  a host only while no other transaction there is unfinished: one
+  **One unfinished transaction per host.** Apart from a gate clearance (see
+  the target identity entry), a new transaction is admitted on a host only
+  while no other transaction there is unfinished: one
   interrupted with no recorded outcome, or one whose record still lists a
   step to restore, has a completion that is unknown, or holds recorded
   timers or a restoration gate, whatever its status. The check and the
@@ -276,8 +282,10 @@ any pair).
   same machine is not matched, and a transaction a library caller records
   with no host name is not seen by work on a named host. Interrupted
   transactions are still restored newest first, by the order in which they
-  were prepared; with one unfinished transaction per host that order
-  matters only for a store written without this rule (an unreleased
+  were prepared. This rule keeps a host name to one unfinished transaction,
+  except beside a gate clearance, which admits new work on a replacement
+  machine while the cleared transaction stays unfinished; the order matters
+  there, and for a store written without this rule (an unreleased
   development build of this change) or one edited by hand. There, an older
   interrupted transaction beside a newer run with a step to restore is
   refused with neither restored, but one beside a newer committed change
@@ -622,7 +630,10 @@ any pair).
   - **Accepting a refusal.** `--accept-target TOKEN`, on `kensa recover
     --txn` and `kensa rollback --txn`, accepts that one observation for that
     one transaction. The refusal prints the exact command with the
-    non-secret connection flags you gave, never a password. A token printed
+    non-secret connection flags you gave, never a password. A printed
+    `kensa recover` command repeats `--acknowledge-quiescence` only for an
+    entry that needs it; when the run did not acknowledge, the output says
+    which entry's command needs it once quiescence is confirmed. A token printed
     for another transaction, or before the target's identity changed, does
     not match. A token confirms an observation, and cannot tell apart two
     machines that answer identically, such as unmarked clones of one image.

@@ -281,7 +281,10 @@ Find session UUIDs first with `kensa list sessions`.
 `--start` and `--txn` check, before any inverse, that the host is the
 machine each transaction changed. `--start` checks every transaction first
 and refuses the whole session if one fails; it accepts no token. A refusal
-that offers a token prints the `--txn` command that accepts it. See
+that offers a token prints the `--txn` command that accepts it; in agent
+mode on a machine without Kensa's instance marker, `--start` prints the
+newest transaction's command only, then the `--start` command to run
+after it. With `KENSA_NO_AGENT=1` set, printed commands begin with it. See
 [05 · Target identity](05-rollback-and-history.md#target-identity).
 
 **Target options** (required for `--start` and `--txn`): `-H, --host`

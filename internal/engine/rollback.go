@@ -109,7 +109,8 @@ func (e *Engine) rollback(ctx context.Context, transport api.Transport, applyRes
 // the default options.
 //
 // It waits for the record host's lock, as Run takes it, so a manual
-// rollback never interleaves with a same-process transaction on that host.
+// rollback never interleaves with a same-process Run on that host
+// (ExecutePlan takes no host lock).
 // The wait ends with ctx's error, before any host work, when ctx ends.
 // It does not check target identity; see [Engine.RollbackTransactionChecked].
 func (e *Engine) RollbackTransaction(ctx context.Context, transport api.Transport, record *api.TransactionRecord) (*api.RollbackResult, error) {

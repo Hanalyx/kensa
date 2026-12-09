@@ -1053,7 +1053,7 @@ func TestTargetIdentity_ClearanceAdmitsOnlyTheClearedMachine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if tie := targetRefusal(t, report, id); !strings.Contains(tie.Reason, "kensa recover --host "+host+" --txn "+id.String()+" --acknowledge-quiescence against this machine: that records a gate clearance for this machine only") ||
+	if tie := targetRefusal(t, report, id); !strings.Contains(tie.Reason, "kensa recover --host "+host+" --txn "+id.String()+" --acknowledge-quiescence against this machine, with the same connection flags and store (--db) as this run: that records a gate clearance for this machine only") ||
 		len(report.ClearedWithoutRestore) != 0 {
 		t.Fatalf("default recovery did not name the clearing command, or cleared: %q %+v", tie.Reason, report)
 	}
