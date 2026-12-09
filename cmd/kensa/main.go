@@ -2713,6 +2713,9 @@ func undeclaredOutcome(path string, cause error) api.RuleOutcome {
 			sev = string(m[1])
 		}
 	}
+	// No skip reason. The rule could not be decoded, so whether its
+	// platforms cover the host is not known here, and configuration_required
+	// would say the rule is in scope.
 	return api.RuleOutcome{
 		RuleID:   id,
 		Status:   api.ComplianceSkipped,

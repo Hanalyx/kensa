@@ -67,6 +67,55 @@ func OnlyNotAssessable(err error) bool {
 	return OnlyNotAssessable(errors.Unwrap(err))
 }
 
+// notAssessableFor attaches a skip reason to a not-assessable error without
+// changing its text, so the Detail a scan reports stays what it was.
+func notAssessableFor(reason api.SkipReason, err error) error {
+	return reasonedError{err: err, reason: reason}
+}
+
+type reasonedError struct {
+	err    error
+	reason api.SkipReason
+}
+
+func (e reasonedError) Error() string { return e.err.Error() }
+func (e reasonedError) Unwrap() error { return e.err }
+
+// SkipReasonOf returns why a not-assessable check has no verdict. Call it
+// only when OnlyNotAssessable(err) is true. A joined error gives a reason
+// only when every part gives the same one, so one child's reason never
+// speaks for another's; anything else is api.SkipUnspecified.
+//
+// Following single wraps, the first reason found decides: a reason
+// attached around an error is not checked against reasons nested inside
+// it. Producers attach a reason only to their own leaf error, never around
+// a join.
+func SkipReasonOf(err error) api.SkipReason {
+	switch e := err.(type) { //nolint:errorlint // each level is inspected in turn, as OnlyNotAssessable does
+	case nil:
+		return api.SkipUnspecified
+	case reasonedError:
+		return e.reason
+	}
+	if err == ErrAmbiguousEvidence { //nolint:errorlint // identity with the sentinel is the point
+		return api.SkipAmbiguousEvidence
+	}
+	if j, ok := err.(interface{ Unwrap() []error }); ok {
+		parts := j.Unwrap()
+		if len(parts) == 0 {
+			return api.SkipUnspecified
+		}
+		first := SkipReasonOf(parts[0])
+		for _, p := range parts[1:] {
+			if SkipReasonOf(p) != first {
+				return api.SkipUnspecified
+			}
+		}
+		return first
+	}
+	return SkipReasonOf(errors.Unwrap(err))
+}
+
 // checkSetCompare answers "only authorized X are present" by comparing a set
 // observed on the host against a set the operator declared.
 //
@@ -104,10 +153,10 @@ func checkSetCompare(ctx context.Context, transport api.Transport, params api.Pa
 		// looks, and that is a normal state on a fleet that has just installed
 		// Kensa, not a malfunction. The reason travels with it so the run says
 		// what to declare.
-		return false, "", fmt.Errorf(
+		return false, "", notAssessableFor(api.SkipConfigurationRequired, fmt.Errorf(
 			"%w: no authorized members are declared, so there is nothing to compare against. "+
 				"Declare them as a list variable, for example in <config-dir>/defaults.yml, "+
-				"or pass --var NAME=a,b", ErrNotAssessable)
+				"or pass --var NAME=a,b", ErrNotAssessable))
 	}
 
 	res, err := transport.Run(ctx, observedCmd)

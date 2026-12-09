@@ -28,9 +28,10 @@ type scanLine struct {
 }
 
 type scanLineRule struct {
-	RuleID string `json:"rule_id"`
-	Status string `json:"status"`
-	Detail string `json:"detail,omitempty"`
+	RuleID     string `json:"rule_id"`
+	Status     string `json:"status"`
+	Detail     string `json:"detail,omitempty"`
+	SkipReason string `json:"skip_reason,omitempty"`
 }
 
 // jsonScanWriter renders a ScanResult as indented JSON.
@@ -41,7 +42,56 @@ func (jsonScanWriter) Format() string { return "json" }
 func (jsonScanWriter) WriteScanResult(w io.Writer, _ string, _ []*api.Rule, result *api.ScanResult) error {
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
-	return enc.Encode(result)
+	if result == nil {
+		return enc.Encode(result)
+	}
+	return enc.Encode(scanResultJSON{
+		HostID:       result.HostID,
+		Transactions: result.Transactions,
+		Outcomes:     outcomesJSON(result.Outcomes),
+		Capabilities: result.Capabilities,
+		Platform:     result.Platform,
+	})
+}
+
+// scanResultJSON is api.ScanResult field for field and in the same order,
+// so -o json keeps its keys and their order; only each outcome's encoding
+// differs (see outcomeJSON). A test fails when api.ScanResult gains a field
+// this mirror lacks.
+type scanResultJSON struct {
+	HostID       string
+	Transactions []api.TransactionResult
+	Outcomes     []outcomeJSON
+	Capabilities api.CapabilitySet
+	Platform     api.DetectedPlatform
+}
+
+// outcomeJSON encodes an api.RuleOutcome exactly as encoding/json does,
+// except that SkipReason is left out unless the outcome is skipped and has
+// one: the reason is defined only on a skipped outcome.
+type outcomeJSON api.RuleOutcome
+
+func (o outcomeJSON) MarshalJSON() ([]byte, error) {
+	type plain api.RuleOutcome // no methods, so no recursion
+	reason := o.SkipReason
+	if o.Status != api.ComplianceSkipped {
+		reason = api.SkipUnspecified
+	}
+	return json.Marshal(struct {
+		plain
+		SkipReason api.SkipReason `json:"SkipReason,omitempty"`
+	}{plain(o), reason})
+}
+
+func outcomesJSON(in []api.RuleOutcome) []outcomeJSON {
+	if in == nil {
+		return nil
+	}
+	out := make([]outcomeJSON, len(in))
+	for i := range in {
+		out[i] = outcomeJSON(in[i])
+	}
+	return out
 }
 
 // jsonlScanWriter renders a ScanResult as a single compact NDJSON
@@ -71,11 +121,17 @@ func (jsonlScanWriter) WriteScanResult(w io.Writer, _ string, _ []*api.Rule, res
 	for _, o := range result.Outcomes {
 		// ComplianceStatus values are exactly the wire status strings
 		// ("pass"/"fail"/"skipped"/"error"), so no remapping is needed.
-		line.Rules = append(line.Rules, scanLineRule{
+		r := scanLineRule{
 			RuleID: o.RuleID,
 			Status: string(o.Status),
 			Detail: o.Detail,
-		})
+		}
+		// The reason is defined only on a skip; a stray value on another
+		// status would say a verdict was skipped.
+		if o.Status == api.ComplianceSkipped {
+			r.SkipReason = string(o.SkipReason)
+		}
+		line.Rules = append(line.Rules, r)
 		switch o.Status {
 		case api.CompliancePass:
 			line.Passed++
