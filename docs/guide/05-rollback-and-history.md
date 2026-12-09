@@ -452,10 +452,22 @@ count: over a connection whose `id -u` is not 0, nothing is confirmed gone
 and the refusal says to rerun with `--sudo`. An at(1) timer is found by
 the marker its queued job carries, never by its job number alone, since
 at(1) reuses numbers; a job without the marker is never removed. Timers
-held by the kensa agent
-process are not checked: the acknowledgment rests on your confirmation,
-which is safe only once the host has rebooted since the connection was
-lost, and the agent may run the inverses during that reboot's shutdown.
+held by the kensa agent process cannot be canceled. In agent mode, a run
+that arms them first reads the target's boot id
+(`/proc/sys/kernel/random/boot_id`) and records it with them; when the
+boot id cannot be read, nothing is armed and no change is applied. The
+acknowledgment releases those timers only when the target now reports a
+different boot id, that is, after the host rebooted: they can no longer
+fire, but the agent may have run the inverses before or during that
+reboot's shutdown, so nothing is recorded as restored and the transaction
+keeps its status. The reason is recorded and named in a note under the
+`kensa history` text listing; `history --txn` and the JSON, jsonl and csv
+formats do not carry it. With the same boot id, or one that cannot be
+read, the acknowledgment is refused: reboot the host, then acknowledge
+again. Timers recorded without a boot id are refused: restore the host by
+hand to its state before the transaction, from the captured pre-states
+that `kensa history --txn` shows; no command in this release clears that
+record, so the store keeps refusing new work on the host.
 If a timer's rollback already ran, recovery reports that it fired, not
 that it was canceled. Whether that rollback restored the host is not
 recorded. After a confirmed cancel, recovery leaves the timer's rollback
@@ -627,8 +639,11 @@ both. A machine that cannot hold the marker is bound instead by an equal
 machine-id and an equal complete SSH host-key digest, with no marker on
 either connection. The refusal names both identities and says that nothing was
 restored and the agent was not started. Recovery starts no agent when no
-transaction it would act on matches the host or is accepted by a token. With `KENSA_NO_AGENT=1` no
-agent starts and this check does not run.
+transaction it would act on matches the host or is accepted by a token. In
+agent mode, a recovery that would restore an entry, and a manual rollback,
+refuse when the agent was not started, before anything is canceled,
+recorded or restored, instead of restoring without it. With
+`KENSA_NO_AGENT=1` no agent starts and this check does not run.
 
 When a token accepts a machine that has no marker, as for a transaction
 recorded by an earlier release, `kensa recover --txn` and `kensa rollback
@@ -803,7 +818,7 @@ get from each mechanism.
 Cancellation stops new work. Admitted completion and recording remain owned;
 each inverse gets its own bound after cancellation and no new active-caller
 deadline. An unrestored or uncertain step keeps its deadman armed on a failure
-path. Before remote Arm, Kensa stores an arming sentinel; before first Apply it
+path, when one was scheduled. Before remote Arm, Kensa stores an arming sentinel; before first Apply it
 replaces that sentinel with exact scheduler identities. A successful inert Arm
 clears the sentinel, but a crash in that reply window leaves a conservative
 gate for acknowledgment. Fire time is informational only. The default timer
