@@ -59,8 +59,9 @@ func RunningStateOnly(ctx context.Context) { mark(ctx, func(s *scope) { s.runnin
 func DiskNotRestored(ctx context.Context) { mark(ctx, func(s *scope) { s.kept = true }) }
 
 // OutputsKept records that files the system derives from the step's file
-// (the augenrules outputs) were left as another writer left them, and the
-// handler's detail names each as it is. It outranks RunningStateOnly, as
+// (the augenrules outputs) were left other than as captured, in content,
+// presence, mode, owner or label, after the handler's own restore
+// finished, and that the handler's detail names each as it is. It outranks RunningStateOnly, as
 // DiskNotRestored does; only it lets an operator accept the partial.
 func OutputsKept(ctx context.Context) { mark(ctx, func(s *scope) { s.outputs = true }) }
 

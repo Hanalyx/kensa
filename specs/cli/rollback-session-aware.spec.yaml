@@ -555,35 +555,47 @@ spec:
           enforcement: error
         - id: C-15
           description: |
-              On the direct SSH path, an audit_rule_set
-              rollback that restored the rule's drop-in but
-              kept the augenrules outputs (audit.rules or
-              audit.rules.prev) as another writer left them,
-              or could not judge them for a pre-state that
-              predates their record, names each output as it
-              is, with its full sha256. When that is the
-              only state on disk left unrestored (every
-              other partial is runtime residue, no step
-              failed, and the safety record is clear), the
-              partial is recorded so the operator can accept
-              it, and its detail names the command:
-              kensa rollback --txn ID --accept-kept-outputs=ID.
-              That command MUST roll the transaction back
-              again and record the outcome as final only
-              when it ends the same way. The acceptance
-              rests on the handler's own mark, never on the
-              partial flag or the detail text: a step that
-              also marked other state on disk unrestored is
-              not accepted. It MUST be refused before any
-              change without --txn, with --start, for an id
-              other than --txn's, for more than one id, with
-              --accept-unrestorable, and for a transaction
-              with no such partial recorded. Once accepted, the transaction no
-              longer holds older rollbacks back and is
-              never rolled back again. Only the CLI can
-              accept; a library caller cannot. The agent
-              does not judge the outputs, so no partial
-              through the agent can be accepted.
+              On the direct SSH path, an audit_rule_set rollback
+              that restored the rule's drop-in marks the
+              augenrules outputs (audit.rules and
+              audit.rules.prev) kept when, after its script
+              finished, they differ in any way from the pre-state:
+              content (another writer's rules, or its own reload),
+              absence, mode, owner or SELinux label; for a
+              pre-state that predates their record it marks them
+              kept whenever it can read them back. Its partial
+              names each output as it is, with its full sha256.
+              When that is the only state on disk left unrestored
+              (every other partial is runtime residue, no step
+              failed, and the safety record is clear), the partial
+              is recorded so the operator can accept it, and its
+              detail names the command: KENSA_NO_AGENT=1 kensa
+              rollback --txn ID --host HOST
+              --accept-kept-outputs=ID. That command MUST roll the
+              transaction back again and record that rerun's
+              outcome as final only when the rerun again ends with
+              only the audit outputs kept; the record names the
+              files as the rerun left them, which need not be the
+              files the earlier partial named. A rerun that ends
+              as runtime residue is recorded as final as it would
+              be without the flag, and nothing is accepted. The
+              acceptance rests on the handler's own mark, never on
+              the partial flag or the detail text: a step that
+              also marked other state on disk unrestored is not
+              accepted. It MUST be refused before any change
+              without --txn, with --start, without
+              KENSA_NO_AGENT=1, for an id other than --txn's, for
+              more than one id, with --accept-unrestorable, and
+              for a transaction with no such partial recorded.
+              Once accepted, the transaction no longer holds older
+              rollbacks back and is never rolled back again. Only
+              the CLI can accept; a library caller cannot. The
+              agent's wire carries only the running-state mark, so
+              no partial through the agent can be accepted: over
+              audit netlink the agent does not judge the outputs,
+              and where it falls back to the shell rollback it
+              judges them but its partial offers no accept
+              command.
           type: business
           enforcement: error
     acceptance_criteria:
@@ -799,6 +811,7 @@ spec:
               TestARollbackThatKeptTheAuditOutputsIsNotRuntimeResidue,
               TestAnAgentPartialThatDoesNotSayTheDiskIsRestoredIsNotRuntimeResidue,
               TestTheRecordSaysRunningStateOnlyOnlyWhenNothingWasKept,
+              TestEveryAuditPartialSaysWhatItLeft,
               TestAFailedStepOutranksAPartialOne,
               TestAPartialOnAnUnresolvedRecordIsNotRuntimeResidue,
               TestAFilesRestoredTransactionIsNotRestoredAgain,
@@ -1044,31 +1057,39 @@ spec:
           priority: critical
         - id: AC-25
           description: |
-              A v0.13 audit_rule_set pre-state with no
-              record of the augenrules outputs, rolled back
-              over direct SSH, is a partial that names both
-              outputs and the accept command, and an older
-              rollback is refused; --accept-kept-outputs
-              then records it as final, the older rollback
-              runs, and a further rollback or acceptance is
-              refused with the disk unchanged. A step marked
-              with the kept outputs and any other state on
-              disk is not accepted; the flag without --txn,
-              with --start, with another id or two ids,
-              with --accept-unrestorable, and for a transaction with no kept partial
-              recorded, is refused with no handler call and
-              no row written; a library caller cannot
-              accept. --info, --list --detail, --start and
-              history text label the transaction with the
-              files kept. Locked by
+              A v0.13 audit_rule_set pre-state with no record of
+              the augenrules outputs, rolled back over direct SSH,
+              is a partial that names both outputs and the accept
+              command, which begins with KENSA_NO_AGENT=1, and an
+              older rollback is refused; --accept-kept-outputs
+              then records it as final, the older rollback runs,
+              and a further rollback or acceptance is refused with
+              the disk unchanged. A step marked with the kept
+              outputs and any other state on disk is not accepted;
+              the flag without --txn, with --start, in agent mode,
+              with another id or two ids, with
+              --accept-unrestorable, and for a transaction with no
+              kept partial recorded, is refused with no handler
+              call and no row written; a library caller cannot
+              accept. A rerun that ends kept-only but cannot
+              record the acceptance says so and records nothing.
+              The line the CLI prints after an acceptance says
+              what was recorded: the acceptance, a failed record,
+              a failed read-back, a runtime-residue outcome, a
+              full rollback, or nothing. --info, --list --detail
+              and history text label the transaction with the
+              files kept and their sha256; --start text lists it
+              by rule and transaction. Locked by
               TestAV013AuditPreStateCanBeAcceptedAndOlderRollbacksGoOn,
               TestAKeptOutputsPartialIsAcceptedOnlyWhenItIsAllThatIsLeft,
+              TestAnAcceptanceThatCannotBeRecordedSaysSo,
               TestAnAcceptanceIsRefusedBeforeAnyChange,
               TestTheRecordSaysOutputsKeptOnlyWithNothingElse,
               TestRollbackTxn_AcceptKeptOutputsUsageIsRefused,
+              TestTheKeptOutputsAcceptanceIsRefusedInAgentMode,
+              TestTheAcceptanceLineSaysWhatWasRecorded,
               TestAKeptOutputsAcceptanceIsLabeledInText,
-              TestSessionRollbackPlan_LeavesOutAcceptedKeptOutputs,
-              TestEveryAuditPartialSaysWhatItLeft
+              TestSessionRollbackPlan_LeavesOutAcceptedKeptOutputs
               and TestALibraryCallerCannotAcceptKeptOutputs.
           references_constraints: [C-15]
           priority: critical

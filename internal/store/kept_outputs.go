@@ -15,7 +15,7 @@ import (
 
 // The rollback_events sources of an audit_rule_set rollback on the direct
 // SSH path that restored the rule's drop-in and kept the augenrules
-// outputs (audit.rules or audit.rules.prev) as another writer left them.
+// outputs (audit.rules or audit.rules.prev) other than as captured.
 // The full list of sources: the step's own source (inline, deadman,
 // recovery, manual), [SourceRuntimeResidue], [SourceAgentLegsAfterReboot],
 // [SourceKeptOutputs] and [SourceAcceptedPartial].
@@ -23,7 +23,7 @@ const (
 	// SourceKeptOutputs marks that a manual rollback of the transaction
 	// ended in that partial. It is not an outcome: the transaction still
 	// holds older rollbacks back. It lets the operator accept the partial
-	// (kensa rollback --txn ID --accept-kept-outputs=ID).
+	// (KENSA_NO_AGENT=1 kensa rollback --txn ID --accept-kept-outputs=ID).
 	SourceKeptOutputs = "kept_outputs"
 	// SourceAcceptedPartial is the final outcome the operator accepted:
 	// every step restored, or left only running state, except the kept

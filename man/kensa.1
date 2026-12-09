@@ -252,7 +252,7 @@ Mode (pick one):
       \-\-start string             roll back SESSION_ID's transactions newest first
   \-T, \-\-txn string               legacy: roll back a single transaction by UUID
       \-\-accept\-target string     with \-\-txn: accept one target\-identity refusal, by the token that refusal printed
-      \-\-accept\-kept\-outputs ID   with \-\-txn ID, the same id: accept, as final, a partial rollback of ID that kept the audit outputs (direct SSH only)
+      \-\-accept\-kept\-outputs ID   with \-\-txn ID, the same id, and KENSA_NO_AGENT=1: roll ID back again and, if that ends with only the audit outputs kept, record it as final
       \-\-detail[=true|false]      include per\-step breakdown (composes with \-\-list / \-\-info)
 
 Rollback options (with \-\-start or \-\-txn):

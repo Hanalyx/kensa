@@ -1812,7 +1812,7 @@ func runRollback(ctx context.Context, dbPath string, args []string) error {
 	fs.StringVarP(&txnIDStr, "txn", ShortTransaction, "", "legacy: roll back a single transaction by UUID")
 	fs.StringVar(&acceptTarget, "accept-target", "", "with --txn: accept one target-identity refusal, by the token that refusal printed")
 	fs.StringSliceVar(&acceptUnrestorable, "accept-unrestorable", nil, "roll back past these newer transactions, named by the refusal, which hold changes no rollback restores; the rollback may write over them and is reported partial (with --start or --txn)")
-	fs.StringArrayVar(&acceptKept, "accept-kept-outputs", nil, "with --txn `ID`, the same id: accept, as final, a partial rollback of ID that kept the audit outputs (direct SSH only)")
+	fs.StringArrayVar(&acceptKept, "accept-kept-outputs", nil, "with --txn `ID`, the same id, and KENSA_NO_AGENT=1: roll ID back again and, if that ends with only the audit outputs kept, record it as final")
 	fs.StringVarP(&host, "host", ShortHost, "", "target hostname (required for --start and --txn)")
 	fs.StringVarP(&user, "user", ShortUser, "", "SSH user (default: current user)")
 	fs.IntVarP(&port, "port", ShortPort, 22, "SSH port")
@@ -1874,7 +1874,7 @@ func runRollback(ctx context.Context, dbPath string, args []string) error {
 		return NewUsageError("--accept-kept-outputs takes the id given to --txn, and applies to --txn only; --start accepts nothing")
 	}
 	if fs.Changed("accept-kept-outputs") && fs.Changed("accept-unrestorable") {
-		return NewUsageError("--accept-kept-outputs and --accept-unrestorable cannot be combined: accept the kept audit outputs of the newer transaction first, then roll back the older one; nothing was changed")
+		return NewUsageError("--accept-kept-outputs and --accept-unrestorable cannot be combined in one rollback; nothing was changed")
 	}
 	if fs.Changed("accept-target") && (txnIDStr == "" || acceptTarget == "") {
 		return NewUsageError("--accept-target takes the token a target-identity refusal printed, and applies to --txn only; --start checks every transaction and accepts no token")
@@ -1922,7 +1922,7 @@ func runRollback(ctx context.Context, dbPath string, args []string) error {
 	// so the two acceptances do not drop each other.
 	ctx = withAcceptTargetCommand(ctx, dbPath, acceptTarget)
 	if fs.Changed("accept-kept-outputs") {
-		if err := checkAcceptKeptOutputs(acceptKept, txnID); err != nil {
+		if err := checkAcceptKeptOutputs(acceptKept, txnID, directSSH()); err != nil {
 			return err
 		}
 		ctx = engine.WithKeptOutputsAccepted(ctx, txnID)
@@ -1975,23 +1975,73 @@ func runRollback(ctx context.Context, dbPath string, args []string) error {
 	if err := jw.WriteJSONValue(bodyOut(quiet), result); err != nil {
 		return err
 	}
-	if result != nil && (!result.Success || result.PartialRestore) {
-		if fs.Changed("accept-kept-outputs") {
-			if _, ok, err := svc.KeptOutputsAccepted(ctx, txnID); err == nil && ok {
-				fmt.Fprintf(os.Stderr, "kensa rollback --txn %s: rolled back except audit outputs kept, accepted with --accept-kept-outputs; rollbacks of older transactions on this host can go on\n", txnID)
-				return nil
-			}
-			fmt.Fprintf(os.Stderr, "kensa rollback --txn %s: the acceptance was not recorded: this rollback did not end with only the audit outputs kept\n", txnID)
+	incomplete := result != nil && (!result.Success || result.PartialRestore)
+	if fs.Changed("accept-kept-outputs") {
+		var a keptOutputsAcceptanceRead
+		a.keptOnly, a.persistErr = engine.KeptOutputsAcceptanceOutcome(ctx)
+		_, a.accepted, a.readErr = svc.KeptOutputsAccepted(ctx, txnID)
+		if !a.accepted && a.readErr == nil && incomplete {
+			a.residue, a.readErr = svc.RuntimeResidueStanding(ctx, txnID)
 		}
+		a.restored = !incomplete
+		note, ok := keptOutputsAcceptanceNote(txnID, a)
+		fmt.Fprintln(os.Stderr, note)
+		if ok {
+			return nil
+		}
+	}
+	if incomplete {
 		return accepted.note(fmt.Errorf("rollback incomplete: %s", result.Detail))
 	}
 	return nil
 }
 
+// keptOutputsAcceptanceRead is what a rollback given --accept-kept-outputs
+// ended as, read after it: whether it ended with only the audit outputs
+// kept (keptOnly) and the error recording the acceptance (persistErr), as
+// the engine reports them; whether the store holds the acceptance
+// (accepted) or a final runtime-residue outcome (residue), and the error
+// reading either back (readErr); and whether the rollback restored
+// everything (restored).
+type keptOutputsAcceptanceRead struct {
+	keptOnly, accepted, residue, restored bool
+	persistErr, readErr                   error
+}
+
+// keptOutputsAcceptanceNote is the line a rollback given
+// --accept-kept-outputs prints on stderr, and whether the command then
+// exits 0 because the acceptance is recorded. Each case says what was
+// recorded: the acceptance; nothing, because recording it failed; perhaps
+// nothing, because reading it back failed; a final runtime-residue
+// outcome, which needs no acceptance; a full rollback; or nothing, because
+// the rollback ended some other way.
+func keptOutputsAcceptanceNote(txnID uuid.UUID, a keptOutputsAcceptanceRead) (string, bool) {
+	p := fmt.Sprintf("kensa rollback --txn %s: ", txnID)
+	switch {
+	case a.accepted:
+		return p + "rolled back except audit outputs kept, accepted with --accept-kept-outputs; the record names the files as this rollback left them; rollbacks of older transactions on this host can go on", true
+	case a.keptOnly && a.persistErr != nil:
+		return p + fmt.Sprintf("this rollback ended with only the audit outputs kept, but recording the acceptance failed (%v), so nothing was accepted and rollbacks of older transactions on this host still wait for this one; run the same command again", a.persistErr), false
+	case a.readErr != nil:
+		return p + fmt.Sprintf("reading back the outcome of this rollback failed (%v), so whether the acceptance was recorded is unknown; kensa history --txn %s shows what was recorded", a.readErr, txnID), false
+	case a.keptOnly:
+		return p + "this rollback ended with only the audit outputs kept, but the acceptance is not in the store, so rollbacks of older transactions on this host still wait for this one; kensa history --txn " + txnID.String() + " shows what was recorded", false
+	case a.residue:
+		return p + "the acceptance was not needed and was not recorded: this rollback restored the files and left only running state, and that outcome was recorded as final, so rollbacks of older transactions on this host go on", false
+	case a.restored:
+		return p + "the acceptance was not needed and was not recorded: this rollback restored every step", true
+	default:
+		return p + "the acceptance was not recorded: this rollback did not end with only the audit outputs kept, so rollbacks of older transactions on this host still wait for this one", false
+	}
+}
+
 // checkAcceptKeptOutputs refuses, before anything is read or run, an
 // --accept-kept-outputs that does not name exactly the transaction given to
-// --txn.
-func checkAcceptKeptOutputs(values []string, txnID uuid.UUID) error {
+// --txn, or that is given in agent mode: a kept-outputs partial is recorded
+// only over direct SSH, and the agent's rollback over audit netlink does not
+// judge the audit outputs, so an acceptance there would be dropped while
+// the rollback records a full restore.
+func checkAcceptKeptOutputs(values []string, txnID uuid.UUID, directSSH bool) error {
 	if len(values) != 1 {
 		return NewUsageError(fmt.Sprintf("--accept-kept-outputs names one transaction, the one given to --txn; it was given %d times", len(values)))
 	}
@@ -2001,6 +2051,9 @@ func checkAcceptKeptOutputs(values []string, txnID uuid.UUID) error {
 	}
 	if id != txnID {
 		return NewUsageError(fmt.Sprintf("--accept-kept-outputs=%s does not name the transaction given to --txn (%s); nothing was changed", id, txnID))
+	}
+	if !directSSH {
+		return NewUsageError("--accept-kept-outputs applies only over direct SSH: only there is a rollback that kept the audit outputs recorded so it can be accepted, and in agent mode the flag would have no effect; run the command again with KENSA_NO_AGENT=1; nothing was changed")
 	}
 	return nil
 }
