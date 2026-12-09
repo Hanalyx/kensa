@@ -786,6 +786,9 @@ func checkCommand(ctx context.Context, transport api.Transport, params api.Param
 		if detail == "" {
 			detail = "the check reported it cannot assess this host"
 		}
+		// No skip reason: one exit code can mean different things in one
+		// script (a value the operator has not declared, or a host that
+		// cannot be read), and the check cannot tell which.
 		return false, "", fmt.Errorf("%w: %s", ErrNotAssessable, detail)
 	}
 	if res.ExitCode != expectedExit {
@@ -963,10 +966,10 @@ func checkAuditRuleExists(ctx context.Context, transport api.Transport, params a
 		if detail == "" {
 			detail = fmt.Sprintf("auditctl -l exited %d with no message", res.ExitCode)
 		}
-		return false, "", fmt.Errorf(
+		return false, "", notAssessableFor(api.SkipEvidenceUnavailable, fmt.Errorf(
 			"%w: cannot read the loaded audit ruleset (%s); on RHEL 10 auditctl "+
 				"ships in the 'audit-rules' package, which a stock install omits",
-			ErrNotAssessable, detail)
+			ErrNotAssessable, detail))
 	}
 	loaded := strings.Split(res.Stdout, "\n")
 

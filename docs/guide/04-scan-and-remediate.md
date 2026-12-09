@@ -241,8 +241,30 @@ compliance verdict carried on `ScanResult.Outcomes`:
 |---|---|
 | `pass` | The host already satisfies the rule. |
 | `fail` | The host does not satisfy the rule. On `remediate`, this is what gets applied (and becomes `FIXED` on success). |
-| `skipped` | The rule does not apply to this host (see [Platform gating](#platform-gating)). It was not evaluated and, on `remediate`, never applied. |
+| `skipped` | The rule has no verdict on this host, and nothing went wrong. The skip reason says why (below). It was not evaluated to a verdict and, on `remediate`, never applied. |
 | `error` | The check could not be completed (a command failed, the host was unreachable mid-scan, a capability could not be probed). |
+
+A skipped outcome can carry a skip reason (`RuleOutcome.SkipReason`;
+`SkipReason` in `-o json`, and `skip_reason` in `-o jsonl` and native
+evidence output). The key is left out when there is no reason:
+
+| Skip reason | Meaning |
+|---|---|
+| `platform_not_applicable` | The rule's platforms do not include this host's OS (see [Platform gating](#platform-gating)). The rule is out of scope for this host. |
+| `implementation_unavailable` | No implementation of the rule could be selected for this host. |
+| `configuration_required` | The check needs a value only you can declare, such as the members of an authorized set. Declare it and the rule gets a verdict. |
+| `evidence_unavailable` | The host cannot be read for the fact the check needs, for example the loaded audit ruleset when `auditctl` is not installed. |
+| `ambiguous_evidence` | The host holds something that may already satisfy the rule, and the check cannot prove it either way. |
+
+Only `platform_not_applicable` means the rule is out of scope. Every
+other skip is a rule in scope that was not assessed. A skip with no
+reason, or with a reason a consumer does not recognize, should be read
+the same way. Some skips give no reason because the cause is not known
+where the skip is decided: a command check that reports it cannot assess
+the host (one exit code can mean a missing value or an unreadable host),
+and a rule that could not be loaded because a variable it uses is not
+declared. A rule built from several checks gives a reason only when every
+one of its skipped checks gives the same reason.
 
 These outcomes are what an embedder (OpenWatch) consumes; the legacy
 `Transactions` surface, where `committed`/`rolled_back` double as
@@ -306,7 +328,7 @@ kensa remediate -H rhel9-host.example.com -u admin --sudo -o json -o oscal:/tmp/
 |---|---|---|---|
 | `text`/`table` | yes | yes | Default; the live row stream. |
 | `json` | yes | yes | The canonical result struct. |
-| `jsonl` | yes | no | One JSON object per line (NDJSON); maps from `Outcomes`, with a first-class `skipped` count. |
+| `jsonl` | yes | no | One JSON object per line (NDJSON); maps from `Outcomes`, with a first-class `skipped` count and a `skip_reason` on each skipped rule. |
 | `csv` | yes | yes | Row-per-rule for spreadsheets. |
 | `pdf` | yes | yes | Binary report (path required). |
 | `evidence` | yes | yes | Kensa-native evidence document. |

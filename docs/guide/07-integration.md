@@ -22,7 +22,12 @@ command the check ran, with the exact `Command`, captured
 proof behind a verdict, so a consumer can show or re-verify the finding
 without re-running the scan. `ScanResult` additionally exposes the
 `Capabilities` and `Platform` the scan evaluated against, so the host
-context a verdict was computed under is self-describing. The check-only
+context a verdict was computed under is self-describing. A skipped
+`RuleOutcome` can carry a `SkipReason` (`platform_not_applicable`,
+`implementation_unavailable`, `configuration_required`,
+`evidence_unavailable` or `ambiguous_evidence`); it is empty on every
+other outcome, and on a skip whose cause is not known. Only `platform_not_applicable` takes a rule out of scope; treat
+an empty or unrecognized reason as in scope and not assessed. The check-only
 `ScanResult.Transactions` entries remain for backward compatibility, but
 their `committed`/`rolled_back` statuses are a legacy encoding of
 compliant/non-compliant; prefer `Outcomes` for an unambiguous verdict.
