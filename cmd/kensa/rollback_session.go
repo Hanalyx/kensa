@@ -684,8 +684,11 @@ func writeRollbackStartText(w io.Writer, r *rollbackStartResult) {
 	}
 	if r.Failed > 0 {
 		fmt.Fprintln(w, "\n  failures:")
+		// A partial entry is not a failure: it is counted in partial and,
+		// for a member --start did not roll back, listed on its "not
+		// restored:" lines.
 		for _, e := range r.PerTxn {
-			if !e.Success {
+			if !e.Success && !e.Partial {
 				fmt.Fprintf(w, "    %s: %s\n", e.RuleID, e.Error)
 			}
 		}

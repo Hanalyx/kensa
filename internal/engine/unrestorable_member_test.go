@@ -275,3 +275,37 @@ func TestANotRestoredOutcomeThatCannotBeRecordedSaysSo(t *testing.T) {
 		t.Fatalf("the rerun did not record step 1 left in place: %v", got)
 	}
 }
+
+// A rollback that finds its not-restored outcome already recorded restores
+// nothing, so an acceptance given to it is one given when none is needed:
+// it is refused with nothing changed, as on every other path, and the same
+// rollback without it is partial again.
+//
+// @spec cli-rollback-session-aware
+// @ac AC-24
+func TestARollbackFoundAlreadyPartialStillRefusesAStaleAcceptance(t *testing.T) {
+	t.Run("cli-rollback-session-aware/AC-24", func(t *testing.T) {})
+	f := newMemberFixture(t)
+	rec := f.run(t, api.StatusCommitted, "file_content", "command_exec")
+	if res, err := f.e.RollbackTransaction(f.ctx, NewFakeTransport(), rec); err != nil || res == nil || !res.PartialRestore {
+		t.Fatalf("first rollback: %+v, %v", res, err)
+	}
+	rec, err := f.s.Get(f.ctx, rec.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale := api.WithAcceptedUnrestorable(f.ctx, uuid.New())
+	res, err := f.e.RollbackTransaction(stale, NewFakeTransport(), rec)
+	if err == nil || res != nil || !strings.Contains(err.Error(), "--accept-unrestorable names transactions that do not hold a change") || !strings.Contains(err.Error(), "nothing was changed") {
+		t.Fatalf("a stale acceptance on a rollback found already partial was not refused: %+v, %v", res, err)
+	}
+	if f.fc.RollbackCalls != 1 {
+		t.Fatalf("the capturable step was restored %d times, want 1", f.fc.RollbackCalls)
+	}
+	if rows := f.notRestoredRows(t, rec.ID); len(rows) != 1 {
+		t.Fatalf("the refused rollback wrote not-restored rows: %v", rows)
+	}
+	if res, err := f.e.RollbackTransaction(f.ctx, NewFakeTransport(), rec); err != nil || res == nil || !res.PartialRestore || !strings.Contains(res.Detail, "restored earlier") {
+		t.Fatalf("without the acceptance the rollback is not partial again: %+v, %v", res, err)
+	}
+}

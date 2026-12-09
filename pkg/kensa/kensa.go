@@ -323,12 +323,15 @@ type MemberNotRestored struct {
 //     [store.SQLite.RestoredSteps]: a manual rollback's row, or the run's own
 //     rollback in its evidence): a failed one may have written, an applied
 //     one was not undone by its run's rollback;
-//   - for a member that records no step, a pre-state marker of a step no
-//     rollback restores, except an errored member, which its run records as
-//     leaving the host unchanged (it stopped before any step ran);
+//   - for a member that records no step and is not errored, a pre-state
+//     marker of a step no rollback restores;
 //   - a run that is unfinished on its host (see [store.SQLite.UnfinishedOn]),
-//     with the command that finishes it;
+//     with the command that finishes it, whatever its status;
 //   - a rollback_failed status that none of the above explains.
+//
+// An errored member that records no step stopped before any step ran: only
+// an unfinished run names it (its deadman timer may not be confirmed gone),
+// and it is not named when its run is finished on the host.
 //
 // A member whose runtime-residue outcome is recorded has its files restored,
 // so its capturable steps count as restored. A manual step runs nothing on
@@ -348,34 +351,14 @@ func (s *Service) MembersNotRestored(ctx context.Context, sessID uuid.UUID, plan
 	unfinished := map[string]map[uuid.UUID]store.Unfinished{}
 	var out []MemberNotRestored
 	for _, m := range members {
-		if inPlan[m.Ref.TxnID] || (m.Status == string(api.StatusErrored) && len(m.Steps) == 0) {
+		if inPlan[m.Ref.TxnID] {
 			continue
 		}
-		restored, err := s.store.RestoredSteps(ctx, m.Ref.TxnID)
-		if err != nil {
-			return nil, err
-		}
-		residue, err := s.store.RuntimeResidueStanding(ctx, m.Ref.TxnID)
-		if err != nil {
-			return nil, err
-		}
 		var lines []string
-		for _, st := range m.Steps {
-			name := fmt.Sprintf("step %d (%s)", st.Index, st.Mechanism)
-			switch {
-			case !st.Capturable && store.IsHostUnrestorable(st.Mechanism) && st.Success:
-				lines = append(lines, name+" was not restored: no rollback restores it")
-			case !st.Capturable && store.IsHostUnrestorable(st.Mechanism):
-				lines = append(lines, name+" failed and may have changed the host; no rollback restores it")
-			case !st.Capturable || restored[st.Index] || residue:
-			case !st.Success:
-				lines = append(lines, name+" failed and may have written; not restored")
-			default:
-				lines = append(lines, name+" was applied and is not known to be restored")
+		if m.Status != string(api.StatusErrored) || len(m.Steps) > 0 {
+			if lines, err = s.recordLines(ctx, m); err != nil {
+				return nil, err
 			}
-		}
-		for _, st := range m.Markers {
-			lines = append(lines, fmt.Sprintf("step %d (%s) may have run before its run stopped; no rollback restores it", st.Index, st.Mechanism))
 		}
 		if _, ok := unfinished[m.HostID]; !ok {
 			found, err := s.store.UnfinishedOn(ctx, []string{m.HostID}, uuid.Nil)
@@ -404,6 +387,38 @@ func (s *Service) MembersNotRestored(ctx context.Context, sessID uuid.UUID, plan
 		}
 	}
 	return out, nil
+}
+
+// recordLines states, for member m, each step and pre-state marker its
+// record shows may have changed the host and is not known to be restored.
+func (s *Service) recordLines(ctx context.Context, m store.MemberRecord) ([]string, error) {
+	restored, err := s.store.RestoredSteps(ctx, m.Ref.TxnID)
+	if err != nil {
+		return nil, err
+	}
+	residue, err := s.store.RuntimeResidueStanding(ctx, m.Ref.TxnID)
+	if err != nil {
+		return nil, err
+	}
+	var lines []string
+	for _, st := range m.Steps {
+		name := fmt.Sprintf("step %d (%s)", st.Index, st.Mechanism)
+		switch {
+		case !st.Capturable && store.IsHostUnrestorable(st.Mechanism) && st.Success:
+			lines = append(lines, name+" was not restored: no rollback restores it")
+		case !st.Capturable && store.IsHostUnrestorable(st.Mechanism):
+			lines = append(lines, name+" failed and may have changed the host; no rollback restores it")
+		case !st.Capturable || restored[st.Index] || residue:
+		case !st.Success:
+			lines = append(lines, name+" failed and may have written; not known to be restored")
+		default:
+			lines = append(lines, name+" was applied and is not known to be restored")
+		}
+	}
+	for _, st := range m.Markers {
+		lines = append(lines, fmt.Sprintf("step %d (%s) may have run before its run stopped; no rollback restores it", st.Index, st.Mechanism))
+	}
+	return lines, nil
 }
 
 // UnrestorableAccepted returns the notes recorded for txnID by a manual

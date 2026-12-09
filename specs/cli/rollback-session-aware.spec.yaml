@@ -520,8 +520,8 @@ spec:
               "failed and may have changed the host; no
               rollback restores it"); a capturable step
               recorded as failed that no rollback restored
-              ("failed and may have written; not
-              restored"); an applied capturable step that no
+              ("failed and may have written; not known to
+              be restored"); an applied capturable step that no
               rollback restored ("was applied and is not
               known to be restored"); for a member other
               than errored that records no step, a pre-state
@@ -533,13 +533,20 @@ spec:
               manual rollback restored, a runtime-residue
               outcome's files, and a manual step are not
               named. An errored member that records no step
-              is not named: its run records the host
-              unchanged. --start counts each such member in
+              stopped before any step ran: it is named only
+              when its run is unfinished on the host (a
+              deadman arm whose outcome was not confirmed, for
+              one), with the command that finishes it, and is
+              not named when its run is finished. --start counts each such member in
               partial but not in attempted, lists it in its
               JSON per_txn with rule_id, success false,
               partial true and warning, exits non-zero,
               leaves its status as it was, and names it
-              again on every later --start. The text output of history,
+              again on every later --start. While its run is
+              unfinished on the host (a failed step of a
+              mechanism that arms the deadman timer can
+              leave it so), the members --start rolls back are
+              refused until it is finished. The text output of history,
               --info and --list --detail names the steps a
               rollback left in place, and the legend of
               history --stats says a committed remediate
@@ -767,8 +774,9 @@ spec:
               recorded keeps older ones waiting. A newer
               transaction whose only open step failed to
               apply holds nothing for this check: a session
-              of a good change, a failed apply and a good
-              change is rolled back whole by --start (its
+              of a good change, a failed apply whose run is
+              finished on the host and a good change is
+              rolled back whole by --start (its
               failed step is on another file; C-13 counts a
               failed step that may have written what a
               rollback restores, a member of the session's
@@ -951,11 +959,23 @@ spec:
               whose completion is unknown, which names the
               --acknowledge-quiescence command; an errored
               member demoted after its step was applied
-              names the step. An errored member whose run
-              stopped after recording its pre-states and
-              before any step ran, and a rolled_back member
+              names the step, and so does one demoted after
+              a capturable step failed or a command_exec
+              ran. An errored member whose run stopped
+              after recording its pre-states and before
+              any step ran, with a deadman arm confirmed to
+              have set no timer, and a rolled_back member
               its run restored, are not named, and --start
-              exits 0. In a legacy or edited store, a
+              exits 0; one whose arm was not confirmed is
+              named with the --acknowledge-quiescence
+              command when alone, and beside an older
+              committed member --start is refused, nothing
+              changed, until --accept-unrestorable names it;
+              then the older rollback is refused by its
+              retained deadman work and listed under
+              failures, and the errored member is named on a
+              "not restored:" line and not under failures.
+              In a legacy or edited store, a
               rollback_failed member with no step row is
               named by its status, and a recovered member
               with only a command_exec pre-state marker by
@@ -963,6 +983,8 @@ spec:
               does not read committed as untouched. Locked by
               TestRollback_AMemberNoRollbackRestoresIsNotCountedRestored,
               TestRollback_AMemberOutsideThePlanWithAStepNoRollbackRestoresIsNamed,
+              TestRollbackStartText_FailuresListOnlyFailedRollbacks,
+              TestARollbackFoundAlreadyPartialStillRefusesAStaleAcceptance,
               TestARollbackThatLeavesAnUnrestorableStepIsNotASuccess,
               TestANotRestoredOutcomeThatCannotBeRecordedSaysSo,
               TestAStepARollbackLeftStillHoldsOlderRollbacks,

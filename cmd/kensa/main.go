@@ -2065,8 +2065,11 @@ the command that finishes it), or a rollback_failed status. It prints
 what the record shows on a "not restored:" line, counts the member in
 partial but not in attempted (in JSON, a per_txn entry with rule_id,
 success false, partial true and the warning), and exits non-zero; every
-later --start names it again. An errored member with no step recorded
-is not named: its run stopped before any step ran.
+later --start names it again. While such a member's run is unfinished
+on the host, the members --start rolls back are refused until it is
+finished. An errored member with no step recorded
+is named only while its run is unfinished on the host, with the command
+that finishes it, and not when its run is finished.
 
 A partial rollback of audit_rule_set, sysctl_set, mount_option_set or
 kernel_module_disable on a clear record, with no step failed, that

@@ -29,6 +29,22 @@ func (armFails) Arm(context.Context, api.Transport, uuid.UUID, []api.PreState) (
 
 func (armFails) Cancel(context.Context, api.Transport, uuid.UUID) error { return nil }
 
+// errUnconfirmedArm is an arm error that leaves unknown whether a timer
+// was set, as a lost reply from the host does.
+type errUnconfirmedArm struct{}
+
+func (errUnconfirmedArm) Error() string            { return "injected: the arm reply was lost" }
+func (errUnconfirmedArm) UnconfirmedDeadman() bool { return true }
+
+// armUnconfirmed is a deadman armer whose Arm may have set a timer.
+type armUnconfirmed struct{}
+
+func (armUnconfirmed) Arm(context.Context, api.Transport, uuid.UUID, []api.PreState) (string, int64, error) {
+	return "", 0, errUnconfirmedArm{}
+}
+
+func (armUnconfirmed) Cancel(context.Context, api.Transport, uuid.UUID) error { return nil }
+
 // signFails is a signer that cannot sign, which demotes a committed run to
 // errored after its steps were applied.
 type signFails struct{}
@@ -149,7 +165,7 @@ func TestRollback_AMemberOutsideThePlanWithAStepNoRollbackRestoresIsNamed(t *tes
 		}, true, "", ""},
 		{"rollback_failed: a command_exec that ran before a step failed", func(t *testing.T, dbPath string) (*api.TransactionResult, string, string) {
 			return engineMember(t, dbPath, host, nil, &engine.FakeHandler{HandlerName: "command_exec"}, fail("service_enabled")), "rollback_failed",
-				"step 0 (command_exec) was not restored: no rollback restores it; step 1 (service_enabled) failed and may have written; not restored"
+				"step 0 (command_exec) was not restored: no rollback restores it; step 1 (service_enabled) failed and may have written; not known to be restored"
 		}, true, "", ""},
 		{"errored after its steps were applied: its record could not be signed", func(t *testing.T, dbPath string) (*api.TransactionResult, string, string) {
 			return engineMember(t, dbPath, host, []engine.Option{engine.WithSigner(signFails{})}, &engine.FakeHandler{HandlerName: "file_permissions", IsCapturable: true}), "errored",
@@ -159,9 +175,21 @@ func TestRollback_AMemberOutsideThePlanWithAStepNoRollbackRestoresIsNamed(t *tes
 			return engineMember(t, dbPath, host, nil, &engine.FakeHandler{HandlerName: "command_exec", ApplyResult: &api.StepResult{Mechanism: "command_exec", Success: false, Detail: "injected: exit 1"}}), "rollback_failed",
 				"step 0 (command_exec) failed and may have changed the host; no rollback restores it"
 		}, true, "", ""},
+		{"errored after a capturable step failed: its record could not be signed", func(t *testing.T, dbPath string) (*api.TransactionResult, string, string) {
+			return engineMember(t, dbPath, host, []engine.Option{engine.WithSigner(signFails{})}, fail("file_permissions")), "errored",
+				"step 0 (file_permissions) failed and may have written; not known to be restored"
+		}, true, "", ""},
+		{"errored after a command_exec ran: its record could not be signed", func(t *testing.T, dbPath string) (*api.TransactionResult, string, string) {
+			return engineMember(t, dbPath, host, []engine.Option{engine.WithSigner(signFails{})}, &engine.FakeHandler{HandlerName: "command_exec"}), "errored",
+				"step 0 (command_exec) was not restored: no rollback restores it"
+		}, true, "", ""},
+		{"errored before any step ran, its deadman arm not confirmed, alone", func(t *testing.T, dbPath string) (*api.TransactionResult, string, string) {
+			return engineMember(t, dbPath, host, []engine.Option{engine.WithDeadman(armUnconfirmed{})}, &engine.FakeHandler{HandlerName: "command_exec"}), "errored",
+				"--acknowledge-quiescence"
+		}, false, "step 0 (command_exec)", "its run is unfinished: "},
 		{"rollback_failed: a service_enabled step whose apply failed", func(t *testing.T, dbPath string) (*api.TransactionResult, string, string) {
 			return engineMember(t, dbPath, host, nil, fail("service_enabled")), "rollback_failed",
-				"step 0 (service_enabled) failed and may have written; not restored"
+				"step 0 (service_enabled) failed and may have written; not known to be restored"
 		}, true, "", ""},
 		{"rollback_failed: an applied step its run's rollback could not restore", func(t *testing.T, dbPath string) (*api.TransactionResult, string, string) {
 			// Its run's own rollback left the step pending, which keeps new
@@ -171,7 +199,7 @@ func TestRollback_AMemberOutsideThePlanWithAStepNoRollbackRestoresIsNamed(t *tes
 		}, false, "", "its run is unfinished: transaction "},
 		{"rollback_failed: a failed apply, alone in its session", func(t *testing.T, dbPath string) (*api.TransactionResult, string, string) {
 			return engineMember(t, dbPath, host, nil, fail("service_enabled")), "rollback_failed",
-				"step 0 (service_enabled) failed and may have written; not restored"
+				"step 0 (service_enabled) failed and may have written; not known to be restored"
 		}, false, "", ""},
 		{"errored after its pre-states were recorded, before any step ran: not named", func(t *testing.T, dbPath string) (*api.TransactionResult, string, string) {
 			return engineMember(t, dbPath, host, []engine.Option{engine.WithDeadman(armFails{})}, &engine.FakeHandler{HandlerName: "command_exec"}), "errored", ""
@@ -263,6 +291,73 @@ func TestRollback_AMemberOutsideThePlanWithAStepNoRollbackRestoresIsNamed(t *tes
 			}
 		})
 	}
+	// An errored member whose deadman arm was not confirmed, newer than a
+	// committed member: its unfinished run refuses the committed member's
+	// rollback, which fails, and --start names the errored member with the
+	// command that finishes its run, not under failures.
+	t.Run("errored before any step ran, its deadman arm not confirmed, beside an older committed member", func(t *testing.T) {
+		localSSH(t)
+		dir := t.TempDir()
+		if err := os.Chmod(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, "issue")
+		if err := os.WriteFile(path, []byte("original\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		dbPath := filepath.Join(t.TempDir(), "store.db")
+		svc, err := kensa.Default(ctx, dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := svc.Remediate(ctx, api.HostConfig{Hostname: host}, []*api.Rule{writeRule("write-a", path, "A")})
+		_ = svc.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		member := engineMember(t, dbPath, host, []engine.Option{engine.WithDeadman(armUnconfirmed{})}, &engine.FakeHandler{HandlerName: "command_exec"})
+		if member.Status != api.StatusErrored || len(member.Steps) != 0 {
+			t.Fatalf("the engine recorded the member %s with %d steps, want errored with none", member.Status, len(member.Steps))
+		}
+		out.Transactions = append(out.Transactions, *member)
+		svc, err = kensa.Default(ctx, dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sid, err := svc.RecordRemediateSession(ctx, host, out)
+		_ = svc.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		ce := member.TransactionID.String()
+		// Its marker holds the older member (C-13): refused, nothing changed.
+		code, text, stderr := runCLICapture(t, "--db="+dbPath, "rollback", "--start", sid.String(), "--host="+host)
+		t.Logf("exit %d\nstdout:\n%s\nstderr:\n%s", code, text, stderr)
+		if code == 0 || !strings.Contains(stderr, "nothing was changed") || !strings.Contains(stderr, "--accept-unrestorable="+ce) {
+			t.Fatalf("--start is not refused naming the errored member: exit %d", code)
+		}
+		if b, _ := os.ReadFile(path); string(b) != "A\n" {
+			t.Fatalf("the refused --start changed the file: %q", b)
+		}
+		// Accepted, the older rollback is refused by the unfinished run.
+		code, text, stderr = runCLICapture(t, "--db="+dbPath, "rollback", "--start", sid.String(), "--host="+host, "--accept-unrestorable="+ce)
+		t.Logf("accepted: exit %d\nstdout:\n%s\nstderr:\n%s", code, text, stderr)
+		failures := ""
+		if i := strings.Index(text, "  failures:\n"); i >= 0 {
+			failures = text[i:]
+			if j := strings.Index(failures, "\n\n"); j >= 0 {
+				failures = failures[:j]
+			}
+		}
+		if code == 0 || !strings.Contains(text, "  failed:     1\n") || !strings.Contains(failures, "write-a: ") ||
+			strings.Contains(failures, member.Envelope.RuleID) ||
+			!strings.Contains(text, "not restored: "+member.Envelope.RuleID+" "+ce+": its run is unfinished: ") || !strings.Contains(text, "--acknowledge-quiescence") {
+			t.Fatalf("--start does not fail the refused rollback and name the unfinished errored member outside failures: exit %d", code)
+		}
+		if b, _ := os.ReadFile(path); string(b) != "A\n" {
+			t.Fatalf("the refused rollback changed the file: %q", b)
+		}
+	})
 	// A rollback_failed member with no step rows and no marker: only a
 	// legacy or edited store holds one.
 	t.Run("rollback_failed, no step rows (a legacy or edited store)", func(t *testing.T) {
@@ -335,5 +430,33 @@ func setRecord(t *testing.T, dbPath, txn, status string, stepless bool) {
 	}
 	if !hasMarker(t, dbPath, txn) {
 		t.Fatal("the fixture records no command_exec pre-state marker")
+	}
+}
+
+// The text output's failures block lists the rollbacks that failed, not a
+// member --start did not roll back: that member is counted in partial and
+// listed on its "not restored:" lines.
+//
+// @spec cli-rollback-session-aware
+// @ac AC-24
+func TestRollbackStartText_FailuresListOnlyFailedRollbacks(t *testing.T) {
+	t.Run("cli-rollback-session-aware/AC-24", func(t *testing.T) {})
+	r := &rollbackStartResult{SessionID: "s", Attempted: 1, Failed: 1}
+	r.PerTxn = append(r.PerTxn, rollbackStartTxnEntry{RuleID: "write-a", Success: false, Error: "manual rollback refused"})
+	addOutsideMembers(r, []kensa.MemberNotRestored{{Ref: store.TxnRef{TxnID: uuid.New(), RuleID: "outside-rule"}, Status: "rollback_failed",
+		Lines: []string{"step 0 (file_content) failed and may have written; not known to be restored"}}})
+	var b strings.Builder
+	writeRollbackStartText(&b, r)
+	text := b.String()
+	i := strings.Index(text, "  failures:\n")
+	if i < 0 {
+		t.Fatalf("no failures block:\n%s", text)
+	}
+	failures := text[i:]
+	if j := strings.Index(failures, "\n\n"); j >= 0 {
+		failures = failures[:j]
+	}
+	if !strings.Contains(failures, "write-a: manual rollback refused") || strings.Contains(failures, "outside-rule") || !strings.Contains(text, "not restored: outside-rule ") {
+		t.Fatalf("the failures block lists the member --start did not roll back, or misses the failed rollback:\n%s", text)
 	}
 }

@@ -402,8 +402,13 @@ on the host, with the command that finishes it; or a `rollback_failed`
 status. It counts the member in `partial` but not in `attempted` (in JSON, a
 `per_txn` entry with `rule_id`, `success` false, `partial` true and
 `warning`), exits non-zero, keeps the member's status, and names it again on
-every later `--start`. An `errored` member with no step recorded is not
-named: its run stopped before any step ran. The text output of `kensa history`, `kensa rollback --info` and
+every later `--start`. While such a member's run is unfinished on the host
+(a failed step that armed the deadman timer can leave it so), the members
+`--start` rolls back are refused until that run is finished. An `errored` member with no step recorded is named
+only while its run is unfinished on the host, with the command that finishes
+it, and not when its run is finished.
+
+The text output of `kensa history`, `kensa rollback --info` and
 `kensa rollback --list --detail` names the steps a rollback left in place, and
 `kensa history --stats` counts such a transaction as committed. Check the host
 with `kensa check`, and remediate again where the change is still needed.
