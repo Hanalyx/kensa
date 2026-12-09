@@ -525,7 +525,7 @@ type notedAcknowledger interface {
 func agentLegsNote(report *RecoveryReport, txnID uuid.UUID) string {
 	for _, r := range report.AgentLegsAfterReboot {
 		if r.TransactionID == txnID {
-			return fmt.Sprintf("the deadman legs held by the kensa agent process were released by an acknowledgment because they can no longer fire: the target's boot id was %s when they were armed and %s at the acknowledgment; they may have run before or during that reboot, so this records no restoration", r.ArmedBootID, r.BootIDNow)
+			return fmt.Sprintf("the deadman legs held by the kensa agent process were released by an acknowledgment because they can no longer fire: the target's boot id was %s when they were armed and %s at the acknowledgment; they may have run before the boot id changed, so this records no restoration", r.ArmedBootID, r.BootIDNow)
 		}
 	}
 	return ""

@@ -190,7 +190,7 @@ any pair).
   nothing armed or changed when it cannot be read. The acknowledgment
   releases them only when the machine the identity check accepted reports a
   different boot id: they can no longer fire, but they may have run before
-  or during the reboot, so the release itself records no restoration. A
+  the boot id changed, so the release itself records no restoration. A
   finished transaction keeps its status; an interrupted one then resumes its
   recovery, which records its own outcome. The reason is recorded with the
   acknowledgment and named in a note under the `kensa history` text listing.

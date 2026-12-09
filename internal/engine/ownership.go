@@ -107,7 +107,7 @@ func describeLeg(txn uuid.UUID, leg store.DeadmanLeg) string {
 
 // agentLegRelease is the condition under which an acknowledgment releases a
 // leg held by the kensa agent process.
-const agentLegRelease = "recovery cannot cancel it, and an acknowledgment releases it only once the target reports a boot id other than the one recorded at its arm, that is, after the host reboots (for a container target, the container's physical host)"
+const agentLegRelease = "recovery cannot cancel it, and an acknowledgment releases it only once the machine the identity check accepted reports a boot id other than the one recorded at its arm; rebooting the host changes the boot id (for a container target that shares its host's kernel, reboot the container's physical host)"
 
 // agentLegsCannotFire reports whether legs held by the kensa agent process
 // can no longer fire: each recorded the target's boot id at its arm, and the
@@ -124,11 +124,11 @@ func agentLegsCannotFire(ctx context.Context, transport api.Transport, legs []st
 	}
 	now, err := targetid.ReadBootID(ctx, transport)
 	if err != nil {
-		return AgentLegsReboot{}, fmt.Sprintf("%s, and the target's boot id could not be read (%v), so they are not shown unable to fire; reboot the host, then acknowledge again (for a container target, reboot the container's physical host)", lead, err)
+		return AgentLegsReboot{}, fmt.Sprintf("%s, and the target's boot id could not be read (%v), so they are not shown unable to fire; reboot the host, then acknowledge again (for a container target that shares its host's kernel, reboot the container's physical host)", lead, err)
 	}
 	for _, leg := range legs {
 		if leg.BootID == now {
-			return AgentLegsReboot{}, fmt.Sprintf("%s, and the target reports the boot id recorded when they were armed (%s), so they may still fire; reboot the host, then acknowledge again (for a container target, reboot the container's physical host)", lead, now)
+			return AgentLegsReboot{}, fmt.Sprintf("%s, and the target reports the boot id recorded when they were armed (%s), so they may still fire; reboot the host, then acknowledge again (for a container target that shares its host's kernel, reboot the container's physical host)", lead, now)
 		}
 	}
 	return AgentLegsReboot{ArmedBootID: legs[0].BootID, BootIDNow: now}, ""

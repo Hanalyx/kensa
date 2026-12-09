@@ -2775,8 +2775,9 @@ func writeFilesRestoredNote(ctx context.Context, w io.Writer, svc *kensa.Service
 
 // writeAgentLegsAfterRebootNote names, under the history table, the
 // transactions whose deadman legs held by the kensa agent process were
-// released by an acknowledgment after the target rebooted, with the latest
-// recorded reason. The legs may have run before or during that reboot, so
+// released by an acknowledgment because the target reported a boot id other
+// than the one recorded at their arm, with the latest recorded reason. The
+// legs may have run before the boot id changed, so
 // the release records no restoration: a finished transaction keeps its
 // status, and an interrupted one shows the outcome its resumed recovery
 // recorded. A
@@ -2784,14 +2785,14 @@ func writeFilesRestoredNote(ctx context.Context, w io.Writer, svc *kensa.Service
 func writeAgentLegsAfterRebootNote(ctx context.Context, w io.Writer, svc *kensa.Service, txns []api.TransactionRecord) {
 	var lines []string
 	for _, t := range txns {
-		if notes, err := svc.AgentLegsReleasedAfterReboot(ctx, t.ID); err == nil && len(notes) > 0 {
+		if notes, err := svc.AgentLegReleaseNotes(ctx, t.ID); err == nil && len(notes) > 0 {
 			lines = append(lines, fmt.Sprintf("  %s  %s", t.ID, notes[len(notes)-1]))
 		}
 	}
 	if len(lines) == 0 {
 		return
 	}
-	fmt.Fprintln(w, "\nagent deadman legs released after a reboot (the release restored nothing; they may have run, so check the host with kensa check):")
+	fmt.Fprintln(w, "\nagent deadman legs released on a changed boot id (the release restored nothing; they may have run, so check the host with kensa check):")
 	for _, l := range lines {
 		fmt.Fprintln(w, l)
 	}

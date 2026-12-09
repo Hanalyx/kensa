@@ -243,7 +243,7 @@ func TestRecoveryCancelsRecordedLegsBeforeItClearsThem(t *testing.T) {
 		if err != nil || len(report.Results) != 0 || len(report.Refusals) != 1 {
 			t.Fatalf("recovery restored past an agent leg: %+v, %v", report, err)
 		}
-		if r := newWork(e, h); !gated(r) || !strings.Contains(r.Error.Error(), "an acknowledgment releases it only once the target reports a boot id other than the one recorded at its arm, that is, after the host reboots") {
+		if r := newWork(e, h); !gated(r) || !strings.Contains(r.Error.Error(), "an acknowledgment releases it only once the machine the identity check accepted reports a boot id other than the one recorded at its arm; rebooting the host changes the boot id") {
 			t.Fatalf("new work was admitted past an agent leg, or its refusal does not say a reboot releases it: %+v", r)
 		}
 	})
@@ -260,7 +260,7 @@ func TestRecoveryCancelsRecordedLegsBeforeItClearsThem(t *testing.T) {
 		}
 		r := newWork(e, h)
 		if !gated(r) || !strings.Contains(r.Error.Error(), "an arm of the kensa agent's deadman that was in progress for transaction "+id.String()) ||
-			!strings.Contains(r.Error.Error(), "after the host reboots") {
+			!strings.Contains(r.Error.Error(), "rebooting the host changes the boot id") {
 			t.Fatalf("new work was admitted past an agent arm's sentinel, or its refusal does not name it and the reboot: %+v", r)
 		}
 	})

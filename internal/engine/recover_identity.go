@@ -118,7 +118,7 @@ type RecoveryReport struct {
 	// held by the kensa agent process. Recovery cannot cancel such a leg;
 	// it acknowledges one only when the target's boot id differs from the
 	// one recorded at the arm, so the leg can no longer fire. It may have
-	// run before or during that reboot.
+	// run before the boot id changed.
 	AgentLegsAfterReboot []AgentLegsReboot
 	// Unconfirmed names, per transaction, the steps whose restoration
 	// completion was lost: whether they restored is not known, so they are

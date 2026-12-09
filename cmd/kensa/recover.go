@@ -381,7 +381,7 @@ func printLegLines(errOut io.Writer, report *engine.RecoveryReport) {
 	}
 	for _, r := range report.AgentLegsAfterReboot {
 		if acknowledgedIn(report, r.TransactionID) {
-			fmt.Fprintf(errOut, "kensa recover: the deadman legs of %s held by the kensa agent process can no longer fire: the target the identity check accepted reports a boot id other than the one recorded when they were armed (%s, now %s); they may have run before or during that reboot, so nothing says whether the host was restored\n", r.TransactionID, r.ArmedBootID, r.BootIDNow)
+			fmt.Fprintf(errOut, "kensa recover: the deadman legs of %s held by the kensa agent process can no longer fire: the target the identity check accepted reports a boot id other than the one recorded when they were armed (%s, now %s); they may have run before the boot id changed, so nothing says whether the host was restored\n", r.TransactionID, r.ArmedBootID, r.BootIDNow)
 		}
 	}
 	for _, id := range report.LegsCanceled {

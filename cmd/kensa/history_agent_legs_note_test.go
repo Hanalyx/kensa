@@ -12,7 +12,7 @@ import (
 )
 
 // The history text listing names a transaction whose agent deadman legs an
-// acknowledgment released after a reboot, with the recorded reason; a
+// acknowledgment released on a changed boot id, with the recorded reason; a
 // finished transaction keeps its status: the legs may have run, and nothing
 // says they did or that the host was restored. The JSON listing is unchanged.
 //
@@ -27,7 +27,7 @@ func TestHistoryNotesAgentLegsReleasedAfterAReboot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const reason = "the deadman legs held by the kensa agent process were released by an acknowledgment because they can no longer fire: the target's boot id was a when they were armed and b at the acknowledgment; they may have run before or during that reboot, so this records no restoration"
+	const reason = "the deadman legs held by the kensa agent process were released by an acknowledgment because they can no longer fire: the target's boot id was a when they were armed and b at the acknowledgment; they may have run before the boot id changed, so this records no restoration"
 	if err := s.RecordDeadman(ctx, ids[0], []store.DeadmanLeg{{Scheduler: "agent", JobID: ids[0].String(), BootID: "a"}}, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +42,7 @@ func TestHistoryNotesAgentLegsReleasedAfterAReboot(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("history exited %d: %s", code, errOut)
 	}
-	head := "agent deadman legs released after a reboot (the release restored nothing; they may have run, so check the host with kensa check):"
+	head := "agent deadman legs released on a changed boot id (the release restored nothing; they may have run, so check the host with kensa check):"
 	i := strings.Index(out, head)
 	if i < 0 || !strings.Contains(out[i:], "  "+ids[0].String()+"  "+reason) || strings.Contains(out[i:], ids[1].String()) {
 		t.Fatalf("the note does not name exactly the released transaction with its reason:\n%s", out)
@@ -99,7 +99,7 @@ func TestHistoryNotesAgentLegsReleasedForAnInterruptedEntry(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("history exited %d: %s", code, errOut)
 	}
-	head := "agent deadman legs released after a reboot (the release restored nothing; they may have run, so check the host with kensa check):"
+	head := "agent deadman legs released on a changed boot id (the release restored nothing; they may have run, so check the host with kensa check):"
 	i := strings.Index(out, head)
 	if i < 0 || !strings.Contains(out[i:], ids[0].String()) {
 		t.Fatalf("the note does not name the released interrupted entry:\n%s", out)

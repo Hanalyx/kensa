@@ -458,14 +458,13 @@ that arms them first reads the target's boot id
 boot id cannot be read, nothing is armed and no change is applied. While the arm is in progress, the record it keeps carries the boot id too
 and is held the same way. The acknowledgment releases those timers only
 when the target now reports a different boot id: they can no longer fire,
-but the agent may have run the inverses before or during the reboot's
-shutdown, so the release itself records no restoration. A finished
+but the agent may have run the inverses before the boot id changed (a
+reboot's shutdown included), so the release itself records no restoration. A finished
 transaction keeps its status; an interrupted entry then resumes its
 recovery, which records its own outcome. The boot id is compared on the
-machine the identity check accepted, where a different one means that
-machine rebooted. A clone of the machine made after it was marked passes
-that check and always reports another boot id, so the comparison cannot
-tell it from a reboot. A container that shares its host's kernel reports
+machine the identity check accepted. A reboot changes it, but a
+different boot id is not proof of a reboot: a clone of the machine made after it was marked passes
+that check and always reports another boot id. A container that shares its host's kernel reports
 the host's boot id, so restarting it does not change the boot id: for
 such a container target, reboot the container's physical host. The reason is recorded and named in a note under the
 `kensa history` text listing; `history --txn` and the JSON, jsonl and csv
@@ -547,7 +546,7 @@ does not check whether the host changed since.
 |---|---|
 | `--host` | Target for restoration; optional for clearing a terminal transaction with no recorded timers and nothing pending. |
 | `--txn UUID` | Act on one transaction; needs `--acknowledge-quiescence`, `--accept-target`, or both. |
-| `--acknowledge-quiescence` | Assert remote work stopped and every listed timer completed its rollback or is gone without running; recorded timers are canceled on the host first, and timers held by the kensa agent process are released only after the target rebooted (see [Acknowledging a transaction](#acknowledging-a-transaction)). On a replacement machine it can record a gate clearance instead (see [Target identity](#target-identity)). |
+| `--acknowledge-quiescence` | Assert remote work stopped and every listed timer completed its rollback or is gone without running; recorded timers are canceled on the host first, and timers held by the kensa agent process are released only when the target reports a boot id other than the one recorded at their arm (see [Acknowledging a transaction](#acknowledging-a-transaction)). On a replacement machine it can record a gate clearance instead (see [Target identity](#target-identity)). |
 | `--accept-target TOKEN` | With `--txn`: accept one target-identity refusal, by the token it printed. |
 | `--user`, `--port`, `--key` | SSH connection settings for actual restoration. |
 | `--sudo` | Use sudo for host operations. |

@@ -227,12 +227,12 @@ func (s *Service) RuntimeResidueStanding(ctx context.Context, txnID uuid.UUID) (
 	return s.store.RuntimeResidueStanding(ctx, txnID)
 }
 
-// AgentLegsReleasedAfterReboot returns, oldest first, the reasons recorded
-// when an acknowledgment released txnID's deadman legs held by the kensa
-// agent process because the target had rebooted since they were armed. Each
-// says the legs may have run; none records a restoration. See
-// [store.SQLite.AcknowledgmentNotes].
-func (s *Service) AgentLegsReleasedAfterReboot(ctx context.Context, txnID uuid.UUID) ([]string, error) {
+// AgentLegReleaseNotes returns, oldest first, the reasons recorded when an
+// acknowledgment released txnID's deadman legs held by the kensa agent
+// process because the machine the identity check accepted reported a boot
+// id other than the one recorded at their arm. Each says the legs may have
+// run; none records a restoration. See [store.SQLite.AcknowledgmentNotes].
+func (s *Service) AgentLegReleaseNotes(ctx context.Context, txnID uuid.UUID) ([]string, error) {
 	if s.store == nil {
 		return nil, fmt.Errorf("kensa: service has no store")
 	}

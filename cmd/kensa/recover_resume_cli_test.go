@@ -122,14 +122,14 @@ func TestRenderRecoverReportAfterACut(t *testing.T) {
 			t.Fatalf("a completed resume reads as a failure: %v %q", err, out.String())
 		}
 	})
-	t.Run("agent legs released after a reboot", func(t *testing.T) {
+	t.Run("agent legs released on a changed boot id", func(t *testing.T) {
 		var out, errOut bytes.Buffer
 		id := uuid.New()
 		r := engine.AgentLegsReboot{TransactionID: id, ArmedBootID: "11111111-2222-4333-8444-555555555555", BootIDNow: "0b1d2c3e-4f50-4617-8293-a4b5c6d7e8f9"}
 		_ = renderRecoverReport(&out, &errOut, &engine.RecoveryReport{Acknowledged: []uuid.UUID{id}, AgentLegsAfterReboot: []engine.AgentLegsReboot{r}}, "h")
 		text := errOut.String()
 		if !strings.Contains(text, "can no longer fire") || !strings.Contains(text, r.ArmedBootID) || !strings.Contains(text, r.BootIDNow) ||
-			!strings.Contains(text, "may have run before or during that reboot") || strings.Contains(text, "were restored") {
+			!strings.Contains(text, "may have run before the boot id changed") || strings.Contains(text, "were restored") {
 			t.Fatalf("the released agent legs are not stated as they were shown: %q", text)
 		}
 	})
