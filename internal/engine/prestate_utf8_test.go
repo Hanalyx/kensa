@@ -72,6 +72,14 @@ var deniedWords = []string{"systemctl", "systemd-run", "sysctl -w", "sysctl -p",
 var atCommand = regexp.MustCompile(`(^|[;&|(\s])at\s+(-[a-zA-Z]|now\b|[0-9])`)
 
 func (g *guardedShell) Run(ctx context.Context, cmd string) (*api.CommandResult, error) {
+	// These refusals come before the identity probe; a probe here fails the
+	// test binary.
+	if !realShellMayRun(cmd) {
+		g.mu.Lock()
+		g.denied = append(g.denied, cmd)
+		g.mu.Unlock()
+		return &api.CommandResult{ExitCode: 97, Stderr: "refused by the real-shell guard"}, nil
+	}
 	for _, w := range deniedWords {
 		if strings.Contains(cmd, w) || atCommand.MatchString(cmd) {
 			g.mu.Lock()
@@ -516,9 +524,9 @@ func TestAptCaptureKeepsALineThatIsNotUTF8(t *testing.T) {
 // the probe, says that the marker may have been created.
 //
 // @spec target-identity
-// @ac AC-02
+// @ac AC-28
 func TestAnUnstorablePreStateIsRefusedBeforeTheIdentityProbe(t *testing.T) {
-	t.Log("// @spec target-identity\n// @ac AC-02")
+	t.Log("// @spec target-identity\n// @ac AC-28")
 	ctx := context.Background()
 	newEngine := func(t *testing.T, st engine.Store, content string) (*engine.Engine, *engine.FakeHandler) {
 		h := &engine.FakeHandler{HandlerName: "fake_cap", IsCapturable: true,
@@ -566,6 +574,36 @@ func TestAnUnstorablePreStateIsRefusedBeforeTheIdentityProbe(t *testing.T) {
 		}
 		plan.HostID = "fixture"
 		h.CapturePreState = &api.PreState{Data: map[string]interface{}{"content": latin1}}
+		result, err := e.ExecutePlan(ctx, tr, plan)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result.Status != api.StatusErrored || h.ApplyCalls != 0 || !errors.Is(result.Error, prestatecheck.ErrNotUTF8) {
+			t.Fatalf("not refused: %+v", result)
+		}
+		if len(tr.ProbeRuns) != 0 || strings.Contains(result.Error.Error(), "instance marker") {
+			t.Fatalf("the identity probe ran before the refusal (%d probes): %v", len(tr.ProbeRuns), result.Error)
+		}
+	})
+	// A caller-built plan can carry a non-capturable pre-state with data.
+	// The stale check skips it, so the fresh capture does not stand for it:
+	// every planned pre-state is checked before the probe.
+	t.Run("ExecutePlan, non-capturable planned pre-state", func(t *testing.T) {
+		st := openStore(t)
+		e, h := newEngine(t, st, "valid")
+		tr := engine.NewFakeTransport()
+		rule := &api.Rule{ID: "order", Transactional: true, Implementations: []api.Implementation{{Default: true,
+			Remediation: api.Remediation{Mechanism: "fake_cap"}}}}
+		plan, err := e.PlanTransaction(ctx, tr, rule)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plan.HostID = "fixture"
+		if len(plan.PreStates) != 1 {
+			t.Fatalf("want one planned pre-state, got %+v", plan.PreStates)
+		}
+		plan.PreStates[0].Capturable = false
+		plan.PreStates[0].Data = map[string]interface{}{"content": latin1}
 		result, err := e.ExecutePlan(ctx, tr, plan)
 		if err != nil {
 			t.Fatal(err)

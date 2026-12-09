@@ -190,6 +190,13 @@ func (e *Engine) ExecutePlan(ctx context.Context, transport api.Transport, plan 
 	if err := ctx.Err(); err != nil {
 		return e.errored(ctx, txn, startedAt, api.PhaseCapture, err), nil
 	}
+	// As in Run, every planned pre-state the log cannot keep is refused
+	// before the identity probe, so nothing is written to the host. The
+	// check on the fresh capture above does not cover them all: the stale
+	// check skips a non-capturable planned pre-state.
+	if err := refuseUnstorable(plan.PreStates); err != nil {
+		return e.errored(ctx, txn, startedAt, api.PhaseCapture, err), nil
+	}
 	identity, err := e.prepareTargetIdentity(ctx, transport)
 	if err != nil {
 		return e.errored(ctx, txn, startedAt, api.PhaseCapture, err), nil

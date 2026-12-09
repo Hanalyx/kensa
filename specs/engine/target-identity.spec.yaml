@@ -246,13 +246,17 @@ spec:
               and names each refused transaction with both identities. It accepts
               no token. When every refusal offers a token, the refusal prints
               rollback --txn commands newest first, each refused transaction's
-              command carrying its own token. On a target with an instance marker
-              it lists one command per transaction, to be run one at a time in
-              that order. On a target without one it prints only the newest
+              command carrying its own token. On a target with an instance
+              marker, and in direct SSH mode (KENSA_NO_AGENT=1), it lists one
+              command per transaction, to be run one at a time in that order. In
+              agent mode on a target without one, it prints only the newest
               transaction's command, followed by the kensa rollback --start
               command to run after it, because in agent mode that command writes
-              the marker, which changes the other tokens. The listing writes
-              nothing. The order of the inverses of an admitted --start is set by
+              the marker, which changes the other tokens. In agent mode on a
+              target that answers the identity read without an identity, it lists
+              no command, because the agent cannot be bound to that target; it
+              names KENSA_NO_AGENT=1 and what direct SSH does not give. The
+              listing writes nothing. The order of the inverses of an admitted --start is set by
               cli-rollback-session-aware, not here. When any refusal offers no token, it
               lists no command and says the session cannot be rolled back on this
               machine. Each transaction of an admitted session, and the one of
@@ -261,11 +265,19 @@ spec:
               again. Bulk recovery (kensa
               recover --host) refuses the affected entry, processes the others and
               exits nonzero. It accepts no token; when a refusal offers one, it
-              prints that entry's recover --txn command with it, and repeats
-              --acknowledge-quiescence when the run acknowledged. Printed commands
-              repeat the non-secret connection flags and a --db path other than
-              the default; a password or sudo password is never printed, and the
-              output says to supply it again.
+              prints that entry's recover --txn command with it. In agent mode on
+              a target without an instance marker, when more than one refusal
+              offers a token, it prints the command of the first (newest) only,
+              then the kensa recover command to run after it, for the same reason
+              as --start. A printed recover command repeats
+              --acknowledge-quiescence only for an entry that is flagged (unknown
+              quiescence or recorded deadman legs) when the run acknowledged;
+              when the run did not, the output says that the flagged entry's
+              command needs --acknowledge-quiescence once quiescence is
+              confirmed. Printed commands repeat the non-secret connection flags
+              and a --db path other than the default, and in direct SSH mode
+              begin with KENSA_NO_AGENT=1; a password or sudo password is never
+              printed, and the output says to supply it again.
           type: security
           enforcement: error
         - id: C-11
@@ -402,6 +414,18 @@ spec:
               configured name is not held by that row; work under the old name and
               a rollback of that row there stay refused. Otherwise only an
               unsupported edit of the store removes the row.
+          type: security
+          enforcement: error
+        - id: C-14
+          description: |
+              Engine Run and ExecutePlan refuse a pre-state holding text that is
+              not valid UTF-8 (engine-transaction C-24) before the PREPARE probe
+              (C-02): Run checks the captured pre-states, and ExecutePlan checks
+              its fresh capture and every planned pre-state, capturable or not.
+              That refusal sends no probe and writes nothing to the host. The
+              checks in PREPARE and in the store stay as a second barrier after
+              the probe; a refusal there, like every refusal after the probe,
+              says that only Kensa's instance marker may have been created.
           type: security
           enforcement: error
 
@@ -846,6 +870,51 @@ spec:
                   rollback --txn, before connecting; the store is unchanged and no
                   command reaches the host.
           references_constraints: [C-06]
+          priority: high
+        - id: AC-28
+          description: |
+              An unstorable pre-state is refused before the identity probe.
+          inputs:
+              fixture: |
+                  A pre-state holding text that is not valid UTF-8, through Run,
+                  through ExecutePlan with an unstorable fresh capture, and through
+                  ExecutePlan with a caller-built plan whose non-capturable
+                  pre-state carries such text; and a store that refuses the
+                  PREPARE write after the probe.
+          expected_output:
+              assertions: |
+                  The first three end errored with the UTF-8 refusal, no probe is
+                  sent and nothing is applied, and the error does not mention the
+                  instance marker. The store refusal comes after one probe and
+                  says that only Kensa's instance marker may have been created.
+          references_constraints: [C-02, C-14]
+          priority: critical
+        - id: AC-29
+          description: |
+              Commands printed after identity refusals run as printed in the
+              mode the listing was made in.
+          inputs:
+              fixture: |
+                  Default kensa recover on a target without an instance marker with
+                  two entries recorded without identity, in agent mode and with
+                  KENSA_NO_AGENT=1; recover --txn with --acknowledge-quiescence on
+                  an entry that is not flagged; default recover on a flagged entry;
+                  kensa rollback --start on a target that answers without an
+                  identity, in both modes.
+          expected_output:
+              assertions: |
+                  In agent mode recover prints one token command, then the recover
+                  command to run again, and following the output restores both
+                  entries with the marker written once. With KENSA_NO_AGENT=1 it
+                  lists both commands with that prefix, and following them restores
+                  both with no marker written. The unflagged entry's command omits
+                  the acknowledgment and runs as printed. The flagged entry's
+                  command comes with a line that it needs --acknowledge-quiescence,
+                  and run as printed it is refused with nothing changed. --start on
+                  the target without an identity lists no command in agent mode and
+                  names KENSA_NO_AGENT=1 and what direct SSH does not invert; with
+                  it set, it lists every command with that prefix.
+          references_constraints: [C-10]
           priority: high
 
     depends_on:
