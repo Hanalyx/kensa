@@ -162,9 +162,9 @@ func (a acceptedTarget) note(err error) error {
 		// of another machine reached later would read as that one marked.
 		return fmt.Errorf("%w; before this failure, Kensa wrote its instance marker %s with the value %s to the machine its first identity read reached (%s); this run marked no other machine", err, targetid.MarkerPath, a.observed.InstanceID, targetid.Describe(a.observed))
 	case a.byMachine && a.malformed:
-		return fmt.Errorf("%w; Kensa's instance marker %s on the machine its first identity read reached (%s) is present but does not hold a valid instance id, and Kensa left it unchanged", err, targetid.MarkerPath, targetid.Describe(a.observed))
+		return fmt.Errorf("%w; the file at the marker path %s on the machine its first identity read reached (%s) is present but does not hold a valid instance id, and Kensa left it unchanged", err, targetid.MarkerPath, targetid.Describe(a.observed))
 	case a.byMachine:
-		return fmt.Errorf("%w; the attempt to write Kensa's instance marker %s before this failure, on the machine its first identity read reached (%s), may have created it or its directory", err, targetid.MarkerPath, targetid.Describe(a.observed))
+		return fmt.Errorf("%w; the attempt to write Kensa's instance marker %s before this failure, on the machine its first identity read reached (%s), may have created it, its directory or a temporary %s/.instance-id.* file", err, targetid.MarkerPath, targetid.Describe(a.observed), targetid.MarkerDir)
 	}
 	return err
 }

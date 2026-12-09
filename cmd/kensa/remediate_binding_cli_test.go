@@ -48,6 +48,7 @@ func TestCLIRemediateBindsTheAgentBeforeInstallingIt(t *testing.T) {
 		reachesAgent, writesMarker   bool
 		noIdentity, unreadableMarker bool
 		cannotHold, malformed        bool
+		agentNoIdentity              bool
 	}{
 		{name: "an unfinished entry on a marked host refuses before the agent", unfinished: true,
 			plain: unmarkedFixture(), agent: unmarkedFixture(), plainMark: marked, agentMk: marked,
@@ -63,6 +64,8 @@ func TestCLIRemediateBindsTheAgentBeforeInstallingIt(t *testing.T) {
 			want: "the agent connection reached a different machine from the one whose identity was checked"},
 		{name: "two clones of one image without markers", plain: unmarkedFixture(), agent: unmarkedFixture(), writesMarker: true,
 			want: "the agent connection reached a different machine from the one whose identity was checked"},
+		{name: "an agent connection whose identity cannot be read, after the marker write", plain: unmarkedFixture(), agent: unmarkedFixture(), agentNoIdentity: true, writesMarker: true,
+			want: "agent mode: the agent connection's target identity is no-identity"},
 		{name: "an identity that cannot be read", plain: unmarkedFixture(), agent: unmarkedFixture(), noIdentity: true,
 			want: "agent mode: target fixture.invalid cannot be bound to one machine for the agent: its identity could not be read"},
 		{name: "a marker that cannot be read", plain: unmarkedFixture(), agent: unmarkedFixture(), unreadableMarker: true,
@@ -123,6 +126,9 @@ func TestCLIRemediateBindsTheAgentBeforeInstallingIt(t *testing.T) {
 			plain.noIdentity = tc.noIdentity
 			plain.unreadableMarker = tc.unreadableMarker
 			plain.cannotHold = tc.cannotHold
+			if !tc.same {
+				agent.noIdentity = tc.agentNoIdentity
+			}
 			installMarkRoutes(t, dir, plain, agent)
 			before := storeRows(t, dbPath)
 

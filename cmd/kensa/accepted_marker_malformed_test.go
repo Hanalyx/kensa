@@ -57,7 +57,7 @@ func TestAcceptedTokenOnAMalformedMarkerSaysItWasLeftUnchanged(t *testing.T) {
 	// A machine that cannot hold the marker for another reason keeps the
 	// note that the write may have created it.
 	other := acceptedTarget{byMachine: true, observed: observed}
-	if msg := other.note(errors.New("later failure")).Error(); !strings.Contains(msg, "may have created it or its directory") {
+	if msg := other.note(errors.New("later failure")).Error(); !strings.Contains(msg, "may have created it, its directory or a temporary /var/lib/kensa/.instance-id.* file") {
 		t.Fatalf("the cannot-hold note changed: %s", msg)
 	}
 }

@@ -20,7 +20,7 @@ const remediateNotStarted = "nothing was changed and the agent was not started"
 
 // remediateAfterMark is what a binding refused after it wrote Kensa's
 // instance marker leaves: the marker is Kensa's own bookkeeping file, not
-// host state, and it is the only change.
+// host state, and nothing outside its directory changed.
 const remediateAfterMark = "nothing on the host was changed outside Kensa's own directory " + targetid.MarkerDir + ": only Kensa's instance marker (" + targetid.MarkerPath + "), the directory itself if it was missing, and, if the write was cut off, a temporary " + targetid.MarkerDir + "/.instance-id.* file; the agent was not started"
 
 // connectIdentity opens the connection agent-mode remediation reads the

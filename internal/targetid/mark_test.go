@@ -43,7 +43,7 @@ func TestMarkAcceptedWritesTheCallersMarkerOnce(t *testing.T) {
 	if err != nil || strings.TrimSpace(string(b)) != newID.String() {
 		t.Fatalf("marker on disk %q %v, want %s", b, err, newID)
 	}
-	tail := "the write may have created " + MarkerPath + ", and nothing was restored"
+	tail := "the write may have created " + MarkerPath + ", its directory or a temporary " + MarkerDir + "/.instance-id.* file, and nothing was restored"
 
 	// A second write with another id finds a marker it did not write.
 	if _, err := MarkAccepted(ctx, tr, before, uuid.New()); err == nil || !strings.Contains(err.Error(), "found another marker") || !strings.HasSuffix(err.Error(), tail) {

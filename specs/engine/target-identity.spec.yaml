@@ -488,7 +488,8 @@ spec:
               that cannot be read refuses the run with nothing armed and no change
               applied. The boot id is not part of the target identity, so a reboot
               changes no override token. An acknowledgment uses it to release those
-              legs only after the target rebooted (recovery-replay AC-23).
+              legs only when the target reports a boot id other than the one recorded
+              at their arm (recovery-replay AC-23).
           type: security
           enforcement: error
 
@@ -949,8 +950,9 @@ spec:
                   and a possible temporary .instance-id.* file; before one, that nothing
                   was changed. An unbindable target's refusal names the target and
                   KENSA_NO_AGENT=1. A malformed marker is refused as its own cause with
-                  no --sudo hint, and --sudo is offered only when the write was denied,
-                  not when another writer's marker is found.
+                  no --sudo hint, and --sudo is offered only when the marker could not be
+                  held, for example a denied write, not when another writer's marker is
+                  found.
                   No agent command reaches either machine, at most one marker write
                   reaches the identity connection's machine and none the agent's, and
                   the store is unchanged. One machine, with or without a marker or a

@@ -169,7 +169,7 @@ var ErrCannotHoldMarker = errors.New("the target cannot hold Kensa's instance ma
 var ErrMarkerMalformed = errors.New("the instance marker " + MarkerPath + " is present but does not hold a valid instance id, and Kensa never replaces it")
 
 // markWriteTail ends every failure of [MarkAccepted].
-const markWriteTail = "; the write may have created " + MarkerPath + ", and nothing was restored"
+const markWriteTail = "; the write may have created " + MarkerPath + ", its directory or a temporary " + MarkerDir + "/.instance-id.* file, and nothing was restored"
 
 // MarkAccepted writes newID as the instance marker of a target whose
 // read-only observation before showed no marker, and returns the identity

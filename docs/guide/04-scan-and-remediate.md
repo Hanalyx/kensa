@@ -370,7 +370,7 @@ marker write, when new work is not admitted on the host, for example while
 an earlier transaction there is unfinished. It also refuses when the
 target cannot be identified: the read fails, the instance marker is
 present but this account cannot read it, or the marker cannot be written
-and read back (run it again with `--sudo`), or the marker is present but
+and read back (if the write was denied, run it again with `--sudo`), or the marker is present but
 does not hold a valid instance id. Kensa never replaces a malformed marker:
 check it, then remove it by hand, or, if it is the machine's own damaged
 marker, write back the instance id its earlier transactions recorded, so
