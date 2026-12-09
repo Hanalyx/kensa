@@ -24,7 +24,11 @@ import (
 )
 
 // MarkerPath is the Kensa-written instance marker.
-const MarkerPath = "/var/lib/kensa/instance-id"
+const MarkerPath = MarkerDir + "/instance-id"
+
+// MarkerDir is the directory of the instance marker. The marker write
+// creates it, mode 0755, when it is missing.
+const MarkerDir = "/var/lib/kensa"
 
 // CannotHoldExit is the fixed exit code of the PREPARE probe when the target
 // cannot create or read the marker. Exit 255 and negative exits are
@@ -158,6 +162,12 @@ func ProbeMarking(ctx context.Context, t api.Transport, newID uuid.UUID) (Outcom
 // without an identity: it cannot create or read the instance marker.
 var ErrCannotHoldMarker = errors.New("the target cannot hold Kensa's instance marker")
 
+// ErrMarkerMalformed reports a marker write that found the marker present
+// but not holding a valid instance id. The write never replaces it, so
+// nothing was written, and no privilege changes that. A [MarkWith] error
+// that wraps it also wraps [ErrCannotHoldMarker].
+var ErrMarkerMalformed = errors.New("the instance marker " + MarkerPath + " is present but does not hold a valid instance id, and Kensa never replaces it")
+
 // markWriteTail ends every failure of [MarkAccepted].
 const markWriteTail = "; the write may have created " + MarkerPath + ", and nothing was restored"
 
@@ -182,6 +192,8 @@ func MarkWith(ctx context.Context, t api.Transport, before *api.TargetIdentity, 
 	}
 	outcome, marked, err := ProbeMarking(ctx, t, newID)
 	switch {
+	case outcome == CannotHold && errors.Is(err, ErrMarkerMalformed):
+		return nil, fmt.Errorf("%w: %w; it was left unchanged", ErrCannotHoldMarker, ErrMarkerMalformed)
 	case outcome == CannotHold:
 		why := "no identity"
 		if err != nil {
@@ -239,6 +251,9 @@ func probe(ctx context.Context, t api.Transport, create bool, newID uuid.UUID) (
 	if create && id.InstanceID == "" {
 		// The marker exists but is not a usable UUID, or cannot be read.
 		// It is never rewritten, so this target cannot hold identity.
+		if markerPresent(res.Stdout) {
+			return CannotHold, nil, ErrMarkerMalformed
+		}
 		return CannotHold, nil, nil
 	}
 	if unreadable {
@@ -357,6 +372,20 @@ var cannotTellApartWithoutMachineID = "the transaction recorded no machine-id, s
 func Parse(out string) (*api.TargetIdentity, bool) {
 	id, _, ok := parse(out)
 	return id, ok
+}
+
+// markerPresent reports whether a probe's output read a marker file, valid
+// or not.
+func markerPresent(out string) bool {
+	for _, line := range strings.Split(out, "\n") {
+		if line == Sentinel {
+			return false
+		}
+		if strings.HasPrefix(line, "instance_id=") {
+			return true
+		}
+	}
+	return false
 }
 
 func parse(out string) (id *api.TargetIdentity, unreadable bool, ok bool) {

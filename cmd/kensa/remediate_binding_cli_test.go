@@ -7,6 +7,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/agent/dispatcher"
@@ -37,21 +40,23 @@ func TestCLIRemediateBindsTheAgentBeforeInstallingIt(t *testing.T) {
 	marked := cliFixtureIdentity().InstanceID
 	for _, tc := range []struct {
 		name                         string
-		unfinished                   bool
+		unfinished, retained         bool
 		plain, agent                 api.TargetIdentity
 		plainMark, agentMk           string
 		same                         bool // one machine: both connections reach the same route
 		want                         string
 		reachesAgent, writesMarker   bool
 		noIdentity, unreadableMarker bool
-		cannotHold                   bool
+		cannotHold, malformed        bool
 	}{
 		{name: "an unfinished entry on a marked host refuses before the agent", unfinished: true,
 			plain: unmarkedFixture(), agent: unmarkedFixture(), plainMark: marked, agentMk: marked,
 			want: "This refuses the whole remediation, rules that already pass included"},
-		{name: "an unfinished entry on an unmarked host refuses after the marker write", unfinished: true, same: true,
-			plain: unmarkedFixture(), writesMarker: true,
-			want: "This refuses the whole remediation, rules that already pass included"},
+		{name: "retained deadman work on an unmarked host refuses before the marker write", retained: true, same: true,
+			plain: unmarkedFixture(), want: "has retained deadman work"},
+		{name: "an unfinished entry on an unmarked host refuses before the marker write", unfinished: true, same: true,
+			plain: unmarkedFixture(),
+			want:  "This refuses the whole remediation, rules that already pass included"},
 		{name: "two machines with markers", plain: unmarkedFixture(), agent: other, plainMark: marked, agentMk: other.InstanceID,
 			want: "the agent connection reached a different machine from the one whose identity was checked"},
 		{name: "two machines without markers", plain: unmarkedFixture(), agent: other, writesMarker: true,
@@ -64,15 +69,31 @@ func TestCLIRemediateBindsTheAgentBeforeInstallingIt(t *testing.T) {
 			want: "agent mode: target fixture.invalid cannot be bound to one machine for the agent: its instance marker /var/lib/kensa/instance-id is present but cannot be read by this account (run it again with --sudo"},
 		{name: "a marker that cannot be written", plain: unmarkedFixture(), same: true, cannotHold: true,
 			want: "agent mode: target fixture.invalid cannot be bound to one machine for the agent: Kensa could not write and read back its instance marker /var/lib/kensa/instance-id"},
+		{name: "a malformed marker", plain: unmarkedFixture(), plainMark: "not-a-uuid", same: true, malformed: true,
+			want: "is present but does not hold a valid instance id, and Kensa never replaces it; it was left unchanged; remove the malformed marker by hand"},
 		{name: "one machine with a marker", plain: unmarkedFixture(), plainMark: marked, same: true, reachesAgent: true},
 		{name: "one machine without a marker", plain: unmarkedFixture(), same: true, reachesAgent: true, writesMarker: true},
 		{name: "one machine without a marker or a machine-id", plain: noMachineID, same: true, reachesAgent: true, writesMarker: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var dbPath string
-			if tc.unfinished {
+			switch {
+			case tc.unfinished:
 				dbPath, _, _, _ = interruptedFixture(t, []*api.TargetIdentity{cliFixtureIdentity()}, false)
-			} else {
+			case tc.retained:
+				var ids []uuid.UUID
+				dbPath, _, ids, _ = interruptedFixture(t, []*api.TargetIdentity{cliFixtureIdentity()}, false)
+				s, err := store.OpenSQLite(ctx, dbPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := s.RecordDeadman(ctx, ids[0], []store.DeadmanLeg{{Scheduler: "agent", JobID: ids[0].String(), BootID: "b"}}, time.Time{}); err != nil {
+					t.Fatal(err)
+				}
+				if err := s.Close(); err != nil {
+					t.Fatal(err)
+				}
+			default:
 				dbPath = filepath.Join(t.TempDir(), "store.db")
 				s, err := store.OpenSQLite(ctx, dbPath)
 				if err != nil {
@@ -128,8 +149,11 @@ func TestCLIRemediateBindsTheAgentBeforeInstallingIt(t *testing.T) {
 				noCommands(t, agent.commands)
 				noCommands(t, plain.commands)
 			}
+			if tc.malformed && strings.Contains(errOut, "--sudo") {
+				t.Fatalf("a malformed marker's refusal points to --sudo, which cannot help:\n%s", errOut)
+			}
 			wantWrites := 0
-			if tc.writesMarker || tc.cannotHold {
+			if tc.writesMarker || tc.cannotHold || tc.malformed {
 				wantWrites = 1
 			}
 			if got := len(plain.preparesSent(t)); got != wantWrites {

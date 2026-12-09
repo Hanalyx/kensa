@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/google/uuid"
@@ -20,7 +21,7 @@ const remediateNotStarted = "nothing was changed and the agent was not started"
 // remediateAfterMark is what a binding refused after it wrote Kensa's
 // instance marker leaves: the marker is Kensa's own bookkeeping file, not
 // host state, and it is the only change.
-const remediateAfterMark = "nothing on the host was changed except Kensa's instance marker (" + targetid.MarkerPath + "), and the agent was not started"
+const remediateAfterMark = "nothing on the host was changed except Kensa's instance marker (" + targetid.MarkerPath + ") and, if it was missing, its directory " + targetid.MarkerDir + ", and the agent was not started"
 
 // connectIdentity opens the connection agent-mode remediation reads the
 // target's identity over, and writes Kensa's instance marker over when the
@@ -54,12 +55,33 @@ func bindRemediateAgent(ctx context.Context, dbPath string, hostCfg api.HostConf
 	if err := unboundRemediationTarget(host, outcome, observed, perr); err != nil {
 		return nil, err
 	}
+	s, err := store.OpenSQLite(ctx, dbPath)
+	if err != nil {
+		return nil, fmt.Errorf("agent mode: open store for the admission check: %w; %s", err, remediateNotStarted)
+	}
+	defer func() { _ = s.Close() }()
+	admit := func(observed *api.TargetIdentity, done string) error {
+		if err := engine.New(engine.WithStore(s)).NewWorkRefusal(ctx, bootstrap, host, observed); err != nil {
+			return fmt.Errorf("agent mode: %w. This refuses the whole remediation, rules that already pass included, because the agent is bound before any rule is checked; %s; kensa check runs the checks without the agent", err, done)
+		}
+		return nil
+	}
 	done := remediateNotStarted
 	if observed.InstanceID == "" {
+		// A refusal the store alone decides comes before the marker write,
+		// so a host with unfinished or retained work is refused with
+		// nothing written. A gate clearance admits only a marked machine,
+		// so the unmarked observation loses nothing here.
+		if err := admit(observed, remediateNotStarted); err != nil {
+			return nil, err
+		}
 		// Mark first, then bind: the write the first PREPARE makes, made
 		// now, so the agent is bound by all three parts. A write that fails
 		// refuses; there is no unmarked binding.
-		marked, merr := targetid.MarkWith(ctx, idConn, observed, uuid.New(), "; the write may have created "+targetid.MarkerPath)
+		marked, merr := targetid.MarkWith(ctx, idConn, observed, uuid.New(), "; the write may have created "+targetid.MarkerPath+" and its directory "+targetid.MarkerDir)
+		if errors.Is(merr, targetid.ErrMarkerMalformed) {
+			return nil, fmt.Errorf("agent mode: target %s cannot be bound to one machine for the agent: %v; remove the malformed marker by hand once you have checked it is not another tool's file, or %s; %s", host, merr, remediateNoAgentRoute, remediateNotStarted)
+		}
 		if merr != nil {
 			return nil, fmt.Errorf("agent mode: target %s cannot be bound to one machine for the agent: Kensa could not write and read back its instance marker %s, which binds the agent to one machine (%v); run it again with --sudo, or as root; %s; %s", host, targetid.MarkerPath, merr, remediateAfterMark, remediateNoAgentRoute)
 		}
@@ -68,13 +90,8 @@ func bindRemediateAgent(ctx context.Context, dbPath string, hostCfg api.HostConf
 	if err := checkAgentChannelFor(ctx, bootstrap, targetid.Observed, observed, done); err != nil {
 		return nil, err
 	}
-	s, err := store.OpenSQLite(ctx, dbPath)
-	if err != nil {
-		return nil, fmt.Errorf("agent mode: open store for the admission check: %w; %s", err, done)
-	}
-	defer func() { _ = s.Close() }()
-	if err := engine.New(engine.WithStore(s)).NewWorkRefusal(ctx, bootstrap, host, observed); err != nil {
-		return nil, fmt.Errorf("agent mode: %w. This refuses the whole remediation, rules that already pass included, because the agent is bound before any rule is checked; %s; kensa check runs the checks without the agent", err, done)
+	if err := admit(observed, done); err != nil {
+		return nil, err
 	}
 	return observed, nil
 }

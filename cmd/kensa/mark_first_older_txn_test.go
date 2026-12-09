@@ -22,7 +22,9 @@ import (
 // identity at all. It then meets the same rules for
 // manual rollback and recovery whichever write marked the machine: the
 // outcome, the files and the store are the same after the binding's write
-// as after a PREPARE marker write. A gate clearance admits only the exact
+// as after a PREPARE marker write. An interrupted transaction refuses new
+// work, so the binding refuses before its marker write and the recovery
+// is the one an unmarked host gets. A gate clearance admits only the exact
 // marked machine it was recorded on (ClearanceAdmits), and a record without
 // a marker is never clearable, so the binding's write admits nothing the
 // PREPARE write would not.
@@ -42,7 +44,10 @@ func TestCLIMarkFirstMatchesAPrepareMarkerWriteForOlderTransactions(t *testing.T
 		files        string
 		status       api.TransactionStatus
 	}
-	run := func(t *testing.T, op string, viaBind bool) outcome {
+	// mode is how the target was marked before the older transaction is
+	// rolled back or recovered: "bind" by a remediate binding, "prepare" by
+	// a PREPARE marker write, "none" not at all.
+	run := func(t *testing.T, op, mode string) outcome {
 		var dbPath string
 		var paths []string
 		var ids []uuid.UUID
@@ -54,7 +59,8 @@ func TestCLIMarkFirstMatchesAPrepareMarkerWriteForOlderTransactions(t *testing.T
 		dir := filepath.Dir(dbPath)
 		a := newMarkRoute(t, dir, "a", unmarkedFixture())
 		installMarkRoutes(t, dir, a, a)
-		if viaBind {
+		switch mode {
+		case "bind":
 			rules := filepath.Join(dir, "rules")
 			if err := os.MkdirAll(rules, 0o700); err != nil {
 				t.Fatal(err)
@@ -70,13 +76,22 @@ func TestCLIMarkFirstMatchesAPrepareMarkerWriteForOlderTransactions(t *testing.T
 			}
 			_, _, errOut := runCLICapture(t, "--db", dbPath, "remediate", "--host", "fixture.invalid", "--user", "fixture", "--rules-dir", rules)
 			openAgent = old
-			if a.markerValue(t) == "" || len(a.preparesSent(t)) != 1 {
-				t.Fatalf("the binding did not mark the target once:\n%s", errOut)
+			// An unfinished entry refuses new work before the marker
+			// write; a terminal one does not, and the binding marks once.
+			writes := 1
+			if op == "recover" {
+				writes = 0
+			}
+			if (a.markerValue(t) != "") != (writes == 1) || len(a.preparesSent(t)) != writes {
+				t.Fatalf("the binding wrote the marker %d times, want %d:\n%s", len(a.preparesSent(t)), writes, errOut)
+			}
+			if writes == 0 && !strings.Contains(errOut, remediateNotStarted) {
+				t.Fatalf("a binding refused before the marker write does not say nothing was changed:\n%s", errOut)
 			}
 			if after := storeRows(t, dbPath); after != before {
 				t.Fatalf("the binding changed the store:\n%s\nbefore:\n%s\nafter:\n%s", errOut, before, after)
 			}
-		} else {
+		case "prepare":
 			a.mark(t, uuid.NewString())
 		}
 		installFakeAgent(t)
@@ -127,9 +142,16 @@ func TestCLIMarkFirstMatchesAPrepareMarkerWriteForOlderTransactions(t *testing.T
 	}
 	for _, op := range []string{"rollback", "recover"} {
 		t.Run(op, func(t *testing.T) {
-			viaPrepare, viaBind := run(t, op, false), run(t, op, true)
-			if viaBind != viaPrepare {
-				t.Fatalf("the binding's marker write changed the %s of an older unmarked transaction:\nafter a PREPARE write: %+v\nafter the binding: %+v", op, viaPrepare, viaBind)
+			// A terminal transaction's host is marked by the binding, as a
+			// PREPARE would mark it; an interrupted one's host is refused
+			// before the write, as if no remediation had run.
+			baseline := "prepare"
+			if op == "recover" {
+				baseline = "none"
+			}
+			want, viaBind := run(t, op, baseline), run(t, op, "bind")
+			if viaBind != want {
+				t.Fatalf("the binding changed the %s of an older unmarked transaction:\nwith the marker by %s: %+v\nafter the binding: %+v", op, baseline, want, viaBind)
 			}
 			if !viaBind.refused || !viaBind.followed || viaBind.files != "before-0\n" {
 				t.Fatalf("an older transaction that recorded no identity is not refused, then restored with its token, after the binding's marker write: %+v", viaBind)
