@@ -524,7 +524,9 @@ func remediateWithOptionalOverrides(ctx context.Context, scanner ScannerBackend,
 // --txn rollback for each, newest first when every order is known. A step
 // already restored, by the run's own rollback or an earlier manual one, is
 // not undone again. The rollback is refused before any handler call when no
-// step is left, when txnID is rolled_back or recovered with nothing pending
+// step is left (unless an earlier rollback recorded a step of txnID that no
+// rollback restores: the result is then partial again, as below), when
+// txnID is rolled_back or recovered with nothing pending
 // on its safety record, or when an earlier rollback of txnID recorded a
 // runtime-residue outcome: rollbacks of older transactions may have run
 // since. A rollback whose partial steps all belong to
@@ -549,6 +551,16 @@ func remediateWithOptionalOverrides(ctx context.Context, scanner ScannerBackend,
 // acceptance is recorded in the same write as the rollback's outcome. An
 // acceptance that names any other transaction, or one given when none is
 // needed, is refused before any change.
+// No rollback restores txnID's own command_exec, grub or crypto subpolicy
+// step. When txnID has one, its safety record is clear and no other step
+// fails or is partial, the rollback restores the other steps and returns
+// Success false and PartialRestore set, its detail naming each such step as "step N
+// (mechanism) was not restored: no rollback restores it"; txnID keeps its
+// status, and the restored steps and the steps left in place are recorded
+// in one write, so a later rollback restores nothing again and returns the
+// same partial. When that write fails, the detail says so and nothing is
+// recorded. Otherwise the result is the one the other step or the safety
+// record gives.
 // This refusal can return an error even when no inverse ran.
 //
 // Rollback does not check that host reaches the machine the transaction

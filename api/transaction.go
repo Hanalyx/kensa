@@ -364,9 +364,13 @@ type RollbackResult struct {
 	Success bool
 	// Detail is human-readable per-step output suitable for logs.
 	Detail string
-	// PartialRestore is true when the primary state was restored but
-	// a downstream side effect (for example, a service reload that
-	// failed) requires operator attention.
+	// PartialRestore is true when the rollback did not restore all the
+	// transaction changed and the result says what is left: a downstream
+	// side effect (for example, a service reload that failed) that
+	// requires operator attention, newer changes the rollback was accepted
+	// past, or a step no rollback restores (command_exec, grub or crypto
+	// subpolicy), which may be the transaction's only step, so that nothing
+	// was restored.
 	PartialRestore bool
 	// Source identifies which path executed the rollback:
 	// "inline" (engine ran it during commit-or-rollback),

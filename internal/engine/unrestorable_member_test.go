@@ -105,7 +105,8 @@ func (f *memberFixture) status(t *testing.T, id uuid.UUID) api.TransactionStatus
 // (command_exec) is partial, never a success: its other steps are restored,
 // its detail names the step, the transaction keeps the status its run gave
 // it, and the log records the step as not restored. Run again, it restores
-// nothing twice and is partial again.
+// nothing twice and is partial again, its detail saying the other steps
+// were restored earlier, never that nothing is restored.
 //
 // @spec cli-rollback-session-aware
 // @ac AC-24
@@ -116,9 +117,13 @@ func TestARollbackThatLeavesAnUnrestorableStepIsNotASuccess(t *testing.T) {
 		mechs      []string
 		unrestored string
 		restored   int
+		// lead is the start of each round's detail.
+		lead [2]string
 	}{
-		{"command_exec alone", []string{"command_exec"}, "step 0 (command_exec) was not restored", 0},
-		{"a capturable step and command_exec", []string{"file_content", "command_exec"}, "step 1 (command_exec) was not restored", 1},
+		{"command_exec alone", []string{"command_exec"}, "step 0 (command_exec) was not restored", 0,
+			[2]string{"nothing this transaction changed is restored;", "nothing this transaction changed is restored;"}},
+		{"a capturable step and command_exec", []string{"file_content", "command_exec"}, "step 1 (command_exec) was not restored", 1,
+			[2]string{"this transaction's other steps are restored;", "this transaction's other steps were restored earlier and are not restored again;"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newMemberFixture(t)
@@ -127,6 +132,9 @@ func TestARollbackThatLeavesAnUnrestorableStepIsNotASuccess(t *testing.T) {
 				res, err := f.e.RollbackTransaction(f.ctx, NewFakeTransport(), rec)
 				if err != nil || res == nil || res.Success || !res.PartialRestore || !strings.Contains(res.Detail, tc.unrestored) || !strings.Contains(res.Detail, "no rollback restores it") {
 					t.Fatalf("rollback %d is not a partial naming the step: %+v, %v", round, res, err)
+				}
+				if !strings.HasPrefix(res.Detail, tc.lead[round-1]) {
+					t.Fatalf("rollback %d says %q, want it to start %q", round, res.Detail, tc.lead[round-1])
 				}
 				if got := f.status(t, rec.ID); got != api.StatusCommitted {
 					t.Fatalf("rollback %d: stored status %s, want the run's status kept (committed)", round, got)
@@ -215,5 +223,55 @@ func TestANotRestoredRowLeavesAFailedStepCounted(t *testing.T) {
 	after, err := f.s.NewerUnrestorableOn(f.ctx, []string{"h"}, older.ID)
 	if err != nil || len(after) != 1 || len(after[0].Written) != 1 || after[0].Written[0].StepIndex != 1 {
 		t.Fatalf("the holder query no longer counts the failed step after its not-restored row: %+v, %v", after, err)
+	}
+}
+
+// When the outcome of such a rollback cannot be recorded, the rollback is
+// still partial and says so, nothing of it is recorded (the restored steps
+// and the steps left in place are one write), the transaction keeps its
+// status, and the rollback can be run again: it restores the other steps
+// again from their saved state and records the outcome.
+//
+// @spec cli-rollback-session-aware
+// @ac AC-24
+func TestANotRestoredOutcomeThatCannotBeRecordedSaysSo(t *testing.T) {
+	t.Run("cli-rollback-session-aware/AC-24", func(t *testing.T) {})
+	f := newMemberFixture(t)
+	rec := f.run(t, api.StatusCommitted, "file_content", "command_exec")
+	db, err := sql.Open("sqlite", f.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TRIGGER fail_not_restored BEFORE INSERT ON rollback_events WHEN NEW.source = '` + store.SourceNotRestorable + `' BEGIN SELECT RAISE(ABORT, 'injected'); END`); err != nil {
+		t.Fatal(err)
+	}
+	res, err := f.e.RollbackTransaction(f.ctx, NewFakeTransport(), rec)
+	if err != nil || res == nil || res.Success || !res.PartialRestore || !strings.Contains(res.Detail, "step 1 (command_exec) was not restored") || !strings.Contains(res.Detail, "WARNING: recording this outcome failed") {
+		t.Fatalf("a rollback whose outcome could not be recorded is not a partial that says so: %+v, %v", res, err)
+	}
+	var rows int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM rollback_events WHERE transaction_id = ?`, rec.ID.String()).Scan(&rows); err != nil || rows != 0 {
+		t.Fatalf("the failed write left %d rollback_events rows (%v), want none", rows, err)
+	}
+	if got := f.status(t, rec.ID); got != api.StatusCommitted {
+		t.Fatalf("stored status %s, want committed", got)
+	}
+	if _, err := db.Exec(`DROP TRIGGER fail_not_restored`); err != nil {
+		t.Fatal(err)
+	}
+	rec, err = f.s.Get(f.ctx, rec.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err = f.e.RollbackTransaction(f.ctx, NewFakeTransport(), rec)
+	if err != nil || res == nil || res.Success || !res.PartialRestore || !strings.HasPrefix(res.Detail, "this transaction's other steps are restored;") || strings.Contains(res.Detail, "WARNING") {
+		t.Fatalf("the rerun is not a recorded partial: %+v, %v", res, err)
+	}
+	if f.fc.RollbackCalls != 2 {
+		t.Fatalf("the capturable step was restored %d times, want 2 (again on the rerun)", f.fc.RollbackCalls)
+	}
+	if got := f.notRestoredRows(t, rec.ID); len(got) != 1 || got[0] != 1 {
+		t.Fatalf("the rerun did not record step 1 left in place: %v", got)
 	}
 }

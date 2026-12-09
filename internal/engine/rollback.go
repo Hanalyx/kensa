@@ -173,7 +173,7 @@ func (e *Engine) rollbackTransaction(ctx context.Context, transport api.Transpor
 		return nil, err
 	}
 	if len(leftInPlace) > 0 {
-		return e.notRestoredOutcome(ctx, record.ID, nil, leftInPlace, time.Now().UTC()), nil
+		return e.notRestoredOutcome(ctx, record.ID, nil, leftInPlace, time.Now().UTC(), true), nil
 	}
 	preStates := record.PreStates
 
@@ -226,7 +226,7 @@ func (e *Engine) rollbackTransaction(ctx context.Context, transport api.Transpor
 	// safety record that is not clear goes on below, to be named as
 	// incomplete.
 	if len(unrestored) > 0 && incompleteManualRollback(resolution, rolledBackAt, nil) == nil {
-		return e.notRestoredOutcome(ctx, record.ID, rbResults, unrestored, rolledBackAt), nil
+		return e.notRestoredOutcome(ctx, record.ID, rbResults, unrestored, rolledBackAt, false), nil
 	}
 
 	// Record the rollback outcome durably so the transaction log reflects
@@ -907,18 +907,23 @@ func (e *Engine) notRestoredRecorded(ctx context.Context, id uuid.UUID) bool {
 // notRestoredOutcome returns the partial result of a manual rollback of id
 // that restored the steps in restored and left the steps in unrestored, and
 // records it when it restored a step or no earlier rollback recorded the
-// steps left in place (see [store.SQLite.PersistNotRestored]). The transaction keeps its status. When
+// steps left in place (see [store.SQLite.PersistNotRestored]). earlier is
+// set when the other steps were restored by an earlier rollback and none is
+// restored again. The transaction keeps its status. When
 // the outcome cannot be recorded the result says so: the restored steps are
 // then not known to be restored, and older rollbacks on the host keep
 // waiting for this transaction.
-func (e *Engine) notRestoredOutcome(ctx context.Context, id uuid.UUID, restored, unrestored []api.RollbackResult, at time.Time) *api.RollbackResult {
+func (e *Engine) notRestoredOutcome(ctx context.Context, id uuid.UUID, restored, unrestored []api.RollbackResult, at time.Time, earlier bool) *api.RollbackResult {
 	names := make([]string, 0, len(unrestored))
 	for _, u := range unrestored {
 		names = append(names, u.Detail)
 	}
 	detail := "nothing this transaction changed is restored"
-	if len(restored) > 0 {
+	switch {
+	case len(restored) > 0:
 		detail = "this transaction's other steps are restored"
+	case earlier:
+		detail = "this transaction's other steps were restored earlier and are not restored again"
 	}
 	detail += "; " + strings.Join(names, "; ") + "; the transaction keeps its status; check the host with kensa check"
 	if rs, ok := e.store.(notRestoredStore); ok {
