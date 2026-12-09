@@ -126,55 +126,86 @@ func (s *SQLite) NotRestored(ctx context.Context, txnID uuid.UUID) ([]string, er
 	return strings.Split(joined.String, ", "), nil
 }
 
-// UnrestorableMember is a member of a session whose record holds a step Kensa
-// cannot restore (see [SQLite.UnrestorableMembers]).
-type UnrestorableMember struct {
-	Ref    TxnRef
-	Status string
-	// Steps names each such step as "step N (mechanism)", in step order.
-	Steps []string
+// MemberStep is one step of a session member's record, or one of its
+// pre-state markers (see [MemberRecord]).
+type MemberStep struct {
+	Index      int
+	Mechanism  string
+	Capturable bool
+	Success    bool
 }
 
-// UnrestorableMembers returns the members of session sessID whose record
-// holds a step of a mechanism in [HostUnrestorableMechanisms], whatever their
-// status, newest first: a recorded step, whatever its recorded success, or,
-// for a member that records no step (such as one kensa recover finished), a
-// pre-state marker of such a step. These are the steps the holder query
-// counts (see [SQLite.NewerUnrestorableOn]); no rollback undoes them, so
-// their effect may stay on the host whatever the member's status says.
-func (s *SQLite) UnrestorableMembers(ctx context.Context, sessID uuid.UUID) ([]UnrestorableMember, error) {
+// MemberRecord is what the transaction log holds for one member of a
+// session: its status, host, recorded steps and, for a member that records
+// no step, the pre-state markers of steps of a mechanism Kensa cannot
+// restore (see [HostUnrestorableMechanisms]).
+type MemberRecord struct {
+	Ref     TxnRef
+	Status  string
+	HostID  string
+	Steps   []MemberStep
+	Markers []MemberStep
+}
+
+// SessionMemberRecords returns the record of every member of session sessID,
+// newest first. Whether a member's steps are restored is read separately
+// (see [SQLite.RestoredSteps]).
+func (s *SQLite) SessionMemberRecords(ctx context.Context, sessID uuid.UUID) ([]MemberRecord, error) {
 	rows, err := s.db.QueryContext(ctx, `
-	    SELECT t.id, t.rule_id, t.status,
-	           COALESCE((SELECT GROUP_CONCAT(n.name, ', ') FROM (
-	               SELECT 'step ' || s.step_index || ' (' || s.mechanism || ')' AS name FROM steps s
-	                WHERE s.transaction_id = t.id AND `+unrestorableStep()+` ORDER BY s.step_index) n), ''),
-	           COALESCE((SELECT GROUP_CONCAT(n.name, ', ') FROM (
-	               SELECT DISTINCT p.step_index AS i, 'step ' || p.step_index || ' (' || p.mechanism || ')' AS name FROM pre_states p
-	                WHERE p.transaction_id = t.id AND `+unrestorableMarker()+` ORDER BY p.step_index) n), '')
-	      FROM transactions t
+	    SELECT t.id, t.rule_id, t.status, t.host_id FROM transactions t
 	     WHERE t.session_id = ?
 	     ORDER BY t.start_seq IS NULL, t.start_seq DESC, t.started_at DESC`, sessID.String())
 	if err != nil {
-		return nil, fmt.Errorf("store: query a session's steps no rollback restores: %w", err)
+		return nil, fmt.Errorf("store: query a session's members: %w", err)
 	}
-	defer rows.Close()
-	var found []UnrestorableMember
+	var found []MemberRecord
 	for rows.Next() {
-		var idStr, ruleID, status, steps, markers string
-		if err := markScan(rows.Scan(&idStr, &ruleID, &status, &steps, &markers)); err != nil {
+		var idStr, ruleID, status, host string
+		if err := markScan(rows.Scan(&idStr, &ruleID, &status, &host)); err != nil {
+			_ = rows.Close()
 			return nil, err
-		}
-		if steps == "" {
-			steps = markers
-		}
-		if steps == "" {
-			continue
 		}
 		id, err := uuid.Parse(idStr)
 		if err != nil {
+			_ = rows.Close()
 			return nil, fmt.Errorf("store: parse txn id %q: %w: %w", idStr, ErrUndecodable, err)
 		}
-		found = append(found, UnrestorableMember{Ref: TxnRef{TxnID: id, RuleID: ruleID}, Status: status, Steps: strings.Split(steps, ", ")})
+		found = append(found, MemberRecord{Ref: TxnRef{TxnID: id, RuleID: ruleID}, Status: status, HostID: host})
 	}
-	return found, rows.Err()
+	err = rows.Err()
+	_ = rows.Close()
+	if err != nil {
+		return nil, err
+	}
+	for i := range found {
+		id := found[i].Ref.TxnID.String()
+		if found[i].Steps, err = s.memberSteps(ctx, `SELECT step_index, mechanism, capturable, success FROM steps WHERE transaction_id = ? ORDER BY step_index`, id); err != nil {
+			return nil, err
+		}
+		if len(found[i].Steps) > 0 {
+			continue
+		}
+		if found[i].Markers, err = s.memberSteps(ctx, `SELECT DISTINCT p.step_index, p.mechanism, 0, 0 FROM pre_states p
+		     WHERE p.transaction_id = ? AND p.capturable = 0 AND p.mechanism IN `+hostUnrestorableIn()+` ORDER BY p.step_index`, id); err != nil {
+			return nil, err
+		}
+	}
+	return found, nil
+}
+
+func (s *SQLite) memberSteps(ctx context.Context, q, id string) ([]MemberStep, error) {
+	rows, err := s.db.QueryContext(ctx, q, id)
+	if err != nil {
+		return nil, fmt.Errorf("store: read the steps of %s: %w", id, err)
+	}
+	defer rows.Close()
+	var out []MemberStep
+	for rows.Next() {
+		var st MemberStep
+		if err := markScan(rows.Scan(&st.Index, &st.Mechanism, &st.Capturable, &st.Success)); err != nil {
+			return nil, err
+		}
+		out = append(out, st)
+	}
+	return out, rows.Err()
 }

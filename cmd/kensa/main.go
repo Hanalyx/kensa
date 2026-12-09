@@ -2032,25 +2032,41 @@ first. It is also refused when every restorable step the transaction
 applied is already restored, by its run's own rollback or an earlier one
 (a rolled back or recovered transaction counts only when its safety
 record is clear), unless an earlier rollback recorded a step of it that
-no rollback restores: it is then partial again. With --txn in agent mode, the agent is started before
-these refusals. A rollback is also refused when a newer transaction on
-the host may hold a change no rollback restores (a command_exec, for
-one, even one recorded as failed, finished by kensa recover, or stopped
-before its first step; or a step recorded as failed after it may have
-written) that the rollback may write over; the refusal names the command
-with --accept-unrestorable that rolls it back anyway, reported partial.
-With --start, a newer member of the session counts as such a newer
-transaction does.
+no rollback restores: it is then partial again. With --txn in agent
+mode, the agent is started before these refusals. A rollback is also
+refused when a newer transaction on the host may hold a change no
+rollback restores (a command_exec, for one, even one recorded as failed,
+finished by kensa recover, or stopped before its first step; or a step
+recorded as failed after it may have written) that the rollback may
+write over; the refusal names the command with --accept-unrestorable
+that rolls it back anyway, reported partial. With --start, a member of
+the session it does not roll back counts as such a newer transaction
+when it is newer than the oldest member --start rolls back, or cannot
+be ordered against it, and then against every member --start rolls
+back; an older one is named instead (below).
 
 No rollback restores a transaction's own command_exec, grub or crypto
-subpolicy step. When the transaction has one, its safety record is clear
-and no other step fails or is partial, its rollback restores the other
-steps, is reported partial naming each such step, and the transaction
-keeps its status; --start goes on to the older transactions. Otherwise
-the rollback is reported as the other step or the safety record gives. --start also names such a step of a member it does
-not roll back (one that is not committed or staged, or whose files an
-earlier rollback restored), counts that member partial, and exits
-non-zero.
+subpolicy step. When the transaction has one, is not rolled back or
+recovered, its safety record is clear and no other step fails or is
+partial, its rollback restores the other steps, is reported partial
+naming each such step on a "not restored:" line, and the transaction
+keeps its status; --start goes on to the older transactions. When that
+outcome cannot be recorded, the rollback is partial and says so, --start
+prints no "not restored:" line for it, stops there and lists the older
+transactions as not attempted. Otherwise the rollback is reported as
+the other step or the safety record gives.
+
+--start also names each member of the session it does not roll back (one
+that is not committed or staged, or whose files an earlier rollback
+restored) that may have changed the host and is not known to be
+restored: a step no rollback restores, a step recorded as failed, an
+applied step no rollback restored, a run unfinished on the host (with
+the command that finishes it), or a rollback_failed status. It prints
+what the record shows on a "not restored:" line, counts the member in
+partial but not in attempted (in JSON, a per_txn entry with rule_id,
+success false, partial true and the warning), and exits non-zero; every
+later --start names it again. An errored member with no step recorded
+is not named: its run stopped before any step ran.
 
 A partial rollback of audit_rule_set, sysctl_set, mount_option_set or
 kernel_module_disable on a clear record, with no step failed, that

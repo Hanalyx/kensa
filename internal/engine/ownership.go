@@ -471,6 +471,12 @@ func (e *Engine) describeUnfinished(ctx context.Context, found []store.Unfinishe
 	return &UnfinishedTransactionError{msg: fmt.Sprintf("the host has an unfinished transaction, and %s: %s", consequence, strings.Join(parts, "; "))}
 }
 
+// FinishRoute names an unfinished transaction, why it is unfinished, and
+// the command that finishes it, as a refused rollback names it.
+func (e *Engine) FinishRoute(ctx context.Context, u store.Unfinished) string {
+	return e.finishRoute(ctx, u)
+}
+
 // finishRoute names an unfinished transaction, why it is unfinished, and
 // the command that finishes it: the acknowledgment when its completion is
 // unknown, kensa rollback --txn for a run's own outcome with steps pending

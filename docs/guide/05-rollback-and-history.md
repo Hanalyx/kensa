@@ -357,8 +357,11 @@ unreleased development build of this change) or one edited by hand. There:
   `crypto_policy_subpolicy` step counts only against `crypto_policy_set` or a
   path under `/etc/crypto-policies`. With `--start`, a member of the session
   that `--start` rolls back (committed or staged) counts against the members
-  older than it as a transaction outside the session does, any other member
-  counts against all of them, and the set may name them. So `--start` over a
+  older than it as a transaction outside the session does. Any other member
+  counts the same way when it is newer than the oldest member `--start` rolls
+  back, or cannot be ordered against it, and then against all of them; one
+  older than all of them is named instead (below). The set may name them. So
+  `--start` over a
   session in which a `command_exec`, grub or crypto subpolicy step, or a
   step recorded as failed, ran after another change it may reach now refuses
   until you accept it with `--accept-unrestorable`. The set is checked against the
@@ -372,21 +375,36 @@ unreleased development build of this change) or one edited by hand. There:
 
 No rollback restores a `command_exec`, `grub_parameter_set`,
 `grub_parameter_remove` or `crypto_policy_subpolicy` step. When a transaction
-has one, its safety record is clear and no other step fails or is partial,
-its rollback restores the transaction's other steps and is reported partial,
-not a success, naming each such step: "step N (command_exec) was not
-restored: no rollback restores it". The transaction keeps its status, and the
-step goes on counting against older rollbacks on the host. Rolled back again,
-such a transaction restores nothing twice and is partial again. Otherwise the
-rollback is reported as the other step or the safety record gives.
+has one, is not rolled back or recovered (those are refused as already
+restored when their safety record is clear), its safety record is clear and
+no other step fails or is partial, its rollback restores the transaction's
+other steps and is reported partial, not a success, naming each such step:
+"step N (command_exec) was not restored: no rollback restores it". The
+transaction keeps its status, and the step goes on counting against older
+rollbacks on the host. Rolled back again, such a transaction is partial again
+and says its other steps were restored earlier. When that outcome cannot be
+recorded, the rollback says so, and a later rollback restores the other steps
+again. Otherwise the rollback is reported as the other step or the safety
+record gives.
 
 `--start` counts such a member partial, exits non-zero, prints a `not
 restored:` line for it, and goes on to the older members; in its JSON output
 the member has `success` false, `partial` true and the detail in `warning`.
-`--start` also names such a step of a member it does not roll back, one that
-is not committed or staged (a `command_exec` whose post-check failed leaves
-its member `partially_applied`, for one), counts that member partial and exits
-non-zero. The text output of `kensa history`, `kensa rollback --info` and
+When the outcome cannot be recorded, `--start` prints no `not restored:` line
+for it, stops there, and lists the older members as not attempted.
+
+`--start` also names each member it does not roll back (one that is not
+committed or staged, or whose files an earlier rollback restored) that may
+have changed the host and is not known to be restored. It states only what
+the member's record shows: a step no rollback restores; a step recorded as
+failed, which may have written (a `service_enabled` step whose unit failed to
+start, for one); an applied step no rollback restored; a run left unfinished
+on the host, with the command that finishes it; or a `rollback_failed`
+status. It counts the member in `partial` but not in `attempted` (in JSON, a
+`per_txn` entry with `rule_id`, `success` false, `partial` true and
+`warning`), exits non-zero, keeps the member's status, and names it again on
+every later `--start`. An `errored` member with no step recorded is not
+named: its run stopped before any step ran. The text output of `kensa history`, `kensa rollback --info` and
 `kensa rollback --list --detail` names the steps a rollback left in place, and
 `kensa history --stats` counts such a transaction as committed. Check the host
 with `kensa check`, and remediate again where the change is still needed.
