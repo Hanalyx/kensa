@@ -28,12 +28,23 @@ type keptOutputsAcceptKey struct{}
 // keptOutputsAcceptance is the operator's acceptance, carried on ctx, and
 // what the rollback it was given to ended as.
 type keptOutputsAcceptance struct {
-	id uuid.UUID
-	// keptOnly is set when the rollback of id ended with only the audit
-	// outputs kept, every other partial being runtime residue, and so
-	// tried to record the acceptance; persistErr is that record's error.
-	keptOnly   bool
-	persistErr error
+	id     uuid.UUID
+	report KeptOutputsAcceptanceReport
+}
+
+// KeptOutputsAcceptanceReport is what a rollback given an acceptance ended
+// as, for the outcomes it records.
+type KeptOutputsAcceptanceReport struct {
+	// KeptOnly is set when the rollback ended with only the audit outputs
+	// kept, every other partial being runtime residue, and so tried to
+	// record the acceptance; PersistErr is that record's error.
+	KeptOnly   bool
+	PersistErr error
+	// Residue is set when the rollback ended with every partial runtime
+	// residue, and so tried to record that outcome as final, which needs no
+	// acceptance; ResidueErr is that record's error.
+	Residue    bool
+	ResidueErr error
 }
 
 // WithKeptOutputsAccepted returns ctx carrying the operator's acceptance,
@@ -46,16 +57,26 @@ func WithKeptOutputsAccepted(ctx context.Context, txnID uuid.UUID) context.Conte
 }
 
 // KeptOutputsAcceptanceOutcome reports, after a rollback given ctx from
-// WithKeptOutputsAccepted, whether that rollback ended with only the audit
-// outputs kept, and so tried to record the acceptance, and the error of
-// that record. With no acceptance on ctx, or before a rollback, it reports
-// false and nil.
-func KeptOutputsAcceptanceOutcome(ctx context.Context) (keptOnly bool, persistErr error) {
+// WithKeptOutputsAccepted, which outcome that rollback tried to record and
+// the error of that record. With no acceptance on ctx, or before a
+// rollback, it reports the zero value.
+func KeptOutputsAcceptanceOutcome(ctx context.Context) KeptOutputsAcceptanceReport {
 	a, ok := ctx.Value(keptOutputsAcceptKey{}).(*keptOutputsAcceptance)
 	if !ok {
-		return false, nil
+		return KeptOutputsAcceptanceReport{}
 	}
-	return a.keptOnly, a.persistErr
+	return a.report
+}
+
+// KeptOutputsAcceptedID returns the transaction an acceptance on ctx (from
+// WithKeptOutputsAccepted) names, so a command printed for the same
+// rollback can repeat it.
+func KeptOutputsAcceptedID(ctx context.Context) (uuid.UUID, bool) {
+	a, ok := keptOutputsAcceptedFor(ctx)
+	if !ok {
+		return uuid.Nil, false
+	}
+	return a.id, true
 }
 
 func keptOutputsAcceptedFor(ctx context.Context) (*keptOutputsAcceptance, bool) {
@@ -89,10 +110,31 @@ func (e *KeptOutputsAcceptedError) Error() string {
 // that rerun, not the one the row came from.
 var ErrNoKeptOutputs = errors.New("no rollback of this transaction is recorded as ending with only the audit outputs kept")
 
+// KeptOutputsAgentModeError refuses, before any change, a manual rollback
+// in agent mode of a transaction whose rollback over direct SSH kept the
+// audit outputs and has not been accepted. The agent's rollback over audit
+// netlink does not check /etc/audit/audit.rules or audit.rules.prev, so it
+// would record the transaction rolled back over outputs the direct SSH
+// rollback judged not restored, and release older rollbacks on the host.
+type KeptOutputsAgentModeError struct {
+	TransactionID uuid.UUID
+	Host          string
+}
+
+func (e *KeptOutputsAgentModeError) Error() string {
+	host := e.Host
+	if host == "" {
+		host = "HOST"
+	}
+	return fmt.Sprintf("manual rollback refused before any change: a rollback of transaction %s over direct SSH kept the audit outputs (/etc/audit/audit.rules or audit.rules.prev), and a rollback through the agent does not check those files, so it would record them as restored; roll it back over direct SSH with KENSA_NO_AGENT=1 kensa rollback --txn %s --host %s (with your usual connection flags), which checks them again; nothing was changed", e.TransactionID, e.TransactionID, host)
+}
+
 // keptOutputsChecks refuses, before any change, a rollback of a transaction
-// whose kept-outputs partial was accepted, and an acceptance that names
-// another transaction or one with no such partial recorded.
-func (e *Engine) keptOutputsChecks(ctx context.Context, id uuid.UUID) error {
+// whose kept-outputs partial was accepted; in agent mode, a rollback of a
+// transaction with a kept-outputs partial recorded; and an acceptance that
+// names another transaction or one with no such partial recorded.
+func (e *Engine) keptOutputsChecks(ctx context.Context, record *api.TransactionRecord) error {
+	id := record.ID
 	ks, ok := e.store.(keptOutputsStore)
 	if ok {
 		_, accepted, err := ks.AcceptedPartial(ctx, id)
@@ -101,6 +143,15 @@ func (e *Engine) keptOutputsChecks(ctx context.Context, id uuid.UUID) error {
 		}
 		if accepted {
 			return &KeptOutputsAcceptedError{TransactionID: id}
+		}
+		if e.agentClient != nil || e.agentRequired {
+			recorded, err := ks.KeptOutputsRecorded(ctx, id)
+			if err != nil {
+				return fmt.Errorf("manual rollback refused before any change: read the outcome of an earlier rollback of %s: %w%s", id, err, rollbackFault(err))
+			}
+			if recorded {
+				return &KeptOutputsAgentModeError{TransactionID: id, Host: record.HostID}
+			}
 		}
 	}
 	accept, accepting := keptOutputsAcceptedFor(ctx)
@@ -149,7 +200,7 @@ func (e *Engine) keptOutputsOutcome(ctx context.Context, record *api.Transaction
 		pc, done := ownedPhase(ctx, persistBudget)
 		err := ks.PersistAcceptedPartial(pc, record.ID, all, at)
 		done()
-		accept.keptOnly, accept.persistErr = true, err
+		accept.report.KeptOnly, accept.report.PersistErr = true, err
 		if err != nil {
 			detail = fmt.Sprintf("the rule's files are restored, but the audit outputs were not given back, and recording the acceptance failed (%v), so rollbacks of older transactions on this host still wait for this one: %s", err, strings.Join(details, "; "))
 			break

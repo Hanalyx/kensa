@@ -1962,7 +1962,8 @@ func runRollback(ctx context.Context, dbPath string, args []string) error {
 	}
 	defer agentCleanup()
 
-	svc, err := kensa.DefaultWithEngineOptions(ctx, dbPath, append(engineOpts, engine.WithStorePath(printedStorePath(dbPath)))...)
+	engineOpts = append(engineOpts, engine.WithStorePath(printedStorePath(dbPath)))
+	svc, err := kensa.DefaultWithEngineOptions(ctx, dbPath, append(engineOpts, rollbackTxnEngineOptions()...)...)
 	if err != nil {
 		return accepted.note(fmt.Errorf("open store: %w", err))
 	}
@@ -1977,13 +1978,8 @@ func runRollback(ctx context.Context, dbPath string, args []string) error {
 	}
 	incomplete := result != nil && (!result.Success || result.PartialRestore)
 	if fs.Changed("accept-kept-outputs") {
-		var a keptOutputsAcceptanceRead
-		a.keptOnly, a.persistErr = engine.KeptOutputsAcceptanceOutcome(ctx)
+		a := keptOutputsAcceptanceRead{KeptOutputsAcceptanceReport: engine.KeptOutputsAcceptanceOutcome(ctx), restored: !incomplete}
 		_, a.accepted, a.readErr = svc.KeptOutputsAccepted(ctx, txnID)
-		if !a.accepted && a.readErr == nil && incomplete {
-			a.residue, a.readErr = svc.RuntimeResidueStanding(ctx, txnID)
-		}
-		a.restored = !incomplete
 		note, ok := keptOutputsAcceptanceNote(txnID, a)
 		fmt.Fprintln(os.Stderr, note)
 		if ok {
@@ -1996,16 +1992,20 @@ func runRollback(ctx context.Context, dbPath string, args []string) error {
 	return nil
 }
 
+// rollbackTxnEngineOptions are engine options the --txn rollback adds after
+// the agent's. It is empty; tests replace it to drive a rollback through
+// stand-in handlers.
+var rollbackTxnEngineOptions = func() []engine.Option { return nil }
+
 // keptOutputsAcceptanceRead is what a rollback given --accept-kept-outputs
-// ended as, read after it: whether it ended with only the audit outputs
-// kept (keptOnly) and the error recording the acceptance (persistErr), as
-// the engine reports them; whether the store holds the acceptance
-// (accepted) or a final runtime-residue outcome (residue), and the error
-// reading either back (readErr); and whether the rollback restored
-// everything (restored).
+// ended as, read after it: the outcomes the engine tried to record and
+// their errors (the embedded report); whether the store holds the
+// acceptance (accepted), and the error reading it back (readErr); and
+// whether the rollback restored everything (restored).
 type keptOutputsAcceptanceRead struct {
-	keptOnly, accepted, residue, restored bool
-	persistErr, readErr                   error
+	engine.KeptOutputsAcceptanceReport
+	accepted, restored bool
+	readErr            error
 }
 
 // keptOutputsAcceptanceNote is the line a rollback given
@@ -2018,15 +2018,19 @@ type keptOutputsAcceptanceRead struct {
 func keptOutputsAcceptanceNote(txnID uuid.UUID, a keptOutputsAcceptanceRead) (string, bool) {
 	p := fmt.Sprintf("kensa rollback --txn %s: ", txnID)
 	switch {
-	case a.accepted:
+	case a.accepted && a.KeptOnly && a.PersistErr == nil:
 		return p + "rolled back except audit outputs kept, accepted with --accept-kept-outputs; the record names the files as this rollback left them; rollbacks of older transactions on this host can go on", true
-	case a.keptOnly && a.persistErr != nil:
-		return p + fmt.Sprintf("this rollback ended with only the audit outputs kept, but recording the acceptance failed (%v), so nothing was accepted and rollbacks of older transactions on this host still wait for this one; run the same command again", a.persistErr), false
+	case a.KeptOnly && a.PersistErr != nil:
+		return p + fmt.Sprintf("this rollback ended with only the audit outputs kept, but recording the acceptance failed (%v), so nothing was accepted and rollbacks of older transactions on this host still wait for this one; run the same command again", a.PersistErr), false
 	case a.readErr != nil:
 		return p + fmt.Sprintf("reading back the outcome of this rollback failed (%v), so whether the acceptance was recorded is unknown; kensa history --txn %s shows what was recorded", a.readErr, txnID), false
-	case a.keptOnly:
+	case a.KeptOnly:
 		return p + "this rollback ended with only the audit outputs kept, but the acceptance is not in the store, so rollbacks of older transactions on this host still wait for this one; kensa history --txn " + txnID.String() + " shows what was recorded", false
-	case a.residue:
+	case a.accepted:
+		return p + "the store holds an acceptance this rollback did not record; kensa history --txn " + txnID.String() + " shows what was recorded", false
+	case a.Residue && a.ResidueErr != nil:
+		return p + fmt.Sprintf("the acceptance was not needed and was not recorded: this rollback restored the files and left only running state, but recording that outcome failed (%v), so rollbacks of older transactions on this host still wait for this one; run the rollback again without --accept-kept-outputs", a.ResidueErr), false
+	case a.Residue:
 		return p + "the acceptance was not needed and was not recorded: this rollback restored the files and left only running state, and that outcome was recorded as final, so rollbacks of older transactions on this host go on", false
 	case a.restored:
 		return p + "the acceptance was not needed and was not recorded: this rollback restored every step", true

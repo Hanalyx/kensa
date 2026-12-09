@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/engine"
+	"github.com/Hanalyx/kensa/internal/handler"
 	"github.com/Hanalyx/kensa/internal/store"
 )
 
@@ -184,11 +186,13 @@ func TestTheKeptOutputsAcceptanceIsRefusedInAgentMode(t *testing.T) {
 }
 
 // The line a rollback given --accept-kept-outputs prints says what was
-// recorded, and the command exits 0 only when the acceptance is recorded
-// or nothing was left to accept: a recorded acceptance; a kept-only ending
-// whose record failed; a failed read-back; a kept-only ending missing from
-// the store; a final runtime-residue outcome, which needs no acceptance; a
-// full rollback; and any other ending.
+// recorded, and the command exits 0 only when this rollback recorded the
+// acceptance or nothing was left to accept: a recorded acceptance; a
+// kept-only ending whose record failed, even with an acceptance read back;
+// a failed read-back; a kept-only ending missing from the store; an
+// acceptance in the store this rollback did not record; a runtime-residue
+// ending whose record failed; a final runtime-residue outcome, which needs
+// no acceptance; a full rollback; and any other ending.
 //
 // @spec cli-rollback-session-aware
 // @ac AC-24
@@ -196,17 +200,23 @@ func TestTheAcceptanceLineSaysWhatWasRecorded(t *testing.T) {
 	t.Run("cli-rollback-session-aware/AC-24", func(t *testing.T) {})
 	id := uuid.New()
 	boom := errors.New("disk I/O error")
+	read := func(r engine.KeptOutputsAcceptanceReport, accepted bool, readErr error) keptOutputsAcceptanceRead {
+		return keptOutputsAcceptanceRead{KeptOutputsAcceptanceReport: r, accepted: accepted, readErr: readErr}
+	}
 	for _, tc := range []struct {
 		name string
 		read keptOutputsAcceptanceRead
 		ok   bool
 		says []string
 	}{
-		{"accepted", keptOutputsAcceptanceRead{keptOnly: true, accepted: true}, true, []string{"accepted with --accept-kept-outputs", "as this rollback left them", "can go on"}},
-		{"recording failed", keptOutputsAcceptanceRead{keptOnly: true, persistErr: boom}, false, []string{"ended with only the audit outputs kept", "recording the acceptance failed (disk I/O error)", "nothing was accepted", "still wait"}},
-		{"read-back failed", keptOutputsAcceptanceRead{keptOnly: true, readErr: boom}, false, []string{"reading back", "(disk I/O error)", "unknown", "kensa history --txn " + id.String()}},
-		{"kept-only but not in the store", keptOutputsAcceptanceRead{keptOnly: true}, false, []string{"ended with only the audit outputs kept", "not in the store", "still wait"}},
-		{"runtime residue", keptOutputsAcceptanceRead{residue: true}, false, []string{"not needed and was not recorded", "left only running state", "recorded as final", "go on"}},
+		{"accepted", read(engine.KeptOutputsAcceptanceReport{KeptOnly: true}, true, nil), true, []string{"accepted with --accept-kept-outputs", "as this rollback left them", "can go on"}},
+		{"recording failed", read(engine.KeptOutputsAcceptanceReport{KeptOnly: true, PersistErr: boom}, false, nil), false, []string{"ended with only the audit outputs kept", "recording the acceptance failed (disk I/O error)", "nothing was accepted", "still wait"}},
+		{"recording failed, an older acceptance read back", read(engine.KeptOutputsAcceptanceReport{KeptOnly: true, PersistErr: boom}, true, nil), false, []string{"recording the acceptance failed (disk I/O error)", "still wait"}},
+		{"read-back failed", read(engine.KeptOutputsAcceptanceReport{KeptOnly: true}, false, boom), false, []string{"reading back", "(disk I/O error)", "unknown", "kensa history --txn " + id.String()}},
+		{"kept-only but not in the store", read(engine.KeptOutputsAcceptanceReport{KeptOnly: true}, false, nil), false, []string{"ended with only the audit outputs kept", "not in the store", "still wait"}},
+		{"in the store but not recorded by this rollback", read(engine.KeptOutputsAcceptanceReport{}, true, nil), false, []string{"did not record", "kensa history --txn " + id.String()}},
+		{"runtime residue, recording failed", read(engine.KeptOutputsAcceptanceReport{Residue: true, ResidueErr: boom}, false, nil), false, []string{"not needed and was not recorded", "left only running state", "recording that outcome failed (disk I/O error)", "still wait"}},
+		{"runtime residue", read(engine.KeptOutputsAcceptanceReport{Residue: true}, false, nil), false, []string{"not needed and was not recorded", "left only running state", "recorded as final", "go on"}},
 		{"restored", keptOutputsAcceptanceRead{restored: true}, true, []string{"not needed and was not recorded", "restored every step"}},
 		{"another ending", keptOutputsAcceptanceRead{}, false, []string{"was not recorded", "did not end with only the audit outputs kept", "still wait"}},
 	} {
@@ -221,5 +231,249 @@ func TestTheAcceptanceLineSaysWhatWasRecorded(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// netlinkAgent stands for the agent's rollback over audit netlink, which
+// reports success without checking the audit outputs. It counts the
+// rollbacks it is sent.
+type netlinkAgent struct{ rollbacks int }
+
+func (a *netlinkAgent) Apply(_ context.Context, m string, _ api.Params, _ *api.PreState) (*api.StepResult, error) {
+	return &api.StepResult{Mechanism: m, Success: true}, nil
+}
+
+func (a *netlinkAgent) Capture(_ context.Context, m string, _ api.Params) (*api.PreState, error) {
+	return &api.PreState{Mechanism: m, Capturable: true, Data: map[string]any{"v": m}, CapturedAt: time.Now().UTC()}, nil
+}
+
+func (a *netlinkAgent) Rollback(_ context.Context, pre api.PreState) (*api.RollbackResult, error) {
+	a.rollbacks++
+	return &api.RollbackResult{Mechanism: pre.Mechanism, Success: true, Source: "agent"}, nil
+}
+
+func (a *netlinkAgent) ArmDeadman(context.Context, string, int64, []string) (int64, error) {
+	return 0, nil
+}
+
+func (a *netlinkAgent) CancelDeadman(context.Context, string) (bool, error) { return false, nil }
+
+// --start in agent mode stops at a newer transaction whose rollback over
+// direct SSH kept the audit outputs: its rollback is refused before any
+// change, it counts as failed, the older transaction is listed as not
+// attempted, nothing is sent to the agent, no row is written, and both
+// keep their status.
+//
+// @spec cli-rollback-session-aware
+// @ac AC-24
+func TestRollbackStart_StopsAtAKeptPartialInAgentMode(t *testing.T) {
+	t.Run("cli-rollback-session-aware/AC-24", func(t *testing.T) {})
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "s.db")
+	s, err := store.OpenSQLite(ctx, dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	reg := handler.NewRegistry()
+	audit := &engine.FakeHandler{HandlerName: "audit_rule_set", IsCapturable: true}
+	reg.Register(&engine.FakeHandler{HandlerName: "fake_cap", IsCapturable: true})
+	reg.Register(audit)
+	shell := engine.New(engine.WithStore(s), engine.WithRegistry(reg))
+	commit := func(rule, mechanism string) *api.TransactionRecord {
+		txn := &api.Transaction{ID: uuid.New(), HostID: "web1", RuleID: rule, Transactional: true, StartedAt: time.Now().UTC(), Steps: []api.Step{{Index: 0, Mechanism: mechanism}}}
+		if res, err := shell.Run(ctx, engine.NewFakeTransport(), txn, false); err != nil || res.Status != api.StatusCommitted {
+			t.Fatalf("fixture transaction did not commit: %+v, %v", res, err)
+		}
+		rec, err := s.Get(ctx, txn.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rec
+	}
+	older := commit("rule-older", "fake_cap")
+	newer := commit("rule-newer", "audit_rule_set")
+	audit.RollbackResult = &api.RollbackResult{Success: false, PartialRestore: true, Detail: "drop-in restored; but kept as they are now: /etc/audit/audit.rules sha256 aa; /etc/audit/audit.rules.prev sha256 bb"}
+	audit.RollbackOutputsKept = true
+	if _, err := shell.RollbackTransaction(ctx, engine.NewFakeTransport(), newer); err != nil {
+		t.Fatal(err)
+	}
+	rows := eventRows(t, dbPath)
+
+	agent := &netlinkAgent{}
+	e := engine.New(engine.WithStore(s), engine.WithRegistry(reg), engine.WithAgentClient(agent))
+	h := hostRollback{
+		rollback: func(ctx context.Context, id uuid.UUID) (*api.RollbackResult, error) {
+			rec, err := s.Get(ctx, id)
+			if err != nil {
+				return nil, err
+			}
+			return e.RollbackTransaction(ctx, engine.NewFakeTransport(), rec)
+		},
+		residueStanding: s.RuntimeResidueStanding,
+	}
+	var result rollbackStartResult
+	refs := []store.TxnRef{{TxnID: newer.ID, RuleID: newer.RuleID}, {TxnID: older.ID, RuleID: older.RuleID}}
+	rollbackNewestFirst(ctx, refs, h, &result)
+	if result.Attempted != 1 || result.Failed != 1 || result.Succeeded != 0 {
+		t.Errorf("--start did not stop at the kept partial: %+v", result)
+	}
+	if len(result.NotAttempted) != 1 || result.NotAttempted[0].TransactionID != older.ID.String() {
+		t.Errorf("the older transaction is not listed as not attempted: %+v", result.NotAttempted)
+	}
+	if len(result.PerTxn) != 1 || !strings.Contains(result.PerTxn[0].Error, "KENSA_NO_AGENT=1 kensa rollback --txn "+newer.ID.String()) {
+		t.Errorf("the refusal does not name the direct SSH command: %+v", result.PerTxn)
+	}
+	if agent.rollbacks != 0 || eventRows(t, dbPath) != rows {
+		t.Errorf("a refused rollback reached the agent (%d) or wrote a row", agent.rollbacks)
+	}
+	for _, id := range []uuid.UUID{newer.ID, older.ID} {
+		if rec, err := s.Get(ctx, id); err != nil || rec.Status != api.StatusCommitted {
+			t.Errorf("%s status changed: %+v, %v", id, rec, err)
+		}
+	}
+}
+
+// kensa rollback --txn ID --accept-kept-outputs=ID, over direct SSH with a
+// stand-in audit handler whose rollback keeps the audit outputs, prints
+// the line for what was recorded and exits accordingly: with the
+// acceptance's insert failing, it says that recording the acceptance
+// failed and exits non-zero with no acceptance written; run again with the
+// store working, it says the acceptance was recorded and exits 0.
+//
+// @spec cli-rollback-session-aware
+// @ac AC-24
+func TestTheAcceptanceLineIsWiredToTheRollback(t *testing.T) {
+	t.Run("cli-rollback-session-aware/AC-24", func(t *testing.T) {})
+	dbPath, txn := keptOutputsCLIFixture(t, cliProbeCase(), false)
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	accepted := func() int {
+		var n int
+		if err := db.QueryRow(`SELECT COUNT(*) FROM rollback_events WHERE transaction_id = ? AND source = 'accepted_partial'`, txn.ID.String()).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	id := txn.ID.String()
+	argv := []string{"--db", dbPath, "rollback", "--txn", id, "--host=fixture.invalid", "--accept-kept-outputs=" + id}
+
+	if _, err := db.Exec(`CREATE TRIGGER refuse_acceptance BEFORE INSERT ON rollback_events WHEN NEW.source = 'accepted_partial' BEGIN SELECT RAISE(ABORT, 'injected store failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	code, _, errOut := runCLICapture(t, argv...)
+	if code == 0 || !strings.Contains(errOut, "kensa rollback --txn "+id+": this rollback ended with only the audit outputs kept, but recording the acceptance failed (") || !strings.Contains(errOut, "injected store failure") {
+		t.Fatalf("a failed acceptance record exited %d without saying so:\n%s", code, errOut)
+	}
+	if n := accepted(); n != 0 {
+		t.Fatalf("accepted_partial rows = %d after a failed record", n)
+	}
+
+	if _, err := db.Exec(`DROP TRIGGER refuse_acceptance`); err != nil {
+		t.Fatal(err)
+	}
+	code, _, errOut = runCLICapture(t, argv...)
+	if code != 0 || !strings.Contains(errOut, "kensa rollback --txn "+id+": rolled back except audit outputs kept, accepted with --accept-kept-outputs") {
+		t.Fatalf("a recorded acceptance exited %d without saying so:\n%s", code, errOut)
+	}
+	if n := accepted(); n != 1 {
+		t.Fatalf("accepted_partial rows = %d, want 1", n)
+	}
+}
+
+// keptOutputsCLIFixture records, in a store on host fixture.invalid, one
+// committed audit_rule_set transaction whose rollback over direct SSH kept
+// the audit outputs (a kept_outputs row), through a stand-in audit handler
+// that keeps marking them kept. The --txn rollback uses that handler, and
+// the ssh stand-in answers the identity probe with probeCase and runs
+// every other command here. With unidentified, the transaction is recorded
+// without a target identity, as one from before identities were recorded.
+func keptOutputsCLIFixture(t *testing.T, probeCase string, unidentified bool) (string, *api.Transaction) {
+	t.Helper()
+	ctx := context.Background()
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "store.db")
+	s, err := store.OpenSQLite(ctx, dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := handler.NewRegistry()
+	audit := &engine.FakeHandler{HandlerName: "audit_rule_set", IsCapturable: true}
+	reg.Register(audit)
+	e := engine.New(engine.WithStore(s), engine.WithRegistry(reg))
+	txn := &api.Transaction{ID: uuid.New(), HostID: "fixture.invalid", RuleID: "rule-audit", Transactional: true, StartedAt: time.Now().UTC(), Steps: []api.Step{{Index: 0, Mechanism: "audit_rule_set"}}}
+	if res, err := e.Run(ctx, engine.NewFakeTransport(), txn, false); err != nil || res.Status != api.StatusCommitted {
+		t.Fatalf("fixture transaction did not commit: %+v, %v", res, err)
+	}
+	rec, err := s.Get(ctx, txn.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	audit.RollbackResult = &api.RollbackResult{Success: false, PartialRestore: true, Detail: "drop-in restored; but kept as they are now: /etc/audit/audit.rules sha256 aa; /etc/audit/audit.rules.prev sha256 bb"}
+	audit.RollbackOutputsKept = true
+	if _, err := e.RollbackTransaction(ctx, engine.NewFakeTransport(), rec); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if unidentified {
+		db, err := sql.Open("sqlite", dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`UPDATE recover_journal SET target_identity_json = NULL WHERE txn_id = ?`, txn.ID.String()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`UPDATE transactions SET target_identity_json = NULL WHERE id = ?`, txn.ID.String()); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	installShim(t, dir, execShim(probeCase))
+	prev := rollbackTxnEngineOptions
+	t.Cleanup(func() { rollbackTxnEngineOptions = prev })
+	rollbackTxnEngineOptions = func() []engine.Option { return []engine.Option{engine.WithRegistry(reg)} }
+	return dbPath, txn
+}
+
+// A target-identity refusal printed during an acceptance repeats
+// --accept-kept-outputs in its --txn command, so running that command, as
+// printed, accepts the target and the kept outputs together and exits 0;
+// a recover command does not take it.
+//
+// @spec cli-rollback-session-aware
+// @ac AC-24
+func TestATargetRetryKeepsTheKeptOutputsAcceptance(t *testing.T) {
+	t.Run("cli-rollback-session-aware/AC-24", func(t *testing.T) {})
+	dbPath, txn := keptOutputsCLIFixture(t, cliProbeCaseAs(unmarkedFixture()), true)
+	id := txn.ID.String()
+	before := eventRows(t, dbPath)
+	code, out, errOut := runCLICapture(t, "--db", dbPath, "rollback", "--txn", id, "--host=fixture.invalid", "--accept-kept-outputs="+id)
+	if code == 0 {
+		t.Fatalf("a rollback on another machine was not refused:\n%s\n%s", out, errOut)
+	}
+	cmds := printedCommands(t, out+"\n"+errOut, dbPath)
+	if len(cmds) == 0 {
+		t.Fatalf("the refusal printed no command:\n%s\n%s", out, errOut)
+	}
+	if !hasFlag(cmds[0], "--accept-target") || !hasFlag(cmds[0], "--accept-kept-outputs="+id) {
+		t.Errorf("the printed command drops an acceptance: %v", cmds[0])
+	}
+	if eventRows(t, dbPath) != before {
+		t.Error("a refused rollback wrote a row")
+	}
+	code, out, errOut = runCLICapture(t, append([]string{"--db", dbPath}, cmds[0]...)...)
+	if code != 0 || !strings.Contains(errOut, "accepted with --accept-kept-outputs") {
+		t.Errorf("the printed command did not record the acceptance (exit %d):\n%s\n%s", code, out, errOut)
+	}
+	cc := commandContext{DBPath: defaultDBPath, Host: api.HostConfig{Hostname: "h"}, AcceptKeptOutputs: txn.ID}
+	if got := targetCommand("recover", cc, txn.ID, "kt1-x"); strings.Contains(got, "accept-kept-outputs") {
+		t.Errorf("a recover command takes the acceptance: %s", got)
 	}
 }

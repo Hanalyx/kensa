@@ -406,7 +406,7 @@ func (e *Engine) rollbackStoreChecks(ctx context.Context, transport api.Transpor
 	}
 	// An accepted kept-outputs outcome is final too, and an acceptance is
 	// refused unless a rollback of this transaction recorded that partial.
-	if err := e.keptOutputsChecks(ctx, record.ID); err != nil {
+	if err := e.keptOutputsChecks(ctx, record); err != nil {
 		return nil, nil, nil, nil, nil, err
 	}
 
@@ -874,14 +874,20 @@ func (e *Engine) runtimeResidueOutcome(ctx context.Context, id uuid.UUID, all, r
 		details = append(details, r.Detail)
 	}
 	detail := "the files this change wrote are restored; running state, and files rebuilt from them at boot, are not reconciled until reboot or the named remedy: " + strings.Join(details, "; ")
+	var recordErr error
 	if rs, ok := e.store.(runtimeResidueStore); ok {
 		pc, done := ownedPhase(ctx, persistBudget)
 		defer done()
 		if err := rs.PersistRuntimeResidue(pc, id, all, at); err != nil {
+			recordErr = err
 			detail += fmt.Sprintf("; WARNING: recording this outcome failed (%v), so rollbacks of older transactions on this host wait until this one is rolled back again", err)
 		}
 	} else {
+		recordErr = errors.New("this store cannot record it")
 		detail += "; this outcome is not recorded, so rollbacks of older transactions on this host wait until this one is rolled back again"
+	}
+	if a, ok := keptOutputsAcceptedFor(ctx); ok && a.id == id {
+		a.report.Residue, a.report.ResidueErr = true, recordErr
 	}
 	return &api.RollbackResult{
 		StepIndex:      -1,

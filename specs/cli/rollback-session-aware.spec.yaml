@@ -588,14 +588,21 @@ spec:
               more than one id, with --accept-unrestorable, and
               for a transaction with no such partial recorded.
               Once accepted, the transaction no longer holds older
-              rollbacks back and is never rolled back again. Only
-              the CLI can accept; a library caller cannot. The
-              agent's wire carries only the running-state mark, so
-              no partial through the agent can be accepted: over
-              audit netlink the agent does not judge the outputs,
-              and where it falls back to the shell rollback it
-              judges them but its partial offers no accept
-              command.
+              rollbacks back and is never rolled back again. Until
+              it is accepted, a manual rollback of the transaction
+              in agent mode (--txn, each --start step, and the
+              check before an identity marker is written) MUST be
+              refused before any change, naming the direct SSH
+              command, so --start stops there; and a
+              target-identity refusal printed during an acceptance
+              MUST repeat --accept-kept-outputs in its command.
+              Only the CLI can accept; a library caller cannot.
+              The agent's wire carries only the running-state
+              mark, so no partial through the agent can be
+              accepted: over audit netlink the agent does not
+              judge the outputs, and where it falls back to the
+              shell rollback it judges them but its partial offers
+              no accept command.
           type: business
           enforcement: error
     acceptance_criteria:
@@ -1071,15 +1078,28 @@ spec:
               --accept-unrestorable, and for a transaction with no
               kept partial recorded, is refused with no handler
               call and no row written; a library caller cannot
-              accept. A rerun that ends kept-only but cannot
-              record the acceptance says so and records nothing.
-              The line the CLI prints after an acceptance says
-              what was recorded: the acceptance, a failed record,
-              a failed read-back, a runtime-residue outcome, a
-              full rollback, or nothing. --info, --list --detail
-              and history text label the transaction with the
-              files kept and their sha256; --start text lists it
-              by rule and transaction. Locked by
+              accept. In agent mode, a --txn of a transaction with
+              a kept partial recorded, with or without the flag,
+              and the pre-write check, are refused with nothing
+              sent to the agent, no row written and the older
+              rollback still refused; --start stops at it, counts
+              it failed and lists the older one as not attempted.
+              A target-identity refusal during an acceptance
+              prints a command that keeps the flag and, run as
+              printed, records the acceptance. A rerun that ends
+              as runtime residue under the flag reports it, with
+              its record's error. Over direct SSH, the CLI prints
+              the line for a failed acceptance record and exits
+              non-zero, and exits 0 once it is recorded. A rerun
+              that ends kept-only but cannot record the acceptance
+              says so and records nothing. The line the CLI prints
+              after an acceptance says what was recorded: the
+              acceptance, a failed record, a failed read-back, a
+              runtime-residue outcome, a full rollback, or
+              nothing. --info, --list --detail and history text
+              label the transaction with the files kept and their
+              sha256; --start text lists it by rule and
+              transaction. Locked by
               TestAV013AuditPreStateCanBeAcceptedAndOlderRollbacksGoOn,
               TestAKeptOutputsPartialIsAcceptedOnlyWhenItIsAllThatIsLeft,
               TestAnAcceptanceThatCannotBeRecordedSaysSo,
@@ -1089,6 +1109,11 @@ spec:
               TestTheKeptOutputsAcceptanceIsRefusedInAgentMode,
               TestTheAcceptanceLineSaysWhatWasRecorded,
               TestAKeptOutputsAcceptanceIsLabeledInText,
+              TestAnAgentModeRollbackOverAKeptPartialIsRefused,
+              TestRollbackStart_StopsAtAKeptPartialInAgentMode,
+              TestTheAcceptanceLineIsWiredToTheRollback,
+              TestATargetRetryKeepsTheKeptOutputsAcceptance,
+              TestAnAcceptanceRerunThatEndsAsResidueSaysSo,
               TestSessionRollbackPlan_LeavesOutAcceptedKeptOutputs
               and TestALibraryCallerCannotAcceptKeptOutputs.
           references_constraints: [C-15]

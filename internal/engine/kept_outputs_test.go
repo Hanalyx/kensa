@@ -72,15 +72,15 @@ func TestAKeptOutputsPartialIsAcceptedOnlyWhenItIsAllThatIsLeft(t *testing.T) {
 
 		calls := f.handlers["audit_rule_set"].RollbackCalls
 		actx := WithKeptOutputsAccepted(f.ctx, newer.ID)
-		if kept, perr := KeptOutputsAcceptanceOutcome(actx); kept || perr != nil {
-			t.Fatalf("an acceptance reports an outcome before its rollback: %v, %v", kept, perr)
+		if r := KeptOutputsAcceptanceOutcome(actx); r != (KeptOutputsAcceptanceReport{}) {
+			t.Fatalf("an acceptance reports an outcome before its rollback: %+v", r)
 		}
 		res, err = f.e.RollbackTransaction(actx, NewFakeTransport(), newer)
 		if err != nil || !res.PartialRestore || !strings.Contains(res.Detail, "accepted with --accept-kept-outputs") {
 			t.Fatalf("acceptance: %+v, %v", res, err)
 		}
-		if kept, perr := KeptOutputsAcceptanceOutcome(actx); !kept || perr != nil {
-			t.Errorf("the acceptance does not report that it ended kept-only and was recorded: %v, %v", kept, perr)
+		if r := KeptOutputsAcceptanceOutcome(actx); !r.KeptOnly || r.PersistErr != nil || r.Residue {
+			t.Errorf("the acceptance does not report that it ended kept-only and was recorded: %+v", r)
 		}
 		if got := f.handlers["audit_rule_set"].RollbackCalls; got != calls+1 {
 			t.Errorf("the acceptance ran the rollback %d times, want once", got-calls)
@@ -160,8 +160,8 @@ func TestAKeptOutputsPartialIsAcceptedOnlyWhenItIsAllThatIsLeft(t *testing.T) {
 			if strings.Contains(res.Detail, "accepted") {
 				t.Errorf("the result says it was accepted: %q", res.Detail)
 			}
-			if kept, perr := KeptOutputsAcceptanceOutcome(actx); kept || perr != nil {
-				t.Errorf("the acceptance reports a kept-only ending: %v, %v", kept, perr)
+			if r := KeptOutputsAcceptanceOutcome(actx); r.KeptOnly || r.PersistErr != nil {
+				t.Errorf("the acceptance reports a kept-only ending: %+v", r)
 			}
 			if n := f.eventCount(t, txn.ID, "accepted_partial"); n != 0 {
 				t.Errorf("an acceptance was recorded: %d rows", n)
@@ -202,8 +202,8 @@ func TestAnAcceptanceThatCannotBeRecordedSaysSo(t *testing.T) {
 	if err != nil || !res.PartialRestore || !strings.Contains(res.Detail, "recording the acceptance failed") {
 		t.Fatalf("acceptance: %+v, %v", res, err)
 	}
-	if kept, perr := KeptOutputsAcceptanceOutcome(actx); !kept || perr == nil || !strings.Contains(perr.Error(), "injected store failure") {
-		t.Errorf("the acceptance does not report the failed record: %v, %v", kept, perr)
+	if r := KeptOutputsAcceptanceOutcome(actx); !r.KeptOnly || r.PersistErr == nil || !strings.Contains(r.PersistErr.Error(), "injected store failure") {
+		t.Errorf("the acceptance does not report the failed record: %+v", r)
 	}
 	if n := f.eventCount(t, newer.ID, "accepted_partial"); n != 0 {
 		t.Errorf("accepted_partial rows = %d, want 0", n)
@@ -260,6 +260,121 @@ func TestAnAcceptanceIsRefusedBeforeAnyChange(t *testing.T) {
 			}
 			if n := f.eventCount(t, txn.ID, ""); n != rows {
 				t.Errorf("a refused acceptance wrote %d rows", n-rows)
+			}
+		})
+	}
+}
+
+// rollbackCountingAgent is an agent whose rollback, like the agent's over
+// audit netlink, reports success without checking the audit outputs. It
+// counts the rollbacks it is sent.
+type rollbackCountingAgent struct {
+	bootAgentClient
+	rollbacks int
+}
+
+func (c *rollbackCountingAgent) Rollback(ctx context.Context, pre api.PreState) (*api.RollbackResult, error) {
+	c.rollbacks++
+	return c.bootAgentClient.Rollback(ctx, pre)
+}
+
+// In agent mode, a manual rollback of a transaction whose rollback over
+// direct SSH kept the audit outputs, not accepted, is refused before any
+// change, with or without an acceptance on ctx, and by the pre-write check
+// too: the agent's rollback does not check those files and would record
+// the transaction rolled back, releasing older rollbacks. Nothing is sent
+// to the agent or a handler, no row is written, the status is unchanged,
+// the older rollback stays refused, and the refusal names the direct SSH
+// command. Over direct SSH the same rollback still runs.
+//
+// @spec cli-rollback-session-aware
+// @ac AC-24
+func TestAnAgentModeRollbackOverAKeptPartialIsRefused(t *testing.T) {
+	t.Run("cli-rollback-session-aware/AC-24", func(t *testing.T) {})
+	f := newGateFixture(t, "fake_cap", "audit_rule_set")
+	older := f.commit(t, "web1", "fake_cap")
+	newer := f.commit(t, "web1", "audit_rule_set")
+	f.keptPartial(true, false, false)
+	if _, err := f.e.RollbackTransaction(f.ctx, NewFakeTransport(), newer); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.eventCount(t, newer.ID, "kept_outputs"); n != 1 {
+		t.Fatalf("fixture: kept_outputs rows = %d, want 1", n)
+	}
+	shell := f.e
+	agent := &rollbackCountingAgent{}
+	f.e = New(WithStore(f.s), WithRegistry(shell.registry), WithAgentClient(agent))
+
+	want := "KENSA_NO_AGENT=1 kensa rollback --txn " + newer.ID.String() + " --host web1"
+	calls, rows := f.handlers["audit_rule_set"].RollbackCalls, f.eventCount(t, newer.ID, "")
+	for name, ctx := range map[string]context.Context{"plain": f.ctx, "with an acceptance": WithKeptOutputsAccepted(f.ctx, newer.ID)} {
+		t.Run(name, func(t *testing.T) {
+			res, err := f.e.RollbackTransaction(ctx, NewFakeTransport(), newer)
+			var ae *KeptOutputsAgentModeError
+			if !errors.As(err, &ae) || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "nothing was changed") {
+				t.Fatalf("not refused naming %q: %+v, %v", want, res, err)
+			}
+		})
+	}
+	t.Run("pre-write check", func(t *testing.T) {
+		err := f.e.RollbackPreWriteRefusal(f.ctx, NewFakeTransport(), newer, FakeObservedIdentity(FakeTargetIdentity))
+		var ae *KeptOutputsAgentModeError
+		if !errors.As(err, &ae) {
+			t.Fatalf("the pre-write check does not refuse: %v", err)
+		}
+	})
+	if agent.rollbacks != 0 || f.handlers["audit_rule_set"].RollbackCalls != calls || f.eventCount(t, newer.ID, "") != rows {
+		t.Errorf("a refused rollback reached the agent (%d) or a handler, or wrote a row", agent.rollbacks)
+	}
+	if f.status(t, newer.ID) != string(api.StatusCommitted) {
+		t.Errorf("the refused transaction's status changed: %s", f.status(t, newer.ID))
+	}
+	var ne *NewerTransactionError
+	if _, err := f.e.RollbackTransaction(f.ctx, NewFakeTransport(), older); !errors.As(err, &ne) {
+		t.Errorf("the older rollback was not refused: %v", err)
+	}
+	if _, err := shell.RollbackTransaction(f.ctx, NewFakeTransport(), newer); err != nil {
+		t.Errorf("over direct SSH the rollback was refused: %v", err)
+	}
+}
+
+// A rerun under an acceptance that ends as runtime residue reports that it
+// tried to record the residue, and the error of that record, and records
+// no acceptance.
+//
+// @spec cli-rollback-session-aware
+// @ac AC-24
+func TestAnAcceptanceRerunThatEndsAsResidueSaysSo(t *testing.T) {
+	t.Run("cli-rollback-session-aware/AC-24", func(t *testing.T) {})
+	for _, fail := range []bool{false, true} {
+		t.Run(map[bool]string{false: "recorded", true: "recording fails"}[fail], func(t *testing.T) {
+			f := newGateFixture(t, "audit_rule_set")
+			txn := f.commit(t, "web1", "audit_rule_set")
+			f.keptPartial(true, false, false)
+			if _, err := f.e.RollbackTransaction(f.ctx, NewFakeTransport(), txn); err != nil {
+				t.Fatal(err)
+			}
+			if fail {
+				db, err := sql.Open("sqlite", f.path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer db.Close()
+				if _, err := db.Exec(`CREATE TRIGGER refuse_residue BEFORE INSERT ON rollback_events WHEN NEW.source = 'manual-runtime-residue' BEGIN SELECT RAISE(ABORT, 'injected store failure'); END`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.keptPartial(false, false, true)
+			actx := WithKeptOutputsAccepted(f.ctx, txn.ID)
+			if _, err := f.e.RollbackTransaction(actx, NewFakeTransport(), txn); err != nil {
+				t.Fatal(err)
+			}
+			r := KeptOutputsAcceptanceOutcome(actx)
+			if !r.Residue || r.KeptOnly || (r.ResidueErr != nil) != fail {
+				t.Errorf("the report does not match the residue ending: %+v", r)
+			}
+			if n := f.eventCount(t, txn.ID, "accepted_partial"); n != 0 {
+				t.Errorf("accepted_partial rows = %d, want 0", n)
 			}
 		})
 	}
