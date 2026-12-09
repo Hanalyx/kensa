@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"sort"
 	"strings"
 
 	"github.com/google/uuid"
@@ -399,18 +398,6 @@ func precheckRollbackConn(ctx context.Context, dbPath string, hostCfg api.HostCo
 	return pc, fmt.Errorf("rollback refused: %d of %d transaction(s) in the session failed the target-identity check, so nothing was rolled back; once you have confirmed this is the machine they changed, run the commands listed above one at a time, in the order shown", refused, len(ids))
 }
 
-// newestFirst orders records by start time, newest first.
-func newestFirst(records []*api.TransactionRecord) []int {
-	order := make([]int, len(records))
-	for i := range order {
-		order[i] = len(records) - 1 - i
-	}
-	sort.SliceStable(order, func(a, b int) bool {
-		return records[order[a]].StartedAt.After(records[order[b]].StartedAt)
-	})
-	return order
-}
-
 // sessionTxnCommand is the rollback --txn command of records[i], with the
 // token of its refusal when it was refused.
 func sessionTxnCommand(records []*api.TransactionRecord, refusals []*api.TargetIdentityError, cc commandContext, i int) string {
@@ -421,11 +408,13 @@ func sessionTxnCommand(records []*api.TransactionRecord, refusals []*api.TargetI
 }
 
 // printSessionTxnCommands lists one rollback --txn command per transaction
-// of a refused session, newest first, carrying the token of each
-// transaction that was refused.
+// of a refused session, carrying the token of each transaction that was
+// refused, in the order of records: the order --start undoes the session
+// in, newest first (see sessionRollbackPlan). Run in that order, no command
+// is refused for a newer transaction of the session.
 func printSessionTxnCommands(w io.Writer, records []*api.TransactionRecord, refusals []*api.TargetIdentityError, cc commandContext) {
 	fmt.Fprintln(w, "  to roll back this session one transaction at a time, newest first; each token accepts this observation for its one transaction only:")
-	for _, i := range newestFirst(records) {
+	for i := range records {
 		fmt.Fprintf(w, "      %s\n", sessionTxnCommand(records, refusals, cc, i))
 	}
 	if cc.Host.Password != "" || cc.Host.SudoPassword != "" {
@@ -434,11 +423,11 @@ func printSessionTxnCommands(w io.Writer, records []*api.TransactionRecord, refu
 }
 
 // printSessionFirstCommand is printSessionTxnCommands for a machine without
-// an instance marker: only the newest transaction's command, then the
-// --start command that lists the rest again.
+// an instance marker: only the first transaction's command, the newest,
+// then the --start command that lists the rest again.
 func printSessionFirstCommand(w io.Writer, records []*api.TransactionRecord, refusals []*api.TargetIdentityError, cc commandContext, sessID uuid.UUID) {
 	fmt.Fprintln(w, "  to roll back this session one transaction at a time, newest first, run the newest transaction's command; its token accepts this observation for that one transaction only:")
-	fmt.Fprintf(w, "      %s\n", sessionTxnCommand(records, refusals, cc, newestFirst(records)[0]))
+	fmt.Fprintf(w, "      %s\n", sessionTxnCommand(records, refusals, cc, 0))
 	fmt.Fprintln(w, "  this machine has no Kensa instance marker; in agent mode that command can write Kensa's instance marker first, which changes the tokens of the others (a machine that cannot hold the marker keeps them); after it, list the rest of the session again with:")
 	fmt.Fprintf(w, "      %s\n", connectionCommand("rollback --start "+sessID.String(), cc))
 	if cc.Host.Password != "" || cc.Host.SudoPassword != "" {
