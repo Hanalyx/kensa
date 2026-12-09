@@ -1910,6 +1910,9 @@ func runRollback(ctx context.Context, dbPath string, args []string) error {
 	if err != nil {
 		return err
 	}
+	// A rollback command a refusal prints keeps the --accept-target token,
+	// so the two acceptances do not drop each other.
+	ctx = withAcceptTargetCommand(ctx, dbPath, acceptTarget)
 	hostCfg, err := buildRollbackHostCfg(fs, host, user, port, keyPath, sudo, sudoPassword)
 	if err != nil {
 		return err
@@ -1937,6 +1940,8 @@ func runRollback(ctx context.Context, dbPath string, args []string) error {
 	if err != nil {
 		return engine.RouteStoreFault(namedFault(txnID, err))
 	}
+	// A marker written for the token gives the machine a new token.
+	ctx = withAcceptTargetCommand(ctx, dbPath, accepted.accept)
 	engineOpts, agentCleanup, err := openAgentBound(ctx, hostCfg, accepted.bindAgent)
 	if err != nil {
 		return accepted.note(err)
@@ -2859,6 +2864,15 @@ func rollbackCommandFor(dbPath string) string {
 		return "kensa rollback"
 	}
 	return "kensa --db " + shellWord(dbPath) + " rollback"
+}
+
+// withAcceptTargetCommand returns ctx whose advised rollback command
+// carries --accept-target token, when there is one.
+func withAcceptTargetCommand(ctx context.Context, dbPath, token string) context.Context {
+	if token == "" {
+		return ctx
+	}
+	return engine.WithRollbackCommand(ctx, rollbackCommandFor(dbPath)+" --accept-target "+shellWord(token))
 }
 
 // withAcceptedUnrestorable returns ctx carrying the transactions named by
