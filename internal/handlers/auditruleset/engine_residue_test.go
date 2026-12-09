@@ -86,4 +86,34 @@ func TestARollbackThatKeptTheAuditOutputsIsNotRuntimeResidue(t *testing.T) {
 	if !errors.As(err, &ne) {
 		t.Errorf("the older rollback was not refused under a partial that left a file unrestored: %v", err)
 	}
+
+	// The operator may run the rollback again. It changes nothing on disk
+	// and gives the same partial: the drop-in is already as captured, and
+	// audit.rules.prev is still not as the Apply left it, so it is kept
+	// again. Only the detail of the reload differs: this one finds no
+	// change to compile.
+	dropIn := filepath.Join(h.root, "rules.d", "50-kensa-newer.rules")
+	disk := func() [3]fileState {
+		o := h.outputs()
+		d := [3]fileState{o[0], o[1], stateOf(t, dropIn)}
+		for i := range d {
+			d[i].ino = 0
+		}
+		return d
+	}
+	before := disk()
+	again, err := e.RollbackTransaction(ctx, h.tr, newer)
+	if err != nil {
+		t.Fatalf("second rollback of the newer transaction: %v", err)
+	}
+	if again.Success || !again.PartialRestore || !strings.Contains(again.Detail, "was not as this transaction's Apply left it") ||
+		strings.Contains(again.Detail, "files this change wrote are restored") {
+		t.Errorf("the second rollback did not give the same partial:\n first  %q\n second %+v", res.Detail, again)
+	}
+	if after := disk(); after != before {
+		t.Errorf("the second rollback changed the disk:\n before %+v\n after  %+v", before, after)
+	}
+	if standing, err := s.RuntimeResidueStanding(ctx, newer.ID); err != nil || standing {
+		t.Errorf("the second rollback was recorded as runtime residue (%v, %v)", standing, err)
+	}
 }
