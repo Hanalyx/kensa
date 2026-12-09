@@ -17,9 +17,9 @@ import (
 // with the detail; the kept-outputs partial alone does neither.
 //
 // @spec cli-rollback-session-aware
-// @ac AC-24
+// @ac AC-25
 func TestSessionRollbackPlan_LeavesOutAcceptedKeptOutputs(t *testing.T) {
-	t.Run("cli-rollback-session-aware/AC-24", func(t *testing.T) {})
+	t.Run("cli-rollback-session-aware/AC-25", func(t *testing.T) {})
 	ctx := context.Background()
 	s, err := OpenSQLite(ctx, filepath.Join(t.TempDir(), "s.db"))
 	if err != nil {

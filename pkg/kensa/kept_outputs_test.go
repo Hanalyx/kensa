@@ -42,9 +42,9 @@ func (h *keptOutputsHandler) Rollback(ctx context.Context, _ api.Transport, _ *a
 // refused. Only the CLI's flag can accept it.
 //
 // @spec cli-rollback-session-aware
-// @ac AC-24
+// @ac AC-25
 func TestALibraryCallerCannotAcceptKeptOutputs(t *testing.T) {
-	t.Run("cli-rollback-session-aware/AC-24", func(t *testing.T) {})
+	t.Run("cli-rollback-session-aware/AC-25", func(t *testing.T) {})
 	ctx := context.Background()
 	results := map[string]api.CommandResult{"sysctl -n 'net.ipv4.ip_forward'": {Stdout: "1"}}
 	h := &keptOutputsHandler{results: results}

@@ -56,9 +56,9 @@ func fileSums(t *testing.T, paths []string) string {
 // written.
 //
 // @spec cli-rollback-session-aware
-// @ac AC-24
+// @ac AC-25
 func TestRollbackTxn_AcceptKeptOutputsUsageIsRefused(t *testing.T) {
-	t.Run("cli-rollback-session-aware/AC-24", func(t *testing.T) {})
+	t.Run("cli-rollback-session-aware/AC-25", func(t *testing.T) {})
 	t.Setenv("KENSA_NO_AGENT", "1")
 	dbPath, paths, ids, sess := committedFixture(t, []*api.TargetIdentity{cliFixtureIdentity(), cliFixtureIdentity()}, true)
 	txn := ids[1].String()
@@ -93,9 +93,9 @@ func TestRollbackTxn_AcceptKeptOutputsUsageIsRefused(t *testing.T) {
 // JSON of --info and history is unchanged.
 //
 // @spec cli-rollback-session-aware
-// @ac AC-24
+// @ac AC-25
 func TestAKeptOutputsAcceptanceIsLabeledInText(t *testing.T) {
-	t.Run("cli-rollback-session-aware/AC-24", func(t *testing.T) {})
+	t.Run("cli-rollback-session-aware/AC-25", func(t *testing.T) {})
 	ctx := context.Background()
 	dbPath, _, ids, sess := committedFixture(t, []*api.TargetIdentity{cliFixtureIdentity(), cliFixtureIdentity()}, true)
 	kept := "kept as they are now: /etc/audit/audit.rules sha256 " + strings.Repeat("ab", 32) + "; /etc/audit/audit.rules.prev sha256 " + strings.Repeat("cd", 32)
@@ -153,9 +153,9 @@ func TestAKeptOutputsAcceptanceIsLabeledInText(t *testing.T) {
 // change because no kept-outputs partial of the transaction is recorded.
 //
 // @spec cli-rollback-session-aware
-// @ac AC-24
+// @ac AC-25
 func TestTheKeptOutputsAcceptanceIsRefusedInAgentMode(t *testing.T) {
-	t.Run("cli-rollback-session-aware/AC-24", func(t *testing.T) {})
+	t.Run("cli-rollback-session-aware/AC-25", func(t *testing.T) {})
 	dbPath, paths, ids, _ := committedFixture(t, []*api.TargetIdentity{cliFixtureIdentity(), cliFixtureIdentity()}, true)
 	txn := ids[1].String()
 	args := []string{"--txn", txn, "--host=fixture.invalid", "--accept-kept-outputs=" + txn, "--quiet"}
@@ -195,9 +195,9 @@ func TestTheKeptOutputsAcceptanceIsRefusedInAgentMode(t *testing.T) {
 // no acceptance; a full rollback; and any other ending.
 //
 // @spec cli-rollback-session-aware
-// @ac AC-24
+// @ac AC-25
 func TestTheAcceptanceLineSaysWhatWasRecorded(t *testing.T) {
-	t.Run("cli-rollback-session-aware/AC-24", func(t *testing.T) {})
+	t.Run("cli-rollback-session-aware/AC-25", func(t *testing.T) {})
 	id := uuid.New()
 	boom := errors.New("disk I/O error")
 	read := func(r engine.KeptOutputsAcceptanceReport, accepted bool, readErr error) keptOutputsAcceptanceRead {
@@ -265,9 +265,9 @@ func (a *netlinkAgent) CancelDeadman(context.Context, string) (bool, error) { re
 // keep their status.
 //
 // @spec cli-rollback-session-aware
-// @ac AC-24
+// @ac AC-25
 func TestRollbackStart_StopsAtAKeptPartialInAgentMode(t *testing.T) {
-	t.Run("cli-rollback-session-aware/AC-24", func(t *testing.T) {})
+	t.Run("cli-rollback-session-aware/AC-25", func(t *testing.T) {})
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "s.db")
 	s, err := store.OpenSQLite(ctx, dbPath)
@@ -342,9 +342,9 @@ func TestRollbackStart_StopsAtAKeptPartialInAgentMode(t *testing.T) {
 // store working, it says the acceptance was recorded and exits 0.
 //
 // @spec cli-rollback-session-aware
-// @ac AC-24
+// @ac AC-25
 func TestTheAcceptanceLineIsWiredToTheRollback(t *testing.T) {
-	t.Run("cli-rollback-session-aware/AC-24", func(t *testing.T) {})
+	t.Run("cli-rollback-session-aware/AC-25", func(t *testing.T) {})
 	dbPath, txn := keptOutputsCLIFixture(t, cliProbeCase(), false)
 	db, err := sql.Open("sqlite", dbPath)
 	if err != nil {
@@ -448,9 +448,9 @@ func keptOutputsCLIFixture(t *testing.T, probeCase string, unidentified bool) (s
 // a recover command does not take it.
 //
 // @spec cli-rollback-session-aware
-// @ac AC-24
+// @ac AC-25
 func TestATargetRetryKeepsTheKeptOutputsAcceptance(t *testing.T) {
-	t.Run("cli-rollback-session-aware/AC-24", func(t *testing.T) {})
+	t.Run("cli-rollback-session-aware/AC-25", func(t *testing.T) {})
 	dbPath, txn := keptOutputsCLIFixture(t, cliProbeCaseAs(unmarkedFixture()), true)
 	id := txn.ID.String()
 	before := eventRows(t, dbPath)
@@ -486,9 +486,9 @@ func TestATargetRetryKeepsTheKeptOutputsAcceptance(t *testing.T) {
 // direct SSH command on the same store with the same token.
 //
 // @spec cli-rollback-session-aware
-// @ac AC-24
+// @ac AC-25
 func TestAnAgentModeAcceptTargetOverAKeptPartialWritesNoMarker(t *testing.T) {
-	t.Run("cli-rollback-session-aware/AC-24", func(t *testing.T) {})
+	t.Run("cli-rollback-session-aware/AC-25", func(t *testing.T) {})
 	dbPath, txn := keptOutputsCLIFixture(t, cliProbeCase(), true)
 	dir := filepath.Dir(dbPath)
 	a := newMarkRoute(t, dir, "a", unmarkedFixture())

@@ -29,9 +29,9 @@ import (
 // disk unchanged. Runs the installed augenrules (make test-root).
 //
 // @spec cli-rollback-session-aware
-// @ac AC-24
+// @ac AC-25
 func TestAV013AuditPreStateCanBeAcceptedAndOlderRollbacksGoOn(t *testing.T) {
-	t.Run("cli-rollback-session-aware/AC-24", func(t *testing.T) {})
+	t.Run("cli-rollback-session-aware/AC-25", func(t *testing.T) {})
 	h := newAuditHost(t, 0o640)
 	ctx := context.Background()
 	s, err := store.OpenSQLite(ctx, filepath.Join(t.TempDir(), "s.db"))

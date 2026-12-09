@@ -12,9 +12,9 @@ import (
 // then not read as running state only.
 //
 // @spec cli-rollback-session-aware
-// @ac AC-24
+// @ac AC-25
 func TestTheRecordSaysOutputsKeptOnlyWithNothingElse(t *testing.T) {
-	t.Run("cli-rollback-session-aware/AC-24", func(t *testing.T) {})
+	t.Run("cli-rollback-session-aware/AC-25", func(t *testing.T) {})
 	for _, tc := range []struct {
 		name          string
 		marks         []func(context.Context)

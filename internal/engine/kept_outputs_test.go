@@ -46,9 +46,9 @@ func (f *gateFixture) keptPartial(outputsKept, diskNotRestored, runningOnly bool
 // accepted, and nothing records an acceptance.
 //
 // @spec cli-rollback-session-aware
-// @ac AC-24
+// @ac AC-25
 func TestAKeptOutputsPartialIsAcceptedOnlyWhenItIsAllThatIsLeft(t *testing.T) {
-	t.Run("cli-rollback-session-aware/AC-24", func(t *testing.T) {})
+	t.Run("cli-rollback-session-aware/AC-25", func(t *testing.T) {})
 	t.Run("accepted", func(t *testing.T) {
 		f := newGateFixture(t, "fake_cap", "audit_rule_set")
 		older := f.commit(t, "web1", "fake_cap")
@@ -179,9 +179,9 @@ func TestAKeptOutputsPartialIsAcceptedOnlyWhenItIsAllThatIsLeft(t *testing.T) {
 // rollback refused.
 //
 // @spec cli-rollback-session-aware
-// @ac AC-24
+// @ac AC-25
 func TestAnAcceptanceThatCannotBeRecordedSaysSo(t *testing.T) {
-	t.Run("cli-rollback-session-aware/AC-24", func(t *testing.T) {})
+	t.Run("cli-rollback-session-aware/AC-25", func(t *testing.T) {})
 	f := newGateFixture(t, "fake_cap", "audit_rule_set")
 	older := f.commit(t, "web1", "fake_cap")
 	newer := f.commit(t, "web1", "audit_rule_set")
@@ -220,9 +220,9 @@ func TestAnAcceptanceThatCannotBeRecordedSaysSo(t *testing.T) {
 // another partial.
 //
 // @spec cli-rollback-session-aware
-// @ac AC-24
+// @ac AC-25
 func TestAnAcceptanceIsRefusedBeforeAnyChange(t *testing.T) {
-	t.Run("cli-rollback-session-aware/AC-24", func(t *testing.T) {})
+	t.Run("cli-rollback-session-aware/AC-25", func(t *testing.T) {})
 	for _, tc := range []struct {
 		name   string
 		prior  func(f *gateFixture, txn *api.TransactionRecord)
@@ -288,9 +288,9 @@ func (c *rollbackCountingAgent) Rollback(ctx context.Context, pre api.PreState) 
 // command. Over direct SSH the same rollback still runs.
 //
 // @spec cli-rollback-session-aware
-// @ac AC-24
+// @ac AC-25
 func TestAnAgentModeRollbackOverAKeptPartialIsRefused(t *testing.T) {
-	t.Run("cli-rollback-session-aware/AC-24", func(t *testing.T) {})
+	t.Run("cli-rollback-session-aware/AC-25", func(t *testing.T) {})
 	f := newGateFixture(t, "fake_cap", "audit_rule_set")
 	older := f.commit(t, "web1", "fake_cap")
 	newer := f.commit(t, "web1", "audit_rule_set")
@@ -353,9 +353,9 @@ func TestAnAgentModeRollbackOverAKeptPartialIsRefused(t *testing.T) {
 // no acceptance.
 //
 // @spec cli-rollback-session-aware
-// @ac AC-24
+// @ac AC-25
 func TestAnAcceptanceRerunThatEndsAsResidueSaysSo(t *testing.T) {
-	t.Run("cli-rollback-session-aware/AC-24", func(t *testing.T) {})
+	t.Run("cli-rollback-session-aware/AC-25", func(t *testing.T) {})
 	for _, fail := range []bool{false, true} {
 		t.Run(map[bool]string{false: "recorded", true: "recording fails"}[fail], func(t *testing.T) {
 			f := newGateFixture(t, "audit_rule_set")
