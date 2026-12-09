@@ -16,10 +16,10 @@ import (
 // machine, the entry is refused rather than restored through the shell
 // handlers in the agent's place.
 //
-// @spec recovery-replay
-// @ac AC-29
+// @spec target-identity
+// @ac AC-31
 func TestCLIRecoverRefusesWhenAgentModeDidNotStartTheAgent(t *testing.T) {
-	t.Log("// @spec recovery-replay\n// @ac AC-29")
+	t.Log("// @spec target-identity\n// @ac AC-31")
 	ctx := context.Background()
 	dbPath, paths, _, _ := interruptedFixture(t, []*api.TargetIdentity{cliFixtureIdentity()}, false)
 	dir := filepath.Dir(dbPath)

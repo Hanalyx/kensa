@@ -68,9 +68,9 @@ func (d *agentLegTimer) DeadmanState(id uuid.UUID) (store.RetainedDeadman, bool)
 // anything is armed or applied.
 //
 // @spec target-identity
-// @ac AC-31
+// @ac AC-32
 func TestAgentModeArmRecordsTheBootID(t *testing.T) {
-	t.Log("// @spec target-identity\n// @ac AC-31")
+	t.Log("// @spec target-identity\n// @ac AC-32")
 	ctx := context.Background()
 	run := func(t *testing.T, bootID string, agent bool) (*api.TransactionResult, *agentLegTimer, *bootAgentClient, *store.SQLite, uuid.UUID) {
 		t.Helper()

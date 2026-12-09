@@ -39,9 +39,9 @@ func (b bootTarget) boot(t *testing.T, content string) {
 }
 
 // @spec target-identity
-// @ac AC-31
+// @ac AC-32
 func TestReadBootIDReadsOnlyAWellFormedBootID(t *testing.T) {
-	t.Log("// @spec target-identity\n// @ac AC-31")
+	t.Log("// @spec target-identity\n// @ac AC-32")
 	ctx := context.Background()
 	b := newBootTarget(t)
 	const first = "6f1e2d3c-4b5a-4968-8776-655443322110"
@@ -85,9 +85,9 @@ func TestReadBootIDReadsOnlyAWellFormedBootID(t *testing.T) {
 // token for one observation is the same before and after it.
 //
 // @spec target-identity
-// @ac AC-31
+// @ac AC-32
 func TestTokenIsUnchangedAcrossABootChange(t *testing.T) {
-	t.Log("// @spec target-identity\n// @ac AC-31")
+	t.Log("// @spec target-identity\n// @ac AC-32")
 	ctx := context.Background()
 	b := newBootTarget(t)
 	b.boot(t, "6f1e2d3c-4b5a-4968-8776-655443322110\n")

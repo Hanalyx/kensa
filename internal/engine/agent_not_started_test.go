@@ -19,10 +19,10 @@ import (
 // exact inverse for every mechanism: nothing is restored, canceled,
 // acknowledged or recorded, and the entry stays open.
 //
-// @spec recovery-replay
-// @ac AC-29
+// @spec target-identity
+// @ac AC-31
 func TestRecoveryRefusesWhenTheRequiredAgentDidNotStart(t *testing.T) {
-	t.Log("// @spec recovery-replay\n// @ac AC-29")
+	t.Log("// @spec target-identity\n// @ac AC-31")
 	rig := newIdentityRig(t)
 	id := rig.crash("h", []api.Step{step(0, "cap_a")}, []api.PreState{pre(0, "cap_a", true)})
 	e := engine.New(engine.WithRegistry(rig.reg), engine.WithStore(rig.st), engine.WithAgentRequired())
@@ -51,10 +51,10 @@ func TestRecoveryRefusesWhenTheRequiredAgentDidNotStart(t *testing.T) {
 // A manual rollback refuses the same way, before the store is read for the
 // transaction's state or any inverse runs.
 //
-// @spec recovery-replay
-// @ac AC-29
+// @spec target-identity
+// @ac AC-31
 func TestManualRollbackRefusesWhenTheRequiredAgentDidNotStart(t *testing.T) {
-	t.Log("// @spec recovery-replay\n// @ac AC-29")
+	t.Log("// @spec target-identity\n// @ac AC-31")
 	ctx := context.Background()
 	s, err := store.OpenSQLite(ctx, filepath.Join(t.TempDir(), "store.db"))
 	if err != nil {
