@@ -2678,10 +2678,11 @@ func undeclaredOutcome(path string, cause error) api.RuleOutcome {
 		}
 	}
 	return api.RuleOutcome{
-		RuleID:   id,
-		Status:   api.ComplianceSkipped,
-		Severity: sev,
-		Detail:   cause.Error(),
+		RuleID:     id,
+		Status:     api.ComplianceSkipped,
+		Severity:   sev,
+		Detail:     cause.Error(),
+		SkipReason: api.SkipConfigurationRequired,
 	}
 }
 

@@ -18,6 +18,22 @@ any pair).
 
 ### Added
 
+- **A skipped outcome says why it was skipped.** `api.RuleOutcome` gains a
+  `SkipReason` field of the new type `api.SkipReason`. It is set only when
+  the status is `skipped`, and is empty on every other outcome. The values
+  are `platform_not_applicable` (the rule's platforms exclude the host),
+  `implementation_unavailable` (no implementation matches the host and the
+  rule has no default), `configuration_required` (the check needs a value
+  only the operator can declare, or the rule uses an undeclared variable),
+  `evidence_unavailable` (the host cannot be read for the fact, such as the
+  audit ruleset without `auditctl`) and `ambiguous_evidence` (the check
+  cannot prove the state either way). A multi check gives a reason only when
+  all its skipped checks agree. Only `platform_not_applicable` takes a rule
+  out of scope; consumers should treat an empty or unrecognized reason as in
+  scope and not assessed. `-o jsonl` and native evidence output carry it as
+  `skip_reason` on skipped rules. The status, detail and error of every
+  outcome are unchanged. This is additive.
+
 - **`api.Kensa.RollbackCheckedTarget`, `api.TargetIdentity` and
   `api.TargetIdentityError` roll a transaction back only on the machine it
   changed.** `RollbackCheckedTarget(ctx, host, txnID, RollbackTargetOptions)`

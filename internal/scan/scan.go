@@ -127,6 +127,7 @@ func (r *Runner) ScanWithOverrides(ctx context.Context, transport api.Transport,
 				Severity:      rl.Severity,
 				Detail:        detail,
 				FrameworkRefs: frameworkRefs,
+				SkipReason:    api.SkipPlatformNotApplicable,
 			})
 			r.emit(progress.Update{
 				Kind: progress.RuleChecked, RuleID: rl.ID,
@@ -149,6 +150,7 @@ func (r *Runner) ScanWithOverrides(ctx context.Context, transport api.Transport,
 			if skipped {
 				outcome.Status = api.ComplianceSkipped
 				outcome.Detail = "no applicable implementation for this host"
+				outcome.SkipReason = api.SkipImplementationUnavailable
 			} else {
 				outcome.Status = api.ComplianceError
 				outcome.Detail = err.Error()
@@ -189,7 +191,9 @@ func (r *Runner) ScanWithOverrides(ctx context.Context, transport api.Transport,
 			}
 			// Err is left nil on a skip. A consumer treats a non-nil Err as
 			// something that went wrong, and nothing did.
-			if !notAssessable {
+			if notAssessable {
+				outcome.SkipReason = check.SkipReasonOf(checkErr)
+			} else {
 				outcome.Err = checkErr
 			}
 			result.Outcomes = append(result.Outcomes, outcome)

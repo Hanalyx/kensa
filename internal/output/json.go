@@ -28,9 +28,10 @@ type scanLine struct {
 }
 
 type scanLineRule struct {
-	RuleID string `json:"rule_id"`
-	Status string `json:"status"`
-	Detail string `json:"detail,omitempty"`
+	RuleID     string `json:"rule_id"`
+	Status     string `json:"status"`
+	Detail     string `json:"detail,omitempty"`
+	SkipReason string `json:"skip_reason,omitempty"`
 }
 
 // jsonScanWriter renders a ScanResult as indented JSON.
@@ -71,11 +72,17 @@ func (jsonlScanWriter) WriteScanResult(w io.Writer, _ string, _ []*api.Rule, res
 	for _, o := range result.Outcomes {
 		// ComplianceStatus values are exactly the wire status strings
 		// ("pass"/"fail"/"skipped"/"error"), so no remapping is needed.
-		line.Rules = append(line.Rules, scanLineRule{
+		r := scanLineRule{
 			RuleID: o.RuleID,
 			Status: string(o.Status),
 			Detail: o.Detail,
-		})
+		}
+		// The reason is defined only on a skip; a stray value on another
+		// status would say a verdict was skipped.
+		if o.Status == api.ComplianceSkipped {
+			r.SkipReason = string(o.SkipReason)
+		}
+		line.Rules = append(line.Rules, r)
 		switch o.Status {
 		case api.CompliancePass:
 			line.Passed++

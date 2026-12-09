@@ -28,24 +28,70 @@ const (
 	// rule's desired state. This is the canonical "rule X is non-compliant".
 	ComplianceFail ComplianceStatus = "fail"
 
-	// ComplianceSkipped: the rule had no implementation applicable to the host
-	// — no gated implementation matched the host's capabilities AND the rule
-	// declared no default implementation. The rule was not evaluated; this is
-	// an absence of verdict, NOT a failure, and is distinguished from
-	// [ComplianceError] so consumers do not record a not-applicable rule as an
-	// error.
+	// ComplianceSkipped: the rule has no verdict on this host, and nothing
+	// went wrong. It is an absence of verdict, NOT a failure, and is
+	// distinguished from [ComplianceError] so consumers do not record it as
+	// an error. [RuleOutcome.SkipReason] says why: the rule does not apply
+	// to the host's platform, no implementation applies to the host, the
+	// operator has not declared a value the check needs, the host cannot be
+	// read for the fact, or the evidence cannot show the state either way.
+	// Only [SkipPlatformNotApplicable] says the rule is out of scope; every
+	// other skip is in scope and not assessed.
 	//
 	// Note: a validated corpus rule always carries a default implementation
 	// (the rule validator requires exactly one), so a capability-mismatched
-	// rule normally falls through to its default and yields pass/fail/error
-	// rather than skipped. ComplianceSkipped therefore fires only for rules
-	// that declare implementations without a default, or none at all.
+	// rule normally falls through to its default and yields a verdict rather
+	// than [SkipImplementationUnavailable].
 	ComplianceSkipped ComplianceStatus = "skipped"
 
 	// ComplianceError: the check could not run — a transport error, an
 	// unsupported check method, or a structurally invalid rule. The host's
 	// compliance with the rule is unknown. [RuleOutcome.Err] carries the cause.
 	ComplianceError ComplianceStatus = "error"
+)
+
+// SkipReason says why a [ComplianceSkipped] outcome has no verdict. It is set
+// only when [RuleOutcome.Status] is ComplianceSkipped, and is
+// [SkipUnspecified] on every other outcome. [RuleOutcome.Detail] stays the
+// human-readable account; SkipReason is the field to branch on.
+//
+// The set may grow. A consumer MUST treat [SkipUnspecified], and any value it
+// does not recognize, as "in scope, not assessed": only
+// [SkipPlatformNotApplicable] says the rule does not apply to the host.
+type SkipReason string
+
+// The reasons a [Kensa.Scan] gives for a skipped outcome.
+const (
+	// SkipUnspecified: no reason is given. It is the value on every outcome
+	// that is not skipped, and on a skipped multi check whose children were
+	// skipped for different reasons.
+	SkipUnspecified SkipReason = ""
+
+	// SkipPlatformNotApplicable: the rule's platforms do not include the
+	// host's detected OS, so its check did not run. The rule is out of
+	// scope for this host.
+	SkipPlatformNotApplicable SkipReason = "platform_not_applicable"
+
+	// SkipImplementationUnavailable: the rule applies to the host, but none
+	// of its implementations matches the host's capabilities and it declares
+	// no default. A gap in the rule, not in the host.
+	SkipImplementationUnavailable SkipReason = "implementation_unavailable"
+
+	// SkipConfigurationRequired: the check needs a value only the operator
+	// can supply, such as the members of an authorized set or a policy
+	// threshold, and none is declared. Declaring it lets the check reach a
+	// verdict.
+	SkipConfigurationRequired SkipReason = "configuration_required"
+
+	// SkipEvidenceUnavailable: the host cannot be read for the fact the
+	// check needs, for example the loaded audit ruleset when auditctl is not
+	// installed. Reporting the rule non-compliant would report the missing
+	// tool as missing configuration.
+	SkipEvidenceUnavailable SkipReason = "evidence_unavailable"
+
+	// SkipAmbiguousEvidence: the host was read and holds something that may
+	// already satisfy the rule, which the check cannot prove either way.
+	SkipAmbiguousEvidence SkipReason = "ambiguous_evidence"
 )
 
 // RuleOutcome is the canonical per-rule result of a [Kensa.Scan]: a single
@@ -81,6 +127,9 @@ type RuleOutcome struct {
 	// Err is non-nil if and only if Status is [ComplianceError]. It identifies
 	// why the check could not run.
 	Err error
+	// SkipReason says why the rule has no verdict. It is non-empty only when
+	// Status is [ComplianceSkipped], and may be [SkipUnspecified] even then.
+	SkipReason SkipReason
 }
 
 // CheckEvidence is the reproducible observation evidence for one command a

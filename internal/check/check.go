@@ -786,7 +786,7 @@ func checkCommand(ctx context.Context, transport api.Transport, params api.Param
 		if detail == "" {
 			detail = "the check reported it cannot assess this host"
 		}
-		return false, "", fmt.Errorf("%w: %s", ErrNotAssessable, detail)
+		return false, "", notAssessableFor(api.SkipConfigurationRequired, fmt.Errorf("%w: %s", ErrNotAssessable, detail))
 	}
 	if res.ExitCode != expectedExit {
 		return false, fmt.Sprintf("command: %q exited with code %d (expected %d)", rawCmd, res.ExitCode, expectedExit), nil
@@ -963,10 +963,10 @@ func checkAuditRuleExists(ctx context.Context, transport api.Transport, params a
 		if detail == "" {
 			detail = fmt.Sprintf("auditctl -l exited %d with no message", res.ExitCode)
 		}
-		return false, "", fmt.Errorf(
+		return false, "", notAssessableFor(api.SkipEvidenceUnavailable, fmt.Errorf(
 			"%w: cannot read the loaded audit ruleset (%s); on RHEL 10 auditctl "+
 				"ships in the 'audit-rules' package, which a stock install omits",
-			ErrNotAssessable, detail)
+			ErrNotAssessable, detail))
 	}
 	loaded := strings.Split(res.Stdout, "\n")
 

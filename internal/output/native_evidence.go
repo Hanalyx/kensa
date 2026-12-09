@@ -64,6 +64,7 @@ func buildNativeEvidence(in NativeEvidenceInput) nativeEvidenceDoc {
 			fail++
 		case api.ComplianceSkipped:
 			nr.Skipped = true
+			nr.SkipReason = string(o.SkipReason)
 			skip++
 		case api.ComplianceError:
 			nr.Errored = true
@@ -153,6 +154,7 @@ type nativeResult struct {
 	Passed     bool                `json:"passed"`
 	Skipped    bool                `json:"skipped"`
 	Errored    bool                `json:"errored,omitempty"`
+	SkipReason string              `json:"skip_reason,omitempty"`
 	Detail     string              `json:"detail,omitempty"`
 	Evidence   []api.CheckEvidence `json:"evidence,omitempty"`
 	Frameworks map[string][]string `json:"frameworks,omitempty"`
