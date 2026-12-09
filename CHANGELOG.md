@@ -593,7 +593,7 @@ any pair).
   partial restore that names the difference. A rule with more than one
   `audit_rule_set` step, and `kensa rollback --start` of a session with two
   or more direct-SSH `audit_rule_set` transactions, which it rolls back
-  oldest first, now report a partial restore for each of those rollbacks. A
+  newest first, now report a partial restore for each of those rollbacks. A
   shell-path rollback of an `audit_rule_set` transaction that an earlier
   release recorded, for a rule that is not `persist_only`, now reports a
   partial restore, because that release did not record these files.
