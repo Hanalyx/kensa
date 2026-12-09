@@ -313,8 +313,8 @@ type MemberNotRestored struct {
 	// Lines states, one per step or condition, only what the record shows.
 	Lines []string
 	// UnfinishedOnly is set when the only line is the one naming the run
-	// as unfinished on the host: nothing else in the record says the member
-	// may have changed the host.
+	// as unfinished on the host and the status is not rollback_failed:
+	// nothing else in the record says the member may have changed the host.
 	UnfinishedOnly bool
 }
 
@@ -384,7 +384,9 @@ func (s *Service) MembersNotRestored(ctx context.Context, sessID uuid.UUID, plan
 			}); ok {
 				route = "its run is unfinished: " + fr.FinishRoute(ctx, u)
 			}
-			unfinishedOnly = len(lines) == 0
+			// A rollback_failed member's own rollback failed: its status
+			// says it may have changed the host, whatever its lines show.
+			unfinishedOnly = len(lines) == 0 && m.Status != string(api.StatusRollbackFailed)
 			lines = append(lines, route)
 		}
 		if len(lines) == 0 && m.Status == string(api.StatusRollbackFailed) {

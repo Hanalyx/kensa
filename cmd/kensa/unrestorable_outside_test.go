@@ -387,6 +387,39 @@ func TestRollback_AMemberOutsideThePlanWithAStepNoRollbackRestoresIsNamed(t *tes
 			t.Fatalf("--start does not name a rollback_failed member with no step rows: exit %d", code)
 		}
 	})
+	// A rollback_failed member with no step rows whose run is unfinished:
+	// constructed in the store (no step rows, and a safety record whose
+	// completion is unknown); no engine run is known to record it. Its own
+	// rollback failed, so the exit message counts it as one that may have
+	// changed the host, not as one with only an unfinished run.
+	t.Run("rollback_failed, no step rows, its run unfinished (constructed)", func(t *testing.T) {
+		localSSH(t)
+		dbPath := filepath.Join(t.TempDir(), "store.db")
+		res := engineMember(t, dbPath, host, nil, fail("service_enabled"))
+		sid := sessionWith(t, dbPath, host, []*api.TransactionResult{res})
+		db, err := sql.Open("sqlite", dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		txn := res.TransactionID.String()
+		for _, q := range []string{
+			`DELETE FROM steps WHERE transaction_id = ?`,
+			`INSERT INTO transaction_resolution (txn_id) VALUES (?) ON CONFLICT(txn_id) DO NOTHING`,
+			`UPDATE transaction_resolution SET resolved = 0, quiescence_unknown = 1 WHERE txn_id = ?`,
+		} {
+			if _, err := db.Exec(q, txn); err != nil {
+				t.Fatal(err)
+			}
+		}
+		_ = db.Close()
+		code, out, stderr := runCLICapture(t, "--db="+dbPath, "rollback", "--start", sid, "--host="+host)
+		t.Logf("exit %d\nstdout:\n%s\nstderr:\n%s", code, out, stderr)
+		if code == 0 || !strings.Contains(out, "not restored: rule-service_enabled "+txn+": its run is unfinished: ") ||
+			!strings.Contains(stderr, "1 member(s) not rolled back may have changed the host and are not known to be restored") ||
+			strings.Contains(stderr, "have a run unfinished on the host") {
+			t.Fatalf("--start counts a rollback_failed member with only its unfinished line as unfinished only: exit %d", code)
+		}
+	})
 	// A recovered member with only its pre-state marker: kensa recover does
 	// not record a session, so only a legacy or edited store holds one.
 	t.Run("recovered, its pre-state marker only (a legacy or edited store)", func(t *testing.T) {
