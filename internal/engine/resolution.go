@@ -175,6 +175,6 @@ func (x *execution) cutText(entry api.JournalEntry) string {
 		// tell whether they ran.
 		text += fmt.Sprintf("%sthe restoration of steps %v may or may not have run, so the host may be partly restored", sep, unknown)
 	}
-	return text + fmt.Sprintf(". Steps not restored stay pending. To restore them, confirm on the host that no kensa work is still running, then run kensa recover%s --txn %s --acknowledge-quiescence, which resumes the pending steps",
-		host, entry.TxnID)
+	return text + fmt.Sprintf(". Steps not restored stay pending. To restore them, confirm on the host that no kensa work is still running, then run %s%s --txn %s --acknowledge-quiescence, which resumes the pending steps",
+		x.engine.kensaCommand("recover"), host, entry.TxnID)
 }

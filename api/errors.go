@@ -77,3 +77,63 @@ func (e *PlanStaleError) Error() string {
 	return fmt.Sprintf("kensa: plan stale at step %d (%s.%s): expected %v, got %v",
 		e.StaleStepIndex, e.Mechanism, e.Field, e.Expected, e.Actual)
 }
+
+// ErrHostHeld is the errors.Is target of every refusal of work because the
+// host is held: another transaction on it is unfinished, retained deadman
+// work or a restoration gate is recorded on it, a control-channel run
+// names no host to record its deadman under, or the store could not be read
+// to tell. It is returned on [TransactionResult.Error] (with status
+// errored) and by [Kensa.Rollback]. A refusal to roll back under a newer
+// transaction is about order, not a hold, and is not one of them.
+//
+// Use errors.As with a *[HostHeldError] for the kind and the holders.
+var ErrHostHeld = errors.New("kensa: the host is held")
+
+// HoldKind says why a host is held. New kinds may be added.
+type HoldKind string
+
+const (
+	// HoldUnfinished: another transaction on the host is unfinished. Its
+	// outcome is not recorded, its completion is unknown, or it has steps
+	// still to restore.
+	HoldUnfinished HoldKind = "unfinished"
+	// HoldRetainedDeadman: deadman legs or a restoration gate of a
+	// transaction on the host are recorded and not confirmed gone.
+	HoldRetainedDeadman HoldKind = "retained_deadman"
+	// HoldMissingArmHost: a control-channel transaction names no host, so
+	// its deadman could not be recorded under one. The caller sets the
+	// host.
+	HoldMissingArmHost HoldKind = "missing_arm_host"
+	// HoldCheckFailed: the store could not be read to tell whether the
+	// host is held, so the work is refused as if it were. Unwrapping the
+	// refusal reaches the store error; retrying may succeed.
+	HoldCheckFailed HoldKind = "check_failed"
+)
+
+// HostHolder is a transaction that holds the host.
+type HostHolder struct {
+	// TransactionID is the holding transaction.
+	TransactionID uuid.UUID
+	// Host is the host the holding transaction recorded.
+	Host string
+}
+
+// HostHeldError describes a refusal because the host is held. It is reached
+// with errors.As from [TransactionResult.Error] or from a rollback's error,
+// and errors.Is(err, [ErrHostHeld]) holds for it.
+type HostHeldError struct {
+	// Kind says why the host is held.
+	Kind HoldKind
+	// Holders are the transactions that hold the host, newest first. It is
+	// empty for [HoldMissingArmHost] and [HoldCheckFailed].
+	Holders []HostHolder
+	// Detail is the refusal's text, unchanged: it names each holder and
+	// the command that finishes or releases it.
+	Detail string
+}
+
+// Error returns [HostHeldError.Detail].
+func (e *HostHeldError) Error() string { return e.Detail }
+
+// Is reports whether target is [ErrHostHeld].
+func (e *HostHeldError) Is(target error) bool { return target == ErrHostHeld }

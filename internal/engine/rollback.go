@@ -339,9 +339,9 @@ func (e *Engine) rollbackStoreChecks(ctx context.Context, transport api.Transpor
 		}
 		resolution = marker
 		if marker != nil && marker.QuiescenceUnknown {
-			command := fmt.Sprintf("kensa recover --txn %s --acknowledge-quiescence", record.ID)
+			command := fmt.Sprintf("%s --txn %s --acknowledge-quiescence", e.kensaCommand("recover"), record.ID)
 			if record.HostID != "" {
-				command = fmt.Sprintf("kensa recover --host %s --txn %s --acknowledge-quiescence", record.HostID, record.ID)
+				command = fmt.Sprintf("%s --host %s --txn %s --acknowledge-quiescence", e.kensaCommand("recover"), record.HostID, record.ID)
 			}
 			return nil, nil, nil, nil, nil, fmt.Errorf("manual rollback refused: remote quiescence unknown; %s, then use %s", store.QuiescenceAcknowledgmentPrecondition, command)
 		}
@@ -560,7 +560,7 @@ func (e *Engine) pendingProblem(ctx context.Context, record *api.TransactionReco
 		return "", errors.New("the transaction's record or safety record was not found")
 	}
 	cannot := fmt.Sprintf("pending step indices %v cannot all be restored by Kensa", marker.Pending)
-	tail := "; restore them by hand from the transaction's captured pre-states, which kensa history --txn shows" + timerClause + "; no command in this release clears the record, so this store keeps refusing new work on the host"
+	tail := "; restore them by hand from the transaction's captured pre-states, which " + e.kensaCommand("history") + " --txn shows" + timerClause + "; no command in this release clears the record, so this store keeps refusing new work on the host"
 	if _, valid := pendingSet(marker.Pending, record.PreStates); !valid {
 		return cannot + ": they do not match the captured pre-states" + tail, nil
 	}

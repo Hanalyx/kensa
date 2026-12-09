@@ -77,7 +77,7 @@ var version = "dev"
 // defaultDBPath is the documented default SQLite transaction-log path, applied
 // when --db is unset. It must match the default kensa.Default uses internally so
 // the read/rollback commands open the same store the write commands wrote to.
-const defaultDBPath = ".kensa/results.db"
+const defaultDBPath = store.DefaultPath
 
 func main() {
 	os.Exit(runCLI(os.Args[1:]))

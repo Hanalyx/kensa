@@ -1,0 +1,209 @@
+spec:
+    id: pkg-held-host-integration
+    version: 0.1.0
+    status: draft
+    tier: 2
+
+    context:
+        system: kensa
+        feature: pkg-held-host-integration
+        description: |
+            What a library caller needs to handle a host Kensa refuses to
+            change, without parsing refusal text.
+
+            The engine refuses new work on a host while an earlier
+            transaction there is unfinished or keeps retained deadman work,
+            and refuses it when the host the deadman was armed on is not
+            known or the store cannot be read. Before this spec, each
+            refusal reached a library caller only as text. A caller that
+            schedules work across a fleet must tell "this host is held,
+            and by which transaction" apart from any other failure, and must
+            be able to send the operator a command that runs against the
+            store the caller opened.
+
+            A store from an earlier release that still holds an interrupted
+            transaction refuses to open (migration 4). A caller needs to
+            find that before it opens the store, because the open itself is
+            the first write.
+
+            This spec is additive. Refusal status and text are unchanged,
+            except that a printed kensa command now names the store when it
+            is not the default one (C-04).
+
+    objective:
+        summary: |
+            Expose every host hold as api.ErrHostHeld and *api.HostHeldError,
+            let a caller check a store without changing it, and make printed
+            commands name the store they must run against.
+        scope:
+            includes:
+                - api.ErrHostHeld, api.HoldKind, api.HostHolder, api.HostHeldError
+                - errors.Is and errors.As on the engine's hold refusals
+                - pkg/kensa.CheckStore and pkg/kensa.ErrInterruptedLegacy
+                - engine.WithStorePath and the store in printed commands
+                - tests of what a commit's failed cleanup leaves holding the host
+            excludes:
+                - "Holds keyed on the machine's FleetID (a later change, with migration 6)"
+                - "Rollback refused under a newer transaction: an order refusal, not a hold"
+                - "Any change to which work is refused or admitted"
+
+    constraints:
+        - id: C-01
+          description: |
+              Every refusal of new work because the host is held matches
+              errors.Is(err, api.ErrHostHeld), and errors.As(err, &held)
+              with held *api.HostHeldError gives its Kind, the holding
+              transactions and their recorded hosts, and the refusal text as
+              Detail. Kinds are unfinished, retained_deadman,
+              missing_arm_host and check_failed. A check_failed hold still
+              unwraps to the store error, so a caller can tell a held host
+              from a store it could not read.
+          type: technical
+          enforcement: error
+        - id: C-02
+          description: |
+              A rollback refused under a newer transaction on the host is not
+              a hold and does not match api.ErrHostHeld.
+          type: technical
+          enforcement: error
+        - id: C-03
+          description: |
+              CheckStore never changes the store: it creates no file or
+              directory, writes no byte of any existing file, and takes no
+              write lock. It reports the entries migration 4 would refuse
+              from the same query migration 4 runs. A store it cannot read
+              without risk of a torn answer or a write is refused with an
+              error, never answered.
+          type: security
+          enforcement: error
+        - id: C-04
+          description: |
+              A kensa command the engine prints for the operator to run
+              against the transaction log names the store, as
+              "kensa --db PATH VERB", with PATH quoted for a POSIX shell,
+              when the engine was given a store path other than the default.
+              With no path or the default path the text is unchanged.
+          type: technical
+          enforcement: error
+
+    acceptance_criteria:
+        - id: AC-01
+          description: |
+              CheckStore on a missing path reports Exists false and creates
+              neither the file nor its directory. Locked by
+              TestCheckReadOnlyMissingStoreCreatesNothing.
+          references_constraints: [C-03]
+          priority: critical
+        - id: AC-02
+          description: |
+              On a current store closed cleanly, the check reports nothing to
+              migrate and every file in the directory is byte for byte as
+              before, with no side file created. Locked by
+              TestCheckReadOnlyCurrentStoreChangesNothing.
+          references_constraints: [C-03]
+          priority: critical
+        - id: AC-03
+          description: |
+              On a format-3 store with an interrupted transaction, the check
+              reports WouldMigrate and names the same entry migration 4
+              refuses, changing nothing; opening the store then refuses with
+              ErrInterruptedLegacy. Locked by
+              TestCheckReadOnlyReportsWhatMigrationFourRefuses.
+          references_constraints: [C-03]
+          priority: critical
+        - id: AC-04
+          description: |
+              AC-02 holds when the store's directory is not writable. Locked
+              by TestCheckReadOnlyCurrentStoreChangesNothing.
+          references_constraints: [C-03]
+          priority: high
+        - id: AC-05
+          description: |
+              Beside another process holding the store open in the middle of
+              a write, the check reads the committed state and creates no
+              file, and the store file is unchanged. Locked by
+              TestCheckReadOnlyBesideALiveWriter.
+          references_constraints: [C-03]
+          priority: critical
+        - id: AC-06
+          description: |
+              When another process opens or writes the store during the
+              check's read, the check returns ErrStoreChangedDuringCheck.
+              Locked by TestCheckReadOnlyRefusesWhatItCannotReadSafely.
+          references_constraints: [C-03]
+          priority: critical
+        - id: AC-07
+          description: |
+              A write-ahead log with no shared-memory file is refused with
+              ErrStoreNotClosedCleanly before any read, creating nothing; a
+              store newer than this build and a DSN in place of a path are
+              refused. Locked by
+              TestCheckReadOnlyRefusesWhatItCannotReadSafely.
+          references_constraints: [C-03]
+          priority: high
+        - id: AC-08
+          description: |
+              Through pkg/kensa, a library caller matches the open refusal
+              with errors.Is(err, kensa.ErrInterruptedLegacy), and CheckStore
+              names the same entries beforehand. Locked by
+              TestTheLibraryReportsAnInterruptedLegacyStore.
+          references_constraints: [C-03]
+          priority: critical
+        - id: AC-09
+          description: |
+              Each hold kind reaches the caller as a matching
+              *api.HostHeldError, through the engine's run result and through
+              a pkg/kensa service, and a check_failed hold unwraps to the
+              store error. Locked by
+              TestEveryHoldReachesTheCallerAsAHostHeldError and
+              TestALibraryCallerReadsAHoldWithErrorsAs.
+          references_constraints: [C-01]
+          priority: critical
+        - id: AC-10
+          description: |
+              A rollback refused because another transaction on the host is
+              unfinished matches api.ErrHostHeld. Locked by
+              TestRollbackRefusalsAreHoldsOnlyWhenTheHostIsHeld.
+          references_constraints: [C-01]
+          priority: high
+        - id: AC-11
+          description: |
+              A rollback refused under a newer transaction does not match
+              api.ErrHostHeld. Locked by
+              TestRollbackRefusalsAreHoldsOnlyWhenTheHostIsHeld.
+          references_constraints: [C-02]
+          priority: high
+        - id: AC-12
+          description: |
+              A service opened on a non-default store prints its routes as
+              "kensa --db PATH ...", the path quoted for a shell; no path and
+              the default path print "kensa ..."; and no string literal in
+              the engine prints a kensa recover, rollback or history command
+              outside the one helper. Locked by
+              TestALibraryCallerReadsAHoldWithErrorsAs,
+              TestARouteNamesTheStoreOnlyWhenItIsNotTheDefault,
+              TestEveryPrintedStoreCommandNamesTheStore and
+              TestQuoteRoundTripsThroughAShell.
+          references_constraints: [C-04]
+          priority: high
+        - id: AC-13
+          description: |
+              A run that commits but cannot clear its retained deadman record
+              holds the host as retained_deadman, naming the run, until an
+              acknowledged recovery confirms the legs gone; then new work is
+              admitted. Locked by
+              TestAnUnclearedDeadmanRecordHoldsTheHostUntilRecovered.
+          references_constraints: [C-01]
+          priority: high
+        - id: AC-14
+          description: |
+              A run that commits but cannot delete its journal row holds
+              nothing: new work on the host is admitted, an older interrupted
+              entry on the host is not ordered behind the stale row, and
+              recovery lists and restores only that entry and leaves the
+              stale row alone. Locked by
+              TestAStaleJournalRowOfACommittedRunHoldsNothing.
+          references_constraints: [C-01]
+          priority: high
+
+    tags: [pkg-kensa, api, holds, store, openwatch, tier-2]

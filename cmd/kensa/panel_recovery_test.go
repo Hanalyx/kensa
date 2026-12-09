@@ -148,7 +148,7 @@ func TestCLIRollbackRefusesUnknownQuiescence(t *testing.T) {
 	dbPath, path, id := panelUnknownCLIFixture(t)
 	ctx := context.Background()
 	err := runRollback(ctx, dbPath, []string{"--host", "fixture.invalid", "--user", "fixture", "--txn", id.String()})
-	if err == nil || !strings.Contains(err.Error(), "kensa recover --host fixture.invalid --txn "+id.String()+" --acknowledge-quiescence") {
+	if err == nil || !strings.Contains(err.Error(), "kensa --db "+shellWord(dbPath)+" recover --host fixture.invalid --txn "+id.String()+" --acknowledge-quiescence") {
 		t.Fatalf("CLI admitted unknown rollback: %v", err)
 	}
 	after, readErr := os.ReadFile(path)

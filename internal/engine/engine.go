@@ -36,6 +36,7 @@ import (
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/evidence"
 	"github.com/Hanalyx/kensa/internal/handler"
+	"github.com/Hanalyx/kensa/internal/shellword"
 	"github.com/Hanalyx/kensa/internal/store"
 )
 
@@ -57,6 +58,9 @@ type Engine struct {
 	// EXCLUSIVE) cannot compensate an in-flight transaction. Set via
 	// WithRecoverLock; empty on a bare engine (no fence).
 	recoverLockPath string
+	// storePath names the transaction log in printed commands; see
+	// WithStorePath.
+	storePath string
 
 	// postApplyRecheck enables the mandatory post-apply desired-state
 	// re-check in the VALIDATE phase: the rule's own check is re-run
@@ -181,6 +185,31 @@ func WithRegistry(r *handler.Registry) Option {
 
 // WithStore overrides the persistence backend.
 func WithStore(s Store) Option { return func(e *Engine) { e.store = s } }
+
+// WithStorePath names the transaction log the engine records to. A refusal
+// that tells the operator to run a kensa command against that log then
+// names it, as "kensa --db PATH recover ...", so the command runs as
+// printed; for an empty path or [store.DefaultPath] it prints "kensa
+// recover ...". The Default* constructors set it.
+func WithStorePath(path string) Option { return func(e *Engine) { e.storePath = path } }
+
+// kensaCommand is the kensa command line for verb against the engine's
+// transaction log (see [WithStorePath]).
+func (e *Engine) kensaCommand(verb string) string {
+	if e == nil || e.storePath == "" || e.storePath == store.DefaultPath {
+		return "kensa " + verb
+	}
+	return "kensa --db " + shellword.Quote(e.storePath) + " " + verb
+}
+
+// rollbackCommand is the command [WithRollbackCommand] set on ctx, or the
+// engine's kensa rollback command line.
+func (e *Engine) rollbackCommand(ctx context.Context) string {
+	if c, _ := ctx.Value(rollbackCommandKey{}).(string); c != "" {
+		return c
+	}
+	return e.kensaCommand("rollback")
+}
 
 // WithRecoverLock fences this engine's mutations against `kensa recover`. path
 // is the store's recover-lock file (store.RecoverLockPath(dbPath)); Run and

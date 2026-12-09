@@ -432,7 +432,7 @@ func sessionRollbackPlan(ctx context.Context, svc *kensa.Service, sessID uuid.UU
 		}
 	}
 	if last >= 0 {
-		return store.SessionRollbackPlan{}, errors.New(engine.NewerRevertibleSessionAdvice(sessID.String(), found[:last+1]))
+		return store.SessionRollbackPlan{}, errors.New(engine.NewerRevertibleSessionAdvice(sessID.String(), found[:last+1], engine.RollbackCommand(ctx)))
 	}
 	// A transaction that may hold a change no rollback restores, which
 	// rolling the session back may write over, is refused unless

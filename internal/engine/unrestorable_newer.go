@@ -145,10 +145,8 @@ func WithRollbackCommand(ctx context.Context, command string) context.Context {
 // RollbackCommand is the command [WithRollbackCommand] set on ctx, or
 // "kensa rollback".
 func RollbackCommand(ctx context.Context) string {
-	if c, _ := ctx.Value(rollbackCommandKey{}).(string); c != "" {
-		return c
-	}
-	return "kensa rollback"
+	var none *Engine
+	return none.rollbackCommand(ctx)
 }
 
 type rollbackSessionKey struct{}
@@ -522,7 +520,7 @@ func (e *Engine) unrestorableNewerCheck(ctx context.Context, keys []string, targ
 		return nil, nil
 	}
 	if !AcceptanceCovers(accepted, holders, !inSession) {
-		return nil, &NewerTransactionError{msg: UnrestorableNewerAdvice(fmt.Sprintf("transaction %s", target), fmt.Sprintf("%s --txn %s", RollbackCommand(ctx), target), holders, accepted)}
+		return nil, &NewerTransactionError{msg: UnrestorableNewerAdvice(fmt.Sprintf("transaction %s", target), fmt.Sprintf("%s --txn %s", e.rollbackCommand(ctx), target), holders, accepted)}
 	}
 	return holders, nil
 }

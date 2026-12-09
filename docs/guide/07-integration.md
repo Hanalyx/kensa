@@ -261,6 +261,58 @@ Two properties to build on:
   operator-visible text. Render
   `PreState.Data` itself only where you would show the full capture.
 
+### Held hosts
+
+Kensa refuses new work on a host while an earlier transaction there is
+unfinished or keeps retained deadman work. It also refuses when the host a
+deadman was armed on is not known, or when the store cannot be read to
+check. Each of these refusals matches `api.ErrHostHeld`, on
+`TransactionResult.Error` and on a rollback's error:
+
+```go
+var held *api.HostHeldError
+if errors.As(res.Error, &held) {
+    // held.Kind: unfinished, retained_deadman, missing_arm_host or check_failed
+    // held.Holders: the holding transactions and their recorded hosts
+    // held.Detail: the refusal text, with the command that clears the hold
+}
+```
+
+The result's status stays `errored`, and the text is the same as before.
+A `check_failed` hold still unwraps to the store's error, so `errors.Is`
+tells a held host apart from a store you could not read. A rollback refused
+because a newer transaction on the host must be undone first is about
+order, not a hold, and does not match `api.ErrHostHeld`.
+
+A command in a refusal names the store when the service was opened on one
+other than `.kensa/results.db`, as `kensa --db '/path/to/store.db' recover
+...`, quoted for a POSIX shell. An operator can run it as printed.
+
+A run can commit and still fail its cleanup. If it cannot clear its
+retained deadman record, the host stays held as `retained_deadman` until
+`kensa recover` confirms the deadman legs are gone. If it cannot delete its
+journal row, nothing is held: the row is not listed or restored by
+recovery, and recovery does not order other entries behind it.
+
+### Checking a store before opening it
+
+A store in an older format that still holds a transaction an earlier
+release left interrupted refuses to open, and the store is left unchanged.
+That release's `kensa recover` finishes the transaction. Match that refusal with
+`errors.Is(err, kensa.ErrInterruptedLegacy)`. To find it before opening the
+store, call `kensa.CheckStore(ctx, path)`. It returns the store's
+version, whether opening it would migrate, and the interrupted
+transactions the migration would refuse, each with its recorded host.
+
+`CheckStore` changes nothing. It does not create a missing store, reports
+it as absent, and leaves every file byte for byte as it was, including
+when the store's directory is not writable. Beside another process
+writing the store, it reads the committed state under SQLite's normal read
+lock. It returns an error rather than an answer when another process opens
+or writes the store during its read (`kensa.ErrStoreChangedDuringCheck`),
+or when it finds a write-ahead log with no shared-memory file
+(`kensa.ErrStoreNotClosedCleanly`).
+
 End-to-end, the whole consumer chain is public:
 `kensa.LoadRules(…, operatorVars)` → construct (either form above) →
 `Scan` → `ScanResult.Outcomes` → `kensa.ExportOSCALScan(…)`.

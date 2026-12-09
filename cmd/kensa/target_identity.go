@@ -14,6 +14,7 @@ import (
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/agent/dispatcher"
 	"github.com/Hanalyx/kensa/internal/engine"
+	"github.com/Hanalyx/kensa/internal/shellword"
 	"github.com/Hanalyx/kensa/internal/store"
 	"github.com/Hanalyx/kensa/internal/targetid"
 	"github.com/Hanalyx/kensa/internal/transport/ssh"
@@ -267,19 +268,7 @@ func joinIDs(ids []uuid.UUID) string {
 
 // shellWord quotes s for a POSIX shell when it holds anything beyond a
 // conservative set of safe characters.
-func shellWord(s string) string {
-	safe := s != ""
-	for _, r := range s {
-		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("@%+=:,./_-", r)) {
-			safe = false
-			break
-		}
-	}
-	if safe {
-		return s
-	}
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
-}
+func shellWord(s string) string { return shellword.Quote(s) }
 
 // printTargetRefusal explains one target-identity refusal and, when a token
 // is offered, the exact command that accepts it.

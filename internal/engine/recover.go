@@ -243,12 +243,12 @@ func (e *Engine) recoverReport(ctx context.Context, transport api.Transport, hos
 				if tie.Class == api.TargetMismatch && tie.Token == "" && !terminal {
 					// The entry cannot be restored anywhere else
 					// (target-identity AC-23).
-					tie.Reason += "; this interrupted entry stays open, and kensa recover --host exits nonzero while it remains; this release has no command that restores it on another machine or resolves it without restoring"
+					tie.Reason += "; this interrupted entry stays open, and " + e.kensaCommand("recover") + " --host exits nonzero while it remains; this release has no command that restores it on another machine or resolves it without restoring"
 				}
 				if clearable && !(acknowledging && selected == entry.TxnID) && marker != nil && marker.GateClearance != nil && marker.GateClearance.Admits(entry.TargetIdentity, tie.Observed) {
 					tie.Reason += "; a gate clearance already admits new work on this machine beside it"
 				} else if clearable && !(acknowledging && selected == entry.TxnID) {
-					tie.Reason += fmt.Sprintf("; to start new work on this machine beside it, run kensa recover --host %s --txn %s --acknowledge-quiescence against this machine, with the same connection flags and store (--db) as this run: that records a gate clearance for this machine only, and restores, cancels and resolves nothing", entry.HostID, entry.TxnID)
+					tie.Reason += fmt.Sprintf("; to start new work on this machine beside it, run %s --host %s --txn %s --acknowledge-quiescence against this machine, with the same connection flags and store (--db) as this run: that records a gate clearance for this machine only, and restores, cancels and resolves nothing", e.kensaCommand("recover"), entry.HostID, entry.TxnID)
 				}
 				report.Refusals = append(report.Refusals, RecoveryRefusal{
 					TransactionID: entry.TxnID, HostID: entry.HostID, RuleID: entry.RuleID,
@@ -325,7 +325,7 @@ func (e *Engine) recoverReport(ctx context.Context, transport api.Transport, hos
 		}
 		if recoveryFlagged(marker) {
 			if !acknowledging {
-				refuse([]RecoveryFinding{quiescenceFinding(entry, marker)})
+				refuse([]RecoveryFinding{quiescenceFinding(e.kensaCommand("recover"), entry, marker)})
 				continue
 			}
 			if len(marker.DeadmanLegs) > 0 {
@@ -546,10 +546,10 @@ func needsAcknowledgment(marker *store.Resolution, restoring bool) bool {
 
 // quiescenceFinding refuses a flagged entry recovered without the
 // acknowledgment.
-func quiescenceFinding(entry api.JournalEntry, marker *store.Resolution) RecoveryFinding {
+func quiescenceFinding(recover string, entry api.JournalEntry, marker *store.Resolution) RecoveryFinding {
 	detail := "remote completion is unknown; " + store.QuiescenceAcknowledgmentPrecondition + ", then use --txn with --acknowledge-quiescence for this transaction only"
 	if len(marker.DeadmanLegs) > 0 {
-		detail += "; retained deadman work: " + describeRetained(store.RetainedDeadman{
+		detail += "; retained deadman work: " + describeRetained(recover, store.RetainedDeadman{
 			TransactionID: entry.TxnID, HostID: entry.HostID, FiresAt: marker.DeadmanFiresAt, Legs: marker.DeadmanLegs,
 		})
 	}
@@ -629,7 +629,7 @@ func (e *Engine) RecoverPreWriteCheck(ctx context.Context, transport api.Transpo
 	flagged := c.marker != nil && (c.marker.QuiescenceUnknown || (len(c.marker.DeadmanLegs) > 0 && !legsFirst))
 	switch {
 	case flagged && !acknowledging:
-		return refused([]RecoveryFinding{quiescenceFinding(entry, c.marker)})
+		return refused([]RecoveryFinding{quiescenceFinding(e.kensaCommand("recover"), entry, c.marker)})
 	case !flagged && acknowledging:
 		return nil, notFlaggedError(id)
 	}

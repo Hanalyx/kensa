@@ -523,7 +523,7 @@ func DefaultWithTransportFactory(ctx context.Context, storePath string, tf api.T
 // DefaultWithEngineOptions, and DefaultWithTransportFactory.
 func defaultService(ctx context.Context, storePath string, tf api.TransportFactory, engineOpts ...engine.Option) (*Service, error) {
 	if storePath == "" {
-		storePath = ".kensa/results.db"
+		storePath = store.DefaultPath
 	}
 	s, err := store.OpenSQLite(ctx, storePath)
 	if err != nil {
@@ -554,6 +554,8 @@ func defaultService(ctx context.Context, storePath string, tf api.TransportFacto
 		// engine takes this lock SHARED while a recover takes it EXCLUSIVE
 		// Keyed on the store path this service just opened.
 		engine.WithRecoverLock(store.RecoverLockPath(storePath)),
+		// Commands a refusal prints name this store.
+		engine.WithStorePath(storePath),
 		engine.WithDeadman(deadman.New(0, nil)),
 		engine.WithSigner(signer),
 		engine.WithEvents(bus),
