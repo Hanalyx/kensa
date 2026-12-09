@@ -1046,19 +1046,24 @@ spec:
                   unmarked target, for each refusal the store decides: unloadable
                   pre-states, a damaged safety record, mismatched pending steps, a
                   newer entry, another transaction's retained deadman work,
-                  quiescence unknown, an unfinished transaction on the host, and a
-                  newer transaction that may hold a change. In the engine, the
-                  pre-write check beside the rollback for a newer transaction, an
-                  already restored one, one whose every restorable step its run
-                  restored, and one with recorded residue; and a gate clearance
-                  judged against an unmarked and a freshly marked observation of the
-                  cleared machine.
+                  quiescence unknown, an unfinished transaction on the host, a
+                  newer transaction that may hold a change, and a newer change no
+                  rollback restores, with and without --accept-unrestorable naming
+                  it. In the engine, the pre-write check beside the rollback for a
+                  newer transaction, an already restored one, one whose every
+                  restorable step its run restored, one with recorded residue, and
+                  one under a newer change no rollback restores, with and without
+                  the acceptance; and a gate clearance judged against an unmarked
+                  and a freshly marked observation of the cleared machine.
           expected_output:
               assertions: |
                   Each CLI case refuses with its own reason; no marker write reaches
                   the target, nothing runs on it, the agent is not started, and the
-                  store is unchanged. The pre-write check refuses with the rollback's
-                  own refusal text in each engine case and runs no handler. The
+                  store is unchanged. With --accept-unrestorable naming the newer
+                  change, the marker is written once and the rollback restores the
+                  target and is reported partial. The pre-write check refuses with
+                  the rollback's own refusal text in each engine case, lets the
+                  accepted one through, and runs no handler. The
                   clearance admits the cleared machine's marked observation and
                   refuses the unmarked and freshly marked ones, as the recovery
                   itself does.
