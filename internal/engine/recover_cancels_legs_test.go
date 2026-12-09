@@ -243,8 +243,8 @@ func TestRecoveryCancelsRecordedLegsBeforeItClearsThem(t *testing.T) {
 		if err != nil || len(report.Results) != 0 || len(report.Refusals) != 1 {
 			t.Fatalf("recovery restored past an agent leg: %+v, %v", report, err)
 		}
-		if r := newWork(e, h); !gated(r) {
-			t.Fatalf("new work was admitted past an agent leg: %+v", r)
+		if r := newWork(e, h); !gated(r) || !strings.Contains(r.Error.Error(), "an acknowledgment releases it only once the target reports a boot id other than the one recorded at its arm, that is, after the host reboots") {
+			t.Fatalf("new work was admitted past an agent leg, or its refusal does not say a reboot releases it: %+v", r)
 		}
 	})
 	t.Run("a mixed acknowledgment that cannot confirm keeps every leg", func(t *testing.T) {

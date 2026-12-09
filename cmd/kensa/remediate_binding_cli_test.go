@@ -149,6 +149,9 @@ func TestCLIRemediateBindsTheAgentBeforeInstallingIt(t *testing.T) {
 				noCommands(t, agent.commands)
 				noCommands(t, plain.commands)
 			}
+			if done == remediateAfterMark && !tc.reachesAgent && !strings.Contains(errOut, "Kensa's instance marker (/var/lib/kensa/instance-id) and, if it was missing, its directory /var/lib/kensa,") {
+				t.Fatalf("a refusal after the marker write does not name the marker's directory:\n%s", errOut)
+			}
 			if tc.malformed && strings.Contains(errOut, "--sudo") {
 				t.Fatalf("a malformed marker's refusal points to --sudo, which cannot help:\n%s", errOut)
 			}
