@@ -247,6 +247,23 @@ func TestRecoveryCancelsRecordedLegsBeforeItClearsThem(t *testing.T) {
 			t.Fatalf("new work was admitted past an agent leg, or its refusal does not say a reboot releases it: %+v", r)
 		}
 	})
+	t.Run("recover without acknowledgment keeps an agent arm's sentinel", func(t *testing.T) {
+		timer := &recordedTimer{confirm: true}
+		s, e, h, id := setup(t, timer, false)
+		if err := s.RecordDeadman(ctx, id, []store.DeadmanLeg{{Scheduler: store.AgentArmingScheduler, JobID: id.String(), BootID: armedBoot}}, time.Time{}); err != nil {
+			t.Fatal(err)
+		}
+		timer.confirm = false
+		report, err := e.RecoverReport(ctx, NewFakeTransport(), "h")
+		if err != nil || len(report.Results) != 0 || len(report.Refusals) != 1 {
+			t.Fatalf("recovery restored past an agent arm's sentinel: %+v, %v", report, err)
+		}
+		r := newWork(e, h)
+		if !gated(r) || !strings.Contains(r.Error.Error(), "an arm of the kensa agent's deadman that was in progress for transaction "+id.String()) ||
+			!strings.Contains(r.Error.Error(), "after the host reboots") {
+			t.Fatalf("new work was admitted past an agent arm's sentinel, or its refusal does not name it and the reboot: %+v", r)
+		}
+	})
 	t.Run("a mixed acknowledgment that cannot confirm keeps every leg", func(t *testing.T) {
 		timer := &recordedTimer{}
 		s, e, _, id := setup(t, timer, true)
