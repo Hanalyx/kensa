@@ -241,10 +241,13 @@ func (s *Service) AgentLegReleaseNotes(ctx context.Context, txnID uuid.UUID) ([]
 
 // UnrestorableHoldersForSession returns the transactions on session sessID's
 // host that hold a change no rollback restores that a rollback of refs (the
-// session's plan, newest first) may write over, newest first: one outside
-// the session against every member, and a member of the session against the
-// members older than it. It is checked against the oldest of refs, so it
-// covers what the engine checks for each of them.
+// session's plan, newest first) may write over, newest first. A transaction
+// in refs counts only against the refs older than it. Any other transaction
+// counts against every one of refs: one outside the session, and also a
+// member of the session that is not in refs (one whose status is not
+// committed or staged, or whose files an earlier rollback restored), which
+// may over-refuse for a member newer than it. It is checked against the
+// oldest of refs, so it covers what the engine checks for each of them.
 func (s *Service) UnrestorableHoldersForSession(ctx context.Context, sessID uuid.UUID, refs []store.TxnRef) ([]store.NewerUnrestorable, error) {
 	if s.store == nil {
 		return nil, fmt.Errorf("kensa: service has no store")
@@ -256,8 +259,9 @@ func (s *Service) UnrestorableHoldersForSession(ctx context.Context, sessID uuid
 	if err != nil {
 		return nil, err
 	}
-	// refs is newest first. A member of the session counts only against the
-	// members older than it; a transaction outside the session against all.
+	// refs is newest first. A transaction in refs counts only against the
+	// refs older than it; any other transaction, a member of the session not
+	// in refs included, against all.
 	member := map[uuid.UUID]int{}
 	targetsOf := make([][]engine.RestoreTarget, len(refs))
 	for i, ref := range refs {
@@ -294,6 +298,16 @@ func (s *Service) NotRestored(ctx context.Context, txnID uuid.UUID) ([]string, e
 		return nil, fmt.Errorf("kensa: service has no store")
 	}
 	return s.store.NotRestored(ctx, txnID)
+}
+
+// UnrestorableMembers returns the members of session sessID whose record
+// holds a step no rollback restores, whatever their status, newest first
+// (see [store.SQLite.UnrestorableMembers]).
+func (s *Service) UnrestorableMembers(ctx context.Context, sessID uuid.UUID) ([]store.UnrestorableMember, error) {
+	if s.store == nil {
+		return nil, fmt.Errorf("kensa: service has no store")
+	}
+	return s.store.UnrestorableMembers(ctx, sessID)
 }
 
 // UnrestorableAccepted returns the notes recorded for txnID by a manual

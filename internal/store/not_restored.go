@@ -125,3 +125,56 @@ func (s *SQLite) NotRestored(ctx context.Context, txnID uuid.UUID) ([]string, er
 	}
 	return strings.Split(joined.String, ", "), nil
 }
+
+// UnrestorableMember is a member of a session whose record holds a step Kensa
+// cannot restore (see [SQLite.UnrestorableMembers]).
+type UnrestorableMember struct {
+	Ref    TxnRef
+	Status string
+	// Steps names each such step as "step N (mechanism)", in step order.
+	Steps []string
+}
+
+// UnrestorableMembers returns the members of session sessID whose record
+// holds a step of a mechanism in [HostUnrestorableMechanisms], whatever their
+// status, newest first: a recorded step, whatever its recorded success, or,
+// for a member that records no step (such as one kensa recover finished), a
+// pre-state marker of such a step. These are the steps the holder query
+// counts (see [SQLite.NewerUnrestorableOn]); no rollback undoes them, so
+// their effect may stay on the host whatever the member's status says.
+func (s *SQLite) UnrestorableMembers(ctx context.Context, sessID uuid.UUID) ([]UnrestorableMember, error) {
+	rows, err := s.db.QueryContext(ctx, `
+	    SELECT t.id, t.rule_id, t.status,
+	           COALESCE((SELECT GROUP_CONCAT(n.name, ', ') FROM (
+	               SELECT 'step ' || s.step_index || ' (' || s.mechanism || ')' AS name FROM steps s
+	                WHERE s.transaction_id = t.id AND `+unrestorableStep()+` ORDER BY s.step_index) n), ''),
+	           COALESCE((SELECT GROUP_CONCAT(n.name, ', ') FROM (
+	               SELECT DISTINCT p.step_index AS i, 'step ' || p.step_index || ' (' || p.mechanism || ')' AS name FROM pre_states p
+	                WHERE p.transaction_id = t.id AND `+unrestorableMarker()+` ORDER BY p.step_index) n), '')
+	      FROM transactions t
+	     WHERE t.session_id = ?
+	     ORDER BY t.start_seq IS NULL, t.start_seq DESC, t.started_at DESC`, sessID.String())
+	if err != nil {
+		return nil, fmt.Errorf("store: query a session's steps no rollback restores: %w", err)
+	}
+	defer rows.Close()
+	var found []UnrestorableMember
+	for rows.Next() {
+		var idStr, ruleID, status, steps, markers string
+		if err := markScan(rows.Scan(&idStr, &ruleID, &status, &steps, &markers)); err != nil {
+			return nil, err
+		}
+		if steps == "" {
+			steps = markers
+		}
+		if steps == "" {
+			continue
+		}
+		id, err := uuid.Parse(idStr)
+		if err != nil {
+			return nil, fmt.Errorf("store: parse txn id %q: %w: %w", idStr, ErrUndecodable, err)
+		}
+		found = append(found, UnrestorableMember{Ref: TxnRef{TxnID: id, RuleID: ruleID}, Status: status, Steps: strings.Split(steps, ", ")})
+	}
+	return found, rows.Err()
+}
