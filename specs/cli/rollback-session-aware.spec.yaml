@@ -356,8 +356,10 @@ spec:
               --txn, or the library's Rollback) MUST be
               refused, before any step of it is undone,
               when another transaction recorded under the
-              same host name applied a step Kensa cannot
-              restore (not capturable, and successful),
+              same host name ran a step Kensa cannot
+              restore (not capturable, whatever its
+              recorded success, since a step that failed
+              may have changed the host before it failed),
               started after it or cannot be ordered against
               it, and may have changed what the rollback
               restores, unless the operator names exactly
@@ -365,8 +367,9 @@ spec:
               (in the library, api.WithAcceptedUnrestorable).
               The status of that transaction does not
               matter: no rollback undoes such a step. A
-              command_exec, manual or any other such step
-              may change anything on the host, so one of
+              manual step runs nothing on the host and does
+              not count. A command_exec or any other such
+              step may change anything on the host, so one of
               them counts against every rollback; this
               host-wide scope is why a single newer
               command_exec makes an older rollback need the
@@ -381,7 +384,9 @@ spec:
               /etc/crypto-policies. The refusal names each
               such transaction (id, rule, status and
               mechanism) and the exact command with
-              --accept-unrestorable. A set that names any
+              --accept-unrestorable, naming the
+              transaction log with --db when it is not the
+              default. A set that names any
               other transaction, or any given when none is
               needed, is refused before any change. With
               --start, the session's own transactions are
@@ -392,11 +397,14 @@ spec:
               success, naming those transactions; when its
               own outcome is recorded, the acceptance is
               recorded with it, and --start goes on to the
-              older transactions. The text output of kensa
-              history, rollback --info and rollback --list
-              --detail marks a transaction whose recorded
-              rollback ran this way; history names the
-              newer transactions. This check comes after
+              older transactions. The acceptance is
+              recorded in the same write as the rollback's
+              outcome, or not at all. The text output of
+              kensa history, rollback --info and rollback
+              --list --detail marks a transaction whose
+              recorded rollback ran this way, beside any
+              other recorded outcome mark; history names
+              the newer transactions. This check comes after
               the one in C-12.
           type: business
           enforcement: error
@@ -666,31 +674,41 @@ spec:
               transaction on the same host is refused, with
               nothing changed, naming the newer transaction,
               its rule and mechanism and the command with
-              --accept-unrestorable; that command, run as
+              --accept-unrestorable, with --db when the log
+              is not the default; that command, run as
               printed with --txn or --start, restores the
               older change and is reported partial naming
               the newer one (--start: partial, accepted, and
-              non-zero exit), with the acceptance recorded.
+              non-zero exit), with the acceptance recorded
+              in the same write as the outcome: when that
+              write fails, neither is recorded and the
+              command can be run again.
               A set naming another transaction, one more
               than needed, or one given when none is needed
               is refused with nothing changed; the flag
               outside --start or --txn, or a value that is
-              not an id, is a usage error. A newer member of
+              not an id, is a usage error, given before the
+              host is reached. A newer member of
               the session being rolled back does not count.
               A newer grub step counts only over a saved
               state naming /etc/default/grub, /etc/kernel,
               /boot or /etc/grub2*, also through "." or ".."
               (not over file content that mentions /boot), a
               subpolicy only over crypto_policy_set or
-              /etc/crypto-policies, and a change on another
-              host, an older one, or one that failed to
-              apply never counts. The text output of
-              history, --info and --list --detail marks the
-              accepted transaction, and history names the
+              /etc/crypto-policies. A newer step recorded
+              as failed counts; a newer manual step, a
+              change on another host, or an older one never
+              counts. The text output of history, --info and
+              --list --detail marks the accepted
+              transaction, beside the runtime-residue mark
+              when both are recorded, and history names the
               newer one. Locked by
               TestRollback_AnUnrestorableNewerChangeNeedsTheNamedAcceptance,
               TestRollback_TheAcceptedOutcomeIsShownInTheTextDisplays,
+              TestRollback_AnAcceptedRollbackWithRuntimeResidueShowsBoth,
+              TestRollback_TxnChecksTheAcceptanceBeforeReachingTheHost,
               TestAnOlderRollbackUnderAnUnrestorableNewerChangeIsRefusedOrPartial,
+              TestTheAcceptanceIsRecordedWithTheRollbackOrNotAtAll,
               TestAStaleAcceptanceIsRefusedBeforeAnyChange
               and TestOnlyANewerUnrestorableChangeThatCanReachTheRestoredStateCounts.
           references_constraints: [C-13]

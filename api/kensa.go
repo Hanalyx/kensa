@@ -534,6 +534,18 @@ func remediateWithOptionalOverrides(ctx context.Context, scanner ScannerBackend,
 // its status, the files it wrote stay restored, and its running state is
 // left for the remedy the result names. A rollback of an older
 // transaction then no longer waits for it.
+// After those checks, the rollback is refused before any step is undone
+// when another transaction recorded under the same host name ran a step
+// Kensa cannot restore (not capturable and not manual, whatever its
+// recorded success) that may reach what this rollback restores, and
+// started after txnID or cannot be ordered against it. No rollback undoes
+// such a step. The error names each such transaction and the command with
+// --accept-unrestorable. Under a context from [WithAcceptedUnrestorable]
+// naming exactly those transactions, the rollback proceeds: the result has
+// Success false and PartialRestore set, its detail names them, and the
+// acceptance is recorded in the same write as the rollback's outcome. An
+// acceptance that names any other transaction, or one given when none is
+// needed, is refused before any change.
 // This refusal can return an error even when no inverse ran.
 //
 // Rollback does not check that host reaches the machine the transaction

@@ -309,16 +309,18 @@ unreleased development build of this change) or one edited by hand. There:
   which of two transactions recorded before this release came last, it
   undoes neither; check the host by hand. The same refusal applies to
   `--start`.
-- a newer transaction recorded under the same host name that applied a step
-  Kensa cannot restore, such as a `command_exec`, which the rollback may write
-  over. No rollback undoes such a step, so rolling it back first does not
+- a newer transaction recorded under the same host name that ran a step Kensa
+  cannot restore, such as a `command_exec`, which the rollback may write over,
+  even if that step was recorded as failed: it may have changed the host before
+  it failed. A `manual` step runs nothing on the host and does not count. No rollback undoes such a step, so rolling it back first does not
   help. The refusal names each such transaction, its rule and mechanism, and
   the command to run instead: the same rollback with
-  `--accept-unrestorable=<id>[,<id>]`, naming exactly those transactions. That
+  `--accept-unrestorable=<id>[,<id>]`, naming exactly those transactions, and
+  with `--db` when the transaction log is not the default one. That
   rollback restores the older change and is reported partial, naming them; it
   is never reported as a success. A set that names any other transaction, or
   one given when none is needed, is refused before anything changes. A
-  `command_exec` or `manual` step may change anything on the host, so a single
+  `command_exec` step may change anything on the host, so a single
   newer one makes every older rollback on that host need the flag. A
   `grub_parameter_set` or `grub_parameter_remove` step counts only against a
   change whose saved state names a path under `/etc/default/grub`,
@@ -328,8 +330,9 @@ unreleased development build of this change) or one edited by hand. There:
   before anything changes, and an accepted rollback is listed as partial and
   accepted while `--start` goes on to the older transactions. The text output
   of `kensa history`, `kensa rollback --info` and `kensa rollback --list
-  --detail` marks a transaction rolled back this way, and `kensa history`
-  names the newer transactions. Check the host
+  --detail` marks a transaction rolled back this way, also when its status
+  stays `committed` because running state was not reconciled, and `kensa
+  history` names the newer transactions. Check the host
   with `kensa check` afterwards, and remediate again where the newer change
   is still needed.
 

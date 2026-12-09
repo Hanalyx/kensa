@@ -175,7 +175,9 @@ func (e *Engine) rollbackTransaction(ctx context.Context, transport api.Transpor
 	preStates := record.PreStates
 
 	if len(accepted) > 0 {
-		defer func() { res = e.unrestorableAcceptedOutcome(ctx, record.ID, res, accepted) }()
+		note := UnrestorableAcceptedNote(accepted)
+		ctx = store.WithUnrestorableAcceptedNote(ctx, note)
+		defer func() { res = unrestorableAcceptedOutcome(res, note) }()
 	}
 
 	rbResults := e.rollback(ctx, transport, applyResults, preStates, "manual")
@@ -816,26 +818,14 @@ func (e *Engine) runtimeResidueOutcome(ctx context.Context, id uuid.UUID, all, r
 	}
 }
 
-type unrestorableAcceptedStore interface {
-	PersistUnrestorableAccepted(context.Context, uuid.UUID, string, time.Time) error
-}
-
 // unrestorableAcceptedOutcome turns the result of a rollback that proceeded
-// past accepted newer changes Kensa cannot restore into a partial naming
-// them: the rollback may have written over those changes, so it is never a
-// success. When the rollback's own outcome was recorded (all steps restored,
-// or runtime residue), the note is recorded with it.
-func (e *Engine) unrestorableAcceptedOutcome(ctx context.Context, id uuid.UUID, res *api.RollbackResult, accepted []store.NewerUnrestorable) *api.RollbackResult {
+// past accepted newer changes Kensa cannot restore into a partial carrying
+// note, which names them: the rollback may have written over those changes,
+// so it is never a success. The note is recorded with the rollback's own
+// outcome, in the same write (see [store.WithUnrestorableAcceptedNote]).
+func unrestorableAcceptedOutcome(res *api.RollbackResult, note string) *api.RollbackResult {
 	if res == nil {
 		return nil
-	}
-	note := UnrestorableAcceptedNote(accepted)
-	recorded := res.Success
-	if !recorded && res.PartialRestore {
-		if rs, ok := e.store.(runtimeResidueStore); ok {
-			standing, err := rs.RuntimeResidueStanding(ctx, id)
-			recorded = err == nil && standing
-		}
 	}
 	out := *res
 	if out.Success {
@@ -846,15 +836,6 @@ func (e *Engine) unrestorableAcceptedOutcome(ctx context.Context, id uuid.UUID, 
 		}
 	} else {
 		out.Detail = out.Detail + "; " + note
-	}
-	if recorded {
-		if us, ok := e.store.(unrestorableAcceptedStore); ok {
-			pc, done := ownedPhase(ctx, persistBudget)
-			defer done()
-			if err := us.PersistUnrestorableAccepted(pc, id, note, time.Now().UTC()); err != nil {
-				out.Detail += fmt.Sprintf("; WARNING: recording that this rollback ran past those changes failed: %v", err)
-			}
-		}
 	}
 	return &out
 }

@@ -806,7 +806,7 @@ func TestARunPartialRestoreStillHoldsAnOlderRollback(t *testing.T) {
 func TestTheByStepRefusalSaysAnUnrestorableEffectRemains(t *testing.T) {
 	t.Run("cli-rollback-session-aware/AC-22", func(t *testing.T) {})
 	f := newValueFixture(t)
-	res := f.run(t, f.validating, "web1", false, "noncap", "val_n")
+	res := f.run(t, f.validating, "web1", false, "grub_parameter_set", "val_n")
 	if res.Status != api.StatusPartiallyApplied || f.newer.rollbacks != 1 {
 		t.Fatalf("fixture: status %s, newer rollbacks %d", res.Status, f.newer.rollbacks)
 	}

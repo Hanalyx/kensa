@@ -29,11 +29,14 @@ type unrestorableScope struct {
 // /etc/kernel (cmdline, read by kernel-install on BLS systems) or the boot
 // entries and grub.cfg under /boot, which /etc/grub2.cfg and
 // /etc/grub2-efi.cfg link to on EL systems; a crypto subpolicy is applied over the
-// policy that crypto_policy_set records, in /etc/crypto-policies. Any other
-// such mechanism (command_exec, manual, or one this table does not know)
-// may change anything on the host.
+// policy that crypto_policy_set records, in /etc/crypto-policies. A manual
+// step runs nothing on the host, so it reaches nothing (the store leaves it
+// out already). Any other such mechanism (command_exec, or one this table
+// does not know) may change anything on the host.
 func scopeOf(m string) unrestorableScope {
 	switch m {
+	case "manual":
+		return unrestorableScope{}
 	case "grub_parameter_set", "grub_parameter_remove":
 		return unrestorableScope{prefixes: []string{"/etc/default/grub", "/etc/kernel/", "/etc/grub2", "/boot/"}}
 	case "crypto_policy_subpolicy":
@@ -124,6 +127,26 @@ func namesPathUnder(v reflect.Value, prefixes []string, depth int) bool {
 	return false
 }
 
+type rollbackCommandKey struct{}
+
+// WithRollbackCommand returns ctx carrying the command that starts a
+// rollback on the transaction log in use, such as
+// "kensa --db /srv/kensa/results.db rollback". A refusal that advises a
+// rollback command prints it, so the command runs as printed. Without it
+// the refusal prints "kensa rollback".
+func WithRollbackCommand(ctx context.Context, command string) context.Context {
+	return context.WithValue(ctx, rollbackCommandKey{}, command)
+}
+
+// RollbackCommand is the command [WithRollbackCommand] set on ctx, or
+// "kensa rollback".
+func RollbackCommand(ctx context.Context) string {
+	if c, _ := ctx.Value(rollbackCommandKey{}).(string); c != "" {
+		return c
+	}
+	return "kensa rollback"
+}
+
 type rollbackSessionKey struct{}
 
 // WithRollbackSession marks ctx as the rollback of session sessID by
@@ -179,9 +202,24 @@ func RestoreTargetsOf(applyResults []api.StepResult, preStates []api.PreState) [
 	return out
 }
 
+// RestoreTargetsForRecord is what a manual rollback of record may restore,
+// as [Engine.RollbackTransaction] builds it before its checks: the steps
+// that applied, plus the steps its safety record marker still lists as
+// pending, which the rollback restores from their captured pre-states. The
+// --start pre-check uses it so that it sees every target a member's own
+// check can see.
+func RestoreTargetsForRecord(record *api.TransactionRecord, marker *store.Resolution) []RestoreTarget {
+	steps := append([]api.StepResult(nil), record.Steps...)
+	if ownPending(record, marker) {
+		pending, _ := pendingSet(marker.Pending, record.PreStates)
+		steps = withPending(steps, record.PreStates, pending)
+	}
+	return RestoreTargetsOf(steps, record.PreStates)
+}
+
 // unrestorableNewerCheck refuses a manual rollback of target, before any
 // change, while a newer transaction on its host, or one that cannot be
-// ordered against it, applied a change Kensa cannot restore that restoring
+// ordered against it, ran a step Kensa cannot restore that restoring
 // target may write over, unless the caller accepted exactly those
 // transactions (see [api.WithAcceptedUnrestorable]). Rolling such a
 // transaction back first does not help: no rollback undoes that change.
@@ -203,7 +241,7 @@ func (e *Engine) unrestorableNewerCheck(ctx context.Context, keys []string, targ
 		return nil, nil
 	}
 	if !AcceptanceCovers(accepted, holders, !inSession) {
-		return nil, &NewerTransactionError{msg: UnrestorableNewerAdvice(fmt.Sprintf("transaction %s", target), fmt.Sprintf("kensa rollback --txn %s", target), holders, accepted)}
+		return nil, &NewerTransactionError{msg: UnrestorableNewerAdvice(fmt.Sprintf("transaction %s", target), fmt.Sprintf("%s --txn %s", RollbackCommand(ctx), target), holders, accepted)}
 	}
 	return holders, nil
 }
@@ -238,7 +276,7 @@ func AcceptanceCovers(accepted []uuid.UUID, holders []store.NewerUnrestorable, e
 // that does not match is reported as stale.
 func UnrestorableNewerAdvice(subject, command string, holders []store.NewerUnrestorable, accepted []uuid.UUID) string {
 	if len(holders) == 0 {
-		return fmt.Sprintf("%s is not rolled back and nothing was changed: --accept-unrestorable names transactions that no longer hold a change this rollback could write over; run %s again without it, with the same connection flags", subject, command)
+		return fmt.Sprintf("%s is not rolled back and nothing was changed: --accept-unrestorable names transactions that do not hold a change this rollback could write over; run %s again without it, with the same connection flags", subject, command)
 	}
 	names := make([]string, 0, len(holders))
 	ids := make([]string, 0, len(holders))
@@ -255,7 +293,7 @@ func UnrestorableNewerAdvice(subject, command string, holders []store.NewerUnres
 	if len(accepted) > 0 {
 		stale = "; the transactions --accept-unrestorable named do not match these"
 	}
-	return fmt.Sprintf("%s is not rolled back and nothing was changed: newer transactions on the same host applied changes Kensa cannot restore, and restoring its saved state may write over them: %s%s. No rollback undoes those changes, so rolling them back first does not help. To roll it back anyway, accepting that it may write over them, run: %s --accept-unrestorable=%s with the same connection flags; the rollback is then reported partial and names them",
+	return fmt.Sprintf("%s is not rolled back and nothing was changed: newer transactions on the same host ran steps Kensa cannot restore, which may have changed the host even when recorded as failed, and restoring its saved state may write over those changes: %s%s. No rollback undoes those changes, so rolling them back first does not help. To roll it back anyway, accepting that it may write over them, run: %s --accept-unrestorable=%s with the same connection flags; the rollback is then reported partial and names them",
 		subject, strings.Join(names, ", "), stale, command, strings.Join(ids, ","))
 }
 

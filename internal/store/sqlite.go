@@ -680,6 +680,11 @@ func (s *SQLite) persistRollback(ctx context.Context, txnID uuid.UUID, results [
 		}
 	}
 
+	if !resumed {
+		if err := insertAcceptedNote(ctx, tx, txnID, rolledBackAt); err != nil {
+			return s.busy(err)
+		}
+	}
 	return s.busy(tx.Commit())
 }
 

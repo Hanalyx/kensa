@@ -107,6 +107,23 @@ func toListSessionRows(ctx context.Context, s *store.SQLite, sessions []*store.S
 // was accepted past may have been written over.
 const acceptedUnrestorableLabel = "with --accept-unrestorable past changes Kensa cannot restore"
 
+// sessionTxnMarks is the parenthesized note after a transaction's status in
+// the --info and --list --detail text: each recorded rollback outcome the
+// status alone does not show, or nothing.
+func sessionTxnMarks(t store.SessionTxn) string {
+	var marks []string
+	if t.FilesRestored {
+		marks = append(marks, "files restored; running state not reconciled")
+	}
+	if t.AcceptedUnrestorable {
+		marks = append(marks, acceptedUnrestorableLabel)
+	}
+	if len(marks) == 0 {
+		return ""
+	}
+	return " (" + strings.Join(marks, "; ") + ")"
+}
+
 func writeRollbackListText(ctx context.Context, s *store.SQLite, w io.Writer, sessions []*store.Session, detail bool) {
 	fmt.Fprintln(w, "kensa rollback --list")
 	if len(sessions) == 0 {
@@ -134,15 +151,7 @@ func writeRollbackListText(ctx context.Context, s *store.SQLite, w io.Writer, se
 				continue
 			}
 			for _, t := range txns {
-				if t.AcceptedUnrestorable {
-					fmt.Fprintf(w, "    - %-40s %s (%s)\n", t.RuleID, t.Status, acceptedUnrestorableLabel)
-					continue
-				}
-				if t.FilesRestored {
-					fmt.Fprintf(w, "    - %-40s %s (files restored; running state not reconciled)\n", t.RuleID, t.Status)
-					continue
-				}
-				fmt.Fprintf(w, "    - %-40s %s\n", t.RuleID, t.Status)
+				fmt.Fprintf(w, "    - %-40s %s%s\n", t.RuleID, t.Status, sessionTxnMarks(t))
 			}
 		}
 	}
@@ -229,15 +238,7 @@ func writeRollbackInfoText(w io.Writer, sess *store.Session, txns []store.Sessio
 		fmt.Fprintln(w, "\n  transactions:")
 	}
 	for _, t := range txns {
-		if t.AcceptedUnrestorable {
-			fmt.Fprintf(w, "    %-40s %s (%s)\n", t.RuleID, t.Status, acceptedUnrestorableLabel)
-			continue
-		}
-		if t.FilesRestored {
-			fmt.Fprintf(w, "    %-40s %s (files restored; running state not reconciled)\n", t.RuleID, t.Status)
-			continue
-		}
-		fmt.Fprintf(w, "    %-40s %s\n", t.RuleID, t.Status)
+		fmt.Fprintf(w, "    %-40s %s%s\n", t.RuleID, t.Status, sessionTxnMarks(t))
 	}
 }
 
@@ -383,7 +384,7 @@ func sessionRollbackPlan(ctx context.Context, svc *kensa.Service, sessID uuid.UU
 	if last >= 0 {
 		return store.SessionRollbackPlan{}, errors.New(engine.NewerRevertibleSessionAdvice(sessID.String(), found[:last+1]))
 	}
-	// A transaction outside the session that applied a change Kensa cannot
+	// A transaction outside the session that ran a step Kensa cannot
 	// restore, which rolling the session back may write over, is refused
 	// unless --accept-unrestorable names exactly those transactions. Checked
 	// here against the whole session, so no member is refused for it after
@@ -394,7 +395,7 @@ func sessionRollbackPlan(ctx context.Context, svc *kensa.Service, sessID uuid.UU
 	}
 	accepted := api.AcceptedUnrestorable(ctx)
 	if (len(holders) > 0 || len(accepted) > 0) && !engine.AcceptanceCovers(accepted, holders, true) {
-		return store.SessionRollbackPlan{}, errors.New(engine.UnrestorableNewerAdvice(fmt.Sprintf("session %s", sessID), fmt.Sprintf("kensa rollback --start %s", sessID), holders, accepted))
+		return store.SessionRollbackPlan{}, errors.New(engine.UnrestorableNewerAdvice(fmt.Sprintf("session %s", sessID), fmt.Sprintf("%s --start %s", engine.RollbackCommand(ctx), sessID), holders, accepted))
 	}
 	return plan, nil
 }

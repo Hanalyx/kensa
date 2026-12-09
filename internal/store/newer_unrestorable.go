@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -12,7 +11,7 @@ import (
 	"github.com/google/uuid"
 )
 
-// NewerUnrestorable is a transaction that applied a step Kensa cannot
+// NewerUnrestorable is a transaction that ran a step Kensa cannot
 // restore and that started after the transaction being rolled back, or
 // cannot be ordered against it. Mechanisms lists the mechanisms of those
 // steps, sorted.
@@ -21,13 +20,23 @@ type NewerUnrestorable struct {
 	Mechanisms []string
 }
 
+// unrestorableStep is the SQL test, on steps aliased s, for a step Kensa
+// cannot restore that may have changed the host (see
+// [SQLite.NewerUnrestorableOn]).
+const unrestorableStep = `s.capturable = 0 AND s.mechanism <> 'manual'`
+
 // NewerUnrestorableOn returns the transactions recorded under any of the
-// host keys, other than target, that applied a step Kensa cannot restore
-// (a step that is not capturable and succeeded) and started after target,
-// or cannot be ordered against it, newest first. The status of such a
-// transaction does not matter: no rollback, its run's own or a manual one,
-// undoes that step, so its effect stays on the host whatever the
-// transaction's status says. An empty key matches every host.
+// host keys, other than target, that ran a step Kensa cannot restore and
+// started after target, or cannot be ordered against it, newest first. Such
+// a step is one that is not capturable and was handed to its handler (a
+// step row exists only for those), whatever its recorded success: a step
+// that failed may have changed the host before it failed, and one whose
+// completion was lost may have finished, and the log cannot tell those from
+// a step that changed nothing. A manual step is left out: its handler runs
+// nothing on the host. The status of such a transaction does not matter:
+// no rollback, its run's own or a manual one, undoes that step, so its
+// effect may stay on the host whatever the transaction's status says. An
+// empty key matches every host.
 //
 // Restoring target's pre-state can write over that effect. Which of these
 // a rollback of target must answer for is decided by the caller, from the
@@ -55,12 +64,12 @@ func (s *SQLite) NewerUnrestorableOn(ctx context.Context, keys []string, target 
 		rows, err := s.db.QueryContext(ctx, `
 	        SELECT t.id, t.status, t.rule_id, t.host_id, COALESCE(t.session_id, ''), t.start_seq, t.started_at,
 	               (SELECT GROUP_CONCAT(DISTINCT s.mechanism) FROM steps s
-	                 WHERE s.transaction_id = t.id AND s.capturable = 0 AND s.success = 1)
+	                 WHERE s.transaction_id = t.id AND `+unrestorableStep+`)
 	          FROM transactions t
 	         WHERE t.id <> ?
 	           AND (? = '' OR t.host_id = ?)
 	           AND EXISTS (SELECT 1 FROM steps s
-	                        WHERE s.transaction_id = t.id AND s.capturable = 0 AND s.success = 1)`,
+	                        WHERE s.transaction_id = t.id AND `+unrestorableStep+`)`,
 			target.String(), key, key)
 		if err != nil {
 			return nil, fmt.Errorf("store: read transactions with unrestorable steps on host %q: %w", key, err)
@@ -122,36 +131,50 @@ func (s *SQLite) NewerUnrestorableForTxn(ctx context.Context, txnID uuid.UUID) (
 
 // SourceUnrestorableAccepted is the rollback_events source of the note a
 // manual rollback records when it proceeded, by the operator's acceptance,
-// past newer transactions that applied changes Kensa cannot restore. Its
+// past newer transactions that ran steps Kensa cannot restore. Its
 // detail names them; its step index is -1, since it is about the whole
 // rollback, and success is 0, since the rollback may have written over
 // those changes.
 const SourceUnrestorableAccepted = "unrestorable_accepted"
 
-// PersistUnrestorableAccepted records note for txnID's rollback under
-// [SourceUnrestorableAccepted].
-func (s *SQLite) PersistUnrestorableAccepted(ctx context.Context, txnID uuid.UUID, note string, at time.Time) error {
-	if txnID == uuid.Nil {
-		return errors.New("store: PersistUnrestorableAccepted requires a non-nil transaction id")
+type acceptedNoteKey struct{}
+
+// WithUnrestorableAcceptedNote returns ctx carrying note, the record of a
+// manual rollback that runs with --accept-unrestorable past newer changes
+// Kensa cannot restore. The write that records that rollback's outcome
+// ([SQLite.PersistRollback], [SQLite.PersistWholeRollback] or
+// [SQLite.PersistRuntimeResidue]) records the note in the same SQL
+// transaction, under [SourceUnrestorableAccepted], so the outcome is never
+// recorded without it.
+func WithUnrestorableAcceptedNote(ctx context.Context, note string) context.Context {
+	return context.WithValue(ctx, acceptedNoteKey{}, note)
+}
+
+// insertAcceptedNote records, within tx, the note ctx carries (see
+// [WithUnrestorableAcceptedNote]) for txnID's rollback. Without one it
+// records nothing.
+func insertAcceptedNote(ctx context.Context, tx *sql.Tx, txnID uuid.UUID, at time.Time) error {
+	note, _ := ctx.Value(acceptedNoteKey{}).(string)
+	if note == "" {
+		return nil
 	}
-	_, err := s.db.ExecContext(ctx, `
+	if _, err := tx.ExecContext(ctx, `
         INSERT INTO rollback_events (transaction_id, step_index, source, executed_at, success, detail)
-        SELECT id, -1, ?, ?, 0, ? FROM transactions WHERE id = ?`,
-		SourceUnrestorableAccepted, at.UTC().Format(time.RFC3339Nano), note, txnID.String())
-	if err != nil {
-		return s.busy(fmt.Errorf("store: record the accepted rollback of %s: %w", txnID, err))
+        VALUES (?, -1, ?, ?, 0, ?)`,
+		txnID.String(), SourceUnrestorableAccepted, at.UTC().Format(time.RFC3339Nano), note); err != nil {
+		return fmt.Errorf("store: record that the rollback of %s ran past changes Kensa cannot restore: %w", txnID, err)
 	}
 	return nil
 }
 
-// UnrestorableAccepted returns the notes recorded for txnID under
-// [SourceUnrestorableAccepted], oldest first.
 // acceptedUnrestorable is the SQL test, on transactions aliased t, that an
 // unrestorable_accepted outcome is recorded for t.
 const acceptedUnrestorable = `EXISTS (
 	SELECT 1 FROM rollback_events r
 	 WHERE r.transaction_id = t.id AND r.source = '` + SourceUnrestorableAccepted + `')`
 
+// UnrestorableAccepted returns the notes recorded for txnID under
+// [SourceUnrestorableAccepted], oldest first.
 func (s *SQLite) UnrestorableAccepted(ctx context.Context, txnID uuid.UUID) ([]string, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT detail FROM rollback_events WHERE transaction_id = ? AND source = ? ORDER BY executed_at`, txnID.String(), SourceUnrestorableAccepted)
 	if err != nil {

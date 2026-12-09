@@ -380,6 +380,9 @@ func (s *SQLite) PersistRuntimeResidue(ctx context.Context, txnID uuid.UUID, res
 			return s.busy(fmt.Errorf("store: insert rollback event (step %d): %w", r.StepIndex, err))
 		}
 	}
+	if err := insertAcceptedNote(ctx, tx, txnID, rolledBackAt); err != nil {
+		return s.busy(err)
+	}
 	return s.busy(tx.Commit())
 }
 
