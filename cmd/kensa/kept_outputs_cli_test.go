@@ -477,3 +477,43 @@ func TestATargetRetryKeepsTheKeptOutputsAcceptance(t *testing.T) {
 		t.Errorf("a recover command takes the acceptance: %s", got)
 	}
 }
+
+// In agent mode, kensa rollback --txn ID --accept-target TOKEN, on a
+// machine without an instance marker, of a transaction whose rollback over
+// direct SSH kept the audit outputs, is refused before the marker write:
+// the machine receives no marker, the agent is not started, no row is
+// written, the transaction stays committed, and the refusal names the
+// direct SSH command on the same store with the same token.
+//
+// @spec cli-rollback-session-aware
+// @ac AC-24
+func TestAnAgentModeAcceptTargetOverAKeptPartialWritesNoMarker(t *testing.T) {
+	t.Run("cli-rollback-session-aware/AC-24", func(t *testing.T) {})
+	dbPath, txn := keptOutputsCLIFixture(t, cliProbeCase(), true)
+	dir := filepath.Dir(dbPath)
+	a := newMarkRoute(t, dir, "a", unmarkedFixture())
+	installMarkRoutes(t, dir, a, a)
+	agent := installFakeAgent(t)
+	id := txn.ID.String()
+	token := tokenFor(txn.ID, unmarkedFixture())
+	before := eventRows(t, dbPath)
+
+	code, out, errOut := runCLICapture(t, "--db", dbPath, "rollback", "--txn", id, "--host", "fixture.invalid", "--user", "fixture", "--accept-target", token)
+	want := "KENSA_NO_AGENT=1 " + rollbackCommandFor(dbPath) + " --accept-target " + shellWord(token) + " --txn " + id + " --host fixture.invalid"
+	if code == 0 {
+		t.Fatalf("not refused:\n%s\n%s", out, errOut)
+	}
+	if !strings.Contains(errOut, want) {
+		t.Errorf("the refusal does not name %q:\n%s", want, errOut)
+	}
+	unmarkedUntouched(t, a)
+	if opened, rollbacks := agent.counts(); opened != 0 || rollbacks != 0 {
+		t.Errorf("the refused rollback opened the agent %d time(s) and rolled back %d time(s)", opened, rollbacks)
+	}
+	if eventRows(t, dbPath) != before {
+		t.Error("the refused rollback wrote a row")
+	}
+	if st := statuses(t, dbPath, []uuid.UUID{txn.ID}); st[0] != api.StatusCommitted {
+		t.Errorf("the refused transaction's status changed: %v", st)
+	}
+}

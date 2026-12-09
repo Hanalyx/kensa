@@ -323,6 +323,16 @@ func TestAnAgentModeRollbackOverAKeptPartialIsRefused(t *testing.T) {
 			t.Fatalf("the pre-write check does not refuse: %v", err)
 		}
 	})
+	// The CLI's pre-write check builds its engine with no agent client,
+	// only WithAgentRequired.
+	t.Run("pre-write check, agent required only", func(t *testing.T) {
+		e := New(WithStore(f.s), WithAgentRequired())
+		err := e.RollbackPreWriteRefusal(f.ctx, NewFakeTransport(), newer, FakeObservedIdentity(FakeTargetIdentity))
+		var ae *KeptOutputsAgentModeError
+		if !errors.As(err, &ae) {
+			t.Fatalf("the pre-write check does not refuse: %v", err)
+		}
+	})
 	if agent.rollbacks != 0 || f.handlers["audit_rule_set"].RollbackCalls != calls || f.eventCount(t, newer.ID, "") != rows {
 		t.Errorf("a refused rollback reached the agent (%d) or a handler, or wrote a row", agent.rollbacks)
 	}

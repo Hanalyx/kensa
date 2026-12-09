@@ -2075,7 +2075,10 @@ func rollbackPreWriteRefusal(ctx context.Context, dbPath string, tr api.Transpor
 	if err != nil {
 		return err
 	}
-	return engine.New(engine.WithStore(s), engine.WithStorePath(printedStorePath(dbPath))).RollbackPreWriteRefusal(ctx, tr, record, wouldBe)
+	// Its only caller runs in agent mode; the engine must know that, or the
+	// agent-mode refusals of the store checks do not run before the marker
+	// write.
+	return engine.New(engine.WithStore(s), engine.WithStorePath(printedStorePath(dbPath)), engine.WithAgentRequired()).RollbackPreWriteRefusal(ctx, tr, record, wouldBe)
 }
 
 // buildRollbackHostCfg validates --host / strict-host-keys

@@ -119,6 +119,9 @@ var ErrNoKeptOutputs = errors.New("no rollback of this transaction is recorded a
 type KeptOutputsAgentModeError struct {
 	TransactionID uuid.UUID
 	Host          string
+	// Command starts a rollback on the transaction log in use, as
+	// [RollbackCommand] gives it; empty means "kensa rollback".
+	Command string
 }
 
 func (e *KeptOutputsAgentModeError) Error() string {
@@ -126,7 +129,11 @@ func (e *KeptOutputsAgentModeError) Error() string {
 	if host == "" {
 		host = "HOST"
 	}
-	return fmt.Sprintf("manual rollback refused before any change: a rollback of transaction %s over direct SSH kept the audit outputs (/etc/audit/audit.rules or audit.rules.prev), and a rollback through the agent does not check those files, so it would record them as restored; roll it back over direct SSH with KENSA_NO_AGENT=1 kensa rollback --txn %s --host %s (with your usual connection flags), which checks them again; nothing was changed", e.TransactionID, e.TransactionID, host)
+	command := e.Command
+	if command == "" {
+		command = "kensa rollback"
+	}
+	return fmt.Sprintf("manual rollback refused before any change: a rollback of transaction %s over direct SSH kept the audit outputs (/etc/audit/audit.rules or audit.rules.prev), and a rollback through the agent does not check those files, so it would record them as restored; roll it back over direct SSH with KENSA_NO_AGENT=1 %s --txn %s --host %s (with your usual connection flags), which checks them again; nothing was changed", e.TransactionID, command, e.TransactionID, host)
 }
 
 // keptOutputsChecks refuses, before any change, a rollback of a transaction
@@ -150,7 +157,7 @@ func (e *Engine) keptOutputsChecks(ctx context.Context, record *api.TransactionR
 				return fmt.Errorf("manual rollback refused before any change: read the outcome of an earlier rollback of %s: %w%s", id, err, rollbackFault(err))
 			}
 			if recorded {
-				return &KeptOutputsAgentModeError{TransactionID: id, Host: record.HostID}
+				return &KeptOutputsAgentModeError{TransactionID: id, Host: record.HostID, Command: RollbackCommand(ctx)}
 			}
 		}
 	}
@@ -169,7 +176,7 @@ func (e *Engine) keptOutputsChecks(ctx context.Context, record *api.TransactionR
 		return fmt.Errorf("manual rollback refused before any change: read the outcome of an earlier rollback of %s: %w%s", id, err, rollbackFault(err))
 	}
 	if !recorded {
-		return fmt.Errorf("manual rollback refused before any change: --accept-kept-outputs=%s: %w; run KENSA_NO_AGENT=1 kensa rollback --txn %s without it first, and read the files its partial names; nothing was changed", id, ErrNoKeptOutputs, id)
+		return fmt.Errorf("manual rollback refused before any change: --accept-kept-outputs=%s: %w; run KENSA_NO_AGENT=1 %s --txn %s without it first, and read the files its partial names; nothing was changed", id, ErrNoKeptOutputs, RollbackCommand(ctx), id)
 	}
 	return nil
 }
@@ -210,10 +217,11 @@ func (e *Engine) keptOutputsOutcome(ctx context.Context, record *api.Transaction
 		pc, done := ownedPhase(ctx, persistBudget)
 		err := ks.PersistKeptOutputs(pc, record.ID, all, at)
 		done()
-		cmd := fmt.Sprintf("KENSA_NO_AGENT=1 kensa rollback --txn %s --host HOST --accept-kept-outputs=%s", record.ID, record.ID)
-		if record.HostID != "" {
-			cmd = fmt.Sprintf("KENSA_NO_AGENT=1 kensa rollback --txn %s --host %s --accept-kept-outputs=%s", record.ID, record.HostID, record.ID)
+		host := record.HostID
+		if host == "" {
+			host = "HOST"
 		}
+		cmd := fmt.Sprintf("KENSA_NO_AGENT=1 %s --txn %s --host %s --accept-kept-outputs=%s", RollbackCommand(ctx), record.ID, host, record.ID)
 		detail = "the rule's files are restored, but the audit outputs were not given back: " + strings.Join(details, "; ") +
 			fmt.Sprintf("; rollbacks of older transactions on this host wait for this one; to let them go on with the audit outputs left as a rollback finds them, run %s (with your usual connection flags, over direct SSH): it rolls this transaction back again and, if that rerun again ends with only the audit outputs kept, records its outcome as final, naming the files as that rerun leaves them, which may differ from the ones named here", cmd)
 		if err != nil {

@@ -1082,7 +1082,10 @@ spec:
               a kept partial recorded, with or without the flag,
               and the pre-write check, are refused with nothing
               sent to the agent, no row written and the older
-              rollback still refused; --start stops at it, counts
+              rollback still refused; with --accept-target on a
+              machine without an instance marker the refusal comes
+              before the marker write, and the named command keeps
+              the store and the token; --start stops at it, counts
               it failed and lists the older one as not attempted.
               A target-identity refusal during an acceptance
               prints a command that keeps the flag and, run as
@@ -1113,6 +1116,7 @@ spec:
               TestRollbackStart_StopsAtAKeptPartialInAgentMode,
               TestTheAcceptanceLineIsWiredToTheRollback,
               TestATargetRetryKeepsTheKeptOutputsAcceptance,
+              TestAnAgentModeAcceptTargetOverAKeptPartialWritesNoMarker,
               TestAnAcceptanceRerunThatEndsAsResidueSaysSo,
               TestSessionRollbackPlan_LeavesOutAcceptedKeptOutputs
               and TestALibraryCallerCannotAcceptKeptOutputs.
