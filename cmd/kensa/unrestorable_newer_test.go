@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -181,23 +180,6 @@ func TestRollback_AnUnrestorableNewerChangeNeedsTheNamedAcceptance(t *testing.T)
 			}
 		}
 	})
-}
-
-// stdoutOf returns what run writes to standard output, and its error.
-func stdoutOf(t *testing.T, run func() error) ([]byte, error) {
-	t.Helper()
-	old := os.Stdout
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	os.Stdout = w
-	outC := make(chan []byte)
-	go func() { b, _ := io.ReadAll(r); outC <- b }()
-	runErr := run()
-	_ = w.Close()
-	os.Stdout = old
-	return <-outC, runErr
 }
 
 // A rollback accepted past a newer change Kensa cannot restore is shown in
