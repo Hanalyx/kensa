@@ -244,22 +244,27 @@ compliance verdict carried on `ScanResult.Outcomes`:
 | `skipped` | The rule has no verdict on this host, and nothing went wrong. The skip reason says why (below). It was not evaluated to a verdict and, on `remediate`, never applied. |
 | `error` | The check could not be completed (a command failed, the host was unreachable mid-scan, a capability could not be probed). |
 
-A skipped outcome carries a skip reason (`RuleOutcome.SkipReason`; the
-`skip_reason` key in `-o jsonl` and native evidence output):
+A skipped outcome can carry a skip reason (`RuleOutcome.SkipReason`;
+`SkipReason` in `-o json`, and `skip_reason` in `-o jsonl` and native
+evidence output). The key is left out when there is no reason:
 
 | Skip reason | Meaning |
 |---|---|
 | `platform_not_applicable` | The rule's platforms do not include this host's OS (see [Platform gating](#platform-gating)). The rule is out of scope for this host. |
 | `implementation_unavailable` | The rule applies, but none of its implementations matches the host's capabilities and it has no default. |
-| `configuration_required` | The check needs a value only you can declare, such as the members of an authorized set or a policy threshold, or the rule uses a variable that is not declared. Declare it and the rule gets a verdict. |
+| `configuration_required` | The check needs a value only you can declare, such as the members of an authorized set. Declare it and the rule gets a verdict. |
 | `evidence_unavailable` | The host cannot be read for the fact the check needs, for example the loaded audit ruleset when `auditctl` is not installed. |
 | `ambiguous_evidence` | The host holds something that may already satisfy the rule, and the check cannot prove it either way. |
 
 Only `platform_not_applicable` means the rule is out of scope. Every
 other skip is a rule in scope that was not assessed. A skip with no
 reason, or with a reason a consumer does not recognize, should be read
-the same way. A rule built from several checks gives a reason only when
-every one of its skipped checks gives the same reason.
+the same way. Some skips give no reason because the cause is not known
+where the skip is decided: a command check that reports it cannot assess
+the host (one exit code can mean a missing value or an unreadable host),
+and a rule that could not be loaded because a variable it uses is not
+declared. A rule built from several checks gives a reason only when every
+one of its skipped checks gives the same reason.
 
 These outcomes are what an embedder (OpenWatch) consumes; the legacy
 `Transactions` surface, where `committed`/`rolled_back` double as

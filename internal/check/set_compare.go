@@ -85,6 +85,11 @@ func (e reasonedError) Unwrap() error { return e.err }
 // only when OnlyNotAssessable(err) is true. A joined error gives a reason
 // only when every part gives the same one, so one child's reason never
 // speaks for another's; anything else is api.SkipUnspecified.
+//
+// Following single wraps, the first reason found decides: a reason
+// attached around an error is not checked against reasons nested inside
+// it. Producers attach a reason only to their own leaf error, never around
+// a join.
 func SkipReasonOf(err error) api.SkipReason {
 	switch e := err.(type) { //nolint:errorlint // each level is inspected in turn, as OnlyNotAssessable does
 	case nil:

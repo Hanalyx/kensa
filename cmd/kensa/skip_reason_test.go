@@ -9,11 +9,14 @@ import (
 )
 
 // A rule the CLI cannot load because a variable it uses is undeclared is
-// skipped for configuration the operator has to supply.
+// skipped with no reason. The rule cannot be decoded, so the CLI cannot tell
+// whether its platforms cover the host; configuration_required would put a
+// rule for another OS in scope. The probe declares rhel only, the case where
+// that claim is wrong on an Ubuntu host.
 //
 // @spec scan-compliance-outcome
 // @ac AC-15
-func TestUndeclaredVariableSkipSaysConfigurationRequired(t *testing.T) {
+func TestUndeclaredVariableSkipGivesNoReason(t *testing.T) {
 	t.Run("scan-compliance-outcome/AC-15", func(t *testing.T) {
 		dir := t.TempDir()
 		body := `id: probe-undeclared-reason
@@ -45,8 +48,8 @@ implementations:
 		if len(skipped) != 1 {
 			t.Fatalf("want one skipped outcome, got %d", len(skipped))
 		}
-		if got := skipped[0]; got.Status != api.ComplianceSkipped || got.SkipReason != api.SkipConfigurationRequired || got.Err != nil {
-			t.Errorf("got %s/%q err=%v, want skipped/%q", got.Status, got.SkipReason, got.Err, api.SkipConfigurationRequired)
+		if got := skipped[0]; got.Status != api.ComplianceSkipped || got.SkipReason != api.SkipUnspecified || got.Err != nil {
+			t.Errorf("got %s/%q err=%v, want skipped with no reason", got.Status, got.SkipReason, got.Err)
 		}
 	})
 }

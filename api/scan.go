@@ -63,8 +63,11 @@ type SkipReason string
 // The reasons a [Kensa.Scan] gives for a skipped outcome.
 const (
 	// SkipUnspecified: no reason is given. It is the value on every outcome
-	// that is not skipped, and on a skipped multi check whose children were
-	// skipped for different reasons.
+	// that is not skipped, and on a skip whose cause is not known where it
+	// is decided: a command check that exits its not_assessable_exit (one
+	// exit code can stand for different causes), a rule that could not be
+	// loaded because a variable it uses is undeclared, and a multi check
+	// whose children were skipped for different reasons.
 	SkipUnspecified SkipReason = ""
 
 	// SkipPlatformNotApplicable: the rule's platforms do not include the
@@ -78,9 +81,8 @@ const (
 	SkipImplementationUnavailable SkipReason = "implementation_unavailable"
 
 	// SkipConfigurationRequired: the check needs a value only the operator
-	// can supply, such as the members of an authorized set or a policy
-	// threshold, and none is declared. Declaring it lets the check reach a
-	// verdict.
+	// can supply, such as the members of an authorized set, and none is
+	// declared. Declaring it lets the check reach a verdict.
 	SkipConfigurationRequired SkipReason = "configuration_required"
 
 	// SkipEvidenceUnavailable: the host cannot be read for the fact the

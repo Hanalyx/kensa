@@ -22,9 +22,18 @@ var (
 	// configuration.
 	emptySetCheck = api.Check{Method: "set_compare",
 		Params: api.Params{"observed_command": "list-members", "authorized": ""}}
-	// thresholdCheck exits its not_assessable_exit.
+	// thresholdCheck exits its not_assessable_exit because no threshold is
+	// declared.
 	thresholdCheck = api.Check{Method: "command",
 		Params: api.Params{"cmd": "threshold-check", "not_assessable_exit": 3}}
+	// advisoryCheck exits the same not_assessable_exit because the host
+	// cannot be read, as the stock flaw-remediation-window rule does when
+	// dnf cannot read the advisory metadata.
+	advisoryCheck = api.Check{Method: "command",
+		Params: api.Params{"cmd": "advisory-check", "not_assessable_exit": 3}}
+	// otherSetCheck is a second check that needs a declared set.
+	otherSetCheck = api.Check{Method: "set_compare",
+		Params: api.Params{"observed_command": "list-other-members", "authorized": ""}}
 	// auditCheck reads the loaded audit ruleset.
 	auditCheck = api.Check{Method: "audit_rule_exists",
 		Params: api.Params{"rule": "-w /etc/passwd -p wa -k identity"}}
@@ -43,6 +52,8 @@ func skipTransport(listing string) *fakeTransport {
 	return &fakeTransport{results: map[string]api.CommandResult{
 		"cat /etc/os-release 2>/dev/null": osReleaseResult("rhel", "8.10"),
 		"threshold-check":                 {Stdout: "no window is declared", ExitCode: 3},
+		"advisory-check": {Stdout: "could not read security advisory metadata, so the age of any uncorrected\n" +
+			"flaw is unknown. Check repository access on this host.", ExitCode: 3},
 		"auditctl -l":                     audit,
 		"sysctl -n 'net.ipv4.ip_forward'": {Stdout: "0"},
 	}}
@@ -116,8 +127,14 @@ func TestScan_SkipReasonOfNotAssessableChecks(t *testing.T) {
 			{"no declared members", oneCheckRule("r-set", emptySetCheck), "", api.SkipConfigurationRequired,
 				"check: not assessable on this host: no authorized members are declared, so there is nothing to compare against. " +
 					"Declare them as a list variable, for example in <config-dir>/defaults.yml, or pass --var NAME=a,b"},
-			{"not_assessable_exit", oneCheckRule("r-threshold", thresholdCheck), "", api.SkipConfigurationRequired,
+			// One exit code covers more than one cause in a script, so a
+			// command check's not_assessable_exit gives no reason, whether
+			// the cause was a missing value or an unreadable host.
+			{"not_assessable_exit, no value declared", oneCheckRule("r-threshold", thresholdCheck), "", api.SkipUnspecified,
 				"check: not assessable on this host: no window is declared"},
+			{"not_assessable_exit, host unreadable", oneCheckRule("r-advisory", advisoryCheck), "", api.SkipUnspecified,
+				"check: not assessable on this host: could not read security advisory metadata, so the age of any uncorrected\n" +
+					"flaw is unknown. Check repository access on this host."},
 			{"auditctl unreadable", oneCheckRule("r-audit", auditCheck), "", api.SkipEvidenceUnavailable,
 				"check: not assessable on this host: cannot read the loaded audit ruleset (auditctl: command not found); " +
 					"on RHEL 10 auditctl ships in the 'audit-rules' package, which a stock install omits"},
@@ -159,10 +176,11 @@ func TestScan_SkipReasonOfMultiChecks(t *testing.T) {
 			status api.ComplianceStatus
 			reason api.SkipReason
 		}{
-			{"agreeing children", multi(emptySetCheck, thresholdCheck), api.ComplianceSkipped, api.SkipConfigurationRequired},
-			{"agreeing, nested", multi(emptySetCheck, multi(thresholdCheck, emptySetCheck)), api.ComplianceSkipped, api.SkipConfigurationRequired},
+			{"agreeing children", multi(emptySetCheck, otherSetCheck), api.ComplianceSkipped, api.SkipConfigurationRequired},
+			{"agreeing, nested", multi(emptySetCheck, multi(otherSetCheck, emptySetCheck)), api.ComplianceSkipped, api.SkipConfigurationRequired},
 			{"disagreeing children", multi(emptySetCheck, auditCheck), api.ComplianceSkipped, api.SkipUnspecified},
-			{"disagreeing, nested", multi(emptySetCheck, multi(thresholdCheck, auditCheck)), api.ComplianceSkipped, api.SkipUnspecified},
+			{"disagreeing, nested", multi(emptySetCheck, multi(otherSetCheck, auditCheck)), api.ComplianceSkipped, api.SkipUnspecified},
+			{"a reason beside an unspecified one", multi(emptySetCheck, thresholdCheck), api.ComplianceSkipped, api.SkipUnspecified},
 			{"not assessable beside an error", multi(emptySetCheck, failingCheck), api.ComplianceError, api.SkipUnspecified},
 		}
 		for _, tc := range cases {

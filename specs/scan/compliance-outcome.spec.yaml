@@ -171,14 +171,18 @@ spec:
               string). The reasons are decided where the skip is decided:
               the platform gate gives platform_not_applicable; a rule with
               no applicable implementation (ErrNoImplementation) gives
-              implementation_unavailable; a check that needs a value only
-              the operator can declare (a set_compare with no declared
-              members, a command check that exits its not_assessable_exit)
-              gives configuration_required; an audit check that cannot read
-              the loaded ruleset gives evidence_unavailable; a check that
-              reports ErrAmbiguousEvidence gives ambiguous_evidence; and a
-              rule the CLI skips because a variable it uses is not declared
-              gives configuration_required. A multi check whose children are
+              implementation_unavailable; a set_compare with no declared
+              members gives configuration_required; an audit check that
+              cannot read the loaded ruleset gives evidence_unavailable; a
+              check that reports ErrAmbiguousEvidence gives
+              ambiguous_evidence. A command check that exits its
+              not_assessable_exit gives SkipUnspecified, because one exit
+              code can stand for different causes in one script (a value
+              the operator has not declared, or a host that cannot be read).
+              A rule the CLI skips because a variable it uses is not
+              declared gives SkipUnspecified, because the rule cannot be
+              decoded and whether its platforms cover the host is not known
+              where it is skipped. A multi check whose children are
               all not assessable carries their reason only when every child
               gives the same one, and SkipUnspecified otherwise. A consumer
               MUST treat an empty or unknown reason as in scope and not
@@ -193,7 +197,10 @@ spec:
               record, for any rule. The jsonl scan line carries it as
               skip_reason on a skipped rule and omits it otherwise; the
               native evidence document fills the schema's existing
-              skip_reason field on a skipped result and omits it otherwise.
+              skip_reason field on a skipped result and omits it otherwise;
+              -o json carries SkipReason on a skipped outcome that has one
+              and is otherwise byte-identical to its encoding before the
+              field existed.
           type: technical
           enforcement: error
 
@@ -266,15 +273,15 @@ spec:
           references_constraints: [C-10, C-11]
           priority: critical
         - id: AC-13
-          description: A set_compare check with no declared members and a command check that exits its not_assessable_exit each scan as ComplianceSkipped with configuration_required; an audit_rule_exists check whose auditctl -l fails scans as skipped with evidence_unavailable; an ambiguous audit check scans as skipped with ambiguous_evidence. Each Detail is byte-identical to the check's error text.
+          description: A set_compare check with no declared members scans as ComplianceSkipped with configuration_required; a command check that exits its not_assessable_exit scans as skipped with an empty SkipReason, both when its output says a value is undeclared and when it says the host could not be read (the stock flaw-remediation-window rule's dnf-failure output); an audit_rule_exists check whose auditctl -l fails scans as skipped with evidence_unavailable; an ambiguous audit check scans as skipped with ambiguous_evidence. Each Detail is byte-identical to the check's error text.
           references_constraints: [C-10, C-11]
           priority: critical
         - id: AC-14
-          description: A multi check whose not-assessable children all give one reason, directly or nested, scans as skipped with that reason; one whose children give different reasons scans as skipped with an empty SkipReason; a multi check with a not-assessable child and an erroring child scans as ComplianceError with an empty SkipReason.
+          description: A multi check whose not-assessable children all give one reason, directly or nested, scans as skipped with that reason; one whose children give different reasons, or a reason beside an empty one, scans as skipped with an empty SkipReason; a multi check with a not-assessable child and an erroring child scans as ComplianceError with an empty SkipReason.
           references_constraints: [C-10]
           priority: high
         - id: AC-15
-          description: A rule the CLI cannot load because a variable it uses is not declared is reported as a ComplianceSkipped outcome with SkipReason configuration_required.
+          description: A rule the CLI cannot load because a variable it uses is not declared, including one whose platforms name only another OS, is reported as a ComplianceSkipped outcome with an empty SkipReason.
           references_constraints: [C-10]
           priority: high
         - id: AC-16
@@ -282,7 +289,7 @@ spec:
           references_constraints: [C-10]
           priority: high
         - id: AC-17
-          description: The jsonl scan line carries skip_reason on a skipped rule and omits the key on every other rule; the native evidence document carries skip_reason on a skipped result, omits it on every other result, and validates against kensa-evidence-v1.schema.json.
+          description: The jsonl scan line carries skip_reason on a skipped rule and omits the key on every other rule; the native evidence document carries skip_reason on a skipped result, omits it on every other result, and validates against kensa-evidence-v1.schema.json; -o json carries SkipReason only on a skipped outcome that has one, is otherwise byte-identical to the encoding before the field existed, and its result mirror lists every api.ScanResult field in order.
           references_constraints: [C-11]
           priority: high
     depends_on: []

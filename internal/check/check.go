@@ -786,7 +786,10 @@ func checkCommand(ctx context.Context, transport api.Transport, params api.Param
 		if detail == "" {
 			detail = "the check reported it cannot assess this host"
 		}
-		return false, "", notAssessableFor(api.SkipConfigurationRequired, fmt.Errorf("%w: %s", ErrNotAssessable, detail))
+		// No skip reason: one exit code can mean different things in one
+		// script (a value the operator has not declared, or a host that
+		// cannot be read), and the check cannot tell which.
+		return false, "", fmt.Errorf("%w: %s", ErrNotAssessable, detail)
 	}
 	if res.ExitCode != expectedExit {
 		return false, fmt.Sprintf("command: %q exited with code %d (expected %d)", rawCmd, res.ExitCode, expectedExit), nil

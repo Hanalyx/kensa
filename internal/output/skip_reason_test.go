@@ -3,6 +3,7 @@ package output
 import (
 	"bytes"
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -92,6 +93,98 @@ func TestWritersCarrySkipReasonOnlyOnASkip(t *testing.T) {
 		if !strings.Contains(buf.String(), `"skip_reason": "implementation_unavailable"`) &&
 			!strings.Contains(buf.String(), `"skip_reason":"implementation_unavailable"`) {
 			t.Errorf("native document does not carry the reason:\n%s", buf.String())
+		}
+	})
+}
+
+// -o json carries SkipReason only on a skipped outcome. Every other outcome,
+// and every key around it, encodes exactly as before the field existed.
+//
+// @spec scan-compliance-outcome
+// @ac AC-17
+func TestJSONScanWriterCarriesSkipReasonOnlyOnASkip(t *testing.T) {
+	t.Run("scan-compliance-outcome/AC-17", func(t *testing.T) {
+		outcomes := skipReasonOutcomes()
+		result := &api.ScanResult{
+			HostID:       "host-1",
+			Transactions: []api.TransactionResult{{Status: api.StatusCommitted}},
+			Outcomes:     outcomes,
+			Capabilities: api.CapabilitySet{"selinux": true},
+			Platform:     api.DetectedPlatform{Family: "rhel", Version: "9.6"},
+		}
+		var got bytes.Buffer
+		if err := (jsonScanWriter{}).WriteScanResult(&got, "host-1", nil, result); err != nil {
+			t.Fatal(err)
+		}
+
+		// The encoding before SkipReason existed, with the reason added back
+		// only where a skip has one.
+		type before struct {
+			RuleID        string
+			Status        api.ComplianceStatus
+			Severity      string
+			Detail        string
+			FrameworkRefs []api.FrameworkRef
+			Evidence      []api.CheckEvidence
+			Err           error
+			SkipReason    api.SkipReason `json:",omitempty"`
+		}
+		type beforeResult struct {
+			HostID       string
+			Transactions []api.TransactionResult
+			Outcomes     []before
+			Capabilities api.CapabilitySet
+			Platform     api.DetectedPlatform
+		}
+		want := beforeResult{HostID: result.HostID, Transactions: result.Transactions,
+			Capabilities: result.Capabilities, Platform: result.Platform}
+		for _, o := range outcomes {
+			b := before{o.RuleID, o.Status, o.Severity, o.Detail, o.FrameworkRefs, o.Evidence, o.Err, ""}
+			if o.Status == api.ComplianceSkipped {
+				b.SkipReason = o.SkipReason
+			}
+			want.Outcomes = append(want.Outcomes, b)
+		}
+		var exp bytes.Buffer
+		enc := json.NewEncoder(&exp)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(want); err != nil {
+			t.Fatal(err)
+		}
+		// The stray reason on the failing outcome is left out of the
+		// expectation; the writer must leave it out too.
+		if got.String() != exp.String() {
+			t.Errorf("-o json changed:\n got %s\nwant %s", got.String(), exp.String())
+		}
+		if strings.Count(got.String(), `"SkipReason"`) != 1 {
+			t.Errorf("SkipReason should appear once, on the skip that has one:\n%s", got.String())
+		}
+	})
+}
+
+// The -o json mirror lists api.ScanResult's fields in order, so a field added
+// to the api type cannot silently drop out of -o json.
+//
+// @spec scan-compliance-outcome
+// @ac AC-17
+func TestJSONScanWriterMirrorMatchesScanResult(t *testing.T) {
+	t.Run("scan-compliance-outcome/AC-17", func(t *testing.T) {
+		api0, mirror := reflect.TypeOf(api.ScanResult{}), reflect.TypeOf(scanResultJSON{})
+		if api0.NumField() != mirror.NumField() {
+			t.Fatalf("api.ScanResult has %d fields, the -o json mirror %d", api0.NumField(), mirror.NumField())
+		}
+		for i := 0; i < api0.NumField(); i++ {
+			a, m := api0.Field(i), mirror.Field(i)
+			if a.Name != m.Name || a.Tag != m.Tag {
+				t.Errorf("field %d: api %s %q, mirror %s %q", i, a.Name, a.Tag, m.Name, m.Tag)
+			}
+			if a.Name != "Outcomes" && a.Type != m.Type {
+				t.Errorf("field %s: api type %s, mirror %s", a.Name, a.Type, m.Type)
+			}
+		}
+		o, m := reflect.TypeOf(api.RuleOutcome{}), reflect.TypeOf(outcomeJSON{})
+		if o.NumField() != m.NumField() || o.Field(o.NumField()-1).Name != "SkipReason" {
+			t.Errorf("api.RuleOutcome changed shape; recheck outcomeJSON's key order")
 		}
 	})
 }
