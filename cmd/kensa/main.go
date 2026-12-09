@@ -1756,7 +1756,7 @@ func openAgentBound(ctx context.Context, hostCfg api.HostConfig, bind func(conte
 		_ = bootstrapTransport.Close()
 		return nil, noop, fmt.Errorf("agent mode: %w", err)
 	}
-	return []engine.Option{engine.WithAgentClient(agentClient)}, func() {
+	return []engine.Option{engine.WithAgentClient(agentClient), engine.WithAgentRequired()}, func() {
 		cleanup()
 		_ = bootstrapTransport.Close()
 	}, nil

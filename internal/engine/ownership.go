@@ -103,6 +103,31 @@ func describeLeg(txn uuid.UUID, leg store.DeadmanLeg) string {
 	}
 }
 
+// agentLegsCannotFire reports whether legs held by the kensa agent process
+// can no longer fire: each recorded the target's boot id at its arm, and the
+// target now reports a different one, so the process holding them is gone.
+// That does not show the legs never ran: the agent runs them when its
+// connection ends, a reboot's shutdown included. Otherwise it returns the
+// refusal, which names the way out.
+func agentLegsCannotFire(ctx context.Context, transport api.Transport, legs []store.DeadmanLeg) (AgentLegsReboot, string) {
+	const lead = "the deadman legs held by the kensa agent process cannot be canceled by recovery"
+	for _, leg := range legs {
+		if leg.BootID == "" {
+			return AgentLegsReboot{}, lead + ", and they were recorded without the target's boot id, so recovery cannot show they can no longer fire; restore the host by hand to its state before the transaction, from the captured pre-states that kensa history --txn shows; no command in this release clears the record, so this store keeps refusing new work on the host"
+		}
+	}
+	now, err := targetid.ReadBootID(ctx, transport)
+	if err != nil {
+		return AgentLegsReboot{}, fmt.Sprintf("%s, and the target's boot id could not be read (%v), so they are not shown unable to fire; reboot the host, then acknowledge again", lead, err)
+	}
+	for _, leg := range legs {
+		if leg.BootID == now {
+			return AgentLegsReboot{}, fmt.Sprintf("%s, and the host has not rebooted since they were armed (boot id %s), so they may still fire; reboot the host, then acknowledge again", lead, now)
+		}
+	}
+	return AgentLegsReboot{ArmedBootID: legs[0].BootID, BootIDNow: now}, ""
+}
+
 // describeRetained names a transaction's retained deadman work, its legs,
 // and the acknowledgment that releases it.
 func describeRetained(record store.RetainedDeadman) string {
@@ -175,28 +200,33 @@ type RecordedDeadmanCanceller interface {
 // gone; the legs not confirmed stay recorded and the host stays gated.
 //
 // An agent leg is a timer in the memory of the kensa agent process and
-// cannot be canceled from the record. Under an operator's acknowledgment
-// it rests on the operator's assertion that the process has ended; without
-// one it keeps the entry refused.
+// cannot be canceled from the record, by the shell or by another agent.
+// Without an acknowledgment it keeps the entry refused. Under one it is
+// released only when the target's boot id differs from the one its arm
+// recorded, so it can no longer fire; that is checked before any leg is
+// canceled, and otherwise nothing is acknowledged.
 func (e *Engine) cancelRecordedLegs(ctx context.Context, transport api.Transport, entry api.JournalEntry, marker *store.Resolution, report *RecoveryReport, acknowledged bool) string {
 	record := func(legs []store.DeadmanLeg) store.RetainedDeadman {
 		return store.RetainedDeadman{TransactionID: entry.TxnID, HostID: entry.HostID, FiresAt: marker.DeadmanFiresAt, Legs: legs}
 	}
 	// The restoration gate is Kensa's own record, not a timer: it is
 	// released without asking the host. Only the timers are canceled.
-	var legs []store.DeadmanLeg
-	agent := false
+	var legs, agentLegs []store.DeadmanLeg
 	for _, leg := range marker.DeadmanLegs {
 		switch {
 		case store.IsRestorationGate(leg):
 		case acknowledged && leg.Scheduler == "agent":
-			agent = true
+			agentLegs = append(agentLegs, leg)
 		default:
 			legs = append(legs, leg)
 		}
 	}
-	if agent {
-		report.AgentLegsUnchecked = append(report.AgentLegsUnchecked, entry.TxnID)
+	if len(agentLegs) > 0 {
+		gone, refusal := agentLegsCannotFire(ctx, transport, agentLegs)
+		if refusal != "" {
+			return refusal + "; nothing was canceled or acknowledged, and the gate stays: " + describeRetained(record(marker.DeadmanLegs))
+		}
+		report.AgentLegsAfterReboot = append(report.AgentLegsAfterReboot, AgentLegsReboot{TransactionID: entry.TxnID, ArmedBootID: gone.ArmedBootID, BootIDNow: gone.BootIDNow})
 	}
 	if len(legs) == 0 {
 		return ""

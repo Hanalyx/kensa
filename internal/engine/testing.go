@@ -43,14 +43,22 @@ type FakeTransport struct {
 	// ProbeRuns records target-identity probes separately from Runs, so
 	// tests that count host commands are not coupled to the probe.
 	ProbeRuns []string
-	closed    bool
+	// BootID answers the boot id read ([targetid.BootIDTag]); empty answers
+	// as a target whose boot id cannot be read. BootRuns records those
+	// reads apart from Runs and ProbeRuns.
+	BootID   string
+	BootRuns []string
+	closed   bool
 }
+
+// FakeBootID is the boot id [NewFakeTransport] answers.
+const FakeBootID = "0b1d2c3e-4f50-4617-8293-a4b5c6d7e8f9"
 
 // NewFakeTransport returns a transport whose [api.CommandResult] for
 // any unmatched command is exit-0 with empty stdout/stderr.
 func NewFakeTransport() *FakeTransport {
 	id := FakeTargetIdentity
-	return &FakeTransport{Results: make(map[string]*api.CommandResult), Identity: &id}
+	return &FakeTransport{Results: make(map[string]*api.CommandResult), Identity: &id, BootID: FakeBootID}
 }
 
 // Run records cmd and returns the programmed result, or a default
@@ -61,6 +69,13 @@ func (f *FakeTransport) Run(_ context.Context, cmd string) (*api.CommandResult, 
 	if strings.Contains(cmd, targetid.ProbeTag) {
 		f.ProbeRuns = append(f.ProbeRuns, cmd)
 		return f.probeResult(cmd), f.IdentityErr
+	}
+	if strings.Contains(cmd, targetid.BootIDTag) {
+		f.BootRuns = append(f.BootRuns, cmd)
+		if f.BootID == "" {
+			return &api.CommandResult{ExitCode: 1, Stderr: "head: cannot open '" + targetid.BootIDPath + "'"}, nil
+		}
+		return &api.CommandResult{Stdout: f.BootID}, nil
 	}
 	f.Runs = append(f.Runs, cmd)
 	if r, ok := f.Results[cmd]; ok {

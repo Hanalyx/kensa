@@ -81,6 +81,9 @@ type Engine struct {
 	// the controller — the agent process does. L-014
 	// deliverable.
 	agentClient AgentClient
+	// agentRequired is set via WithAgentRequired: agent mode was asked for,
+	// so restoration never falls back to the shell handlers.
+	agentRequired bool
 }
 
 // AgentClient is the controller-side wire-protocol client.
@@ -246,6 +249,15 @@ func WithPostApplyRecheck(enabled bool) Option {
 // client.Handshake, then passes via this option.
 func WithAgentClient(c AgentClient) Option {
 	return func(e *Engine) { e.agentClient = c }
+}
+
+// WithAgentRequired records that the caller asked for agent mode. Recovery
+// then refuses to restore an entry, and a manual rollback refuses, when no
+// agent client was given, before anything is canceled, recorded or
+// restored: the shell handlers are not the agent's exact inverse for every
+// mechanism.
+func WithAgentRequired() Option {
+	return func(e *Engine) { e.agentRequired = true }
 }
 
 // New constructs an Engine with the given options. Defaults applied

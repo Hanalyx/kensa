@@ -169,6 +169,18 @@ func (e *Engine) executePrepared(ctx context.Context, tr api.Transport, txn *api
 		// anything is recorded or armed.
 		return e.errored(ctx, txn, start, api.PhaseCapture, errMissingArmHost)
 	}
+	// An agent leg lives in the agent process's memory and recovery cannot
+	// cancel it; only a later boot shows it can no longer fire. Its arm
+	// records the target's boot id, and without one nothing is armed or
+	// changed.
+	bootID := ""
+	if arm && e.agentClient != nil {
+		id, err := targetid.ReadBootID(ctx, tr)
+		if err != nil {
+			return e.errored(ctx, txn, start, api.PhaseCapture, fmt.Errorf("agent mode: %w, so the agent's deadman legs could not later be shown unable to fire; nothing was armed and no change was applied", err))
+		}
+		bootID = id
+	}
 	if arm {
 		// The controller can die after the remote scheduler accepts a timer but
 		// before its reply is recorded. A durable arming sentinel closes that
@@ -193,6 +205,11 @@ func (e *Engine) executePrepared(ctx context.Context, tr api.Transport, txn *api
 		var unsafeArm interface{ UnconfirmedDeadman() bool }
 		unsafe = unsafe || (errors.As(err, &unsafeArm) && unsafeArm.UnconfirmedDeadman())
 		state, known := e.armState(txn.ID, fire, unsafe || err == nil)
+		for i := range state.Legs {
+			if state.Legs[i].Scheduler == "agent" {
+				state.Legs[i].BootID = bootID
+			}
+		}
 		if unsafe && known && len(state.Legs) == 0 {
 			// An unconfirmed arm may have set a timer its state does not
 			// name. It is recorded by transaction, and never cleared as an

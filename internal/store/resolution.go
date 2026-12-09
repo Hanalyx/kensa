@@ -41,6 +41,11 @@ type DeadmanLeg struct {
 	Scheduler string `json:"scheduler"`
 	JobID     string `json:"job_id"`
 	Marker    string `json:"marker,omitempty"`
+	// BootID is the target's boot id when an agent leg was armed. An
+	// agent leg is a timer in the agent process's memory, so a different
+	// boot id on the target shows that it can no longer fire; it does not
+	// show that it never ran.
+	BootID string `json:"boot_id,omitempty"`
 }
 
 // RetainedDeadman identifies a scheduled restorer that can still fire for an
@@ -210,7 +215,7 @@ func (s *SQLite) MarkQuiescenceUnknown(ctx context.Context, id uuid.UUID, r Reso
 // AcknowledgeQuiescence records one explicit UUID-bound operator act. It
 // does not mark resolution or waive the engine's identity validation.
 func (s *SQLite) AcknowledgeQuiescence(ctx context.Context, id uuid.UUID, host string) error {
-	return s.acknowledge(ctx, id, host, nil)
+	return s.acknowledge(ctx, id, host, nil, "")
 }
 
 // AcknowledgeQuiescenceForRestoration is AcknowledgeQuiescence for an
@@ -224,17 +229,68 @@ func (s *SQLite) AcknowledgeQuiescenceForRestoration(ctx context.Context, id uui
 	if err != nil {
 		return err
 	}
-	return s.acknowledge(ctx, id, host, gate)
+	return s.acknowledge(ctx, id, host, gate, "")
 }
 
-func (s *SQLite) acknowledge(ctx context.Context, id uuid.UUID, host string, legs any) error {
-	result, err := s.db.ExecContext(ctx, `UPDATE transaction_resolution
+// SourceAgentLegsAfterReboot is the rollback_events source of the reason an
+// acknowledgment released deadman legs held by the kensa agent process: the
+// target's boot id changed since they were armed, so they can no longer
+// fire. Its step index is -1, since the legs belong to the transaction, and
+// success is 0: it records no restoration, and the legs may have run.
+const SourceAgentLegsAfterReboot = "agent_legs_after_reboot"
+
+// AcknowledgeQuiescenceNoted is AcknowledgeQuiescence, or with
+// forRestoration AcknowledgeQuiescenceForRestoration, that also records
+// note under [SourceAgentLegsAfterReboot], in the same SQL transaction:
+// neither lands without the other.
+func (s *SQLite) AcknowledgeQuiescenceNoted(ctx context.Context, id uuid.UUID, host string, forRestoration bool, note string) error {
+	if note == "" {
+		return errors.New("store: a noted acknowledgment needs its note")
+	}
+	var legs any
+	if forRestoration {
+		gate, err := deadmanJSON([]DeadmanLeg{RestorationGate(id)})
+		if err != nil {
+			return err
+		}
+		legs = gate
+	}
+	return s.acknowledge(ctx, id, host, legs, note)
+}
+
+// AcknowledgmentNotes returns the notes recorded for txnID under
+// [SourceAgentLegsAfterReboot], oldest first.
+func (s *SQLite) AcknowledgmentNotes(ctx context.Context, txnID uuid.UUID) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT detail FROM rollback_events WHERE transaction_id = ? AND source = ? ORDER BY executed_at`, txnID.String(), SourceAgentLegsAfterReboot)
+	if err != nil {
+		return nil, fmt.Errorf("store: read the acknowledgment notes of %s: %w", txnID, err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []string
+	for rows.Next() {
+		var d sql.NullString
+		if err := markScan(rows.Scan(&d)); err != nil {
+			return nil, err
+		}
+		out = append(out, d.String)
+	}
+	return out, rows.Err()
+}
+
+func (s *SQLite) acknowledge(ctx context.Context, id uuid.UUID, host string, legs any, note string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return s.busy(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	result, err := tx.ExecContext(ctx, `UPDATE transaction_resolution
 	        SET quiescence_unknown=0,work_quiescence_unknown=0,clearance_at=?,deadman_fires_at=NULL,deadman_legs_json=?,identity_clearance_json=NULL
 		WHERE txn_id=? AND resolved=0 AND (quiescence_unknown=1 OR deadman_legs_json IS NOT NULL)
         AND (EXISTS (SELECT 1 FROM recover_journal WHERE txn_id=?) OR EXISTS (SELECT 1 FROM transactions WHERE id=?))
         AND (?='' OR (NOT EXISTS(SELECT 1 FROM recover_journal WHERE txn_id=? AND host_id!='' AND host_id!=?)
           AND NOT EXISTS(SELECT 1 FROM transactions WHERE id=? AND host_id!='' AND host_id!=?)))`,
-		time.Now().UTC().Format(time.RFC3339Nano), legs, id.String(), id.String(), id.String(), host, id.String(), host, id.String(), host)
+		now, legs, id.String(), id.String(), id.String(), host, id.String(), host, id.String(), host)
 	if err != nil {
 		return fmt.Errorf("store: acknowledge quiescence: %w", err)
 	}
@@ -244,6 +300,15 @@ func (s *SQLite) acknowledge(ctx context.Context, id uuid.UUID, host string, leg
 	}
 	if n != 1 {
 		return fmt.Errorf("store: %s has no unknown work or retained deadman for host %q", id, host)
+	}
+	if note != "" {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO rollback_events (transaction_id, step_index, source, executed_at, success, detail) VALUES (?, -1, ?, ?, 0, ?)`,
+			id.String(), SourceAgentLegsAfterReboot, now, note); err != nil {
+			return fmt.Errorf("store: record the acknowledgment's reason: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return s.busy(fmt.Errorf("store: acknowledge quiescence: %w", err))
 	}
 	return nil
 }

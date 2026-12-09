@@ -152,16 +152,80 @@ func TestRecoveryCancelsRecordedLegsBeforeItClearsThem(t *testing.T) {
 			t.Fatalf("legs were acknowledged or canceled with no connection: %+v, %v, calls=%d", report, err, timer.calls)
 		}
 	})
-	t.Run("an acknowledgment rests an agent leg on the operator", func(t *testing.T) {
-		timer := &recordedTimer{}
-		s, e, _, id := setup(t, timer, true)
-		agent := []store.DeadmanLeg{{Scheduler: "agent", JobID: id.String()}}
-		if err := s.RecordDeadman(ctx, id, agent, time.Time{}); err != nil {
+	// An agent leg is released only once the target's boot id differs from
+	// the one its arm recorded, with that reason recorded in the same write.
+	const armedBoot = "11111111-2222-4333-8444-555555555555"
+	for _, tc := range []struct {
+		name, legBoot, nowBoot string
+		acknowledged           bool
+		refusal                string
+	}{
+		{"an acknowledgment after a reboot releases an agent leg", armedBoot, FakeBootID, true, ""},
+		{"an acknowledgment on the boot that armed an agent leg is refused", armedBoot, armedBoot, false, "reboot the host, then acknowledge again"},
+		{"an acknowledgment that cannot read the boot id is refused", armedBoot, "", false, "reboot the host, then acknowledge again"},
+		{"an agent leg recorded without a boot id is refused", "", FakeBootID, false, "restore the host by hand"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			timer := &recordedTimer{confirm: true}
+			s, e, h, id := setup(t, timer, true)
+			if err := s.RecordDeadman(ctx, id, []store.DeadmanLeg{{Scheduler: "agent", JobID: id.String(), BootID: tc.legBoot}}, time.Time{}); err != nil {
+				t.Fatal(err)
+			}
+			tr := NewFakeTransport()
+			tr.BootID = tc.nowBoot
+			report, err := e.RecoverAcknowledged(ctx, tr, "h", id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			notes, nerr := s.AcknowledgmentNotes(ctx, id)
+			if nerr != nil {
+				t.Fatal(nerr)
+			}
+			m, _ := s.LoadResolution(ctx, id)
+			if timer.calls != 0 {
+				t.Fatalf("recovery tried to cancel an agent leg (%d calls)", timer.calls)
+			}
+			if !tc.acknowledged {
+				if len(report.Acknowledged) != 0 || len(report.Refusals) != 1 || !strings.Contains(report.Refusals[0].Findings[0].Detail, tc.refusal) {
+					t.Fatalf("want a refusal naming %q, nothing acknowledged: %+v", tc.refusal, report)
+				}
+				if m == nil || len(m.DeadmanLegs) != 1 || len(notes) != 0 {
+					t.Fatalf("a refused acknowledgment changed the record or recorded a note: %+v, notes %q", m, notes)
+				}
+				if r := newWork(e, h); !gated(r) {
+					t.Fatalf("new work was admitted after a refused acknowledgment: %+v", r)
+				}
+				return
+			}
+			if len(report.Acknowledged) != 1 || len(report.AgentLegsAfterReboot) != 1 ||
+				report.AgentLegsAfterReboot[0] != (AgentLegsReboot{TransactionID: id, ArmedBootID: armedBoot, BootIDNow: FakeBootID}) {
+				t.Fatalf("the agent leg was not released with both boot ids: %+v", report)
+			}
+			if len(notes) != 1 || !strings.Contains(notes[0], armedBoot) || !strings.Contains(notes[0], FakeBootID) ||
+				!strings.Contains(notes[0], "may have run") || strings.Contains(notes[0], "restored the") {
+				t.Fatalf("the acknowledgment's reason was not recorded as stated: %q", notes)
+			}
+			if m != nil && len(m.DeadmanLegs) != 0 {
+				t.Fatalf("the agent leg is still recorded after the acknowledgment: %+v", m)
+			}
+		})
+	}
+	t.Run("a store that cannot record the reason keeps an agent leg", func(t *testing.T) {
+		timer := &recordedTimer{confirm: true}
+		s, _, h, id := setup(t, timer, true)
+		if err := s.RecordDeadman(ctx, id, []store.DeadmanLeg{{Scheduler: "agent", JobID: id.String(), BootID: armedBoot}}, time.Time{}); err != nil {
 			t.Fatal(err)
 		}
+		reg := handler.NewRegistry()
+		reg.Register(h)
+		e := New(WithStore(noNoteStore{s}), WithRegistry(reg), WithDeadman(timer))
 		report, err := e.RecoverAcknowledged(ctx, NewFakeTransport(), "h", id)
-		if err != nil || len(report.Acknowledged) != 1 || timer.calls != 0 || len(report.AgentLegsUnchecked) != 1 {
-			t.Fatalf("an agent-only record cannot be acknowledged, or its unchecked legs are not reported: %+v, %v, calls=%d", report, err, timer.calls)
+		if err != nil || len(report.Acknowledged) != 0 || len(report.Refusals) != 1 ||
+			!strings.Contains(report.Refusals[0].Findings[0].Detail, "cannot record why they were released") {
+			t.Fatalf("an acknowledgment whose reason cannot be recorded was not refused: %+v, %v", report, err)
+		}
+		if m, _ := s.LoadResolution(ctx, id); m == nil || len(m.DeadmanLegs) != 1 {
+			t.Fatalf("the record changed although nothing was acknowledged: %+v", m)
 		}
 	})
 	t.Run("recover without acknowledgment keeps an agent leg", func(t *testing.T) {
@@ -278,3 +342,10 @@ func TestIdentityRefusalSaysWhenRecoveryNeedsTheAcknowledgment(t *testing.T) {
 		})
 	}
 }
+
+// noNoteStore is a store without AcknowledgeQuiescenceNoted: the method of
+// the same name hides the embedded one and does not match the engine's
+// interface.
+type noNoteStore struct{ *store.SQLite }
+
+func (noNoteStore) AcknowledgeQuiescenceNoted() {}
