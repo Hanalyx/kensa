@@ -172,6 +172,16 @@ func TestTargetIdentity_AC21_MarkerCreatedOnceNeverRewritten(t *testing.T) {
 	if _, _, err := Probe(ctx, newTarget(t), true); errors.Is(err, ErrMarkerMalformed) {
 		t.Fatalf("a fresh target read as a malformed marker: %v", err)
 	}
+	// A write that leaves no marker, answered with no instance_id line and
+	// exit 0, cannot hold the marker and is not a malformed one.
+	noMarker := fixedTransport{res: &api.CommandResult{Stdout: "machine_id=m\nhostkey=ssh-ed25519 AAAA\n" + Sentinel + "\n"}}
+	if o, _, err := Probe(ctx, noMarker, true); o != CannotHold || errors.Is(err, ErrMarkerMalformed) {
+		t.Fatalf("a target with no marker line: outcome %v err %v, want cannot-hold, not malformed", o, err)
+	}
+	unmarked := &api.TargetIdentity{MachineID: "m"}
+	if _, err := MarkWith(ctx, noMarker, unmarked, uuid.New(), "; TAIL"); !errors.Is(err, ErrCannotHoldMarker) || errors.Is(err, ErrMarkerMalformed) {
+		t.Fatalf("a target with no marker line was not refused as cannot-hold alone: %v", err)
+	}
 	b, _ := os.ReadFile(filepath.Join(bad.root, "var/lib/kensa/instance-id"))
 	if string(b) != "not-a-uuid\n" {
 		t.Fatalf("invalid marker rewritten to %q", b)

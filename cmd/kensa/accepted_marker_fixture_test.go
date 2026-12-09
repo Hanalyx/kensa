@@ -45,6 +45,10 @@ type markRoute struct {
 	// unreadableMarker answers the read probe as a target whose instance
 	// marker exists but this account cannot read.
 	unreadableMarker bool
+	// anotherWriter answers a marker write as if another writer's marker
+	// was already in place: the read back finds a marker Kensa did not
+	// write.
+	anotherWriter bool
 }
 
 func newMarkRoute(t *testing.T, dir, name string, id api.TargetIdentity) *markRoute {
@@ -79,6 +83,8 @@ func (r *markRoute) fragment() string {
 		prepare += "  echo 'no identity here' >&2; exit 1;;\n"
 	case r.cannotHold:
 		prepare += "  echo 'cannot write in /var/lib/kensa' >&2; exit " + strconv.Itoa(targetid.CannotHoldExit) + ";;\n"
+	case r.anotherWriter:
+		prepare += "  if [ ! -s '" + r.marker + "' ]; then echo 99999999-9999-4999-8999-999999999999 > '" + r.marker + "'; fi;;\n"
 	default:
 		prepare += "  if [ ! -s '" + r.marker + "' ]; then printf '%s' \"$last\" | tr -c '0-9a-f-' '\\n' | awk 'length($0) == 36 && substr($0, 9, 1) == \"-\" && substr($0, 24, 1) == \"-\" { print; exit }' > '" + r.marker + "'; fi;;\n"
 	}

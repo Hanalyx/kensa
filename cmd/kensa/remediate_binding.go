@@ -21,7 +21,7 @@ const remediateNotStarted = "nothing was changed and the agent was not started"
 // remediateAfterMark is what a binding refused after it wrote Kensa's
 // instance marker leaves: the marker is Kensa's own bookkeeping file, not
 // host state, and it is the only change.
-const remediateAfterMark = "nothing on the host was changed except Kensa's instance marker (" + targetid.MarkerPath + ") and, if it was missing, its directory " + targetid.MarkerDir + ", and the agent was not started"
+const remediateAfterMark = "nothing on the host was changed outside Kensa's own directory " + targetid.MarkerDir + ": only Kensa's instance marker (" + targetid.MarkerPath + "), the directory itself if it was missing, and, if the write was cut off, a temporary " + targetid.MarkerDir + "/.instance-id.* file; the agent was not started"
 
 // connectIdentity opens the connection agent-mode remediation reads the
 // target's identity over, and writes Kensa's instance marker over when the
@@ -78,12 +78,19 @@ func bindRemediateAgent(ctx context.Context, dbPath string, hostCfg api.HostConf
 		// Mark first, then bind: the write the first PREPARE makes, made
 		// now, so the agent is bound by all three parts. A write that fails
 		// refuses; there is no unmarked binding.
-		marked, merr := targetid.MarkWith(ctx, idConn, observed, uuid.New(), "; the write may have created "+targetid.MarkerPath+" and its directory "+targetid.MarkerDir)
+		marked, merr := targetid.MarkWith(ctx, idConn, observed, uuid.New(), "; the write may have created "+targetid.MarkerPath+", its directory "+targetid.MarkerDir+" and a temporary "+targetid.MarkerDir+"/.instance-id.* file")
 		if errors.Is(merr, targetid.ErrMarkerMalformed) {
-			return nil, fmt.Errorf("agent mode: target %s cannot be bound to one machine for the agent: %v; remove the malformed marker by hand once you have checked it is not another tool's file, or %s; %s", host, merr, remediateNoAgentRoute, remediateNotStarted)
+			return nil, fmt.Errorf("agent mode: target %s cannot be bound to one machine for the agent: %v; once you have checked it is not another tool's file, remove it by hand, or, if it is this machine's own damaged Kensa marker, write back the instance id its earlier transactions recorded (kensa history --txn shows it for a transaction with an outcome), because a new id makes those transactions a marker mismatch that can no longer be rolled back or recovered; or %s; %s", host, merr, remediateNoAgentRoute, remediateNotStarted)
 		}
 		if merr != nil {
-			return nil, fmt.Errorf("agent mode: target %s cannot be bound to one machine for the agent: Kensa could not write and read back its instance marker %s, which binds the agent to one machine (%v); run it again with --sudo, or as root; %s; %s", host, targetid.MarkerPath, merr, remediateAfterMark, remediateNoAgentRoute)
+			// Privilege helps only when the target could not hold the
+			// marker; another writer's marker, a changed machine, or an
+			// unconfirmed write are not fixed by --sudo.
+			next := "run it again; if it names a machine-id or SSH host-key change, find out what changed on the target first"
+			if errors.Is(merr, targetid.ErrCannotHoldMarker) {
+				next = "if the write was denied, run it again with --sudo, or as root"
+			}
+			return nil, fmt.Errorf("agent mode: target %s cannot be bound to one machine for the agent: Kensa could not write and read back its instance marker %s, which binds the agent to one machine (%v); %s; %s; %s", host, targetid.MarkerPath, merr, next, remediateAfterMark, remediateNoAgentRoute)
 		}
 		observed, done = marked, remediateAfterMark
 	}

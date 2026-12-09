@@ -760,6 +760,11 @@ func (e *Engine) clearGate(ctx context.Context, tr api.Transport, entry api.Jour
 		if outcome != targetid.Observed || marked == nil || observed == nil ||
 			marked.MachineID != observed.MachineID || marked.HostKeysSHA256 != observed.HostKeysSHA256 ||
 			targetid.CannotTellApart(entry.TargetIdentity, marked) {
+			if errors.Is(err, targetid.ErrMarkerMalformed) {
+				// The probe writes only when the marker is absent: nothing
+				// was written.
+				return fmt.Sprintf("; no gate clearance was recorded: this machine's instance marker %s is present but does not hold a valid instance id, and Kensa left it unchanged; nothing was canceled, restored or recorded for this transaction", targetid.MarkerPath), false, nil
+			}
 			why := outcome.String()
 			if err != nil {
 				why += ": " + err.Error()

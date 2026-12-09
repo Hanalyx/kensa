@@ -70,7 +70,7 @@ func TestCLIRemediateBindsTheAgentBeforeInstallingIt(t *testing.T) {
 		{name: "a marker that cannot be written", plain: unmarkedFixture(), same: true, cannotHold: true,
 			want: "agent mode: target fixture.invalid cannot be bound to one machine for the agent: Kensa could not write and read back its instance marker /var/lib/kensa/instance-id"},
 		{name: "a malformed marker", plain: unmarkedFixture(), plainMark: "not-a-uuid", same: true, malformed: true,
-			want: "is present but does not hold a valid instance id, and Kensa never replaces it; it was left unchanged; remove the malformed marker by hand"},
+			want: "is present but does not hold a valid instance id, and Kensa never replaces it; it was left unchanged; once you have checked it is not another tool's file, remove it by hand, or, if it is this machine's own damaged Kensa marker, write back the instance id its earlier transactions recorded"},
 		{name: "one machine with a marker", plain: unmarkedFixture(), plainMark: marked, same: true, reachesAgent: true},
 		{name: "one machine without a marker", plain: unmarkedFixture(), same: true, reachesAgent: true, writesMarker: true},
 		{name: "one machine without a marker or a machine-id", plain: noMachineID, same: true, reachesAgent: true, writesMarker: true},
@@ -149,7 +149,7 @@ func TestCLIRemediateBindsTheAgentBeforeInstallingIt(t *testing.T) {
 				noCommands(t, agent.commands)
 				noCommands(t, plain.commands)
 			}
-			if done == remediateAfterMark && !tc.reachesAgent && !strings.Contains(errOut, "Kensa's instance marker (/var/lib/kensa/instance-id) and, if it was missing, its directory /var/lib/kensa,") {
+			if done == remediateAfterMark && !tc.reachesAgent && !strings.Contains(errOut, "nothing on the host was changed outside Kensa's own directory /var/lib/kensa: only Kensa's instance marker (/var/lib/kensa/instance-id), the directory itself if it was missing, and, if the write was cut off, a temporary /var/lib/kensa/.instance-id.* file") {
 				t.Fatalf("a refusal after the marker write does not name the marker's directory:\n%s", errOut)
 			}
 			if tc.malformed && strings.Contains(errOut, "--sudo") {
@@ -316,6 +316,51 @@ func TestCLIRemediateBindsEachPrepareToTheAgentsMachine(t *testing.T) {
 			if b, _ := os.ReadFile(target); string(b) != "before\n" && tc.another {
 				t.Fatalf("the target changed: %q", b)
 			}
+		})
+	}
+}
+
+// A failed marker write offers --sudo only when the target could not hold
+// the marker. Another writer's marker is not fixed by privilege, so that
+// refusal names a plain rerun instead.
+//
+// @spec target-identity
+// @ac AC-26
+func TestCLIRemediateOffersSudoOnlyWhenTheMarkerWriteWasDenied(t *testing.T) {
+	t.Log("// @spec target-identity\n// @ac AC-26")
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name                      string
+		cannotHold, anotherWriter bool
+		want, notWant             string
+	}{
+		{name: "denied", cannotHold: true, want: "if the write was denied, run it again with --sudo, or as root"},
+		{name: "another writer's marker", anotherWriter: true, want: "found another marker", notWant: "--sudo"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dbPath := filepath.Join(t.TempDir(), "store.db")
+			s, err := store.OpenSQLite(ctx, dbPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Close(); err != nil {
+				t.Fatal(err)
+			}
+			dir := filepath.Dir(dbPath)
+			rules := filepath.Join(dir, "rules")
+			if err := os.MkdirAll(rules, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			writeMinimalRule(t, rules, "a.yml", "rule-a")
+			r := newMarkRoute(t, dir, "plain", unmarkedFixture())
+			r.cannotHold, r.anotherWriter = tc.cannotHold, tc.anotherWriter
+			installMarkRoutes(t, dir, r, r)
+			code, _, errOut := runCLICapture(t, "--db", dbPath, "remediate", "--host", "fixture.invalid", "--user", "fixture", "--rules-dir", rules)
+			if code == 0 || !strings.Contains(errOut, tc.want) || !strings.Contains(errOut, remediateAfterMark) ||
+				(tc.notWant != "" && strings.Contains(errOut, tc.notWant)) {
+				t.Fatalf("want a refusal naming %q and not %q:\n%s", tc.want, tc.notWant, errOut)
+			}
+			noCommands(t, r.commands)
 		})
 	}
 }

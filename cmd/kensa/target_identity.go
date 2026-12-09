@@ -103,6 +103,9 @@ type acceptedTarget struct {
 	// byMachine: the target cannot hold the marker; the agent connection
 	// is bound by machine-id and host-key digest, and the token is kept.
 	byMachine bool
+	// malformed: the marker write found a marker that is not a valid
+	// instance id, and left it unchanged.
+	malformed bool
 }
 
 // markAcceptedTarget gives an unmarked target whose observation a token
@@ -131,6 +134,7 @@ func markAcceptedTarget(ctx context.Context, tr api.Transport, txnID uuid.UUID, 
 	marked, err := targetid.MarkAccepted(ctx, tr, observed, newID)
 	if errors.Is(err, targetid.ErrCannotHoldMarker) {
 		in.byMachine = true
+		in.malformed = errors.Is(err, targetid.ErrMarkerMalformed)
 		return in, nil
 	}
 	if err != nil {
@@ -157,6 +161,8 @@ func (a acceptedTarget) note(err error) error {
 		// Named by the marked observation, not "this machine": a refusal
 		// of another machine reached later would read as that one marked.
 		return fmt.Errorf("%w; before this failure, Kensa wrote its instance marker %s with the value %s to the machine its first identity read reached (%s); this run marked no other machine", err, targetid.MarkerPath, a.observed.InstanceID, targetid.Describe(a.observed))
+	case a.byMachine && a.malformed:
+		return fmt.Errorf("%w; Kensa's instance marker %s on the machine its first identity read reached (%s) is present but does not hold a valid instance id, and Kensa left it unchanged", err, targetid.MarkerPath, targetid.Describe(a.observed))
 	case a.byMachine:
 		return fmt.Errorf("%w; the attempt to write Kensa's instance marker %s before this failure, on the machine its first identity read reached (%s), may have created it or its directory", err, targetid.MarkerPath, targetid.Describe(a.observed))
 	}
