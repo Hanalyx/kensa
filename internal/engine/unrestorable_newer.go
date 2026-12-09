@@ -271,9 +271,12 @@ func kindOnly(kind string) func(map[string]interface{}) string {
 }
 
 // sysctlKey is a sysctl_set step's key, written with "." whether it was
-// given with "." or "/". net.ipv4.ip_forward and every
-// net.ipv4.conf.<interface>.forwarding are one key, since writing one
-// writes the others; so are every net.ipv6.conf.<interface>.forwarding.
+// given with "." or "/". net.ipv4.ip_forward, every
+// net.ipv4.conf.<interface>.forwarding and every
+// net.ipv4.conf.<interface>.accept_redirects are one key, since writing
+// IPv4 forwarding writes the others (the kernel's inet_forward_change also
+// rewrites accept_redirects; from a reading of the kernel code); so are
+// every net.ipv6.conf.<interface>.forwarding.
 func sysctlKey(d map[string]interface{}) string {
 	k, _ := d["key"].(string)
 	k = strings.ReplaceAll(strings.Trim(k, "/"), "/", ".")
@@ -283,6 +286,8 @@ func sysctlKey(d map[string]interface{}) string {
 	parts := strings.Split(k, ".")
 	switch {
 	case k == "net.ipv4.ip_forward":
+		return "sysctl:net.ipv4.forwarding"
+	case len(parts) == 5 && parts[0] == "net" && parts[1] == "ipv4" && parts[2] == "conf" && parts[4] == "accept_redirects":
 		return "sysctl:net.ipv4.forwarding"
 	case len(parts) == 5 && parts[0] == "net" && parts[2] == "conf" && parts[4] == "forwarding" &&
 		(parts[1] == "ipv4" || parts[1] == "ipv6"):

@@ -53,7 +53,8 @@ func (f *gateFixture) runFailing(t *testing.T, host, m string, transactional boo
 // step reaches any package rollback, any unit step any unit rollback, and
 // any audit_rule_set step any audit_rule_set rollback (relations among
 // them are not known, so this fails closed); a sysctl key matches written
-// with "/" or ".", and the forwarding keys of one IP family are one key; a
+// with "/" or ".", the forwarding keys of one IP family are one key, and
+// the IPv4 accept_redirects keys are one with IPv4 forwarding; a
 // kernel module matches with "-" or "_". A step on another file, key,
 // module or mount does not count, and a mount point is not a path the step
 // writes. A failed step a rollback_events row records as restored does
@@ -101,6 +102,8 @@ func TestANewerFailedCapturableStepCountsAgainstWhatItMayHaveWritten(t *testing.
 		{"ip_forward against conf.all.forwarding", side{"sysctl_set", map[string]interface{}{"key": "net.ipv4.conf.all.forwarding", "persist_file": "/etc/sysctl.d/a.conf"}}, side{"sysctl_set", map[string]interface{}{"key": "net.ipv4.ip_forward", "persist_file": "/etc/sysctl.d/b.conf"}}, true, false, true},
 		{"ipv4 conf.default.forwarding against conf.all.forwarding", side{"sysctl_set", map[string]interface{}{"key": "net.ipv4.conf.default.forwarding", "persist_file": "/etc/sysctl.d/a.conf"}}, side{"sysctl_set", map[string]interface{}{"key": "net.ipv4.conf.all.forwarding", "persist_file": "/etc/sysctl.d/b.conf"}}, true, false, true},
 		{"ipv6 conf.default.forwarding against conf.all.forwarding", side{"sysctl_set", map[string]interface{}{"key": "net.ipv6.conf.default.forwarding", "persist_file": "/etc/sysctl.d/a.conf"}}, side{"sysctl_set", map[string]interface{}{"key": "net.ipv6.conf.all.forwarding", "persist_file": "/etc/sysctl.d/b.conf"}}, true, false, true},
+		{"a failed accept_redirects step against an older ip_forward", side{"sysctl_set", map[string]interface{}{"key": "net.ipv4.ip_forward", "persist_file": "/etc/sysctl.d/a.conf"}}, side{"sysctl_set", map[string]interface{}{"key": "net.ipv4.conf.all.accept_redirects", "persist_file": "/etc/sysctl.d/b.conf"}}, true, false, true},
+		{"ipv6 accept_redirects against ipv4 forwarding", side{"sysctl_set", map[string]interface{}{"key": "net.ipv4.ip_forward", "persist_file": "/etc/sysctl.d/a.conf"}}, side{"sysctl_set", map[string]interface{}{"key": "net.ipv6.conf.all.accept_redirects", "persist_file": "/etc/sysctl.d/b.conf"}}, true, false, false},
 		{"ipv4 forwarding against ipv6 forwarding", side{"sysctl_set", map[string]interface{}{"key": "net.ipv6.conf.all.forwarding", "persist_file": "/etc/sysctl.d/a.conf"}}, side{"sysctl_set", map[string]interface{}{"key": "net.ipv4.ip_forward", "persist_file": "/etc/sysctl.d/b.conf"}}, true, false, false},
 		{"two audit rule steps on different files", side{"audit_rule_set", map[string]interface{}{"path": "/etc/audit/rules.d/50-a.rules"}}, side{"audit_rule_set", map[string]interface{}{"path": "/etc/audit/rules.d/60-b.rules"}}, true, false, true},
 	} {

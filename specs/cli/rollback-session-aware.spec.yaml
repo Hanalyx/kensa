@@ -412,8 +412,12 @@ spec:
               mount, kernel module ("-" and "_" the same)
               or sysctl key ("/" and "." the same, and
               net.ipv4.ip_forward with every
-              net.ipv4.conf.*.forwarding as one key, and
-              every net.ipv6.conf.*.forwarding as one);
+              net.ipv4.conf.*.forwarding and every
+              net.ipv4.conf.*.accept_redirects as one key,
+              since the kernel rewrites accept_redirects
+              when IPv4 forwarding is written (from a
+              reading of the kernel code), and every
+              net.ipv6.conf.*.forwarding as one);
               or, for two config_set or two
               mount_option_set steps, only when they are on
               the same line. Only when one of them names
@@ -752,7 +756,9 @@ spec:
               step recorded as failed counts, transactional
               or not, over the same path, the same sysctl
               key (also written with "/", and a coupled
-              forwarding key), the same config_set key
+              forwarding key, including an IPv4
+              accept_redirects step against an older
+              ip_forward), the same config_set key
               line, /etc/fstab for mount_option_set, the
               same kernel module written with "-" or "_",
               any package against any package (an apt
