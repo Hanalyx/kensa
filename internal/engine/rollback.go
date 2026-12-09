@@ -119,8 +119,12 @@ func (e *Engine) RollbackTransaction(ctx context.Context, transport api.Transpor
 	// transaction, naming the command that finishes that one; while the
 	// transaction waits on its own idle restoration gate, naming the plain
 	// recover that finishes it; and beside running gates or recorded
-	// timers. The unfinished transaction itself passes.
-	if err := e.manualRollbackRefusal(ctx, hostKeys(transport, record.HostID), record.ID); err != nil {
+	// timers. The unfinished transaction itself passes. The newer-transaction
+	// check comes later, after the refusals about this transaction's own
+	// state, so a transaction already restored is told so rather than sent
+	// to undo a newer change.
+	keys := hostKeys(transport, record.HostID)
+	if err := e.manualRollbackRefusal(ctx, keys, record.ID); err != nil {
 		return nil, fmt.Errorf("manual rollback refused: %w", err)
 	}
 
@@ -137,6 +141,27 @@ func (e *Engine) RollbackTransaction(ctx context.Context, transport api.Transpor
 				command = fmt.Sprintf("kensa recover --host %s --txn %s --acknowledge-quiescence", record.HostID, record.ID)
 			}
 			return nil, fmt.Errorf("manual rollback refused: remote quiescence unknown; %s, then use %s", store.QuiescenceAcknowledgmentPrecondition, command)
+		}
+	}
+
+	// A transaction already rolled back or recovered, with nothing left on
+	// its safety record, has had its pre-state written back. Rollbacks of
+	// older transactions on the host may have run since, so writing that
+	// pre-state again could put their changes back. Nothing is run. A
+	// record that still lists pending steps, or is not clear, goes on: the
+	// rollback that restores them is the one the operator is told to run.
+	if (record.Status == api.StatusRolledBack || record.Status == api.StatusRecovered) && resolutionClear(resolution) {
+		return nil, &AlreadyRestoredError{TransactionID: record.ID, Status: record.Status}
+	}
+
+	// A runtime-residue outcome is final; see ResidueRecordedError.
+	if rs, ok := e.store.(runtimeResidueStore); ok {
+		standing, err := rs.RuntimeResidueStanding(ctx, record.ID)
+		if err != nil {
+			return nil, fmt.Errorf("manual rollback refused before any change: read the outcome of an earlier rollback of %s: %w%s", record.ID, err, rollbackFault(err))
+		}
+		if standing {
+			return nil, &ResidueRecordedError{TransactionID: record.ID}
 		}
 	}
 
@@ -168,16 +193,76 @@ func (e *Engine) RollbackTransaction(ctx context.Context, transport api.Transpor
 		applyResults = withPending(applyResults, preStates, pending)
 	}
 
+	// A step its run's own rollback, or an earlier manual rollback, already
+	// restored is not run again: the newer-transaction check treats it as
+	// restored and lets older rollbacks run under it, so its pre-state may
+	// now hold their changes. Both decide with the store's RestoredSteps. A
+	// step still pending on the safety record is run. When nothing is left,
+	// the rollback is refused before any change.
+	if rs, ok := e.store.(restoredStepsStore); ok {
+		restored, err := rs.RestoredSteps(ctx, record.ID)
+		if err != nil {
+			return nil, fmt.Errorf("manual rollback refused before any change: read which steps of %s are already restored: %w%s", record.ID, err, rollbackFault(err))
+		}
+		kept := applyResults[:0:0]
+		skipped := false
+		for _, step := range applyResults {
+			if step.Capturable && step.Success && restored[step.StepIndex] && !pending[step.StepIndex] {
+				skipped = true
+				continue
+			}
+			kept = append(kept, step)
+		}
+		if skipped {
+			left := false
+			for _, step := range kept {
+				if step.Capturable && step.Success {
+					left = true
+				}
+			}
+			if !left {
+				return nil, &AlreadyRestoredError{TransactionID: record.ID, Status: record.Status, ByStep: true,
+					Unrestorable: resolution != nil && resolution.Unrestorable}
+			}
+			applyResults = kept
+		}
+	}
+
+	// Last, the newer-transaction check: refuse while another transaction on
+	// the host still holds a change made over this one.
+	if err := e.newerRevertibleRefusal(ctx, keys, record.ID); err != nil {
+		return nil, fmt.Errorf("manual rollback refused: %w", err)
+	}
+
 	rbResults := e.rollback(ctx, transport, applyResults, preStates, "manual")
 
-	// Aggregate: return the first failure if any steps failed, otherwise
-	// return a synthetic success result for the transaction. A partial
-	// rollback is NOT persisted as rolled-back — the host is in a mixed
-	// state and the transaction stays committed for the operator to inspect.
+	// Aggregate. A failed step outranks any partial one and is returned
+	// first. A partial whose mechanism restores its state on disk before
+	// it can fail (see runtimeResidueMechanisms) is runtime residue; any
+	// other partial is returned as it is. Neither a failure nor such a
+	// partial is persisted: the host may hold a mix of states, and the
+	// transaction stays as it was for the operator to inspect and retry.
 	for i := range rbResults {
-		if !rbResults[i].Success || rbResults[i].PartialRestore {
+		if !rbResults[i].Success && !rbResults[i].PartialRestore {
 			return &rbResults[i], nil
 		}
+	}
+	// A partial is runtime residue only when the rollback is otherwise
+	// complete: the transaction's safety record has nothing pending,
+	// unrestorable or unresolved. Otherwise it is returned as it is, and
+	// the transaction keeps holding older rollbacks back.
+	var residue []api.RollbackResult
+	for i := range rbResults {
+		if !rbResults[i].PartialRestore {
+			continue
+		}
+		if !runtimeResidueMechanisms[rbResults[i].Mechanism] || !resolutionClear(resolution) {
+			return &rbResults[i], nil
+		}
+		residue = append(residue, rbResults[i])
+	}
+	if len(residue) > 0 {
+		return e.runtimeResidueOutcome(ctx, record.ID, rbResults, residue), nil
 	}
 
 	rolledBackAt := time.Now().UTC()
@@ -518,4 +603,113 @@ func restoredWhole(steps []api.StepResult, results []api.RollbackResult) bool {
 		}
 	}
 	return true
+}
+
+// resolutionClear reports whether a transaction's safety record leaves its
+// manual rollback nothing beyond its steps: no record, or a resolved one
+// with nothing pending, no unrestorable residual, no recorded legs and a
+// known quiescence.
+func resolutionClear(marker *store.Resolution) bool {
+	return marker == nil || (marker.Resolved && len(marker.Pending) == 0 && !marker.Unrestorable &&
+		len(marker.DeadmanLegs) == 0 && !marker.QuiescenceUnknown && !marker.WorkQuiescenceUnknown)
+}
+
+// AlreadyRestoredError refuses a manual rollback of a transaction whose
+// status is rolled_back or recovered and whose safety record is clear.
+type AlreadyRestoredError struct {
+	TransactionID uuid.UUID
+	Status        api.TransactionStatus
+	// ByStep is set when the status alone did not decide it: every step the
+	// transaction applied was restored by its run's own rollback or an
+	// earlier manual rollback.
+	ByStep bool
+	// Unrestorable is set when the safety record lists a step Kensa cannot
+	// restore, whose effect remains on the host.
+	Unrestorable bool
+}
+
+func (e *AlreadyRestoredError) Error() string {
+	if e.ByStep {
+		remains := ""
+		if e.Unrestorable {
+			remains = "; the effect of a step Kensa cannot restore remains on the host"
+		}
+		return fmt.Sprintf("manual rollback refused before any change: transaction %s (%s) has every restorable step it applied already restored, by its run's own rollback or an earlier manual rollback%s; rollbacks of older transactions may have run since, and restoring those steps again could put their changes back; nothing was changed; check the host with kensa check, and remediate it again if it needs this change", e.TransactionID, e.Status, remains)
+	}
+	return fmt.Sprintf("manual rollback refused before any change: transaction %s is already %s, so its pre-state was written back; rollbacks of older transactions may have run since, and writing it again could put their changes back; nothing was changed; check the host with kensa check, and remediate it again if it needs this change", e.TransactionID, e.Status)
+}
+
+// ResidueRecordedError refuses, before any change, a manual rollback of a
+// transaction whose earlier rollback recorded a runtime-residue outcome.
+// That rollback restored the files the transaction wrote; rollbacks of older
+// transactions may have run since, so its pre-state may hold their changes.
+type ResidueRecordedError struct {
+	TransactionID uuid.UUID
+}
+
+func (e *ResidueRecordedError) Error() string {
+	return fmt.Sprintf("manual rollback refused before any change: an earlier rollback of transaction %s restored the files it wrote and left its running state for a reboot or the remedy that rollback named; Kensa does not restore those files again, since older transactions may have been rolled back underneath it since, and nothing was changed", e.TransactionID)
+}
+
+// runtimeResidueMechanisms are the mechanisms whose rollback reports a
+// partial restore only after it restored the step's state on disk: the
+// audit rules file or staged drop-in (audit_rule_set), the persist file
+// (sysctl_set), the fstab line (mount_option_set), and the blacklist
+// drop-in (kernel_module_disable). What is left is runtime state, and
+// files the system rebuilds from the restored ones at boot (augenrules
+// regenerates /etc/audit/audit.rules when auditd starts), which the next
+// boot, or the remedy the detail names, reconciles. dconf_set is not one:
+// its partial leaves the compiled database stale, and nothing rebuilds it
+// at boot. A mechanism not listed here is treated as possibly
+// leaving its state on disk unrestored.
+var runtimeResidueMechanisms = map[string]bool{
+	"audit_rule_set":        true,
+	"sysctl_set":            true,
+	"mount_option_set":      true,
+	"kernel_module_disable": true,
+}
+
+// runtimeResidueStore records and reads the runtime-residue outcome of a
+// manual rollback.
+// restoredStepsStore reports which steps of a transaction a rollback
+// already restored completely.
+type restoredStepsStore interface {
+	RestoredSteps(context.Context, uuid.UUID) (map[int]bool, error)
+}
+
+type runtimeResidueStore interface {
+	RuntimeResidueStanding(context.Context, uuid.UUID) (bool, error)
+	PersistRuntimeResidue(context.Context, uuid.UUID, []api.RollbackResult, time.Time) error
+}
+
+// runtimeResidueOutcome records a manual rollback whose every step restored
+// its state on disk, residue being the steps that left runtime state, and
+// returns the partial result for the transaction. The transaction keeps
+// its status. When the outcome cannot be recorded, the result says so, and
+// a rollback of an older transaction on the host keeps waiting for this
+// one.
+func (e *Engine) runtimeResidueOutcome(ctx context.Context, id uuid.UUID, all, residue []api.RollbackResult) *api.RollbackResult {
+	at := time.Now().UTC()
+	details := make([]string, 0, len(residue))
+	for _, r := range residue {
+		details = append(details, r.Detail)
+	}
+	detail := "the files this change wrote are restored; running state, and files rebuilt from them at boot, are not reconciled until reboot or the named remedy: " + strings.Join(details, "; ")
+	if rs, ok := e.store.(runtimeResidueStore); ok {
+		pc, done := ownedPhase(ctx, persistBudget)
+		defer done()
+		if err := rs.PersistRuntimeResidue(pc, id, all, at); err != nil {
+			detail += fmt.Sprintf("; WARNING: recording this outcome failed (%v), so rollbacks of older transactions on this host wait until this one is rolled back again", err)
+		}
+	} else {
+		detail += "; this outcome is not recorded, so rollbacks of older transactions on this host wait until this one is rolled back again"
+	}
+	return &api.RollbackResult{
+		StepIndex:      -1,
+		Success:        false,
+		PartialRestore: true,
+		Detail:         detail,
+		Source:         "manual",
+		ExecutedAt:     at,
+	}
 }

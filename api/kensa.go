@@ -514,6 +514,23 @@ func remediateWithOptionalOverrides(ctx context.Context, scanner ScannerBackend,
 // the host confirms each one gone; only a root session (--sudo) can confirm
 // one. A timer held by the kensa agent process is not checked, and is
 // reported as not checked. There is no library call for it.
+// The rollback is also refused before any step is undone when another
+// transaction recorded under the same host name holds a change Kensa can
+// restore and started after txnID, or cannot be ordered against it, as read
+// once before the first step; the error names those transactions and a
+// --txn rollback for each, newest first when every order is known. A step
+// already restored, by the run's own rollback or an earlier manual one, is
+// not undone again. The rollback is refused before any handler call when no
+// step is left, when txnID is rolled_back or recovered with nothing pending
+// on its safety record, or when an earlier rollback of txnID recorded a
+// runtime-residue outcome: rollbacks of older transactions may have run
+// since. A rollback whose partial steps all belong to
+// audit_rule_set, sysctl_set, mount_option_set or kernel_module_disable, on
+// a transaction whose safety record is otherwise clear, records that
+// outcome: it returns a result with PartialRestore set, the transaction keeps
+// its status, the files it wrote stay restored, and its running state is
+// left for the remedy the result names. A rollback of an older
+// transaction then no longer waits for it.
 // This refusal can return an error even when no inverse ran.
 //
 // Returns [ErrNotYetImplemented] when [Config.Log] is nil or
