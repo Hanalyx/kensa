@@ -273,6 +273,9 @@ type rollbackStartResult struct {
 	// outside counts the members of Partial that --start did not roll back
 	// because they are not in its plan (see [addOutsideMembers]).
 	outside int
+	// unfinishedOnly counts the members of outside named only because their
+	// run is unfinished on the host.
+	unfinishedOnly int
 }
 
 // rollbackStartSkipped is a transaction --start did not attempt.
@@ -383,6 +386,9 @@ func addOutsideMembers(result *rollbackStartResult, outside []kensa.MemberNotRes
 	for _, m := range outside {
 		result.Partial++
 		result.outside++
+		if m.UnfinishedOnly {
+			result.unfinishedOnly++
+		}
 		result.PerTxn = append(result.PerTxn, rollbackStartTxnEntry{
 			RuleID: m.Ref.RuleID, Success: false, Partial: true,
 			Warning: fmt.Sprintf("not rolled back by --start (status %s); %s; check the host with kensa check",
@@ -650,8 +656,11 @@ func rollbackStartExit(r *rollbackStartResult) error {
 	}
 	msg := fmt.Sprintf("%d failed and %d partial of %d transaction rollback(s) attempted; %d older transaction(s) not attempted",
 		r.Failed, r.Partial-r.outside, r.Attempted, len(r.NotAttempted))
-	if r.outside > 0 {
-		msg += fmt.Sprintf("; %d member(s) not rolled back may have changed the host and are not known to be restored", r.outside)
+	if n := r.outside - r.unfinishedOnly; n > 0 {
+		msg += fmt.Sprintf("; %d member(s) not rolled back may have changed the host and are not known to be restored", n)
+	}
+	if r.unfinishedOnly > 0 {
+		msg += fmt.Sprintf("; %d member(s) not rolled back have a run unfinished on the host", r.unfinishedOnly)
 	}
 	return errors.New(msg)
 }

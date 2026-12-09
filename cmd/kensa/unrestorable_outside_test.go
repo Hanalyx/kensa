@@ -151,59 +151,63 @@ func TestRollback_AMemberOutsideThePlanWithAStepNoRollbackRestoresIsNamed(t *tes
 		absent string
 		// also is a second line --start must print for the member.
 		also string
+		// unfinishedOnly is set when the member is named only for its
+		// unfinished run: the exit message says so, not that it may have
+		// changed the host.
+		unfinishedOnly bool
 	}{
 		{"partially_applied: a command_exec whose post-check failed", func(t *testing.T, dbPath string) (*api.TransactionResult, string, string) {
 			return engineMember(t, dbPath, host, validateFails, &engine.FakeHandler{HandlerName: "command_exec"}), "partially_applied",
 				"step 0 (command_exec) was not restored: no rollback restores it"
-		}, true, "", ""},
+		}, true, "", "", false},
 		{"partially_applied: a command_exec beside a step its run restored", func(t *testing.T, dbPath string) (*api.TransactionResult, string, string) {
 			return engineMember(t, dbPath, host, validateFails, &engine.FakeHandler{HandlerName: "command_exec"}, &engine.FakeHandler{HandlerName: "file_permissions", IsCapturable: true}), "partially_applied",
 				"step 0 (command_exec) was not restored: no rollback restores it"
-		}, true, "step 1 (file_permissions)", ""},
+		}, true, "step 1 (file_permissions)", "", false},
 		{"rolled_back: a step its run restored: not named", func(t *testing.T, dbPath string) (*api.TransactionResult, string, string) {
 			return engineMember(t, dbPath, host, validateFails, &engine.FakeHandler{HandlerName: "file_permissions", IsCapturable: true}), "rolled_back", ""
-		}, true, "", ""},
+		}, true, "", "", false},
 		{"rollback_failed: a command_exec that ran before a step failed", func(t *testing.T, dbPath string) (*api.TransactionResult, string, string) {
 			return engineMember(t, dbPath, host, nil, &engine.FakeHandler{HandlerName: "command_exec"}, fail("service_enabled")), "rollback_failed",
 				"step 0 (command_exec) was not restored: no rollback restores it; step 1 (service_enabled) failed and may have written; not known to be restored"
-		}, true, "", ""},
+		}, true, "", "", false},
 		{"errored after its steps were applied: its record could not be signed", func(t *testing.T, dbPath string) (*api.TransactionResult, string, string) {
 			return engineMember(t, dbPath, host, []engine.Option{engine.WithSigner(signFails{})}, &engine.FakeHandler{HandlerName: "file_permissions", IsCapturable: true}), "errored",
 				"step 0 (file_permissions) was applied and is not known to be restored"
-		}, true, "", ""},
+		}, true, "", "", false},
 		{"rollback_failed: a command_exec whose apply failed", func(t *testing.T, dbPath string) (*api.TransactionResult, string, string) {
 			return engineMember(t, dbPath, host, nil, &engine.FakeHandler{HandlerName: "command_exec", ApplyResult: &api.StepResult{Mechanism: "command_exec", Success: false, Detail: "injected: exit 1"}}), "rollback_failed",
 				"step 0 (command_exec) failed and may have changed the host; no rollback restores it"
-		}, true, "", ""},
+		}, true, "", "", false},
 		{"errored after a capturable step failed: its record could not be signed", func(t *testing.T, dbPath string) (*api.TransactionResult, string, string) {
 			return engineMember(t, dbPath, host, []engine.Option{engine.WithSigner(signFails{})}, fail("file_permissions")), "errored",
 				"step 0 (file_permissions) failed and may have written; not known to be restored"
-		}, true, "", ""},
+		}, true, "", "", false},
 		{"errored after a command_exec ran: its record could not be signed", func(t *testing.T, dbPath string) (*api.TransactionResult, string, string) {
 			return engineMember(t, dbPath, host, []engine.Option{engine.WithSigner(signFails{})}, &engine.FakeHandler{HandlerName: "command_exec"}), "errored",
 				"step 0 (command_exec) was not restored: no rollback restores it"
-		}, true, "", ""},
+		}, true, "", "", false},
 		{"errored before any step ran, its deadman arm not confirmed, alone", func(t *testing.T, dbPath string) (*api.TransactionResult, string, string) {
 			return engineMember(t, dbPath, host, []engine.Option{engine.WithDeadman(armUnconfirmed{})}, &engine.FakeHandler{HandlerName: "command_exec"}), "errored",
 				"--acknowledge-quiescence"
-		}, false, "step 0 (command_exec)", "its run is unfinished: "},
+		}, false, "step 0 (command_exec)", "its run is unfinished: ", true},
 		{"rollback_failed: a service_enabled step whose apply failed", func(t *testing.T, dbPath string) (*api.TransactionResult, string, string) {
 			return engineMember(t, dbPath, host, nil, fail("service_enabled")), "rollback_failed",
 				"step 0 (service_enabled) failed and may have written; not known to be restored"
-		}, true, "", ""},
+		}, true, "", "", false},
 		{"rollback_failed: an applied step its run's rollback could not restore", func(t *testing.T, dbPath string) (*api.TransactionResult, string, string) {
 			// Its run's own rollback left the step pending, which keeps new
 			// work off the host: the session holds no member to roll back.
 			return engineMember(t, dbPath, host, validateFails, &engine.FakeHandler{HandlerName: "file_permissions", IsCapturable: true, RollbackErr: errors.New("injected")}), "rollback_failed",
 				"step 0 (file_permissions) was applied and is not known to be restored"
-		}, false, "", "its run is unfinished: transaction "},
+		}, false, "", "its run is unfinished: transaction ", false},
 		{"rollback_failed: a failed apply, alone in its session", func(t *testing.T, dbPath string) (*api.TransactionResult, string, string) {
 			return engineMember(t, dbPath, host, nil, fail("service_enabled")), "rollback_failed",
 				"step 0 (service_enabled) failed and may have written; not known to be restored"
-		}, false, "", ""},
+		}, false, "", "", false},
 		{"errored after its pre-states were recorded, before any step ran: not named", func(t *testing.T, dbPath string) (*api.TransactionResult, string, string) {
 			return engineMember(t, dbPath, host, []engine.Option{engine.WithDeadman(armFails{})}, &engine.FakeHandler{HandlerName: "command_exec"}), "errored", ""
-		}, true, "", ""},
+		}, true, "", "", false},
 		{"its completion unknown: the command that finishes it", func(t *testing.T, dbPath string) (*api.TransactionResult, string, string) {
 			res := engineMember(t, dbPath, host, nil, fail("service_enabled"))
 			s, err := store.OpenSQLite(ctx, dbPath)
@@ -215,7 +219,7 @@ func TestRollback_AMemberOutsideThePlanWithAStepNoRollbackRestoresIsNamed(t *tes
 				t.Fatal(err)
 			}
 			return res, "rollback_failed", "--acknowledge-quiescence"
-		}, false, "", ""},
+		}, false, "", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			localSSH(t)
@@ -257,6 +261,10 @@ func TestRollback_AMemberOutsideThePlanWithAStepNoRollbackRestoresIsNamed(t *tes
 				}
 				return
 			}
+			summary := "1 member(s) not rolled back may have changed the host and are not known to be restored"
+			if tc.unfinishedOnly {
+				summary = "1 member(s) not rolled back have a run unfinished on the host"
+			}
 			if tc.also != "" && !strings.Contains(out, "not restored: "+member.Envelope.RuleID+" "+ce+": "+tc.also) {
 				t.Fatalf("--start does not print %q for the member", tc.also)
 			}
@@ -264,7 +272,7 @@ func TestRollback_AMemberOutsideThePlanWithAStepNoRollbackRestoresIsNamed(t *tes
 				t.Fatalf("--start names %s, which the member's run restored", tc.absent)
 			}
 			if code == 0 || !strings.Contains(out, "  succeeded:  "+succeeded+"\n") || !strings.Contains(out, "  partial:    1 (not fully reverted, 1 of them not rolled back by --start") ||
-				!strings.Contains(out, "not restored: "+member.Envelope.RuleID+" "+ce+": ") || !strings.Contains(out, line) || !strings.Contains(stderr, "not rolled back may have changed the host and are not known to be restored") {
+				!strings.Contains(out, "not restored: "+member.Envelope.RuleID+" "+ce+": ") || !strings.Contains(out, line) || !strings.Contains(stderr, summary) || (tc.unfinishedOnly && strings.Contains(stderr, "may have changed the host")) {
 				t.Fatalf("--start does not name the %s member (%q), count it partial and exit non-zero: exit %d", status, line, code)
 			}
 			if got := storedStatus(t, dbPath, ce); got != status {

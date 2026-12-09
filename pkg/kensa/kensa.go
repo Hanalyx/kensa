@@ -312,6 +312,10 @@ type MemberNotRestored struct {
 	Status string
 	// Lines states, one per step or condition, only what the record shows.
 	Lines []string
+	// UnfinishedOnly is set when the only line is the one naming the run
+	// as unfinished on the host: nothing else in the record says the member
+	// may have changed the host.
+	UnfinishedOnly bool
 }
 
 // MembersNotRestored returns, newest first, the members of session sessID
@@ -329,9 +333,11 @@ type MemberNotRestored struct {
 //     with the command that finishes it, whatever its status;
 //   - a rollback_failed status that none of the above explains.
 //
-// An errored member that records no step stopped before any step ran: only
-// an unfinished run names it (its deadman timer may not be confirmed gone),
-// and it is not named when its run is finished on the host.
+// An errored member that records no step gets no step or marker line: its
+// run stopped before any step ran, or, in a legacy record, it is a demoted
+// recovery whose marker is then not named. Only an unfinished run names it
+// (its deadman timer may not be confirmed gone), and it is not named when
+// its run is finished on the host.
 //
 // A member whose runtime-residue outcome is recorded has its files restored,
 // so its capturable steps count as restored. A manual step runs nothing on
@@ -355,6 +361,7 @@ func (s *Service) MembersNotRestored(ctx context.Context, sessID uuid.UUID, plan
 			continue
 		}
 		var lines []string
+		unfinishedOnly := false
 		if m.Status != string(api.StatusErrored) || len(m.Steps) > 0 {
 			if lines, err = s.recordLines(ctx, m); err != nil {
 				return nil, err
@@ -377,13 +384,14 @@ func (s *Service) MembersNotRestored(ctx context.Context, sessID uuid.UUID, plan
 			}); ok {
 				route = "its run is unfinished: " + fr.FinishRoute(ctx, u)
 			}
+			unfinishedOnly = len(lines) == 0
 			lines = append(lines, route)
 		}
 		if len(lines) == 0 && m.Status == string(api.StatusRollbackFailed) {
 			lines = append(lines, "its run's rollback did not complete (status rollback_failed); what it changed is not known to be restored")
 		}
 		if len(lines) > 0 {
-			out = append(out, MemberNotRestored{Ref: m.Ref, Status: m.Status, Lines: lines})
+			out = append(out, MemberNotRestored{Ref: m.Ref, Status: m.Status, Lines: lines, UnfinishedOnly: unfinishedOnly})
 		}
 	}
 	return out, nil

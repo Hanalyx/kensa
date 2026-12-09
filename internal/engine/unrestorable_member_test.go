@@ -309,3 +309,46 @@ func TestARollbackFoundAlreadyPartialStillRefusesAStaleAcceptance(t *testing.T) 
 		t.Fatalf("without the acceptance the rollback is not partial again: %+v, %v", res, err)
 	}
 }
+
+// newerReadFails is the fixture's store with its read of newer changes no
+// rollback restores failing.
+type newerReadFails struct{ *store.SQLite }
+
+func (newerReadFails) NewerUnrestorableOn(context.Context, []string, uuid.UUID) ([]store.NewerUnrestorable, error) {
+	return nil, errors.New("injected: the read failed")
+}
+
+// A rollback that finds its not-restored outcome already recorded restores
+// nothing and reads no newer change when no acceptance is given: a failing
+// read of them does not refuse it. Given an acceptance, it is still checked,
+// and the failed read refuses it with nothing changed.
+//
+// @spec cli-rollback-session-aware
+// @ac AC-24
+func TestARollbackFoundAlreadyPartialReadsNewerChangesOnlyForAnAcceptance(t *testing.T) {
+	t.Run("cli-rollback-session-aware/AC-24", func(t *testing.T) {})
+	f := newMemberFixture(t)
+	rec := f.run(t, api.StatusCommitted, "file_content", "command_exec")
+	if res, err := f.e.RollbackTransaction(f.ctx, NewFakeTransport(), rec); err != nil || res == nil || !res.PartialRestore {
+		t.Fatalf("first rollback: %+v, %v", res, err)
+	}
+	rec, err := f.s.Get(f.ctx, rec.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := handler.NewRegistry()
+	reg.Register(f.fc)
+	reg.Register(f.sc)
+	reg.Register(&FakeHandler{HandlerName: "command_exec", IsCapturable: false})
+	e := New(WithStore(newerReadFails{f.s}), WithRegistry(reg))
+	if res, err := e.RollbackTransaction(f.ctx, NewFakeTransport(), rec); err != nil || res == nil || !res.PartialRestore || !strings.Contains(res.Detail, "restored earlier") {
+		t.Fatalf("a failing read of newer changes refused a rerun given no acceptance: %+v, %v", res, err)
+	}
+	res, err := e.RollbackTransaction(api.WithAcceptedUnrestorable(f.ctx, uuid.New()), NewFakeTransport(), rec)
+	if err == nil || res != nil || !strings.Contains(err.Error(), "could not check for newer changes no rollback restores") {
+		t.Fatalf("an acceptance was not checked when the read failed: %+v, %v", res, err)
+	}
+	if f.fc.RollbackCalls != 1 {
+		t.Fatalf("the capturable step was restored %d times, want 1", f.fc.RollbackCalls)
+	}
+}

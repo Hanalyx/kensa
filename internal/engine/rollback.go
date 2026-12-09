@@ -428,8 +428,11 @@ func (e *Engine) rollbackStoreChecks(ctx context.Context, transport api.Transpor
 					// Nothing is restored, so no newer change can be
 					// written over, and an acceptance given here is one
 					// given when none is needed: refused, as elsewhere.
-					if _, err := e.unrestorableNewerCheck(ctx, keys, record.ID, nil); err != nil {
-						return nil, nil, nil, nil, nil, fmt.Errorf("manual rollback refused: %w", err)
+					// Without one there is nothing to check.
+					if len(api.AcceptedUnrestorable(ctx)) > 0 {
+						if _, err := e.unrestorableNewerCheck(ctx, keys, record.ID, nil); err != nil {
+							return nil, nil, nil, nil, nil, fmt.Errorf("manual rollback refused: %w", err)
+						}
 					}
 					return resolution, pending, nil, nil, unrestored, nil
 				}

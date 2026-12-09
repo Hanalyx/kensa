@@ -533,7 +533,7 @@ spec:
               manual rollback restored, a runtime-residue
               outcome's files, and a manual step are not
               named. An errored member that records no step
-              stopped before any step ran: it is named only
+              gets no step or marker line: it is named only
               when its run is unfinished on the host (a
               deadman arm whose outcome was not confirmed, for
               one), with the command that finishes it, and is
@@ -968,7 +968,9 @@ spec:
               its run restored, are not named, and --start
               exits 0; one whose arm was not confirmed is
               named with the --acknowledge-quiescence
-              command when alone, and beside an older
+              command when alone, the exit message saying it
+              has a run unfinished on the host and not that
+              it may have changed the host, and beside an older
               committed member --start is refused, nothing
               changed, until --accept-unrestorable names it;
               then the older rollback is refused by its
@@ -985,6 +987,7 @@ spec:
               TestRollback_AMemberOutsideThePlanWithAStepNoRollbackRestoresIsNamed,
               TestRollbackStartText_FailuresListOnlyFailedRollbacks,
               TestARollbackFoundAlreadyPartialStillRefusesAStaleAcceptance,
+              TestARollbackFoundAlreadyPartialReadsNewerChangesOnlyForAnAcceptance,
               TestARollbackThatLeavesAnUnrestorableStepIsNotASuccess,
               TestANotRestoredOutcomeThatCannotBeRecordedSaysSo,
               TestAStepARollbackLeftStillHoldsOlderRollbacks,
