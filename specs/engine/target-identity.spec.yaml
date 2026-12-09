@@ -352,10 +352,10 @@ spec:
               retained deadman work, then unfinished transactions, with gate
               clearances (C-13), made before the marker write on an unmarked target
               and again after it. A refusal stops the whole run, rules that already
-              pass included, before the agent is copied. Only Kensa's instance
-              marker, and its directory /var/lib/kensa when missing, may be written
-              before the agent starts: a refusal after the marker write says nothing
-              on the host was changed except that marker and its directory, and one
+              pass included, before the agent is copied. Nothing outside
+              /var/lib/kensa may be written before the agent starts: the marker, the
+              directory when missing, and, if the write is cut off, a temporary
+              .instance-id.* file. A refusal after the marker write says so, and one
               before it says nothing was changed.
               Each transaction's PREPARE probe must then reach the bound machine by
               the same rule, with the machine parts read again, read-only, when the
@@ -931,7 +931,8 @@ spec:
                   with markers, two without, two clones of one image without
                   markers, a target whose identity cannot be read, one whose marker
                   is present but cannot be read, one on which the marker cannot be
-                  written, and one machine, marked and unmarked, with an unfinished
+                  written, one whose marker is malformed, one where another writer's
+                  marker is found, and one machine, marked and unmarked, with an unfinished
                   entry on its host name; two clones of one image each bound alone,
                   then together; an older transaction that recorded no identity,
                   rolled back and recovered after the binding's marker write and
@@ -943,9 +944,13 @@ spec:
           expected_output:
               assertions: |
                   Every refusal names its reason and that the agent was not started:
-                  after a marker write, that nothing on the host was changed except
-                  Kensa's instance marker; before one, that nothing was changed. An
-                  unbindable target's refusal names the target and KENSA_NO_AGENT=1.
+                  after a marker write, that nothing on the host was changed outside
+                  Kensa's own directory /var/lib/kensa, naming the marker, the directory
+                  and a possible temporary .instance-id.* file; before one, that nothing
+                  was changed. An unbindable target's refusal names the target and
+                  KENSA_NO_AGENT=1. A malformed marker is refused as its own cause with
+                  no --sudo hint, and --sudo is offered only when the write was denied,
+                  not when another writer's marker is found.
                   No agent command reaches either machine, at most one marker write
                   reaches the identity connection's machine and none the agent's, and
                   the store is unchanged. One machine, with or without a marker or a

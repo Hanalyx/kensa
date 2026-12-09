@@ -513,8 +513,10 @@ func remediateWithOptionalOverrides(ctx context.Context, scanner ScannerBackend,
 // kensa recover --host H --txn UUID --acknowledge-quiescence,
 // which cancels the recorded timers on the host first and is refused unless
 // the host confirms each one gone; only a root session (--sudo) can confirm
-// one. A timer held by the kensa agent process is not checked, and is
-// reported as not checked. There is no library call for it.
+// one. A timer held by the kensa agent process cannot be canceled: the
+// acknowledgment releases it only when the machine the identity check
+// accepted reports a boot id other than the one recorded at the arm, and the
+// release records no restoration.
 // The rollback is also refused before any step is undone when another
 // transaction recorded under the same host name holds a change Kensa can
 // restore and started after txnID, or cannot be ordered against it, as read

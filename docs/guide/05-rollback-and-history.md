@@ -465,9 +465,9 @@ recovery, which records its own outcome. The boot id is compared on the
 machine the identity check accepted, where a different one means that
 machine rebooted. A clone of the machine made after it was marked passes
 that check and always reports another boot id, so the comparison cannot
-tell it from a reboot. A container reports its host's boot id, so
-restarting the container never changes it: for a container target,
-reboot the container's physical host. The reason is recorded and named in a note under the
+tell it from a reboot. A container that shares its host's kernel reports
+the host's boot id, so restarting it does not change the boot id: for
+such a container target, reboot the container's physical host. The reason is recorded and named in a note under the
 `kensa history` text listing; `history --txn` and the JSON, jsonl and csv
 formats do not carry it. With the same boot id, or one that cannot be
 read, the acknowledgment is refused: reboot the host, then acknowledge
