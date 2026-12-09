@@ -24,6 +24,12 @@ type FakeSysctlTransport struct {
 	// on WriteSysctl for that key.
 	WriteErr map[string]error
 
+	// Unchanged, keyed by sysctl key, makes WriteSysctl return nil without
+	// changing the value: a write the kernel accepted and did not apply.
+	Unchanged map[string]bool
+	// ReadErr, keyed by sysctl key, makes ReadSysctl return the error.
+	ReadErr map[string]error
+
 	// Runs records shell commands issued via Run (e.g. the mount handler's
 	// remount, which stays on mount(8) even on the kernel-IO path).
 	Runs []string
@@ -64,12 +70,19 @@ func (f *FakeSysctlTransport) WriteSysctl(key, value string) error {
 	if err := f.WriteErr[key]; err != nil {
 		return err
 	}
+	if f.Unchanged[key] {
+		return nil
+	}
 	f.Runtime[key] = value
 	return nil
 }
 
-// ReadSysctl returns the recorded runtime value (empty string if unset).
+// ReadSysctl returns the recorded runtime value (empty string if unset), or
+// the canned ReadErr.
 func (f *FakeSysctlTransport) ReadSysctl(key string) (string, error) {
+	if err := f.ReadErr[key]; err != nil {
+		return "", err
+	}
 	return f.Runtime[key], nil
 }
 

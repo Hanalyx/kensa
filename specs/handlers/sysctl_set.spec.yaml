@@ -1,6 +1,6 @@
 spec:
     id: handler-sysctl-set
-    version: 0.3.2
+    version: 0.4.0
     status: draft
     tier: 1
 
@@ -88,6 +88,31 @@ spec:
           type: security
           enforcement: error
 
+        - id: C-07
+          description: |
+              Rollback MUST NOT report a runtime value restored that it has not
+              read back. After the runtime write, on both paths, it reads the value
+              and compares it with the captured one field by field. When the
+              read returns a non-zero exit or a kernel-interface error, or the
+              value differs, the step is partial and the persist file is
+              restored; a transport failure during the read fails the step. On a
+              differing value the detail says the runtime
+              value is not restored and names the key, the value it should hold
+              and the value it holds; when the key is one-way and holds its
+              locked value (kernel.kexec_load_disabled, kernel.modules_disabled
+              and kernel.unprivileged_bpf_disabled at 1,
+              kernel.yama.ptrace_scope at 3), it adds that the value holds until
+              a reboot. On a read with a non-zero exit or a kernel-interface error
+              the detail says the runtime value is not confirmed, names the key and the value it should hold, and quotes
+              the read's error, with no one-way note. The exit status of sysctl -w
+              is not enough: procps-ng 3.3.17 exits 0 when the kernel refuses the
+              write.
+              On the shell path the read carries the persist file's guard, as the
+              runtime write does, so no command of the step runs after a link
+              refusal.
+          type: security
+          enforcement: error
+
     acceptance_criteria:
         - id: AC-01
           description: |
@@ -155,6 +180,23 @@ spec:
               refuses Capture and Apply with no runtime write and nothing written at the
               target; Rollback refuses, writes no runtime value and leaves the link.
           references_constraints: [C-06]
+          priority: critical
+        - id: AC-10
+          description: |
+              Rollback of kernel.kexec_load_disabled to 0 over the shell, where
+              sysctl -w exits 0 and the read-back shows 1, is partial, with the
+              persist file restored first and a detail naming the key, both
+              values and the reboot, and no claim that loading the persist files
+              restores it; kernel.unprivileged_bpf_disabled read back at 1 gets
+              the same note; a one-way key read back at another value, and an
+              ordinary key, get none; a failed read-back is partial, says the
+              value is not confirmed and carries no note; a restored value, or a
+              multi-value one with other whitespace, is success. Over kernel-IO,
+              a write the kernel accepted without changing the value is partial,
+              and a read that fails is partial and not confirmed. Locked by
+              TestRollback_Shell_ReadsTheRuntimeValueBack and
+              TestRollback_Kernel_ReadsTheRuntimeValueBack.
+          references_constraints: [C-07]
           priority: critical
 
     depends_on:

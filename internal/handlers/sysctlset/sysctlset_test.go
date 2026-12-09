@@ -110,6 +110,7 @@ func TestRollback_AC04_RestoresFileContent(t *testing.T) {
 			"persist_file_existed": true,
 		},
 	}
+	tp.Results[sysctlset.ReadbackCommand("net.ipv4.ip_forward", "/etc/sysctl.d/99-kensa_net.ipv4.ip_forward.conf")] = &api.CommandResult{Stdout: "0\n"}
 	res, err := h.Rollback(context.Background(), tp, pre)
 	if err != nil {
 		t.Fatalf("Rollback: %v", err)
@@ -117,9 +118,9 @@ func TestRollback_AC04_RestoresFileContent(t *testing.T) {
 	if !res.Success {
 		t.Fatalf("Success=false: %s", res.Detail)
 	}
-	// Both persist write + sysctl -w should fire.
-	if len(tp.Runs) != 2 {
-		t.Fatalf("got %d Run calls, want 2", len(tp.Runs))
+	// The persist write, sysctl -w and the read-back should fire.
+	if len(tp.Runs) != 3 {
+		t.Fatalf("got %d Run calls, want 3", len(tp.Runs))
 	}
 }
 
@@ -139,6 +140,7 @@ func TestRollback_AC05_RemovesFileWhenAbsent(t *testing.T) {
 			"persist_file_existed": false,
 		},
 	}
+	tp.Results[sysctlset.ReadbackCommand("net.ipv4.ip_forward", "/etc/sysctl.d/99-kensa_net.ipv4.ip_forward.conf")] = &api.CommandResult{Stdout: "1\n"}
 	res, err := h.Rollback(context.Background(), tp, pre)
 	if err != nil {
 		t.Fatalf("Rollback: %v", err)

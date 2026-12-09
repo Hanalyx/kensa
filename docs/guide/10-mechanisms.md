@@ -73,7 +73,7 @@ currently targets RHEL; running it against Ubuntu skips the RHEL-only rules.
 
 | Mechanism | What it changes | Runs on | Reversal |
 |---|---|---|---|
-| `sysctl_set` | A kernel parameter (runtime and drop-in) | Any Linux | Reversible |
+| `sysctl_set` | A kernel parameter (runtime and drop-in) | Any Linux | Reversible. Rollback restores the drop-in, sets the runtime value, and reads it back; a value the kernel kept (such as `kernel.kexec_load_disabled`, which cannot be cleared before a reboot) is reported as a partial restore. |
 | `mount_option_set` | A mount option in `fstab`, then remounts | Any Linux | Reversible. Rollback restores the `fstab` line, remounts, and verifies the live options match; a mismatch is reported as a partial restore. |
 | `selinux_boolean_set` | A persistent SELinux boolean | SELinux (RHEL 8–10) | Reversible |
 | `kernel_module_disable` | Blacklists a kernel module | Any Linux | Reversible. If the module was loaded, rollback re-loads it and verifies; a module that can't re-load (in use, or boot-time only) is reported as a partial restore needing a reboot. |

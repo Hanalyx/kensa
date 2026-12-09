@@ -401,6 +401,16 @@ func (h *Handler) rollbackKernel(k kernelio.SysctlTransport, key, persistFile, r
 			ExecutedAt:     time.Now().UTC(),
 		}, nil
 	}
+	// The write returned no error; read the value back all the same, so a
+	// write the kernel accepted without changing the value is not reported
+	// restored.
+	got, err := k.ReadSysctl(key)
+	if err != nil {
+		return runtimeNotConfirmed(key, runtimeValue, persistFile, err.Error()), nil
+	}
+	if !sameSysctlValue(got, runtimeValue) {
+		return runtimeNotRestored(key, runtimeValue, got, persistFile), nil
+	}
 	return &api.RollbackResult{
 		Success:    true,
 		Detail:     fmt.Sprintf("sysctl_set: restored %s=%s and %s (kernel-io)", key, runtimeValue, persistFile),
@@ -448,11 +458,81 @@ func (h *Handler) rollbackShell(ctx context.Context, transport api.Transport, ke
 		}, nil
 	}
 
+	// sysctl -w can exit 0 when the kernel refused the write (procps-ng
+	// 3.3.17 does on EINVAL), so its exit status does not show that the
+	// value was set. Read it back. The read carries the persist file's guard
+	// too: the agent deadman runs each recorded command alone and goes on
+	// after a refused one, and no command of the step runs after a link
+	// refusal.
+	readback, err := transport.Run(ctx, readbackCommand(key, persistFile))
+	if err != nil {
+		return nil, fmt.Errorf("sysctl_set: rollback runtime read-back transport error: %w", err)
+	}
+	if !readback.OK() {
+		return runtimeNotConfirmed(key, runtimeValue, persistFile, fmt.Sprintf("exit %d: %s", readback.ExitCode, strings.TrimSpace(readback.Stderr))), nil
+	}
+	if got := strings.TrimSpace(readback.Stdout); !sameSysctlValue(got, runtimeValue) {
+		return runtimeNotRestored(key, runtimeValue, got, persistFile), nil
+	}
+
 	return &api.RollbackResult{
 		Success:    true,
 		Detail:     fmt.Sprintf("sysctl_set: restored %s=%s and %s", key, runtimeValue, persistFile),
 		ExecutedAt: time.Now().UTC(),
 	}, nil
+}
+
+// readbackCommand reads key's running value, behind the persist file's
+// guard.
+func readbackCommand(key, persistFile string) string {
+	return pathguard.Wrap(fmt.Sprintf("sysctl -n %s", shellEscape(key)), pathguard.Leaf(persistFile))
+}
+
+// sameSysctlValue compares two runtime values field by field, as sysctl
+// prints a multi-value key with tabs and a captured value may carry other
+// whitespace.
+func sameSysctlValue(a, b string) bool {
+	return strings.Join(strings.Fields(a), " ") == strings.Join(strings.Fields(b), " ")
+}
+
+// oneWayKeys are kernel parameters the kernel does not change at runtime
+// once they hold the locked value, which a reboot clears.
+var oneWayKeys = map[string]string{
+	"kernel.kexec_load_disabled":       "1",
+	"kernel.modules_disabled":          "1",
+	"kernel.unprivileged_bpf_disabled": "1",
+	"kernel.yama.ptrace_scope":         "3",
+}
+
+// runtimeNotRestored is the partial result of a rollback that restored the
+// persist file and read back a running value other than the captured one.
+// It names the key and both values. When the key is one-way and holds its
+// locked value, it says the value holds until a reboot.
+func runtimeNotRestored(key, want, got, persistFile string) *api.RollbackResult {
+	note := ""
+	if locked, ok := oneWayKeys[key]; ok && sameSysctlValue(got, locked) {
+		note = fmt.Sprintf(" (the kernel does not change it at runtime once it is %s, so it holds until a reboot)", locked)
+	}
+	return &api.RollbackResult{
+		Success:        false,
+		PartialRestore: true,
+		Detail: fmt.Sprintf("sysctl_set: persist restored (%s) but runtime value not restored: %s should be %q, it is %q%s",
+			persistFile, key, want, got, note),
+		ExecutedAt: time.Now().UTC(),
+	}
+}
+
+// runtimeNotConfirmed is the partial result of a rollback that restored the
+// persist file and wrote the running value but could not read it back, so
+// whether the value was restored is unknown.
+func runtimeNotConfirmed(key, want, persistFile, why string) *api.RollbackResult {
+	return &api.RollbackResult{
+		Success:        false,
+		PartialRestore: true,
+		Detail: fmt.Sprintf("sysctl_set: persist restored (%s) but runtime value not confirmed: %s should be %q, and it could not be read back: %q",
+			persistFile, key, want, why),
+		ExecutedAt: time.Now().UTC(),
+	}
 }
 
 // shellEscape wraps s in single quotes for safe shell inclusion.

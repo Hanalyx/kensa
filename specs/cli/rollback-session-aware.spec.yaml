@@ -1,6 +1,6 @@
 spec:
     id: cli-rollback-session-aware
-    version: 0.1.0
+    version: 0.3.0
     status: draft
     tier: 3
 
@@ -35,15 +35,18 @@ spec:
               2. kensa rollback --info S # see what would revert
               3. kensa rollback --start S -H HOST -u USER --sudo
 
-            **--start semantics.** Iterates committed
-            transactions in the session (earliest first)
-            and calls svc.Rollback on each. Continues on
-            error — partial-success is the realistic
-            shape of multi-txn rollback (some pre-state
-            captures may be unrecoverable, e.g. a file
-            that was deleted on the host since the
-            check). Final exit code: 0 if every txn
-            succeeded; 1 if any failed.
+            **--start semantics.** Undoes the session's
+            revertible transactions newest first, since a
+            later transaction may have captured what an
+            earlier one wrote. It stops at the first
+            rollback that does not complete, as C-04
+            defines, and leaves every older transaction
+            in place. Final exit code: 0 if every
+            rollback succeeded; 1 otherwise. See C-04.
+            Any manual rollback (--start, --txn, or the
+            library) is refused while a newer transaction
+            recorded under the same host name still holds
+            a change Kensa can restore. See C-12.
 
             **Hostname guard.** The session's
             denormalized hostname is compared against
@@ -69,7 +72,8 @@ spec:
                 - "cmd/kensa/main.go runRollback: mode mux on --list/--info/--start/--txn"
                 - "--detail modifier composes with --list and --info"
                 - "Hostname guard for --start: session.hostname vs --host mismatch rejected"
-                - "Continue-on-error iteration in --start with per-txn report"
+                - "Newest-first iteration in --start that stops at the first incomplete rollback, with per-txn report"
+                - "Engine refusal of a manual rollback underneath a newer transaction recorded under the same host name (C-12)"
                 - "JSON shape for --list and --info (snake_case)"
                 - "Help text update with the four-mode contract + legacy --txn note"
                 - "cli-smoke scenarios"
@@ -130,12 +134,60 @@ spec:
           enforcement: error
         - id: C-04
           description: |
-              --start MUST iterate committed
-              transactions in earliest-first order
-              (started_at ASC) and call svc.Rollback
-              on each. On failure, emit a stderr error
-              and continue. Final exit: 0 if all
-              succeeded; 1 if any failed.
+              --start MUST undo the session's revertible
+              (committed or staged) transactions newest
+              first. A later transaction may have
+              captured what an earlier one wrote, so any
+              other order can restore an intermediate
+              state and report success.
+
+              The order is the start order each
+              transaction took at PREPARE. A session
+              holding a transaction with start order 0
+              (recorded before the start order existed)
+              is ordered by recorded start time instead.
+              --start MUST refuse, before any host
+              connection and any change, a session
+              holding a transaction with start order 0
+              whose order the plan cannot establish. Those
+              refusals include: two transactions with the same
+              recorded start time; a start time that
+              cannot be read; a start-time order that
+              contradicts the start order of two
+              transactions that both have one; a session
+              that also holds a transaction prepared after
+              the start order existed; a transaction with
+              no recorded start order; and two sharing
+              one. It MUST also refuse, the same way, when
+              a transaction outside the plan, recorded
+              under the same host name, still holds a
+              change and started after the plan's oldest
+              transaction (see C-12); outside the plan
+              includes the session's own rollback_failed,
+              partially_applied and errored transactions.
+              Any other refusal of C-12 comes after the
+              host connection. One for an order the engine
+              cannot establish for two transactions
+              recorded before the start order existed can
+              come after --start has rolled back part of
+              the session. The output names
+              what the order was taken from, and names no
+              order when nothing is left to roll back.
+
+              --start MUST stop at the first rollback that
+              fails, and at the first partial one not
+              recorded as runtime residue; it rolls back no
+              older transaction and lists the ones not
+              attempted, with a next step. A partial
+              rollback recorded as runtime residue (C-12)
+              is counted as partial, the older ones still
+              run, and the output gives a next step. A
+              transaction with a runtime-residue outcome
+              is not in the plan: a later --start lists it
+              as restored by an earlier rollback and does
+              not roll it back again. Final exit: 0 if
+              every rollback attempted succeeded; 1 if any
+              failed or was partial.
           type: business
           enforcement: error
         - id: C-05
@@ -214,6 +266,77 @@ spec:
               only waste time or fail on an unreachable host that was never
               needed.
           type: technical
+          enforcement: error
+        - id: C-12
+          description: |
+              A manual rollback of a transaction (--start,
+              --txn, or the library's Rollback) MUST be
+              refused, before any step of it is undone,
+              when another transaction recorded under the
+              same host name holds a change Kensa can
+              restore and started after it, or cannot be
+              ordered against it. The check reads the store
+              once, before the first step: a remediation
+              started on the same host while the rollback
+              runs is not seen. Such a transaction is committed,
+              staged, rollback_failed, partially_applied or
+              errored; it has a capturable step that applied
+              successfully and that neither its run's own
+              rollback nor a manual rollback restored; and
+              no runtime-residue outcome is recorded for
+              it. A step that failed to apply is not
+              counted: Kensa does not reverse it, so no
+              command could clear it. The same host reached
+              under another name is not matched. Order is by start
+              order; two transactions recorded before the
+              start order existed are ordered by recorded
+              start time, and an order that cannot be
+              established counts as newer. The refusal
+              names the newer transactions and one --txn
+              command for each. When the order of every one
+              is known, they are listed newest first and
+              each is admitted in turn; a transaction whose
+              order cannot be established keeps them all
+              refused until it is resolved by hand. The
+              refusals about the target's own state (an
+              already restored step, a runtime-residue
+              outcome) come before this check.
+
+              A manual rollback MUST NOT undo again a step
+              already restored: one its run's own rollback
+              restored whole, or a successful manual
+              rollback restored. The newer-transaction
+              check and the rollback decide this with the
+              same function. Restored steps are skipped; a
+              step still pending on the safety record is
+              run. When no step is left, the rollback is
+              refused before any handler call, and so is
+              a rolled_back or recovered transaction with
+              nothing pending, unrestorable or unresolved
+              on its safety record. The refusal names the
+              status. A record that is not clear goes on.
+
+              A manual rollback of a transaction whose
+              safety record is clear (nothing pending,
+              unrestorable or unresolved), whose failed
+              steps are none, and whose partial steps all
+              belong to
+              audit_rule_set, sysctl_set, mount_option_set
+              or kernel_module_disable (mechanisms that
+              report a partial only after restoring the
+              files the change wrote; what is left is
+              running state and files rebuilt from them at
+              boot) is recorded as runtime residue. The transaction keeps its status,
+              and a rollback of an older transaction on the
+              host goes ahead. The outcome is final: a later
+              rollback of that transaction is refused
+              before any change, since its pre-state may
+              now hold changes older transactions made. A
+              partial from any other mechanism, or on a
+              safety record that is not clear,
+              dconf_set included, is not recorded, and a
+              failed step outranks a partial one.
+          type: business
           enforcement: error
     acceptance_criteria:
         - id: AC-01
@@ -368,5 +491,111 @@ spec:
               A session with zero committed transactions returns its result
               without connecting to the host.
           references_constraints: [C-11]
+          priority: critical
+        - id: AC-19
+          description: |
+              Two rules in one session that change the
+              same file (the first writes A over the
+              original, the second B over A): --start
+              leaves the original bytes. Locked by
+              TestRollbackStart_SameFileTwoRulesEndsAtTheOriginal.
+          references_constraints: [C-04]
+          priority: critical
+        - id: AC-20
+          description: |
+              A session is ordered newest first by start
+              order. A session holding a transaction with
+              start order 0, including one where another
+              transaction's journal entry outlived it, is
+              ordered by recorded start time. A tie, an
+              unreadable start time, a contradiction with
+              recorded start orders, a session holding
+              records from both before and after the start
+              order existed, a missing start order and a
+              shared start order are each refused. Locked by
+              TestSessionRollbackPlan_LegacySessionWithASurvivingJournalEntry,
+              TestSessionRollbackPlan_LegacyRefusals and
+              TestSessionRollbackPlan_ByStartOrder.
+          references_constraints: [C-04]
+          priority: critical
+        - id: AC-21
+          description: |
+              After a failed rollback, or a partial one
+              not recorded as runtime residue, --start
+              attempts no older transaction, lists it as
+              not attempted, and exits non-zero; after a
+              partial one recorded as runtime residue it
+              continues and exits non-zero. A partial is
+              classed by mechanism, a failed step outranks
+              a partial one, a partial on a safety record
+              that is not clear is not runtime residue, and
+              a transaction with a runtime-residue outcome
+              is never restored again: two sysctl_set rules
+              sharing one persist file end at its original
+              bytes through a rerun of --start and a --txn
+              of the newer one, and the same holds for a
+              stand-in mount_option_set pair at engine
+              level. With nothing left to roll back, no
+              order is named. Locked by
+              TestRollbackStart_StopsAtAnIncompleteRollbackAndExitsNonZero,
+              TestAPartialRollbackIsClassedByWhatItLeavesOnDisk,
+              TestAFailedStepOutranksAPartialOne,
+              TestAPartialOnAnUnresolvedRecordIsNotRuntimeResidue,
+              TestAFilesRestoredTransactionIsNotRestoredAgain,
+              TestRollbackStart_AFilesRestoredTransactionIsNotRestoredAgain,
+              TestSessionRollbackPlan_LeavesOutFilesRestored
+              and TestRollbackStart_NothingLeftPrintsNoOrder.
+          references_constraints: [C-04, C-12]
+          priority: critical
+        - id: AC-22
+          description: |
+              A manual rollback is refused, with nothing
+              changed, when a newer transaction recorded
+              under the same host name holds a change Kensa
+              can restore: two sessions rolled back
+              oldest first, two transactions by --txn
+              oldest first, and a --txn of the older one
+              before --start of their session each end at
+              the original bytes once undone newest first.
+              A rollback whose outcome could not be
+              recorded keeps older ones waiting. A newer
+              transaction whose only open step failed to
+              apply holds nothing: a session of a good
+              change, a failed apply and a good change is
+              rolled back whole by --start. Where the
+              refusal names a rollback to run first,
+              running it unblocks the older rollback; the
+              advice names only --txn commands, newest
+              first, each admitted in turn where every
+              order is known (a session with
+              an errored transaction between two committed
+              ones; two sessions interleaved on one file).
+              After --start rolled back two transactions on
+              one file, --txn or the library's Rollback of
+              the newer one is refused and the file keeps
+              its original bytes. A rollback_failed,
+              partially_applied or errored transaction
+              whose run restored its steps is refused after
+              an older rollback ran under it, with no
+              handler call and the value at the original.
+              A rolled_back or recovered target, or one with
+              a runtime-residue outcome, is told so even
+              when a newer change is committed. Each status
+              not refused runs its step once. Locked by
+              TestRollback_ARolledBackTransactionIsNotRolledBackAgain,
+              TestRollback_ARunRestoredTransactionIsNotRestoredAgain,
+              TestRollbackStart_InterleavedSessionsAdviseCommandsThatRun,
+              TestRollbackStart_AnErroredMemberIsAdvisedAfterTheNewerOne,
+              TestARunRestoredTransactionIsNotRestoredAgain,
+              TestARestoredTargetIsToldSoBeforeTheNewerCheck,
+              TestTheNewerRefusalAdvisesOnlyCommandsItAdmits,
+              TestARestoredTransactionIsNotRolledBackAgain,
+              TestRollback_RefusesAnOlderTransactionUnderANewerOne,
+              TestRollbackStart_AFailedApplyInTheSessionDoesNotLockItOut,
+              TestManualRollbackWaitsForANewerTransactionOnTheHost,
+              TestAnUnrecordedRollbackKeepsOlderOnesWaiting,
+              TestTheGateCountsEveryNewerTransactionThatMayHoldAChange
+              and TestNewerRevertibleOn.
+          references_constraints: [C-12]
           priority: critical
     tags: [cli, rollback, session, store, phase-4, c-049]
