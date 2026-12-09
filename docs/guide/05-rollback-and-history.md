@@ -94,6 +94,40 @@ same target flags as `check`/`remediate`: `-H/--host` (required here),
 `-u/--user`, `-k/--key`, `-P/--port`, `--sudo`, `--sudo-password`
 (and `KENSA_SUDO_PASSWORD`), `--strict-host-keys`/`--no-strict-host-keys`.
 
+`--start` undoes the session's transactions newest first, so two rules in
+one session that changed the same file end at the file's original bytes. A
+rollback of an older change is refused, with nothing changed, when a newer
+change recorded under the same host name holds a change Kensa can restore
+(see the `--txn` refusals below). This covers two sessions, and `--start`
+and `--txn`, recorded under the same host name; the same host reached under
+another name is not matched. The check reads the store once, before the
+first step: a remediation started on the same host while the rollback runs
+is not seen.
+
+`--start` stops at the first rollback that fails, leaves every older
+transaction in place, lists those as not attempted, and exits non-zero; run
+it again once the cause is fixed. A partial rollback also stops it, except
+one of `audit_rule_set`, `sysctl_set`, `mount_option_set` or
+`kernel_module_disable` with no step failed, on a transaction whose record has
+nothing pending or unresolved, and whose outcome was recorded: these restore
+the files the change wrote and leave
+only the running state, and files rebuilt from them at boot (such as
+`/etc/audit/audit.rules`). Kensa does not reconcile those: follow the remedy
+the warning names. A reboot covers only part of it. It reloads the restored
+files, which is not always the value captured before the change: a value set
+by hand at runtime is not set again, and a module loaded by hand is not loaded
+again.
+`--start` counts such a rollback as partial, goes on to the older ones,
+prints the next step, and exits non-zero. The transaction keeps its status.
+No later rollback restores its files again, since older transactions may have been rolled back
+underneath it: a later `--start` lists it as restored by an earlier rollback,
+and `--txn` of it is refused. A session that holds a transaction recorded
+before this release's start order, and whose order cannot be established, is
+refused before anything changes; the output says what the order was taken
+from. A session recorded before this release whose transactions all kept a
+start order is ordered by it, and a refusal by the newer-transaction check can
+still come after `--start` has rolled back part of it.
+
 Output: `--format text` (default) or `json`; `-q/--quiet` suppresses it.
 
 > What rollback restores depends on the mechanism. File mechanisms
@@ -226,11 +260,32 @@ development build of this change) or one edited by hand. There:
 `kensa rollback --txn` is refused, before anything changes, by:
 
 - another unfinished transaction on the host: the refusal names it and the
-  command that finishes it; run that, then the rollback again;
+  command that finishes it;
 - the idle gate of the transaction you roll back, when it has a recorded
   outcome: the refusal names the plain `kensa recover` that finishes its
   restoration, and the rollback is not needed;
-- a running gate, or recorded timers.
+- a running gate, or recorded timers;
+- a newer transaction recorded under the same host name that still holds a
+  change Kensa can restore: a step that applied and that neither its run's
+  rollback nor a manual rollback restored. A step that failed to apply does
+  not count. The refusal names the transactions and the `kensa rollback --txn`
+  commands that undo them. When the order of each is known they are listed
+  newest first; run them in that order. Once each
+  rollback succeeds, or ends with its files restored and running state not
+  reconciled, this rollback is no longer refused for it; if that rollback fails,
+  this one stays refused until the newer one is restored. When Kensa cannot tell
+  which of two transactions recorded before this release came last, it
+  undoes neither; check the host by hand. The same refusal applies to
+  `--start`.
+
+A step already restored is not restored again: its pre-state was written
+back, and older transactions may have been rolled back since. A rollback skips
+the steps that the run's own rollback, or an earlier manual rollback, restored
+whole, and is refused before any step is undone when none is left. A
+transaction rolled back or recovered is refused the same way when nothing is
+pending, unrestorable or unresolved on its record; a record that is not clear
+goes on. In agent mode the agent is started before this refusal. Check the
+host with `kensa check`, and remediate it again if it needs the change.
 
 A transaction still waiting in recovery, with no recorded outcome yet, is
 not found by `kensa rollback --txn` at all; `kensa recover` restores it.

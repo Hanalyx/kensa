@@ -1783,7 +1783,7 @@ func runRollback(ctx context.Context, dbPath string, args []string) error {
 	fs.BoolVarP(&showHelp, "help", ShortHelp, false, "show this help and exit")
 	fs.BoolVar(&listMode, "list", false, "list rollback-able sessions")
 	fs.StringVar(&infoSpec, "info", "", "show detail for SESSION_ID (txns + statuses)")
-	fs.StringVar(&startSpec, "start", "", "execute rollback for every committed txn in SESSION_ID")
+	fs.StringVar(&startSpec, "start", "", "roll back SESSION_ID's transactions newest first")
 	fs.BoolVar(&detail, "detail", false, "include per-step breakdown (composes with --list / --info)")
 	fs.StringVarP(&txnIDStr, "txn", ShortTransaction, "", "legacy: roll back a single transaction by UUID")
 	fs.StringVarP(&host, "host", ShortHost, "", "target hostname (required for --start and --txn)")
@@ -1924,9 +1924,25 @@ Roll back transactions using captured pre-state. Pick ONE mode:
 
   --list                  list rollback-able sessions (read-only)
   --info SESSION_ID       show session detail (txns + statuses)
-  --start SESSION_ID      execute rollback for every committed
-                          transaction in the session (needs --host)
+  --start SESSION_ID      roll back the session's committed and staged
+                          transactions newest first, stopping at the
+                          first that fails, or is partial and not kept
+                          as files restored (needs --host)
   --txn TXN_UUID          legacy: single-transaction rollback (needs --host)
+
+A rollback is refused before any step is undone when a newer transaction
+recorded under the same host name holds a change Kensa can restore, read
+once before the first step; the refusal names the --txn rollbacks to run
+first. It is also refused when every restorable step the transaction
+applied is already restored, by its run's own rollback or an earlier one
+(a rolled back or recovered transaction counts only when its safety
+record is clear). With --txn in agent mode, the agent is started before
+these refusals. A partial rollback
+of audit_rule_set, sysctl_set, mount_option_set or kernel_module_disable
+on a clear record, with no step failed, that restored the files the
+change wrote is kept as "files restored; running state not reconciled":
+--start goes on to the older transactions, and no later rollback restores
+those files again.
 
   --detail                modifier: per-step breakdown (composes with
                           --list and --info; not --start or --txn)
@@ -2152,6 +2168,7 @@ func runHistory(ctx context.Context, dbPath string, args []string) error {
 	// stderr so the operator still sees pagination context without
 	// breaking the output file.
 	if w.Format() == "text" {
+		writeFilesRestoredNote(ctx, out, svc, result.Transactions)
 		// Trailer is part of the human-readable body; --quiet suppresses
 		// it alongside the table itself.
 		fmt.Fprintf(out, "\n%d of %d transactions shown\n", len(result.Transactions), result.Total)
@@ -2665,4 +2682,28 @@ func parseSince(s string) (time.Time, error) {
 		return time.Now().Add(-d), nil
 	}
 	return time.Parse(time.RFC3339, s)
+}
+
+// writeFilesRestoredNote names, under the history table, the committed or
+// staged transactions whose rollback restored the files they wrote and left
+// running state not reconciled: their status was kept, so the table alone
+// reads as if nothing had been undone. A transaction whose outcome cannot be
+// read is left out of the note.
+func writeFilesRestoredNote(ctx context.Context, w io.Writer, svc *kensa.Service, txns []api.TransactionRecord) {
+	var ids []string
+	for _, t := range txns {
+		if t.Status != api.StatusCommitted && t.Status != api.StatusStaged {
+			continue
+		}
+		if standing, err := svc.RuntimeResidueStanding(ctx, t.ID); err == nil && standing {
+			ids = append(ids, t.ID.String())
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	fmt.Fprintln(w, "\nfiles restored by a rollback, running state not reconciled (status kept):")
+	for _, id := range ids {
+		fmt.Fprintf(w, "  %s\n", id)
+	}
 }

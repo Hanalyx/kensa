@@ -897,3 +897,82 @@ func (x *execution) detect(index int, problem error) {
 		}
 	})
 }
+
+// NewerTransactionError refuses a manual rollback, before any change, while
+// a newer transaction on the same host may still hold a change, and names
+// the command that undoes that one first.
+type NewerTransactionError struct {
+	msg   string
+	cause error
+}
+
+func (e *NewerTransactionError) Error() string { return e.msg }
+
+// Unwrap returns the store error when the check could not be read.
+func (e *NewerTransactionError) Unwrap() error { return e.cause }
+
+type newerRevertibleStore interface {
+	NewerRevertibleOn(context.Context, []string, uuid.UUID) ([]store.NewerRevertible, error)
+}
+
+// newerRevertibleRefusal refuses a manual rollback of target while another
+// transaction on its host may still hold a change and started after it, or
+// cannot be ordered against it. Each transaction's saved state is the host
+// as it was before that transaction: restoring target's underneath a newer
+// change, and the newer one's later, ends at the state between the two
+// changes. A store that cannot report this admits.
+func (e *Engine) newerRevertibleRefusal(ctx context.Context, keys []string, target uuid.UUID) error {
+	ns, ok := e.store.(newerRevertibleStore)
+	if !ok {
+		return nil
+	}
+	found, err := ns.NewerRevertibleOn(ctx, keys, target)
+	if err != nil {
+		return &NewerTransactionError{msg: fmt.Sprintf("could not check for newer transactions on this host, so transaction %s is not rolled back and nothing was changed: %v%s", target, err, readFault(err)), cause: err}
+	}
+	if len(found) == 0 {
+		return nil
+	}
+	return &NewerTransactionError{msg: NewerRevertibleAdvice(target, found)}
+}
+
+// NewerRevertibleAdvice states why target is not rolled back while found
+// remain, and the commands that undo them first: one --txn per transaction,
+// in the order given, which [store.SQLite.NewerRevertibleOn] returns newest
+// first. Each is then the newest holder left when its turn comes, so the
+// newer-transaction check does not refuse it. A --start of a session is not
+// advised: the session may hold an older change under another newer one.
+func NewerRevertibleAdvice(target uuid.UUID, found []store.NewerRevertible) string {
+	return newerAdvice(fmt.Sprintf("transaction %s", target), "run this rollback again", found)
+}
+
+// NewerRevertibleSessionAdvice is [NewerRevertibleAdvice] for a --start of
+// session sessID refused before connecting: it speaks of the session and
+// says to run its --start again.
+func NewerRevertibleSessionAdvice(sessID string, found []store.NewerRevertible) string {
+	return newerAdvice(fmt.Sprintf("session %s", sessID), fmt.Sprintf("run kensa rollback --start %s again", sessID), found)
+}
+
+func newerAdvice(subject, rerun string, found []store.NewerRevertible) string {
+	var newer, unknown []string
+	var steps []string
+	for _, n := range found {
+		name := fmt.Sprintf("%s (%s, %s)", n.TransactionID, n.RuleID, n.Status)
+		if n.OrderUnknown {
+			unknown = append(unknown, name)
+			continue
+		}
+		newer = append(newer, name)
+		steps = append(steps, fmt.Sprintf("kensa rollback --txn %s", n.TransactionID))
+	}
+	var parts []string
+	if len(newer) > 0 {
+		parts = append(parts, fmt.Sprintf("%s is not rolled back and nothing was changed: newer transactions on the same host may still hold changes made over it: %s. Undo them first, in this order, with the same connection flags: %s; then %s",
+			subject, strings.Join(newer, ", "), strings.Join(steps, "; "), rerun))
+	}
+	if len(unknown) > 0 {
+		parts = append(parts, fmt.Sprintf("%s is not rolled back and nothing was changed: its order against %s cannot be established (they were recorded before this release's start order, and their recorded start times tie, cannot be read, or contradict their recorded order). Kensa undoes neither out of order; check the host by hand",
+			subject, strings.Join(unknown, ", ")))
+	}
+	return strings.Join(parts, "; ")
+}

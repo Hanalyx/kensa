@@ -263,8 +263,11 @@ func (s *SQLite) RollbackableSessions(ctx context.Context, limit int) ([]*Sessio
 
 // CommittedTxnIDs returns the UUIDs of transactions in sessID that carry
 // revertible pre-state — status "committed" OR "staged" — ordered by
-// started_at ASC (earliest first). Used by `kensa rollback --start`
-// (C-049) to drive the per-txn rollback iteration.
+// started_at ASC (earliest first). It is not a rollback order: undoing
+// transactions earliest first can restore an intermediate state.
+// `kensa rollback --start` uses [SQLite.SessionRollbackPlan], newest first,
+// and the engine refuses to roll a transaction back underneath a newer one
+// on the same host.
 //
 // "committed" means the apply-then-commit path completed. "staged" means a
 // reboot-deferred persist change was written (e.g. audit_rule_set on an
@@ -317,6 +320,10 @@ type SessionTxn struct {
 	HostID   string
 	Status   string
 	Severity string
+	// FilesRestored is true when a runtime-residue outcome is recorded:
+	// a rollback restored the files the transaction wrote and left
+	// running state not reconciled, and the status was kept.
+	FilesRestored bool
 }
 
 // TransactionsForSession returns the slim per-rule projection
@@ -332,10 +339,10 @@ type SessionTxn struct {
 // transactions for the same rule within one session.
 func (s *SQLite) TransactionsForSession(ctx context.Context, sessID uuid.UUID) ([]SessionTxn, error) {
 	rows, err := s.db.QueryContext(ctx, `
-        SELECT rule_id, host_id, status, severity
-        FROM transactions
-        WHERE session_id = ?
-        ORDER BY started_at ASC`,
+        SELECT t.rule_id, t.host_id, t.status, t.severity, `+standingResidue+`
+        FROM transactions t
+        WHERE t.session_id = ?
+        ORDER BY t.started_at ASC`,
 		sessID.String(),
 	)
 	if err != nil {
@@ -346,7 +353,7 @@ func (s *SQLite) TransactionsForSession(ctx context.Context, sessID uuid.UUID) (
 	var out []SessionTxn
 	for rows.Next() {
 		var t SessionTxn
-		if err := markScan(rows.Scan(&t.RuleID, &t.HostID, &t.Status, &t.Severity)); err != nil {
+		if err := markScan(rows.Scan(&t.RuleID, &t.HostID, &t.Status, &t.Severity, &t.FilesRestored)); err != nil {
 			return nil, fmt.Errorf("store: scan session txn: %w", err)
 		}
 		out = append(out, t)
