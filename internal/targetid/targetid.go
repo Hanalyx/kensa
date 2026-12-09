@@ -447,9 +447,9 @@ func Compare(txnID uuid.UUID, recorded *api.TargetIdentity, outcome Outcome, obs
 	// rewritten (CannotTellApart).
 	if observed == nil || observed.InstanceID == "" {
 		if CannotTellApart(recorded, observed) {
-			return refuse(api.TargetMismatch, false, "the recorded instance marker "+MarkerPath+" is absent on this target, and nothing else the transaction recorded tells this target apart from the recorded machine, so it may be that machine with its marker removed; "+CannotTellApartReason(recorded, observed))
+			return refuse(api.TargetMismatch, false, "the recorded instance marker "+MarkerPath+" is absent on this target, or does not hold a valid instance ID, and nothing else the transaction recorded tells this target apart from the recorded machine, so it may be that machine with its marker removed; "+CannotTellApartReason(recorded, observed))
 		}
-		return refuse(api.TargetMismatch, false, "the recorded instance marker "+MarkerPath+" is absent on this target; it is a different machine, a reinstall, or a lost /var/lib/kensa")
+		return refuse(api.TargetMismatch, false, "the recorded instance marker "+MarkerPath+" is absent on this target, or does not hold a valid instance ID; it is a different machine, a reinstall, or a lost or damaged /var/lib/kensa")
 	}
 	if observed.InstanceID != recorded.InstanceID {
 		if CannotTellApart(recorded, observed) {
@@ -478,7 +478,11 @@ func Compare(txnID uuid.UUID, recorded *api.TargetIdentity, outcome Outcome, obs
 		}
 	}
 	if hostKeysDiffer {
-		reason := "the target's SSH host keys differ from the recorded ones while its instance marker and machine-id match; confirm the keys were rotated on this machine"
+		matched := "its instance marker matches"
+		if recorded.MachineID != "" && observed.MachineID == recorded.MachineID {
+			matched = "its instance marker and machine-id match"
+		}
+		reason := "the target's SSH host keys differ from the recorded ones while " + matched + "; confirm the keys were rotated on this machine"
 		for _, u := range unverified {
 			reason += "; " + u
 		}

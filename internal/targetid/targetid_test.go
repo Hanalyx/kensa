@@ -691,3 +691,51 @@ func TestClearableAgreesWithCannotTellApart(t *testing.T) {
 		}
 	}
 }
+
+// A refusal's reason names only what the read showed: a marker file that
+// holds no valid instance ID is not called absent only, and a host-key
+// change does not claim a machine-id match that was never compared.
+//
+// @spec target-identity
+// @ac AC-06
+// @ac AC-07
+func TestCompareReasonsSayOnlyWhatWasRead(t *testing.T) {
+	t.Log("// @spec target-identity\n// @ac AC-06\n// @ac AC-07")
+	ctx := context.Background()
+	tg := newTarget(t)
+	if out, _, err := Probe(ctx, tg, true); out != Observed || err != nil {
+		t.Fatalf("prepare: %v %v", out, err)
+	}
+	_, recorded, err := Probe(ctx, tg, false)
+	if err != nil || recorded == nil || recorded.InstanceID == "" {
+		t.Fatalf("read: %+v %v", recorded, err)
+	}
+	write(t, filepath.Join(tg.root, "var/lib/kensa/instance-id"), "not-a-uuid\n")
+	out, observed, err := Probe(ctx, tg, false)
+	if err != nil || out != Observed {
+		t.Fatalf("read of a damaged marker: %v %+v %v", out, observed, err)
+	}
+	r := Compare(uuid.New(), recorded, out, observed)
+	if r == nil || r.Class != api.TargetMismatch || r.Token != "" || !strings.Contains(r.Reason, "or does not hold a valid instance ID") {
+		t.Fatalf("a damaged marker is reported as absent only: %+v", r)
+	}
+	// The same read on a target whose machine-id differs takes the branch
+	// that names a different machine.
+	r = Compare(uuid.New(), ident("00000000-0000-4000-8000-000000000001", "m1", "aa"), Observed, ident("", "m2", "bb"))
+	if r == nil || r.Class != api.TargetMismatch || r.Token != "" ||
+		!strings.Contains(r.Reason, "or does not hold a valid instance ID; it is a different machine") {
+		t.Fatalf("a damaged marker on a machine told apart is reported as absent only: %+v", r)
+	}
+
+	rec := ident("00000000-0000-4000-8000-000000000001", "", "aa")
+	obs := ident("00000000-0000-4000-8000-000000000001", "m1", "bb")
+	r = Compare(uuid.New(), rec, Observed, obs)
+	if r == nil || r.Class != api.TargetMismatch || r.Token == "" ||
+		!strings.Contains(r.Reason, "while its instance marker matches;") || strings.Contains(r.Reason, "machine-id match") {
+		t.Fatalf("a host-key change claims a machine-id match that was not compared: %+v", r)
+	}
+	rec.MachineID = "m1"
+	if r = Compare(uuid.New(), rec, Observed, obs); r == nil || !strings.Contains(r.Reason, "while its instance marker and machine-id match;") {
+		t.Fatalf("a host-key change with an equal machine-id: %+v", r)
+	}
+}
