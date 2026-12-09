@@ -2269,6 +2269,7 @@ func runHistory(ctx context.Context, dbPath string, args []string) error {
 		writeFilesRestoredNote(ctx, out, svc, result.Transactions)
 		writeAgentLegsAfterRebootNote(ctx, out, svc, result.Transactions)
 		writeAcceptedUnrestorableNote(ctx, out, svc, result.Transactions)
+		writeNotRestoredNote(ctx, out, svc, result.Transactions)
 		// Trailer is part of the human-readable body; --quiet suppresses
 		// it alongside the table itself.
 		fmt.Fprintf(out, "\n%d of %d transactions shown\n", len(result.Transactions), result.Total)
@@ -2851,6 +2852,26 @@ func writeAcceptedUnrestorableNote(ctx context.Context, w io.Writer, svc *kensa.
 		return
 	}
 	fmt.Fprintf(w, "\nrolled back %s (reported partial; check the host with kensa check):\n", acceptedUnrestorableLabel)
+	for _, l := range lines {
+		fmt.Fprintln(w, l)
+	}
+}
+
+// writeNotRestoredNote names, under the history table, the steps a manual
+// rollback left in place because no rollback restores them, with their
+// transactions, whatever status those kept. A transaction whose record
+// cannot be read is left out of the note.
+func writeNotRestoredNote(ctx context.Context, w io.Writer, svc *kensa.Service, txns []api.TransactionRecord) {
+	var lines []string
+	for _, t := range txns {
+		if steps, err := svc.NotRestored(ctx, t.ID); err == nil && len(steps) > 0 {
+			lines = append(lines, fmt.Sprintf("  %s  %s", t.ID, strings.Join(steps, ", ")))
+		}
+	}
+	if len(lines) == 0 {
+		return
+	}
+	fmt.Fprintln(w, "\nleft in place by a rollback, since no rollback restores them (check the host with kensa check):")
 	for _, l := range lines {
 		fmt.Fprintln(w, l)
 	}

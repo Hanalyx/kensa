@@ -239,11 +239,12 @@ func (s *Service) AgentLegReleaseNotes(ctx context.Context, txnID uuid.UUID) ([]
 	return s.store.AcknowledgmentNotes(ctx, txnID)
 }
 
-// UnrestorableHoldersForSession returns the transactions outside session
-// sessID, on its host, that hold a change no rollback restores that a
-// rollback of refs (the session's plan) may write over, newest first. It is
-// checked against the oldest of refs, so it covers what the engine checks
-// for each of them.
+// UnrestorableHoldersForSession returns the transactions on session sessID's
+// host that hold a change no rollback restores that a rollback of refs (the
+// session's plan, newest first) may write over, newest first: one outside
+// the session against every member, and a member of the session against the
+// members older than it. It is checked against the oldest of refs, so it
+// covers what the engine checks for each of them.
 func (s *Service) UnrestorableHoldersForSession(ctx context.Context, sessID uuid.UUID, refs []store.TxnRef) ([]store.NewerUnrestorable, error) {
 	if s.store == nil {
 		return nil, fmt.Errorf("kensa: service has no store")
@@ -255,8 +256,12 @@ func (s *Service) UnrestorableHoldersForSession(ctx context.Context, sessID uuid
 	if err != nil {
 		return nil, err
 	}
-	var targets []engine.RestoreTarget
-	for _, ref := range refs {
+	// refs is newest first. A member of the session counts only against the
+	// members older than it; a transaction outside the session against all.
+	member := map[uuid.UUID]int{}
+	targetsOf := make([][]engine.RestoreTarget, len(refs))
+	for i, ref := range refs {
+		member[ref.TxnID] = i
 		rec, err := s.store.Get(ctx, ref.TxnID)
 		if err != nil {
 			return nil, fmt.Errorf("kensa: read transaction %s: %w", ref.TxnID, err)
@@ -265,9 +270,30 @@ func (s *Service) UnrestorableHoldersForSession(ctx context.Context, sessID uuid
 		if err != nil {
 			return nil, fmt.Errorf("kensa: read the safety record of %s: %w", ref.TxnID, err)
 		}
-		targets = append(targets, engine.RestoreTargetsForRecord(rec, marker)...)
+		targetsOf[i] = engine.RestoreTargetsForRecord(rec, marker)
 	}
-	return engine.UnrestorableHolders(found, targets, sessID.String()), nil
+	var holders []store.NewerUnrestorable
+	for _, n := range found {
+		older := refs
+		if i, ok := member[n.TransactionID]; ok {
+			older = refs[i+1:]
+		}
+		var targets []engine.RestoreTarget
+		for _, ref := range older {
+			targets = append(targets, targetsOf[member[ref.TxnID]]...)
+		}
+		holders = append(holders, engine.UnrestorableHolders([]store.NewerUnrestorable{n}, targets)...)
+	}
+	return holders, nil
+}
+
+// NotRestored returns the steps of txnID a manual rollback left in place
+// because no rollback restores them, each as "step N (mechanism)", or nil.
+func (s *Service) NotRestored(ctx context.Context, txnID uuid.UUID) ([]string, error) {
+	if s.store == nil {
+		return nil, fmt.Errorf("kensa: service has no store")
+	}
+	return s.store.NotRestored(ctx, txnID)
 }
 
 // UnrestorableAccepted returns the notes recorded for txnID by a manual

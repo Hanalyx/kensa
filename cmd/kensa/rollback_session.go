@@ -118,6 +118,9 @@ func sessionTxnMarks(t store.SessionTxn) string {
 	if t.AcceptedUnrestorable {
 		marks = append(marks, acceptedUnrestorableLabel)
 	}
+	if t.NotRestored != "" {
+		marks = append(marks, t.NotRestored+" not restored; no rollback restores it")
+	}
 	if len(marks) == 0 {
 		return ""
 	}
@@ -273,6 +276,12 @@ type rollbackStartSkipped struct {
 type rollbackStartTxnEntry struct {
 	RuleID  string `json:"rule_id"`
 	Success bool   `json:"success"`
+	// TransactionID and NotRestored name, in the text output only, a
+	// partial rollback's steps left in place because no rollback restores
+	// them, each as "step N (mechanism)". The JSON output carries them in
+	// warning.
+	TransactionID string   `json:"-"`
+	NotRestored   []string `json:"-"`
 	// Partial marks a rollback that ran without error but did NOT fully revert
 	// the host (RollbackResult.PartialRestore) — e.g. a staged audit rule the
 	// host loaded after a reboot cannot be unloaded until the next reboot. The
@@ -416,6 +425,10 @@ type hostRollback struct {
 	// as restored past newer changes no rollback restores, accepted with
 	// --accept-unrestorable.
 	acceptedStanding residueReader
+	// notRestored returns the steps of a transaction a manual rollback left
+	// in place because no rollback restores them (see
+	// [kensa.Service.NotRestored]).
+	notRestored func(ctx context.Context, txnID uuid.UUID) ([]string, error)
 }
 
 // openTxnRollbacker connects to the host and returns the rollbacker --start
@@ -451,6 +464,7 @@ var openTxnRollbacker = func(ctx context.Context, dbPath string, sessID uuid.UUI
 			notes, err := svc.UnrestorableAccepted(ctx, txnID)
 			return len(notes) > 0, err
 		},
+		notRestored: svc.NotRestored,
 	}
 	return h, func() { _ = svc.Close(); agentCleanup() }, nil
 }
@@ -483,8 +497,10 @@ func rollbackNewestFirst(ctx context.Context, refs []store.TxnRef, h hostRollbac
 		}
 		if outcome == rollbackPartial {
 			residue, accepted := residueOnly(ctx, h, ref), acceptedOnly(ctx, h, ref)
-			if residue || accepted {
+			left := notRestoredOnly(ctx, h, ref, res)
+			if residue || accepted || len(left) > 0 {
 				entry.RuntimePending, entry.AcceptedUnrestorable = residue, accepted
+				entry.TransactionID, entry.NotRestored = ref.TxnID.String(), left
 				result.PerTxn = append(result.PerTxn, entry)
 				continue
 			}
@@ -497,6 +513,22 @@ func rollbackNewestFirst(ctx context.Context, refs []store.TxnRef, h hostRollbac
 			return
 		}
 	}
+}
+
+// notRestoredOnly returns the steps of ref that its partial rollback, res,
+// left in place because no rollback restores them, as the log records them.
+// The rollback restored the rest, and the steps it left were checked against
+// the older members before any change, so --start goes on. A read that fails,
+// or a partial for another reason, returns nothing: --start then stops.
+func notRestoredOnly(ctx context.Context, h hostRollback, ref store.TxnRef, res *api.RollbackResult) []string {
+	if h.notRestored == nil || res == nil || !strings.Contains(res.Detail, "was not restored: no rollback restores it") {
+		return nil
+	}
+	left, err := h.notRestored(ctx, ref.TxnID)
+	if err != nil {
+		return nil
+	}
+	return left
 }
 
 // residueOnly reports whether ref's partial rollback is recorded as runtime
@@ -592,6 +624,16 @@ func writeRollbackStartText(w io.Writer, r *rollbackStartResult) {
 		if e.Warning != "" {
 			fmt.Fprintf(w, "  warning:    %s: %s\n", e.RuleID, e.Warning)
 		}
+	}
+	left := false
+	for _, e := range r.PerTxn {
+		for _, step := range e.NotRestored {
+			fmt.Fprintf(w, "  not restored: %s %s: %s was not restored: no rollback restores it\n", e.RuleID, e.TransactionID, step)
+			left = true
+		}
+	}
+	if left {
+		fmt.Fprintln(w, "  check the host with kensa check, and remediate again where the change is still needed")
 	}
 	if r.Failed > 0 {
 		fmt.Fprintln(w, "\n  failures:")

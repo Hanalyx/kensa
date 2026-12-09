@@ -154,9 +154,9 @@ func RollbackCommand(ctx context.Context) string {
 type rollbackSessionKey struct{}
 
 // WithRollbackSession marks ctx as the rollback of session sessID by
-// kensa rollback --start. A newer transaction of that session is not asked
-// about: --start does not refuse for a change of its own session that no
-// rollback restores, and does not undo it. The transactions accepted with
+// kensa rollback --start. A newer member of that session that holds a change
+// no rollback restores counts against an older member as a transaction
+// outside the session does. The transactions accepted with
 // [api.WithAcceptedUnrestorable] were checked against the whole session
 // before any change, so each member's rollback needs only a subset of them.
 func WithRollbackSession(ctx context.Context, sessID string) context.Context {
@@ -448,14 +448,10 @@ func pathsOverlap(a, b string) bool {
 }
 
 // UnrestorableHolders returns the transactions of found that may have
-// changed what targets restores, leaving out those of session (when it is
-// not empty), in found's order.
-func UnrestorableHolders(found []store.NewerUnrestorable, targets []RestoreTarget, session string) []store.NewerUnrestorable {
+// changed what targets restores, in found's order.
+func UnrestorableHolders(found []store.NewerUnrestorable, targets []RestoreTarget) []store.NewerUnrestorable {
 	var out []store.NewerUnrestorable
 	for _, n := range found {
-		if session != "" && n.SessionID == session {
-			continue
-		}
 		if UnrestorableReaches(n.Mechanisms, targets) || WrittenReaches(n.Written, targets) {
 			out = append(out, n)
 		}
@@ -519,8 +515,8 @@ func (e *Engine) unrestorableNewerCheck(ctx context.Context, keys []string, targ
 	if err != nil {
 		return nil, &NewerTransactionError{msg: fmt.Sprintf("could not check for newer changes no rollback restores on this host, so transaction %s is not rolled back and nothing was changed: %v%s", target, err, readFault(err)), cause: err}
 	}
-	session, inSession := rollbackSession(ctx)
-	holders := UnrestorableHolders(found, targets, session)
+	_, inSession := rollbackSession(ctx)
+	holders := UnrestorableHolders(found, targets)
 	accepted := api.AcceptedUnrestorable(ctx)
 	if len(holders) == 0 && (len(accepted) == 0 || inSession) {
 		return nil, nil

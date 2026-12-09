@@ -355,9 +355,9 @@ unreleased development build of this change) or one edited by hand. There:
   `/etc/kernel` or `/boot`, or starting with `/etc/grub2`. These are the
   paths compared, not every path a grub step writes. A
   `crypto_policy_subpolicy` step counts only against `crypto_policy_set` or a
-  path under `/etc/crypto-policies`. With `--start`, a transaction of the
-  session itself does not count: `--start` does not refuse for such a change
-  the session made, and does not undo it. The set is checked against the
+  path under `/etc/crypto-policies`. With `--start`, a newer member of the
+  session counts against the members older than it as a transaction outside
+  the session does, and the set may name it. The set is checked against the
   whole session before anything changes, and an accepted rollback is listed
   as partial and accepted while `--start` goes on to the older transactions.
   The text output of `kensa history`, `kensa rollback --info` and `kensa
@@ -365,6 +365,20 @@ unreleased development build of this change) or one edited by hand. There:
   status it kept, and `kensa history` names the newer transactions. Check the
   host with `kensa check` afterwards, and remediate again where the newer
   change is still needed.
+
+A rollback of a transaction with a `command_exec`, `grub_parameter_set`,
+`grub_parameter_remove` or `crypto_policy_subpolicy` step restores the
+transaction's other steps and is reported partial, never a success, naming
+each such step: "step N (command_exec) was not restored: no rollback restores
+it". The transaction keeps its status, and the step goes on counting against
+older rollbacks on the host. `--start` counts such a member partial, exits
+non-zero, prints a `not restored:` line for it, and goes on to the older
+members; in its JSON output the member has `success` false, `partial` true and
+the detail in `warning`. The text output of `kensa history`, `kensa rollback
+--info` and `kensa rollback --list --detail` names the steps left in place.
+Rolled back again, such a transaction restores nothing twice and is partial
+again. Check the host with `kensa check`, and remediate again where the
+change is still needed.
 
 A step already restored is not restored again: its pre-state was written
 back, and older transactions may have been rolled back since. A rollback skips

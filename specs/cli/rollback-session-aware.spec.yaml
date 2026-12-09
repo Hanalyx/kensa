@@ -441,10 +441,10 @@ spec:
               default. A set that names any other
               transaction, or any given when none is
               needed, is refused before any change. With
-              --start, a transaction of the session itself
-              does not count: --start does not refuse for
-              such a change made by the session and does
-              not undo it. The set is checked against the
+              --start, a newer member of the session counts
+              against the members older than it as a
+              transaction outside the session does, and the
+              set may name it. The set is checked against the
               whole session before any change, over a
               superset of the targets each member's
               rollback restores. A rollback that proceeds
@@ -464,6 +464,32 @@ spec:
               in C-12.
           type: business
           enforcement: error
+        - id: C-14
+          description: |
+              A manual rollback (--start, --txn, or the
+              library's Rollback) of a transaction with a
+              step of a mechanism no rollback restores
+              (command_exec, grub_parameter_set,
+              grub_parameter_remove, crypto_policy_subpolicy)
+              MUST NOT be reported a success, whatever the
+              step's outcome. It restores the transaction's
+              other steps and is reported partial, its detail
+              naming each such step as "step N (mechanism)
+              was not restored: no rollback restores it", and
+              the transaction keeps its status. When its
+              safety record is clear, the restored steps are
+              recorded as restored and the others as left in
+              place, in one write; a later rollback restores
+              nothing again and is partial again. A step left
+              in place goes on counting against older
+              rollbacks on the host (C-13). --start counts
+              such a member partial, never succeeded, exits
+              non-zero, names the step in its text output
+              ("not restored:") and, in its JSON output, sets
+              that member's success false, partial true and
+              the detail in warning, and goes on to the older
+              members. The text output of history, --info and
+              --list --detail names the steps left in place.
     acceptance_criteria:
         - id: AC-01
           description: |
@@ -746,8 +772,9 @@ spec:
               outside --start or --txn, or a value that is
               not an id, is a usage error, given before the
               host is reached. A newer member of
-              the session being rolled back does not count
-              with --start.
+              the session being rolled back counts with
+              --start against its older members, and is
+              accepted by name.
               A newer grub step counts only over a saved
               state naming /etc/default/grub, /etc/kernel,
               /boot or /etc/grub2*, also through "." or ".."
@@ -812,5 +839,39 @@ spec:
               TestEveryCapturableHandlerHasAFailedStepScope
               and TestAFailedStepAManualRollbackRestoredNoLongerHoldsAnOlderOne.
           references_constraints: [C-13]
+          priority: critical
+        - id: AC-24
+          description: |
+              --start over a session whose command_exec
+              member is alone, or older than a capturable
+              member, restores the capturable member, counts
+              the command_exec member partial, never
+              succeeded, exits non-zero, and names "step 0
+              (command_exec) was not restored: no rollback
+              restores it" in its text and in that member's
+              JSON warning, with success false and partial
+              true; the member stays committed, and --info,
+              --list --detail and history name the step. A
+              command_exec member newer than a capturable one
+              is refused with nothing changed until
+              --accept-unrestorable names it; then both are
+              partial. --txn of a command_exec transaction is
+              partial naming the step, exit non-zero, status
+              committed. In the engine, a transaction with a
+              capturable step and a command_exec step is
+              restored once, reported partial naming the
+              command_exec step, keeps its status, records
+              the restored step restored and the other left
+              in place, and is partial again when rolled
+              back again; the step left in place still holds
+              an older rollback, which is refused before any
+              change; and a row left in place, with success
+              0, does not stop a failed capturable step
+              counting. Locked by
+              TestRollback_AMemberNoRollbackRestoresIsNotCountedRestored,
+              TestARollbackThatLeavesAnUnrestorableStepIsNotASuccess,
+              TestAStepARollbackLeftStillHoldsOlderRollbacks
+              and TestANotRestoredRowLeavesAFailedStepCounted.
+          references_constraints: [C-13, C-14]
           priority: critical
     tags: [cli, rollback, session, store, phase-4, c-049]
