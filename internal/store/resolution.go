@@ -235,9 +235,10 @@ func (s *SQLite) AcknowledgeQuiescenceForRestoration(ctx context.Context, id uui
 // SourceAgentLegsAfterReboot is the rollback_events source of the reason an
 // acknowledgment released deadman legs held by the kensa agent process: the
 // target's boot id changed since they were armed, so they can no longer
-// fire. Its step index is -1, since the legs belong to the transaction, and
+// fire. The stored value names the boot-id rule, not a reboot, which a
+// changed boot id does not prove. Its step index is -1, since the legs belong to the transaction, and
 // success is 0: it records no restoration, and the legs may have run.
-const SourceAgentLegsAfterReboot = "agent_legs_after_reboot"
+const SourceAgentLegsAfterReboot = "agent_legs_boot_id_changed"
 
 // AcknowledgeQuiescenceNoted is AcknowledgeQuiescence, or with
 // forRestoration AcknowledgeQuiescenceForRestoration, that also records

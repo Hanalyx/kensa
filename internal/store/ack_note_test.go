@@ -66,4 +66,10 @@ func TestNotedAcknowledgmentWritesItsReasonOrNothing(t *testing.T) {
 	if notes, err := s.AcknowledgmentNotes(ctx, id); err != nil || len(notes) != 1 || notes[0] != "reason" {
 		t.Fatalf("the reason was not recorded once: %q %v", notes, err)
 	}
+	// The stored source value is permanent once released: it names the
+	// boot-id rule, not a reboot.
+	var source string
+	if err := db.QueryRow(`SELECT source FROM rollback_events WHERE transaction_id = ? AND step_index = -1`, id.String()).Scan(&source); err != nil || source != "agent_legs_boot_id_changed" {
+		t.Fatalf("the reason row's source is %q, want agent_legs_boot_id_changed: %v", source, err)
+	}
 }
