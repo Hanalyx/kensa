@@ -373,7 +373,7 @@ kensa recover [flags]
 | | `--sudo-password` | `string` | | Sudo password for non-NOPASSWD hosts |
 | | `--strict-host-keys` | | | Verify SSH host keys; reject unknown |
 | | `--txn` | `UUID` | | Act on one transaction; requires `--acknowledge-quiescence`, `--accept-target`, or both |
-| | `--acknowledge-quiescence` | | | Assert remote work stopped and every listed timer completed its rollback or is gone without running; recorded timers are canceled on the host first; requires `--txn` |
+| | `--acknowledge-quiescence` | | | Assert remote work stopped and every listed timer completed its rollback or is gone without running; recorded timers are canceled on the host first, and timers held by the kensa agent process are released only after the target rebooted; requires `--txn` |
 | | `--accept-target` | `TOKEN` | | Accept one target-identity refusal, by the token it printed; requires `--txn` |
 | `-q` | `--quiet` | | | Suppress default output |
 | `-D` | `--db` | `string` | `.kensa/results.db` | SQLite transaction-log path |

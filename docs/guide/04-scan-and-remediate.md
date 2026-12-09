@@ -359,6 +359,17 @@ atomicity.
   an identical pre-state, so capture and rollback are path-agnostic, but
   you lose the kernel-primitive atomicity on the agent-only mechanisms.
 
+Before the agent is copied, `remediate` reads the target's identity,
+without writing anything, over a separate connection and over the agent's
+own connection, and refuses unless both reach one machine (see
+[11 · Transport modes](11-transport-modes.md)). It also refuses when new
+work is not admitted on the host, for example while an earlier transaction
+there is unfinished. Either refusal stops the whole run, rules that already
+pass included, because the agent is bound before any rule is checked;
+`kensa check` runs the checks without the agent. In agent mode, a
+remediation that arms a deadman also reads the target's boot id and
+refuses, with nothing changed, when it cannot be read.
+
 `check` is read-only and does not spawn the agent.
 
 ---

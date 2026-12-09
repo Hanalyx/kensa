@@ -659,7 +659,14 @@ any pair).
   - **Agent mode.** `kensa recover` and `kensa rollback` open a second SSH
     connection for the agent. Before the agent is copied or started, they
     read the identity over that connection and refuse unless it reaches the
-    machine whose identity was checked, naming both.
+    machine whose identity was checked, naming both. `kensa remediate` reads
+    it, before the agent is copied, over a separate read-only connection and
+    over the agent's connection, and refuses unless both reach one machine
+    and new work is admitted on the host; the refusal stops the whole run,
+    rules that already pass included. Each remediation transaction must then
+    reach that machine at PREPARE, or it is refused before any change.
+    Recovery and manual rollback in agent mode refuse when the agent was not
+    started, instead of restoring through the shell handlers.
   - **A replaced machine.** An unfinished transaction on a host name refuses
     new work under that name. When the machine now behind the name is
     refused as a different machine, `kensa recover --host H --txn ID
@@ -679,6 +686,18 @@ any pair).
     Otherwise only an edit of the store removes it, and that is not
     supported.
 
+- **An acknowledgment no longer releases deadman timers held by the kensa
+  agent process on the operator's word alone.** In agent mode, a run that
+  arms them now reads the target's boot id first and records it with them,
+  and refuses with nothing armed or changed when it cannot be read.
+  `kensa recover --txn ID --acknowledge-quiescence` releases them only when
+  the target reports a different boot id, after a reboot: they can no
+  longer fire, but they may have run before or during that reboot, so the
+  transaction keeps its status and no restoration is recorded. The reason
+  is recorded with the acknowledgment and named in a note under the
+  `kensa history` text listing. With the same boot id, or one that cannot
+  be read, the acknowledgment is refused; timers recorded without a boot id
+  are refused, naming the restore by hand from the captured pre-states.
 - **`Kensa.Remediate` transactions now carry their host and fleet, so
   `kensa recover --host` finds an interrupted one; `Service.RemediateWithProgress`
   transactions now also carry the fleet.** The scanner `pkg/kensa` wires into `api.Kensa`

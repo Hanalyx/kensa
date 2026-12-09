@@ -538,7 +538,7 @@ does not check whether the host changed since.
 |---|---|
 | `--host` | Target for restoration; optional for clearing a terminal transaction with no recorded timers and nothing pending. |
 | `--txn UUID` | Act on one transaction; needs `--acknowledge-quiescence`, `--accept-target`, or both. |
-| `--acknowledge-quiescence` | Assert remote work stopped and every listed timer completed its rollback or is gone without running; recorded timers are canceled on the host first. On a replacement machine it can record a gate clearance instead (see [Target identity](#target-identity)). |
+| `--acknowledge-quiescence` | Assert remote work stopped and every listed timer completed its rollback or is gone without running; recorded timers are canceled on the host first, and timers held by the kensa agent process are released only after the target rebooted (see [Acknowledging a transaction](#acknowledging-a-transaction)). On a replacement machine it can record a gate clearance instead (see [Target identity](#target-identity)). |
 | `--accept-target TOKEN` | With `--txn`: accept one target-identity refusal, by the token it printed. |
 | `--user`, `--port`, `--key` | SSH connection settings for actual restoration. |
 | `--sudo` | Use sudo for host operations. |
