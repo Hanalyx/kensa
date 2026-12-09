@@ -1075,6 +1075,26 @@ func clearanceNote(c *store.GateClearance, observed *api.TargetIdentity) string 
 	return fmt.Sprintf(" (a gate clearance recorded at %s admits work beside it only on the machine with %s; %s)", c.At.Format(time.RFC3339), targetid.Describe(c.Observed), seen)
 }
 
+// newWorkCheck is newWorkRefusal's check for one observation, nil when the
+// target's identity was not read: retained deadman work, then unfinished
+// transactions, each admitted beside a gate clearance only on the cleared
+// machine.
+func (e *Engine) newWorkCheck(ctx context.Context, keys []string, exclude uuid.UUID, observed *api.TargetIdentity) error {
+	if err := e.retainedDeadmanRefusal(ctx, keys, exclude, observed); err != nil {
+		return err
+	}
+	return e.unfinishedRefusal(ctx, keys, exclude, admissionConsequence, observed)
+}
+
+// NewWorkRefusal is the admission check new work on host makes, with the
+// keys a run over tr uses, judged against observed, the target's identity
+// read read-only before it: retained deadman work, then unfinished
+// transactions, with gate clearances. It writes nothing and sends no
+// command. Agent-mode remediation runs it before the agent starts.
+func (e *Engine) NewWorkRefusal(ctx context.Context, tr api.Transport, host string, observed *api.TargetIdentity) error {
+	return e.newWorkCheck(ctx, hostKeys(tr, host), uuid.Nil, observed)
+}
+
 // newWorkRefusal is the admission check new work makes before any command
 // is sent: retained deadman work, then unfinished transactions, on the
 // host keys. When every transaction that refuses carries a gate clearance,
@@ -1084,10 +1104,7 @@ func clearanceNote(c *store.GateClearance, observed *api.TargetIdentity) string 
 // identity it records.
 func (e *Engine) newWorkRefusal(ctx context.Context, tr api.Transport, keys []string, exclude uuid.UUID) error {
 	check := func(observed *api.TargetIdentity) error {
-		if err := e.retainedDeadmanRefusal(ctx, keys, exclude, observed); err != nil {
-			return err
-		}
-		return e.unfinishedRefusal(ctx, keys, exclude, admissionConsequence, observed)
+		return e.newWorkCheck(ctx, keys, exclude, observed)
 	}
 	refusal := check(nil)
 	if refusal == nil || tr == nil {

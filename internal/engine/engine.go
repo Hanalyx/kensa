@@ -84,6 +84,9 @@ type Engine struct {
 	// agentRequired is set via WithAgentRequired: agent mode was asked for,
 	// so restoration never falls back to the shell handlers.
 	agentRequired bool
+	// boundTarget is set via WithTargetBinding: the machine an agent-mode
+	// run bound the agent to, which every PREPARE probe must reach.
+	boundTarget *api.TargetIdentity
 }
 
 // AgentClient is the controller-side wire-protocol client.
@@ -258,6 +261,22 @@ func WithAgentClient(c AgentClient) Option {
 // mechanism.
 func WithAgentRequired() Option {
 	return func(e *Engine) { e.agentRequired = true }
+}
+
+// WithTargetBinding binds each transaction to the machine an agent-mode run
+// bound its agent to, observed read-only before the agent started. Every
+// PREPARE identity probe must then reach that machine, or the transaction
+// is refused before its journal write and before any change: with an
+// instance marker in bound, all three identity parts must match; without
+// one, the machine-id and the complete SSH host-key digest must, which
+// cannot tell apart machines made from one image.
+func WithTargetBinding(bound *api.TargetIdentity) Option {
+	return func(e *Engine) {
+		if bound != nil {
+			b := *bound
+			e.boundTarget = &b
+		}
+	}
 }
 
 // New constructs an Engine with the given options. Defaults applied

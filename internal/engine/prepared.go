@@ -94,14 +94,45 @@ func (e *Engine) prepareTargetIdentity(ctx context.Context, tr api.Transport) (*
 	outcome, identity, err := targetid.Probe(ctx, tr, true)
 	switch outcome {
 	case targetid.Observed:
+		if err := e.checkBoundTarget(identity); err != nil {
+			return nil, err
+		}
 		return identity, nil
 	case targetid.CannotHold:
+		if e.boundTarget != nil {
+			// No identity is recorded, so the binding reads the machine
+			// parts again, read-only.
+			_, seen, _ := targetid.Probe(ctx, tr, false)
+			if err := e.checkBoundTarget(seen); err != nil {
+				return nil, err
+			}
+		}
 		return nil, nil
 	}
 	if err == nil {
 		err = errors.New("no usable result")
 	}
 	return nil, fmt.Errorf("target identity unknown before PREPARE, so no change was applied; the probe may have created Kensa's instance marker (%s): %w", targetid.MarkerPath, err)
+}
+
+// checkBoundTarget refuses a PREPARE observation that is not the machine
+// WithTargetBinding names. See WithTargetBinding.
+func (e *Engine) checkBoundTarget(seen *api.TargetIdentity) error {
+	b := e.boundTarget
+	if b == nil {
+		return nil
+	}
+	same := false
+	if b.InstanceID != "" {
+		same = targetid.SameMachine(b, seen)
+	} else {
+		same = seen != nil && b.MachineID != "" && b.HostKeysSHA256 != "" && !b.HostKeysUnreadable && !seen.HostKeysUnreadable &&
+			seen.MachineID == b.MachineID && seen.HostKeysSHA256 == b.HostKeysSHA256
+	}
+	if same {
+		return nil
+	}
+	return fmt.Errorf("the transaction connection reached a different machine from the one the agent was bound to (bound: %s; this connection: %s), so no change was applied; only Kensa's instance marker (%s) may have been created; the name or address reaches more than one machine (DNS, NAT, a load balancer or a reassigned address); make it reach one machine, then rerun", targetid.Describe(b), targetid.Describe(seen), targetid.MarkerPath)
 }
 
 // errMissingArmHost refuses an arm with no host identity: its record could

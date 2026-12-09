@@ -1527,7 +1527,14 @@ func runRemediate(ctx context.Context, dbPath string, args []string) error {
 		}
 		defer func() { _ = bootstrapTransport.Close() }()
 
-		agentClient, cleanup, err := dispatcher.OpenAgent(ctx, bootstrapTransport, host, dispatcher.Options{
+		// Before any agent file is copied: both connections reach one
+		// machine, and new work is admitted on it.
+		bound, err := bindRemediateAgent(ctx, dbPath, hostCfg, host, bootstrapTransport)
+		if err != nil {
+			return err
+		}
+
+		agentClient, cleanup, err := openAgent(ctx, bootstrapTransport, host, dispatcher.Options{
 			User:         user,
 			Sudo:         hostCfg.Sudo,
 			SudoPassword: hostCfg.SudoPassword,
@@ -1537,7 +1544,7 @@ func runRemediate(ctx context.Context, dbPath string, args []string) error {
 			return fmt.Errorf("agent mode: %w", err)
 		}
 		defer cleanup()
-		engineOpts = append(engineOpts, engine.WithAgentClient(agentClient))
+		engineOpts = append(engineOpts, engine.WithAgentClient(agentClient), engine.WithTargetBinding(bound))
 	}
 
 	svc, err := kensa.DefaultWithEngineOptions(ctx, dbPath, engineOpts...)
