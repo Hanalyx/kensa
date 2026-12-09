@@ -765,3 +765,103 @@ func TestTheByStepRefusalNamesRestorableSteps(t *testing.T) {
 		t.Fatalf("by-step refusal with an unrestorable residual does not say its effect remains: %q", residual)
 	}
 }
+
+// A newer transaction whose run's own rollback was partial on its step is
+// not restored: an older rollback on the host is refused before any change.
+// The unfinished-transaction gate refuses it first, since the run left that
+// step to restore, before restoredSteps or the newer-transaction check is
+// consulted.
+//
+// @spec cli-rollback-session-aware
+// @ac AC-22
+func TestARunPartialRestoreStillHoldsAnOlderRollback(t *testing.T) {
+	t.Run("cli-rollback-session-aware/AC-22", func(t *testing.T) {})
+	f := newGateFixture(t, "fake_cap", "partial_cap", "fails")
+	f.handlers["fails"].ApplyErr = errors.New("apply failed")
+	f.handlers["partial_cap"].RollbackResult = &api.RollbackResult{Success: false, PartialRestore: true, Detail: "running state not restored"}
+	older := f.commit(t, "web1", "fake_cap")
+	res := f.run(t, f.e, "web1", true, "partial_cap", "fails")
+	if res.Status != api.StatusRollbackFailed || len(res.RollbackResults) == 0 || !res.RollbackResults[0].PartialRestore {
+		t.Fatalf("fixture: status %s, run rollback %+v", res.Status, res.RollbackResults)
+	}
+	calls := f.handlers["fake_cap"].RollbackCalls
+	_, err := f.e.RollbackTransaction(f.ctx, NewFakeTransport(), older)
+	var ue *UnfinishedTransactionError
+	if !errors.As(err, &ue) || !strings.Contains(err.Error(), res.TransactionID.String()) || !strings.Contains(err.Error(), "left steps to restore") {
+		t.Fatalf("the older rollback was not refused under a newer run that restored its step only in part: %v", err)
+	}
+	if f.handlers["fake_cap"].RollbackCalls != calls {
+		t.Fatal("the refused rollback reached the host")
+	}
+}
+
+// The by-step refusal of a transaction whose safety record lists a step
+// Kensa cannot restore says that step's effect remains on the host.
+//
+// @spec cli-rollback-session-aware
+// @ac AC-22
+func TestTheByStepRefusalSaysAnUnrestorableEffectRemains(t *testing.T) {
+	t.Run("cli-rollback-session-aware/AC-22", func(t *testing.T) {})
+	f := newValueFixture(t)
+	res := f.run(t, f.validating, "web1", false, "noncap", "val_n")
+	if res.Status != api.StatusPartiallyApplied || f.newer.rollbacks != 1 {
+		t.Fatalf("fixture: status %s, newer rollbacks %d", res.Status, f.newer.rollbacks)
+	}
+	db, err := sql.Open("sqlite", f.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT OR REPLACE INTO transaction_resolution (txn_id, resolved, unrestorable, residual_status) VALUES (?, 1, 1, 'partially_applied')`, res.TransactionID.String()); err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+	rec, err := f.s.Get(f.ctx, res.TransactionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.e.RollbackTransaction(f.ctx, NewFakeTransport(), rec)
+	var ar *AlreadyRestoredError
+	if !errors.As(err, &ar) || !ar.ByStep || !ar.Unrestorable || !strings.Contains(err.Error(), "the effect of a step Kensa cannot restore remains on the host") {
+		t.Fatalf("the by-step refusal does not say the unrestorable effect remains: %v", err)
+	}
+	if f.newer.rollbacks != 1 {
+		t.Fatalf("a restored step ran again: %d", f.newer.rollbacks)
+	}
+}
+
+// A newer transaction whose order against the target cannot be established
+// is named as such and gets no --txn command; a known newer one beside it is
+// still advised.
+//
+// @spec cli-rollback-session-aware
+// @ac AC-22
+func TestAnUnknownOrderHolderIsNotAdvisedAsKnown(t *testing.T) {
+	t.Run("cli-rollback-session-aware/AC-22", func(t *testing.T) {})
+	f := newGateFixture(t, "fake_cap")
+	older := f.commit(t, "web1", "fake_cap")
+	known := f.commit(t, "web1", "fake_cap")
+	unknown := f.commit(t, "web1", "fake_cap")
+	db, err := sql.Open("sqlite", f.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE transactions SET start_seq = NULL WHERE id = ?`, unknown.ID.String()); err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+	_, err = f.e.RollbackTransaction(f.ctx, NewFakeTransport(), older)
+	var ne *NewerTransactionError
+	if !errors.As(err, &ne) {
+		t.Fatalf("not refused: %v", err)
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "kensa rollback --txn "+known.ID.String()) {
+		t.Errorf("the known newer transaction is not advised: %v", msg)
+	}
+	if strings.Contains(msg, "kensa rollback --txn "+unknown.ID.String()) {
+		t.Errorf("the transaction of unknown order is advised as if known: %v", msg)
+	}
+	if !strings.Contains(msg, "cannot be established") || !strings.Contains(msg, unknown.ID.String()) {
+		t.Errorf("the transaction of unknown order is not named as such: %v", msg)
+	}
+}
