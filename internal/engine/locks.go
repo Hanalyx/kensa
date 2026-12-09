@@ -1,46 +1,68 @@
 package engine
 
 import (
+	"context"
 	"sync"
 
 	"github.com/Hanalyx/kensa/api"
 )
 
-// hostLocks owns the per-host mutexes that satisfy engine-transaction
+// hostLocks owns the per-host locks that satisfy engine-transaction
 // spec C-05: concurrent invocations against the same host serialize;
 // concurrent invocations against different hosts proceed in parallel.
+//
+// Each lock is a one-slot channel rather than a sync.Mutex so a waiter can
+// give up when its context ends (target-identity C-09).
 type hostLocks struct {
 	mu    sync.Mutex
-	locks map[string]*sync.Mutex
+	locks map[string]chan struct{}
 }
 
 func newHostLocks() *hostLocks {
-	return &hostLocks{locks: make(map[string]*sync.Mutex)}
+	return &hostLocks{locks: make(map[string]chan struct{})}
 }
 
-// acquire returns a release function for hostID's mutex. When
-// nonBlocking is true and the mutex is held, acquire returns
-// [api.ErrHostBusy] instead of waiting.
+// acquire returns a release function for hostID's lock. When
+// nonBlocking is true and the lock is held, acquire returns
+// [api.ErrHostBusy] instead of waiting. A blocking acquire waits without
+// a deadline, as Run always has.
 func (h *hostLocks) acquire(hostID string, nonBlocking bool) (release func(), err error) {
-	mu := h.mutexFor(hostID)
+	slot := h.slotFor(hostID)
 	if nonBlocking {
-		if !mu.TryLock() {
+		select {
+		case slot <- struct{}{}:
+			return func() { <-slot }, nil
+		default:
 			return nil, api.ErrHostBusy
 		}
-	} else {
-		mu.Lock()
 	}
-	return mu.Unlock, nil
+	slot <- struct{}{}
+	return func() { <-slot }, nil
 }
 
-// mutexFor returns the (possibly newly created) mutex for hostID.
-func (h *hostLocks) mutexFor(hostID string) *sync.Mutex {
+// acquireContext waits for hostID's lock until ctx ends. It returns the
+// context's error, without the lock, when ctx ends first.
+func (h *hostLocks) acquireContext(ctx context.Context, hostID string) (release func(), err error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	slot := h.slotFor(hostID)
+	select {
+	case slot <- struct{}{}:
+		return func() { <-slot }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// slotFor returns the (possibly newly created) lock for hostID.
+func (h *hostLocks) slotFor(hostID string) chan struct{} {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	mu, ok := h.locks[hostID]
+	slot, ok := h.locks[hostID]
 	if !ok {
-		mu = &sync.Mutex{}
-		h.locks[hostID] = mu
+		slot = make(chan struct{}, 1)
+		h.locks[hostID] = slot
 	}
-	return mu
+	return slot
 }

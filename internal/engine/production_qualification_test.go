@@ -28,6 +28,16 @@ func (*classifiedNativeFixture) BeginTransactionCall(ctx context.Context) (conte
 	return completion.Begin(ctx)
 }
 func (tr *classifiedNativeFixture) Run(ctx context.Context, command string) (*api.CommandResult, error) {
+	// The local transport runs on this machine. Answer the target-identity
+	// probe as a fixed machine, so the probe never reaches the real
+	// /var/lib/kensa, even when the tests run as root.
+	if answer, ok := answerIdentityProbe(command); ok {
+		completion.Acknowledge(ctx)
+		return answer, nil
+	}
+	if !realShellMayRun(command) {
+		return &api.CommandResult{ExitCode: 97, Stderr: "refused by the real-shell guard"}, nil
+	}
 	r, err := tr.Transport.Run(ctx, command)
 	if err != nil {
 		completion.Unknown(ctx, err)

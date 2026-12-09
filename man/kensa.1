@@ -208,9 +208,25 @@ Roll back transactions using captured pre\-state. Pick ONE mode:
 
   \-\-list                  list rollback\-able sessions (read\-only)
   \-\-info SESSION_ID       show session detail (txns + statuses)
-  \-\-start SESSION_ID      execute rollback for every committed
-                          transaction in the session (needs \-\-host)
+  \-\-start SESSION_ID      roll back the session's committed and staged
+                          transactions newest first, stopping at the
+                          first that fails, or is partial and not kept
+                          as files restored (needs \-\-host)
   \-\-txn TXN_UUID          legacy: single\-transaction rollback (needs \-\-host)
+
+A rollback is refused before any step is undone when a newer transaction
+recorded under the same host name holds a change Kensa can restore, read
+once before the first step; the refusal names the \-\-txn rollbacks to run
+first. It is also refused when every restorable step the transaction
+applied is already restored, by its run's own rollback or an earlier one
+(a rolled back or recovered transaction counts only when its safety
+record is clear). With \-\-txn in agent mode, the agent is started before
+these refusals. A partial rollback
+of audit_rule_set, sysctl_set, mount_option_set or kernel_module_disable
+on a clear record, with no step failed, that restored the files the
+change wrote is kept as "files restored; running state not reconciled":
+\-\-start goes on to the older transactions, and no later rollback restores
+those files again.
 
   \-\-detail                modifier: per\-step breakdown (composes with
                           \-\-list and \-\-info; not \-\-start or \-\-txn)
@@ -220,11 +236,12 @@ To find session UUIDs first, run:
   kensa list sessions
 
 Mode (pick one):
-      \-\-list[=true|false]     list rollback\-able sessions
-      \-\-info string           show detail for SESSION_ID (txns + statuses)
-      \-\-start string          execute rollback for every committed txn in SESSION_ID
-  \-T, \-\-txn string            legacy: roll back a single transaction by UUID
-      \-\-detail[=true|false]   include per\-step breakdown (composes with \-\-list / \-\-info)
+      \-\-list[=true|false]      list rollback\-able sessions
+      \-\-info string            show detail for SESSION_ID (txns + statuses)
+      \-\-start string           roll back SESSION_ID's transactions newest first
+  \-T, \-\-txn string             legacy: roll back a single transaction by UUID
+      \-\-accept\-target string   with \-\-txn: accept one target\-identity refusal, by the token that refusal printed
+      \-\-detail[=true|false]    include per\-step breakdown (composes with \-\-list / \-\-info)
 
 Target options (required for \-\-start and \-\-txn):
   \-H, \-\-host string                         target hostname (required for \-\-start and \-\-txn)
@@ -266,7 +283,7 @@ Flags:
   \-T, \-\-txn string           get a single transaction by UUID
   \-a, \-\-aggregate string     aggregate key: by_host, by_rule, by_framework_control
       \-\-stats[=true|false]   print summary stats (sessions, transactions, by status / severity / host) and exit
-      \-\-prune int            delete sessions and cascade older than N days (destructive; long\-only)
+      \-\-prune int            delete eligible history and its recovery metadata older than N days (destructive; long\-only)
       \-\-force[=true|false]   skip the confirmation prompt for \-\-prune (required in non\-interactive runs)
   \-q, \-\-quiet[=true|false]   suppress default output (errors still go to stderr)
 

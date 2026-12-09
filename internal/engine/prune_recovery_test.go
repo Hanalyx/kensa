@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/engine"
 	"github.com/Hanalyx/kensa/internal/handlers/filecontent"
 )
 
@@ -23,7 +24,7 @@ func TestPrunePreservesRecoveryBeforeState(t *testing.T) {
 	}
 	pre.StepIndex = 0
 	now := time.Now().UTC()
-	entry := api.JournalEntry{TxnID: f.txn.ID, HostID: f.txn.HostID, RuleID: f.txn.RuleID, Transactional: true, Phase: "applying", Cursor: 0, Intent: f.txn.Steps, CreatedAt: now}
+	entry := api.JournalEntry{TargetIdentity: engine.FakeObservedIdentity(engine.FakeTargetIdentity), TxnID: f.txn.ID, HostID: f.txn.HostID, RuleID: f.txn.RuleID, Transactional: true, Phase: "applying", Cursor: 0, Intent: f.txn.Steps, CreatedAt: now}
 	if err := f.store.PrepareTransaction(ctx, entry, []api.PreState{*pre}); err != nil {
 		t.Fatal(err)
 	}

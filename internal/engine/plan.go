@@ -123,10 +123,7 @@ func (e *Engine) ExecutePlan(ctx context.Context, transport api.Transport, plan 
 	if e.refusesEmptyHost(txn, arm) && txn.HostID == "" {
 		return e.errored(ctx, txn, startedAt, api.PhaseCapture, errMissingArmHost), nil
 	}
-	if err := e.retainedDeadmanRefusal(ctx, hostKeys(transport, txn.HostID), txn.ID); err != nil {
-		return e.errored(ctx, txn, startedAt, api.PhaseCapture, err), nil
-	}
-	if err := e.unfinishedRefusal(ctx, hostKeys(transport, txn.HostID), txn.ID, admissionConsequence); err != nil {
+	if err := e.newWorkRefusal(ctx, transport, hostKeys(transport, txn.HostID), txn.ID); err != nil {
 		return e.errored(ctx, txn, startedAt, api.PhaseCapture, err), nil
 	}
 	if err := ctx.Err(); err != nil {
@@ -193,11 +190,24 @@ func (e *Engine) ExecutePlan(ctx context.Context, transport api.Transport, plan 
 	if err := ctx.Err(); err != nil {
 		return e.errored(ctx, txn, startedAt, api.PhaseCapture, err), nil
 	}
-	if err := e.prepare(ctx, txn, plan.PreStates, hostKeys(transport, txn.HostID)); err != nil {
+	// As in Run, every planned pre-state holding text that is not valid UTF-8
+	// is refused before the identity probe, so nothing is written to the
+	// host. Other values the store cannot marshal are refused after the
+	// probe, by PREPARE and the store. The
+	// check on the fresh capture above does not cover them all: the stale
+	// check skips a non-capturable planned pre-state.
+	if err := refuseUnstorable(plan.PreStates); err != nil {
+		return e.errored(ctx, txn, startedAt, api.PhaseCapture, err), nil
+	}
+	identity, err := e.prepareTargetIdentity(ctx, transport)
+	if err != nil {
+		return e.errored(ctx, txn, startedAt, api.PhaseCapture, err), nil
+	}
+	if err := e.prepare(ctx, txn, plan.PreStates, hostKeys(transport, txn.HostID), identity); err != nil {
 		return e.errored(ctx, txn, startedAt, api.PhaseCapture, err), nil
 	}
 	faultExitAfterPrepare()
-	return e.executePrepared(ctx, transport, txn, startedAt, plan.PreStates, arm), nil
+	return e.executePrepared(ctx, transport, txn, startedAt, plan.PreStates, arm, identity), nil
 }
 
 // FormatPlan renders plan for human display. The CLI calls this

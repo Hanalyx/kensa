@@ -36,15 +36,26 @@ rules is one login, not 700.
 The control socket lives in your temporary directory and is named for the user,
 host, port and process. It goes away when the command ends.
 
-Agent mode adds one more session over that **same** connection. It does not dial
-a second one. This matters for a practical reason: everything you passed on the
-command line, the port, the identity file, the host key policy and the
-authentication method, is already settled on the connection that exists. A
-second connection would have to re-derive all of it and could get it wrong.
+Agent mode opens a second connection for the agent, with the same settings you
+passed on the command line: the port, the identity file, the host key policy and
+the authentication method. It is kept separate from the connection the rest of
+the command uses, so that finishing one piece of work cannot close the
+connection another piece is still using. Because it is a new connection, it
+looks the host name up again, and it can reach a different machine than the
+first one did.
 
-The connection the agent rides on is kept separate from the connection the rest
-of the command uses, so that finishing one piece of work cannot close the
-connection another piece is still using.
+`kensa recover` and `kensa rollback` check that both connections reach the same
+machine. Before the agent is copied or started, they read the target's identity
+over the agent's connection, without writing anything, and compare it with the
+identity read over the other connection. Unless both name the same machine, with
+Kensa's instance marker present on both, the command refuses, names both
+identities, and starts no agent. A machine that cannot hold the marker is
+bound instead by an equal machine-id and an equal complete SSH host-key digest.
+When a token accepts a machine without the marker, `kensa recover --txn` and
+`kensa rollback --txn` write the marker before this check; a later refusal
+leaves it. With `KENSA_NO_AGENT=1` no agent starts and
+this check does not run. See
+[05 · Target identity](05-rollback-and-history.md#target-identity).
 
 ### Where connection settings come from
 

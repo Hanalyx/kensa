@@ -10,9 +10,13 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/engine"
 	"github.com/Hanalyx/kensa/internal/pathguard"
 	"github.com/Hanalyx/kensa/internal/shellcapture"
+	"github.com/Hanalyx/kensa/internal/targetid"
 )
 
 // This file is the host fixture for the remediation host and fleet tests. A
@@ -200,6 +204,12 @@ func unguarded(cmd string) string {
 }
 
 func (h *targetHost) Run(_ context.Context, cmd string) (*api.CommandResult, error) {
+	if strings.Contains(cmd, targetid.ProbeTag) {
+		// Each fixture host is its own machine.
+		id := engine.FakeTargetIdentity
+		id.InstanceID = uuid.NewSHA1(uuid.NameSpaceOID, []byte(h.name)).String()
+		return engine.FakeProbeResult(cmd, &id), nil
+	}
 	cmd = unguarded(cmd)
 	h.mu.Lock()
 	answer, ok := h.answers[cmd]

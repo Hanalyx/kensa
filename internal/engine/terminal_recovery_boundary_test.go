@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/engine"
 	"github.com/Hanalyx/kensa/internal/handlers/filecontent"
 	"github.com/Hanalyx/kensa/internal/store"
 )
@@ -38,7 +39,7 @@ func TestTerminalRecoveryBarrier(t *testing.T) {
 				pre.Data = map[string]interface{}{"module": "pam_unix.so", "files_content": map[string]interface{}{f.files[0]: "changed-0\n"}}
 			}
 			step := api.Step{Index: 0, Mechanism: pre.Mechanism}
-			if err := f.store.PrepareTransaction(ctx, api.JournalEntry{TxnID: id, HostID: f.txn.HostID, RuleID: "later-other", Intent: []api.Step{step}, CreatedAt: now}, []api.PreState{pre}); err != nil {
+			if err := f.store.PrepareTransaction(ctx, api.JournalEntry{TargetIdentity: engine.FakeObservedIdentity(engine.FakeTargetIdentity), TxnID: id, HostID: f.txn.HostID, RuleID: "later-other", Intent: []api.Step{step}, CreatedAt: now}, []api.PreState{pre}); err != nil {
 				t.Fatal(err)
 			}
 			if arm != "later-crash-open" {
@@ -144,7 +145,7 @@ func TestOpenAcknowledgmentNeedsStoredHost(t *testing.T) {
 				t.Fatal(err)
 			}
 			pre.StepIndex = 0
-			err = f.store.PrepareTransaction(ctx, api.JournalEntry{TxnID: f.txn.ID, HostID: "", RuleID: f.txn.RuleID, CreatedAt: time.Now().UTC(), Intent: f.txn.Steps[:1]}, []api.PreState{*pre})
+			err = f.store.PrepareTransaction(ctx, api.JournalEntry{TargetIdentity: engine.FakeObservedIdentity(engine.FakeTargetIdentity), TxnID: f.txn.ID, HostID: "", RuleID: f.txn.RuleID, CreatedAt: time.Now().UTC(), Intent: f.txn.Steps[:1]}, []api.PreState{*pre})
 			if err != nil {
 				t.Fatal(err)
 			}

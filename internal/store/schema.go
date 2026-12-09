@@ -3,7 +3,7 @@ package store
 // schemaVersion is the current schema number. Migrations (in
 // migrations) are appended; never edited or removed
 // (transaction-log spec C-06).
-const schemaVersion = 4
+const schemaVersion = 5
 
 // migrations is the ordered list of DDL statements. Each migration's
 // index corresponds to the schema version it produces. Migration 0 is
@@ -200,5 +200,21 @@ CREATE TABLE start_order_mark (legacy_max INTEGER NOT NULL);
 INSERT INTO start_order_mark(legacy_max) SELECT COALESCE(MAX(start_seq), 0) FROM recover_journal;
 ALTER TABLE schema_version RENAME TO schema_migration_history;
 CREATE VIEW schema_version AS SELECT 'kensa-store:4' AS version;
+`,
+	// Migration 5: target identity. The machine probed at PREPARE is stored
+	// with the journal entry and copied to the terminal row, so recovery and
+	// manual rollback can refuse a different machine reached under the same
+	// hostname. transaction_resolution gains the column that records a gate
+	// cleared for another machine. Existing rows stay NULL: identity is never
+	// inferred for history. Nullable ADD COLUMN cannot fail on any earlier
+	// format. Old integer-reading openers still cannot parse the view, and
+	// a format-4 build reads history 5 and refuses the store as newer.
+	// Migration 4 is not edited, so stores already at format 4 upgrade here.
+	`
+ALTER TABLE recover_journal ADD COLUMN target_identity_json TEXT;
+ALTER TABLE transactions ADD COLUMN target_identity_json TEXT;
+ALTER TABLE transaction_resolution ADD COLUMN identity_clearance_json TEXT;
+DROP VIEW schema_version;
+CREATE VIEW schema_version AS SELECT 'kensa-store:5' AS version;
 `,
 }

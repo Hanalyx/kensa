@@ -32,7 +32,7 @@ func entryOn(t *testing.T, f *cancellationFixture, file int, content string, leg
 	}
 	pre.StepIndex = 0
 	id := uuid.New()
-	if err := f.store.PrepareTransaction(ctx, api.JournalEntry{TxnID: id, HostID: f.txn.HostID, RuleID: "entry-" + content, Transactional: true,
+	if err := f.store.PrepareTransaction(ctx, api.JournalEntry{TargetIdentity: engine.FakeObservedIdentity(engine.FakeTargetIdentity), TxnID: id, HostID: f.txn.HostID, RuleID: "entry-" + content, Transactional: true,
 		Phase: "applying", Cursor: 0, Intent: []api.Step{step}, CreatedAt: time.Now().UTC()}, []api.PreState{*pre}); err != nil {
 		t.Fatal(err)
 	}

@@ -3,10 +3,21 @@ package engine
 import (
 	"context"
 	"io/fs"
+	"strings"
 	"sync"
 
 	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/targetid"
 )
+
+// FakeTargetIdentity is the identity every [NewFakeTransport] reports to the
+// target-identity probe unless a test sets [FakeTransport.Identity]. Two
+// fakes are therefore the same machine by default.
+var FakeTargetIdentity = api.TargetIdentity{
+	InstanceID:     "00000000-0000-4000-8000-00000000fa4e",
+	MachineID:      "fa4efa4efa4efa4efa4efa4efa4efa4e",
+	HostKeysSHA256: "fa4e",
+}
 
 // FakeTransport is an in-memory [api.Transport] for engine tests.
 // It records commands and returns programmable results so tests can
@@ -21,13 +32,25 @@ type FakeTransport struct {
 	// commands a test cannot spell out in advance. Returning false falls
 	// back to the default result.
 	Respond func(cmd string) (*api.CommandResult, bool)
-	closed  bool
+	// Identity answers the target-identity probe. Nil answers as a target
+	// with no instance marker that cannot create one.
+	Identity *api.TargetIdentity
+	// IdentityResult, when non-nil, is returned verbatim for every
+	// target-identity probe (for unknown and cannot-hold outcomes).
+	IdentityResult *api.CommandResult
+	// IdentityErr, when non-nil, is returned for every probe.
+	IdentityErr error
+	// ProbeRuns records target-identity probes separately from Runs, so
+	// tests that count host commands are not coupled to the probe.
+	ProbeRuns []string
+	closed    bool
 }
 
 // NewFakeTransport returns a transport whose [api.CommandResult] for
 // any unmatched command is exit-0 with empty stdout/stderr.
 func NewFakeTransport() *FakeTransport {
-	return &FakeTransport{Results: make(map[string]*api.CommandResult)}
+	id := FakeTargetIdentity
+	return &FakeTransport{Results: make(map[string]*api.CommandResult), Identity: &id}
 }
 
 // Run records cmd and returns the programmed result, or a default
@@ -35,6 +58,10 @@ func NewFakeTransport() *FakeTransport {
 func (f *FakeTransport) Run(_ context.Context, cmd string) (*api.CommandResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if strings.Contains(cmd, targetid.ProbeTag) {
+		f.ProbeRuns = append(f.ProbeRuns, cmd)
+		return f.probeResult(cmd), f.IdentityErr
+	}
 	f.Runs = append(f.Runs, cmd)
 	if r, ok := f.Results[cmd]; ok {
 		return r, nil
@@ -140,4 +167,49 @@ func (f *FakeHandler) Rollback(_ context.Context, _ api.Transport, _ *api.PreSta
 		return f.RollbackResult, nil
 	}
 	return &api.RollbackResult{Success: true}, nil
+}
+
+func (f *FakeTransport) probeResult(cmd string) *api.CommandResult {
+	if f.IdentityErr != nil {
+		return nil
+	}
+	if f.IdentityResult != nil {
+		return f.IdentityResult
+	}
+	return FakeProbeResult(cmd, f.Identity)
+}
+
+// FakeProbeResult is the command result a target with identity id returns
+// to probe command cmd. A nil id is a target without a marker: the PREPARE
+// probe reports cannot-hold and the read probe reports no instance_id.
+func FakeProbeResult(cmd string, id *api.TargetIdentity) *api.CommandResult {
+	prepare := strings.Contains(cmd, targetid.ProbeTag+" prepare")
+	if id == nil && prepare {
+		return &api.CommandResult{ExitCode: targetid.CannotHoldExit}
+	}
+	var b strings.Builder
+	if id != nil {
+		if id.InstanceID != "" {
+			b.WriteString("instance_id=" + id.InstanceID + "\n")
+		}
+		b.WriteString("machine_id=" + id.MachineID + "\n")
+		if id.HostKeysSHA256 != "" {
+			b.WriteString("hostkey=fake-" + id.HostKeysSHA256 + " AAAA\n")
+		}
+		if id.HostKeysUnreadable {
+			b.WriteString(targetid.HostKeysUnreadableLine + "\n")
+		}
+	} else {
+		b.WriteString("machine_id=\n")
+	}
+	b.WriteString(targetid.Sentinel)
+	return &api.CommandResult{Stdout: b.String()}
+}
+
+// FakeObservedIdentity is the identity the probe parses from a fake target
+// whose [FakeTransport.Identity] is id. Use it to seed a journal entry or
+// record "as if" PREPARE had probed that target.
+func FakeObservedIdentity(id api.TargetIdentity) *api.TargetIdentity {
+	got, _ := targetid.Parse(FakeProbeResult(targetid.ProbeTag+" read", &id).Stdout)
+	return got
 }

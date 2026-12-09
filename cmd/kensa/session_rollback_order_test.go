@@ -17,23 +17,23 @@ import (
 
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/agent/transport/local"
+	"github.com/Hanalyx/kensa/internal/engine"
 	"github.com/Hanalyx/kensa/internal/handlers/filepermissions"
 	"github.com/Hanalyx/kensa/pkg/kensa"
 )
 
 // localSSH puts an ssh stand-in on PATH that runs each remote command in a
 // local shell, so a session's remediation and its rollback act on real files
-// through the real store, engine and handlers.
+// through the real store, engine and handlers. The target-identity probe is
+// answered by the stand-in, never run on this machine: it answers as one
+// machine, whose instance marker the first PREPARE probe writes to a file
+// under the test's directory.
 func localSSH(t *testing.T) {
 	t.Helper()
 	bin := t.TempDir()
-	body := "#!/bin/sh\nfor arg do last=$arg; done\ncase \"$*\" in *ControlMaster*|*' -O '*) exit 0;; esac\nexec sh -c \"$last\"\n"
-	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(body), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
-	t.Setenv("KENSA_NO_AGENT", "1")
-	t.Setenv("KENSA_SIGNING_KEY", "")
+	r := newMarkRoute(t, bin, "local", engine.FakeTargetIdentity)
+	r.exec = true
+	installShim(t, bin, standInHead+r.fragment())
 }
 
 // writeRule is a rule whose remediation writes content to path with
@@ -250,7 +250,7 @@ func TestRollbackStart_StopsAtAnIncompleteRollbackAndExitsNonZero(t *testing.T) 
 			var asked []string
 			prev := openTxnRollbacker
 			defer func() { openTxnRollbacker = prev }()
-			openTxnRollbacker = func(context.Context, string, api.HostConfig) (hostRollback, func(), error) {
+			openTxnRollbacker = func(context.Context, string, uuid.UUID, api.HostConfig, []uuid.UUID) (hostRollback, func(), error) {
 				return hostRollback{
 					rollback: func(_ context.Context, txnID uuid.UUID) (*api.RollbackResult, error) {
 						asked = append(asked, ruleOf[txnID])
@@ -433,7 +433,7 @@ func TestRollbackStart_RefusesUnderANewerSessionWithoutConnecting(t *testing.T) 
 	s2 := remediateSession(t, dbPath, host, writeRule("write-b", path, "B"))
 	prev := openTxnRollbacker
 	defer func() { openTxnRollbacker = prev }()
-	openTxnRollbacker = func(context.Context, string, api.HostConfig) (hostRollback, func(), error) {
+	openTxnRollbacker = func(context.Context, string, uuid.UUID, api.HostConfig, []uuid.UUID) (hostRollback, func(), error) {
 		t.Fatal("--start connected to the host before refusing")
 		return hostRollback{}, nil, nil
 	}

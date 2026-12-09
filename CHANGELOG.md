@@ -18,6 +18,26 @@ any pair).
 
 ### Added
 
+- **`api.Kensa.RollbackCheckedTarget`, `api.TargetIdentity` and
+  `api.TargetIdentityError` roll a transaction back only on the machine it
+  changed.** `RollbackCheckedTarget(ctx, host, txnID, RollbackTargetOptions)`
+  reads the connected target's identity before any inverse. It refuses with a
+  `*TargetIdentityError` when the target is a different machine, cannot be
+  verified, or the read did not complete. The error carries the class
+  (`target_mismatch`, `target_unverified` or `target_probe_unknown`), the
+  recorded and observed identities and, where an override is offered, a
+  token. `errors.Is` matches `ErrTargetMismatch` or `ErrTargetUnverified`.
+  Passing the token back as `RollbackTargetOptions.AcceptTarget` accepts that
+  one observation for that one transaction. The token binds the transaction
+  to the two identities. It is not a secret and not an authorization. The
+  zero options are strict. When the configured engine does not implement the
+  new `api.TargetCheckedRollbacker`, the method refuses with
+  `ErrTargetUnverified` and does not fall back to an unchecked rollback.
+  `JournalEntry` and `TransactionRecord` gain a `TargetIdentity` field;
+  `Log.Get` fills it, and the records `Log.Query` returns leave it nil. All of
+  this is additive. `Kensa.Rollback` checks no identity, and now waits for the
+  host's lock (see Changed).
+
 - **`pkg/kensa.DescribeCorpus` and `DescribeCorpusFS` report which rule
   corpus a verdict was measured against.** A scan result names the host
   context but not the corpus, and `kensa-rules` can be updated without the
@@ -54,6 +74,46 @@ any pair).
   Fixed.
 
 ### Changed
+
+- **Unchecked `api.Kensa.Rollback` now waits for the host's lock.** While a
+  remediation run by the same engine holds the per-host lock,
+  `Kensa.Rollback` (and so `pkg/kensa.Service`, which embeds it) waits for it instead of
+  refusing at once over the unfinished transaction. The wait ends when `ctx`
+  ends, with the context's error. A caller that relied on the immediate
+  refusal should pass a context with a deadline.
+
+- **`kensa recover --txn` pairs with `--acknowledge-quiescence`,
+  `--accept-target`, or both.** `--txn` alone is still a usage error, and so
+  is either flag without `--txn`. `kensa rollback` gains `--accept-target`,
+  which applies to `--txn` only.
+
+- **Transactions recorded before this release carry no target identity, and
+  their compensation needs a token.** The store migration never infers an
+  identity for history. `kensa recover` and `kensa rollback --txn` refuse
+  such a transaction as `target_unverified` and print the command that
+  accepts it with its token, once you have confirmed the machine. In agent
+  mode, the default, that command first writes Kensa's instance marker to a
+  machine that has none, as described below, and binds the agent to it.
+  `kensa rollback --start` accepts no token, so it refuses a session that
+  holds such a transaction before any inverse. When every refusal offers a
+  token, it prints the commands newest first. On a machine with the marker,
+  and with `KENSA_NO_AGENT=1`, it lists every transaction's `kensa rollback
+  --txn` command; run them one at a time, in that order. In agent mode on a
+  machine without the marker, it prints only the newest transaction's
+  command, because that command can write the marker, which changes the
+  other tokens (a machine that cannot hold the marker keeps them), followed by the `kensa rollback --start` command to run after it,
+  which lists the rest. `kensa recover --host` follows the same rule when
+  more than one refused entry offers a token. In agent mode on a machine that
+  answers without an identity, `--start` lists no command: the agent cannot
+  be bound to it. It names `KENSA_NO_AGENT=1` and what direct SSH does not
+  give. With `KENSA_NO_AGENT=1` set, the token commands and the commands to
+  run again begin with it.
+
+  **Migration:** the store moves to format 5. It adds nullable columns for
+  the recorded identity (journal entries and transactions) and for a gate
+  clearance (transaction resolution), and rewrites no existing row. As
+  before, stop all Kensa processes and take a consistent backup before you
+  upgrade.
 
 - **`api.Kensa.Remediate` and `pkg/kensa.Service.RemediateWithProgress`
   return partial progress with an error.** Completed transactions and their
@@ -174,8 +234,9 @@ any pair).
   fails with a definite error keeps its journal entry while a step is
   pending.
 
-  **One unfinished transaction per host.** A new transaction is admitted on
-  a host only while no other transaction there is unfinished: one
+  **One unfinished transaction per host.** Apart from a gate clearance (see
+  the target identity entry), a new transaction is admitted on a host only
+  while no other transaction there is unfinished: one
   interrupted with no recorded outcome, or one whose record still lists a
   step to restore, has a completion that is unknown, or holds recorded
   timers or a restoration gate, whatever its status. The check and the
@@ -222,8 +283,10 @@ any pair).
   same machine is not matched, and a transaction a library caller records
   with no host name is not seen by work on a named host. Interrupted
   transactions are still restored newest first, by the order in which they
-  were prepared; with one unfinished transaction per host that order
-  matters only for a store written without this rule (an unreleased
+  were prepared. This rule keeps a host name to one unfinished transaction,
+  except beside a gate clearance, which admits new work on a replacement
+  machine while the cleared transaction stays unfinished; the order matters
+  there, and for a store written without this rule (an unreleased
   development build of this change) or one edited by hand. There, an older
   interrupted transaction beside a newer run with a step to restore is
   refused with neither restored, but one beside a newer committed change
@@ -530,10 +593,91 @@ any pair).
   partial restore that names the difference. A rule with more than one
   `audit_rule_set` step, and `kensa rollback --start` of a session with two
   or more direct-SSH `audit_rule_set` transactions, which it rolls back
-  oldest first, now report a partial restore for each of those rollbacks. A
+  newest first, now report a partial restore for each of those rollbacks. A
   shell-path rollback of an `audit_rule_set` transaction that an earlier
   release recorded, for a rule that is not `persist_only`, now reports a
   partial restore, because that release did not record these files.
+
+- **`kensa recover`, `kensa rollback` and `api.Kensa.RollbackCheckedTarget`
+  no longer write one machine's captured state onto another machine reached
+  under the same host name.** A stored transaction named its target by host
+  name only, so a recovery or rollback that reached a different machine under
+  that name wrote the first machine's pre-change state onto it and reported
+  success. `api.Kensa.Rollback`, and so `pkg/kensa.Service.Rollback`, still
+  checks no identity. Now:
+  - **What is recorded.** Before a transaction's journal entry is written,
+    Kensa reads the target over the transaction's own connection and records
+    a UUID it writes once to `/var/lib/kensa/instance-id`, the machine-id,
+    and a digest of the SSH host public keys. Host keys and machine-id alone
+    do not identify a machine: images and clones bake both in. Writing the
+    marker is the one change this makes on the target. It happens after a
+    read-only admission check and before the final one, which runs under the
+    store's write lock, so a first transaction refused there can leave the
+    marker and `/var/lib/kensa` behind. In agent-mode `kensa remediate` the
+    identity is read over the transaction's connection, while the agent's
+    own connection, which captures and applies, is not checked against it.
+  - **What is checked.** `kensa recover`, `kensa rollback --txn` and
+    `--start`, and engine recovery read the identity again before any
+    restoration; the read writes nothing. A different marker or machine-id, or a recorded
+    marker that is now missing, is refused with no override. A transaction
+    recorded without an identity, rotated host keys, or a recorded
+    machine-id or host-key digest that cannot be read now is refused with a
+    token. An instance marker this account cannot read, and a target that
+    answers without an identity for a transaction that recorded one, are
+    refused with no token. A refusal restores nothing and records nothing,
+    apart from the gate clearance described below; a refusal after an
+    accepted token wrote the marker leaves that marker. An interrupted entry
+    stays open.
+  - **Accepting a refusal.** `--accept-target TOKEN`, on `kensa recover
+    --txn` and `kensa rollback --txn`, accepts that one observation for that
+    one transaction. The refusal prints the exact command with the
+    non-secret connection flags you gave, never a password. A printed
+    `kensa recover` command repeats `--acknowledge-quiescence` only for an
+    entry it applies to (unknown quiescence or recorded deadman legs). When
+    the run did not acknowledge, the output says which entry's command
+    recovery refuses without it, once quiescence is confirmed. An entry
+    restored now whose recorded legs are its only flag needs none: recovery
+    cancels its legs first. A token printed
+    for another transaction, or before the target's identity changed, does
+    not match. A token confirms an observation, and cannot tell apart two
+    machines that answer identically, such as unmarked clones of one image.
+    Confirm the machine before you accept.
+  - **Accepting in agent mode on a machine without the marker.** `kensa
+    recover --txn` and `kensa rollback --txn` first check the refusals the
+    store decides for that transaction, against the machine as it will read
+    once marked, and refuse before writing if any applies; a few rollback
+    refusals are decided after the write. They then write Kensa's instance
+    marker, read it back, and bind the agent to the marked machine. `kensa
+    recover` writes it over the connection it restores over. `kensa
+    rollback` writes it over the connection that ran the first identity
+    check; the rollback's own connection must then show that marker, or the
+    token computed over the marked machine refuses it. A failure after the
+    write leaves the marker, and the error names the machine that was
+    marked. A machine that cannot hold the marker is bound by machine-id and
+    a complete SSH host-key digest instead, which cannot tell apart clones
+    that share both. With `KENSA_NO_AGENT=1` this write does not happen.
+  - **Agent mode.** `kensa recover` and `kensa rollback` open a second SSH
+    connection for the agent. Before the agent is copied or started, they
+    read the identity over that connection and refuse unless it reaches the
+    machine whose identity was checked, naming both.
+  - **A replaced machine.** An unfinished transaction on a host name refuses
+    new work under that name. When the machine now behind the name is
+    refused as a different machine, `kensa recover --host H --txn ID
+    --acknowledge-quiescence`, without `--accept-target`, records a gate
+    clearance for that machine. It
+    writes Kensa's marker there first if the machine has none. It restores,
+    cancels and resolves nothing. The transaction stays refused on that
+    machine, with its flags and pending steps unchanged. New work under the
+    name is then admitted only on the cleared machine, after a read of its
+    identity. An acknowledgment on the machine the transaction recorded
+    drops the clearance.
+  - **Known limit.** A run whose own rollback left steps pending keeps its
+    host name refused on a replacement machine, and acknowledging does not
+    clear it. The gate is per host name: the replacement reached under
+    another configured name or address is not held by it, while work under
+    the old name and rollback of that transaction stay refused there.
+    Otherwise only an edit of the store removes it, and that is not
+    supported.
 
 - **`Kensa.Remediate` transactions now carry their host and fleet, so
   `kensa recover --host` finds an interrupted one; `Service.RemediateWithProgress`

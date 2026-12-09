@@ -54,7 +54,7 @@ func panelIncompleteRollbackFixture(t *testing.T, stepCount int, residual bool) 
 	}
 	id = uuid.New()
 	now := time.Now().UTC()
-	if err := s.PrepareTransaction(ctx, api.JournalEntry{TxnID: id, HostID: "fixture.invalid", RuleID: "incomplete", Transactional: true, Phase: "applying", Cursor: stepCount - 1, Intent: intent, CreatedAt: now}, pre); err != nil {
+	if err := s.PrepareTransaction(ctx, api.JournalEntry{TargetIdentity: cliFixtureIdentity(), TxnID: id, HostID: "fixture.invalid", RuleID: "incomplete", Transactional: true, Phase: "applying", Cursor: stepCount - 1, Intent: intent, CreatedAt: now}, pre); err != nil {
 		t.Fatal(err)
 	}
 	for i, path := range paths {
@@ -84,7 +84,7 @@ func panelIncompleteRollbackFixture(t *testing.T, stepCount int, residual bool) 
 		t.Fatal(err)
 	}
 	shim := filepath.Join(dir, "ssh")
-	body := "#!/bin/sh\nfor arg do last=$arg; done\ncase \"$*\" in *ControlMaster*|*' -O '*) exit 0;; esac\nexec sh -c \"$last\"\n"
+	body := "#!/bin/sh\nfor arg do last=$arg; done\ncase \"$*\" in *ControlMaster*|*' -O '*) exit 0;; esac\n" + cliProbeCase() + "exec sh -c \"$last\"\n"
 	if err := os.WriteFile(shim, []byte(body), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +115,7 @@ func panelUnknownCLIFixture(t *testing.T) (dbPath string, path string, id uuid.U
 	id = uuid.New()
 	now := time.Now().UTC()
 	steps := []api.StepResult{{StepIndex: 0, Mechanism: "file_content", Capturable: true, Success: true}}
-	if err := s.PrepareTransaction(ctx, api.JournalEntry{TxnID: id, HostID: "fixture.invalid", RuleID: "fixture", CreatedAt: now, Intent: []api.Step{{Index: 0, Mechanism: "file_content", Params: api.Params{"path": path, "content": "changed\n"}}}}, []api.PreState{*pre}); err != nil {
+	if err := s.PrepareTransaction(ctx, api.JournalEntry{TargetIdentity: cliFixtureIdentity(), TxnID: id, HostID: "fixture.invalid", RuleID: "fixture", CreatedAt: now, Intent: []api.Step{{Index: 0, Mechanism: "file_content", Params: api.Params{"path": path, "content": "changed\n"}}}}, []api.PreState{*pre}); err != nil {
 		t.Fatal(err)
 	}
 	result := &api.TransactionResult{TransactionID: id, Status: api.StatusRollbackFailed, Steps: steps, StartedAt: now, FinishedAt: now, Envelope: &api.EvidenceEnvelope{SchemaVersion: "v2", TransactionID: id, HostID: "fixture.invalid", RuleID: "fixture", Decision: api.StatusRollbackFailed, StartedAt: now, FinishedAt: now, ApplySteps: steps, Signature: []byte{}}}
@@ -131,7 +131,7 @@ func panelUnknownCLIFixture(t *testing.T) (dbPath string, path string, id uuid.U
 	// The CLI still constructs its actual SSH transport; this task-only shim
 	// handles its connection and executes only the isolated fixture commands.
 	shim := filepath.Join(dir, "ssh")
-	body := "#!/bin/sh\nfor arg do last=$arg; done\ncase \"$*\" in *ControlMaster*|*' -O '*) exit 0;; esac\nexec sh -c \"$last\"\n"
+	body := "#!/bin/sh\nfor arg do last=$arg; done\ncase \"$*\" in *ControlMaster*|*' -O '*) exit 0;; esac\n" + cliProbeCase() + "exec sh -c \"$last\"\n"
 	if err := os.WriteFile(shim, []byte(body), 0700); err != nil {
 		t.Fatal(err)
 	}

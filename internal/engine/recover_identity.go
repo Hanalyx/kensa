@@ -18,6 +18,15 @@ type RecoveryFindingCode string
 const (
 	// FindingQuiescenceUnknown refuses automatic restoration while remote work may run.
 	FindingQuiescenceUnknown RecoveryFindingCode = "quiescence_unknown"
+	// FindingTargetMismatch: the connected target is, or may be, a
+	// different machine from the one the entry changed.
+	FindingTargetMismatch RecoveryFindingCode = RecoveryFindingCode(api.TargetMismatch)
+	// FindingTargetUnverified: the entry recorded no identity, or a recorded
+	// part cannot be read now.
+	FindingTargetUnverified RecoveryFindingCode = RecoveryFindingCode(api.TargetUnverified)
+	// FindingTargetProbeUnknown: the target's identity could not be read
+	// reliably.
+	FindingTargetProbeUnknown RecoveryFindingCode = RecoveryFindingCode(api.TargetProbeUnknown)
 	// FindingResolutionInvalid refuses malformed private recovery metadata.
 	FindingResolutionInvalid RecoveryFindingCode = "resolution_invalid"
 	// FindingPreStatesUnloadable: the pre-state bundle could not be read.
@@ -63,6 +72,18 @@ type RecoveryRefusal struct {
 	HostID        string
 	RuleID        string
 	Findings      []RecoveryFinding
+	// Target is set when the refusal is a target-identity refusal.
+	Target *api.TargetIdentityError
+	// Acknowledgeable reports, for a target-identity refusal, whether the
+	// entry is flagged (unknown quiescence or recorded deadman legs), so an
+	// acknowledgment applies to it.
+	Acknowledgeable bool
+	// NeedsAcknowledgment reports, for a target-identity refusal, whether
+	// recovery refuses the entry without an acknowledgment: its quiescence
+	// is unknown, or it has recorded deadman legs and is not restored. An
+	// entry restored now whose recorded legs are its only flag cancels them
+	// first and needs no acknowledgment.
+	NeedsAcknowledgment bool
 }
 
 // RecoveryReport is everything one recovery run did: the transactions it
@@ -85,6 +106,12 @@ type RecoveryReport struct {
 	// completion was lost: whether they restored is not known, so they are
 	// not reported as unrestored. The cut text names them.
 	Unconfirmed map[uuid.UUID][]int
+	// ClearedWithoutRestore are transactions whose explicit acknowledgment
+	// on a machine their identity check told apart recorded a gate
+	// clearance for that machine: work there is admitted beside them, and
+	// nothing of theirs was restored, canceled or resolved. Each is also
+	// in Refusals.
+	ClearedWithoutRestore []uuid.UUID
 }
 
 // validateRecoveryIdentity decides whether recovery can establish, one to

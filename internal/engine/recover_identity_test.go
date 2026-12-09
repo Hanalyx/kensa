@@ -113,7 +113,7 @@ func (r *identityRig) crash(host string, intent []api.Step, pre []api.PreState) 
 	r.t.Helper()
 	id := uuid.New()
 	entry := api.JournalEntry{
-		TxnID: id, HostID: host, RuleID: "crashed-rule", Transactional: true,
+		TargetIdentity: engine.FakeObservedIdentity(engine.FakeTargetIdentity), TxnID: id, HostID: host, RuleID: "crashed-rule", Transactional: true,
 		Phase: "applying", Cursor: len(intent) - 1, Intent: intent, CreatedAt: time.Now().UTC(),
 	}
 	if err := r.st.PrepareTransaction(context.Background(), entry, pre); err != nil {
@@ -274,7 +274,7 @@ func TestRecoverIdentity_DuplicatePreStateIndex(t *testing.T) {
 	r := handler.NewRegistry()
 	r.Register(&recordingHandler{name: "cap_a", capturable: true, log: log})
 	id := uuid.New()
-	entry := api.JournalEntry{TxnID: id, HostID: "h", RuleID: "r", Transactional: true,
+	entry := api.JournalEntry{TargetIdentity: engine.FakeObservedIdentity(engine.FakeTargetIdentity), TxnID: id, HostID: "h", RuleID: "r", Transactional: true,
 		Phase: "applying", Intent: []api.Step{step(0, "cap_a")}, CreatedAt: time.Now().UTC()}
 	if err := js.PrepareTransaction(context.Background(), entry,
 		[]api.PreState{pre(0, "cap_a", true), pre(0, "cap_a", true)}); err != nil {
@@ -341,7 +341,7 @@ func TestRecoverIdentity_OutOfOrderBundleRestoredInReverseStepOrder(t *testing.T
 		r.Register(&recordingHandler{name: name, capturable: true, log: log})
 	}
 	id := uuid.New()
-	entry := api.JournalEntry{TxnID: id, HostID: "h", RuleID: "r", Transactional: true, Phase: "applying",
+	entry := api.JournalEntry{TargetIdentity: engine.FakeObservedIdentity(engine.FakeTargetIdentity), TxnID: id, HostID: "h", RuleID: "r", Transactional: true, Phase: "applying",
 		Intent: []api.Step{step(0, "cap_a"), step(1, "cap_b"), step(2, "cap_c")}, CreatedAt: time.Now().UTC()}
 	if err := js.PrepareTransaction(context.Background(), entry,
 		[]api.PreState{pre(2, "cap_c", true), pre(0, "cap_a", true), pre(1, "cap_b", true)}); err != nil {

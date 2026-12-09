@@ -58,6 +58,12 @@ func (tr *cancellationTransport) BeginTransactionCall(ctx context.Context) (cont
 }
 
 func (tr *cancellationTransport) Run(ctx context.Context, command string) (*api.CommandResult, error) {
+	// Answer the target-identity probe as a fixed machine. The fixture runs
+	// commands on this machine's real shell, so the probe must never reach
+	// the real /var/lib/kensa.
+	if answer, ok := answerIdentityProbe(command); ok {
+		return answer, nil
+	}
 	tr.mu.Lock()
 	tr.runs = append(tr.runs, command)
 	inject := !tr.consumed && tr.target != "" &&
@@ -71,6 +77,9 @@ func (tr *cancellationTransport) Run(ctx context.Context, command string) (*api.
 		onTarget()
 	}
 
+	if !realShellMayRun(command) {
+		return &api.CommandResult{ExitCode: 97, Stderr: "refused by the real-shell guard"}, nil
+	}
 	process := exec.CommandContext(ctx, "/bin/sh", "-c", command)
 	var out, stderr bytes.Buffer
 	process.Stdout, process.Stderr = &out, &stderr

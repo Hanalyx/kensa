@@ -389,8 +389,14 @@ type hostRollback struct {
 // work worth connecting for. Without the agent the transport fails the
 // handlers' type assertions and they take their shell fallbacks, so the
 // rollback stops being the inverse of the apply. See openAgentOptions.
-var openTxnRollbacker = func(ctx context.Context, dbPath string, hostCfg api.HostConfig) (hostRollback, func(), error) {
-	engineOpts, agentCleanup, err := openAgentOptions(ctx, hostCfg)
+var openTxnRollbacker = func(ctx context.Context, dbPath string, sessID uuid.UUID, hostCfg api.HostConfig, ids []uuid.UUID) (hostRollback, func(), error) {
+	// Every transaction passes the target-identity check before the first
+	// inverse, or the whole session is refused with no host work.
+	outcome, observed, err := precheckRollbackTargets(ctx, dbPath, hostCfg, ids, "", sessID)
+	if err != nil {
+		return hostRollback{}, nil, err
+	}
+	engineOpts, agentCleanup, err := openAgentOptions(ctx, hostCfg, outcome, observed)
 	if err != nil {
 		return hostRollback{}, nil, err
 	}
@@ -401,7 +407,7 @@ var openTxnRollbacker = func(ctx context.Context, dbPath string, hostCfg api.Hos
 	}
 	h := hostRollback{
 		rollback: func(ctx context.Context, txnID uuid.UUID) (*api.RollbackResult, error) {
-			return svc.Rollback(ctx, hostCfg, txnID)
+			return svc.RollbackCheckedTarget(ctx, hostCfg, txnID, api.RollbackTargetOptions{})
 		},
 		residueStanding: svc.RuntimeResidueStanding,
 	}
@@ -478,7 +484,11 @@ func runRollbackStart(ctx context.Context, dbPath string, sessID uuid.UUID, host
 	// SSH round trip nor fails when the host is simply unreachable.
 	if len(plan.Refs) > 0 {
 		result.Order = string(plan.Source)
-		h, release, err := openTxnRollbacker(ctx, dbPath, hostCfg)
+		ids := make([]uuid.UUID, 0, len(plan.Refs))
+		for _, ref := range plan.Refs {
+			ids = append(ids, ref.TxnID)
+		}
+		h, release, err := openTxnRollbacker(ctx, dbPath, sessID, hostCfg, ids)
 		if err != nil {
 			return err
 		}

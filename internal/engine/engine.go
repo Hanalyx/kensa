@@ -339,12 +339,10 @@ func (e *Engine) Run(ctx context.Context, transport api.Transport, txn *api.Tran
 	if e.refusesEmptyHost(txn, arm) && txn.HostID == "" {
 		return e.errored(ctx, txn, startedAt, api.PhaseCapture, errMissingArmHost), nil
 	}
-	if err := e.retainedDeadmanRefusal(ctx, hostKeys(transport, txn.HostID), txn.ID); err != nil {
-		return e.errored(ctx, txn, startedAt, api.PhaseCapture, err), nil
-	}
-	// A read, so a refused run sends no capture command; the check that
-	// decides is the one inside PREPARE.
-	if err := e.unfinishedRefusal(ctx, hostKeys(transport, txn.HostID), txn.ID, admissionConsequence); err != nil {
+	// A read, so a refused run sends no capture command and, unless a gate
+	// clearance asks for the target's identity, no command at all; the
+	// check that decides is the one inside PREPARE.
+	if err := e.newWorkRefusal(ctx, transport, hostKeys(transport, txn.HostID), txn.ID); err != nil {
 		return e.errored(ctx, txn, startedAt, api.PhaseCapture, err), nil
 	}
 
@@ -371,8 +369,18 @@ func (e *Engine) Run(ctx context.Context, transport api.Transport, txn *api.Tran
 	// PREPARE: make the intent + pre-state durable BEFORE any mutation. When
 	// the store supports crash-recovery journaling, the journal entry and the
 	// pre-states are written in one atomic commit (the write-ahead barrier);
-	// otherwise we fall back to a plain pre-state write.
-	if err := e.prepare(ctx, txn, preStates, hostKeys(transport, txn.HostID)); err != nil {
+	// otherwise we fall back to a plain pre-state write. A pre-state holding
+	// text that is not valid UTF-8 is refused before the identity probe, so
+	// that refusal sends nothing more to the host and writes nothing there.
+	// Other values the store cannot marshal are refused after the probe.
+	if err := refuseUnstorable(preStates); err != nil {
+		return e.errored(ctx, txn, startedAt, api.PhaseCapture, err), nil
+	}
+	identity, err := e.prepareTargetIdentity(ctx, transport)
+	if err != nil {
+		return e.errored(ctx, txn, startedAt, api.PhaseCapture, err), nil
+	}
+	if err := e.prepare(ctx, txn, preStates, hostKeys(transport, txn.HostID), identity); err != nil {
 		return e.errored(ctx, txn, startedAt, api.PhaseCapture, err), nil
 	}
 	// Crash-injection point (no-op unless built with -tags kensa_fault): the
@@ -381,7 +389,7 @@ func (e *Engine) Run(ctx context.Context, transport api.Transport, txn *api.Tran
 	e.publishPhaseCompleted(ctx, txn, api.PhaseCapture, true, time.Since(startedAt))
 	e.emitter.EmitPhase(txn.ID.String(), "capture", true)
 
-	return e.executePrepared(ctx, transport, txn, startedAt, preStates, arm), nil
+	return e.executePrepared(ctx, transport, txn, startedAt, preStates, arm, identity), nil
 }
 
 // anyStaged reports whether any apply step deferred its change to reboot

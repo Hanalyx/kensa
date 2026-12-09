@@ -53,7 +53,8 @@ func admitted(t *testing.T, f *cancellationFixture) {
 	fileIs(t, f, 2, "new work\n")
 }
 
-// A host holds one unfinished transaction. New work beside it is refused
+// A host name holds one unfinished transaction, except beside a gate
+// clearance, which admits new work on a replacement machine. New work beside it is refused
 // before any change, and the refusal names the command that finishes it:
 // a plain recover for an interrupted entry or a recovery that did not
 // finish, the acknowledgment when a completion is unknown, and kensa

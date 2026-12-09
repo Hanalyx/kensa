@@ -145,7 +145,7 @@ func preparedEntry(t *testing.T, legs bool, options ...engine.Option) *cancellat
 		pre.StepIndex = i
 		pres = append(pres, *pre)
 	}
-	if err := f.store.PrepareTransaction(ctx, api.JournalEntry{TxnID: f.txn.ID, HostID: f.txn.HostID, RuleID: f.txn.RuleID, Transactional: true, Phase: "applying", Cursor: 1, Intent: f.txn.Steps, CreatedAt: time.Now().UTC()}, pres); err != nil {
+	if err := f.store.PrepareTransaction(ctx, api.JournalEntry{TargetIdentity: engine.FakeObservedIdentity(engine.FakeTargetIdentity), TxnID: f.txn.ID, HostID: f.txn.HostID, RuleID: f.txn.RuleID, Transactional: true, Phase: "applying", Cursor: 1, Intent: f.txn.Steps, CreatedAt: time.Now().UTC()}, pres); err != nil {
 		t.Fatal(err)
 	}
 	for i := range f.txn.Steps {
@@ -279,7 +279,7 @@ func TestTwoGatedEntriesOnOneHostBothRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	pre.StepIndex = 0
-	if err := f.store.PrepareTransaction(ctx, api.JournalEntry{TxnID: second, HostID: f.txn.HostID, RuleID: "second", Transactional: true, Phase: "applying", Cursor: 1, Intent: []api.Step{step}, CreatedAt: time.Now().UTC()}, []api.PreState{*pre}); err != nil {
+	if err := f.store.PrepareTransaction(ctx, api.JournalEntry{TargetIdentity: engine.FakeObservedIdentity(engine.FakeTargetIdentity), TxnID: second, HostID: f.txn.HostID, RuleID: "second", Transactional: true, Phase: "applying", Cursor: 1, Intent: []api.Step{step}, CreatedAt: time.Now().UTC()}, []api.PreState{*pre}); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(f.files[2], []byte("second\n"), 0o600); err != nil {

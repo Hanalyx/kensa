@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/Hanalyx/kensa/internal/store"
+	"github.com/Hanalyx/kensa/internal/targetid"
 
 	"github.com/Hanalyx/kensa/api"
 )
@@ -75,7 +76,7 @@ func (e *RecoveryRefusedError) Error() string {
 // out, is deliberate. Steps can depend on each other, so restoring some
 // and not others can leave a combination the host was never in.
 func (e *Engine) RecoverReport(ctx context.Context, transport api.Transport, hostID string) (*RecoveryReport, error) {
-	return e.recoverReport(ctx, transport, hostID, uuid.Nil)
+	return e.recoverReport(ctx, transport, hostID, uuid.Nil, RecoverOptions{})
 }
 
 // RecoverAcknowledged clears detected uncertainty for exactly one host-bound
@@ -85,10 +86,40 @@ func (e *Engine) RecoverAcknowledged(ctx context.Context, transport api.Transpor
 	if id == uuid.Nil {
 		return nil, fmt.Errorf("acknowledgment requires one transaction")
 	}
-	return e.recoverReport(ctx, transport, hostID, id)
+	return e.recoverReport(ctx, transport, hostID, id, RecoverOptions{AcknowledgeQuiescence: true})
 }
 
-func (e *Engine) recoverReport(ctx context.Context, transport api.Transport, hostID string, selected uuid.UUID) (*RecoveryReport, error) {
+// RecoverOptions selects how [Engine.RecoverSelected] treats its one
+// transaction.
+type RecoverOptions struct {
+	// AcknowledgeQuiescence is the operator's assertion that remote work
+	// stopped. It clears a quiescence-unknown marker, as
+	// [Engine.RecoverAcknowledged] does.
+	AcknowledgeQuiescence bool
+	// AcceptTarget is a token from this transaction's target-identity
+	// refusal. It overrides the target-identity check only, and only for
+	// the observation it names (target-identity C-07).
+	AcceptTarget string
+}
+
+// RecoverSelected recovers exactly one transaction. Without
+// AcknowledgeQuiescence it treats the entry as default recovery does, and a
+// finished transaction with nothing to restore is refused; with it, it
+// behaves as [Engine.RecoverAcknowledged]. Every use of the connection for
+// the entry is preceded by the target-identity check.
+func (e *Engine) RecoverSelected(ctx context.Context, transport api.Transport, hostID string, id uuid.UUID, opts RecoverOptions) (*RecoveryReport, error) {
+	if id == uuid.Nil {
+		return nil, fmt.Errorf("selected recovery requires one transaction")
+	}
+	return e.recoverReport(ctx, transport, hostID, id, opts)
+}
+
+// identityRefusalTail is what a target-identity refusal in recovery leaves
+// untouched: only the read-only identity probe ran for the entry.
+const identityRefusalTail = "; nothing was canceled, restored or recorded for this transaction"
+
+func (e *Engine) recoverReport(ctx context.Context, transport api.Transport, hostID string, selected uuid.UUID, opts RecoverOptions) (*RecoveryReport, error) {
+	acknowledging := opts.AcknowledgeQuiescence
 	report := &RecoveryReport{}
 	js, ok := e.store.(JournalStore)
 	if !ok {
@@ -147,66 +178,86 @@ func (e *Engine) recoverReport(ctx context.Context, transport api.Transport, hos
 				TransactionID: entry.TxnID, HostID: entry.HostID, RuleID: entry.RuleID, Findings: findings,
 			})
 		}
-		preStates, err := e.store.LoadPreStates(ctx, entry.TxnID)
+		c, findings, err := e.recoveryStoreChecks(ctx, entry, selected, acknowledging)
 		if err != nil {
-			// The bundle cannot be read, so nothing can be compensated
-			// safely. Leave the entry open for a later attempt.
-			refuse([]RecoveryFinding{{Code: FindingPreStatesUnloadable, StepIndex: -1, Detail: err.Error(), Undecodable: errors.Is(err, store.ErrUndecodable)}})
-			continue
+			return nil, err
 		}
-		if findings := e.validateRecoveryIdentity(entry.Intent, preStates); len(findings) > 0 {
+		if len(findings) > 0 {
 			refuse(findings)
 			continue
 		}
-		var marker *store.Resolution
-		if rs, ok := e.store.(resolutionStore); ok {
-			marker, err = rs.LoadResolution(ctx, entry.TxnID)
-			if err != nil {
-				refuse([]RecoveryFinding{{Code: FindingResolutionInvalid, StepIndex: -1, Detail: err.Error(), Undecodable: errors.Is(err, store.ErrUndecodable)}})
-				continue
-			}
-		}
-		terminal := false
-		var record *api.TransactionRecord
-		if reader, ok := e.store.(interface {
-			Get(context.Context, uuid.UUID, ...api.GetOption) (*api.TransactionRecord, error)
-		}); ok {
-			var readErr error
-			record, readErr = reader.Get(ctx, entry.TxnID)
-			if readErr == nil {
-				terminal = true
-			} else if !errors.Is(readErr, sql.ErrNoRows) {
-				refuse([]RecoveryFinding{{Code: FindingResolutionInvalid, StepIndex: -1, Detail: readErr.Error(), Undecodable: errors.Is(readErr, store.ErrUndecodable)}})
-				continue
-			}
-		}
-		// A terminal entry is never replayed, with one exception: a
-		// restoration that did not finish. Its pending steps resume, and
-		// only those.
-		resumable := terminal && ResumableRestoration(record, marker)
-		if terminal && selected == uuid.Nil && !resumable {
+		if c.skip {
 			continue
 		}
-		// Validate private pending indices before an explicit clearance, too.
-		pending := map[int]bool{}
-		if marker != nil && marker.Pending != nil {
-			var valid bool
-			pending, valid = pendingSet(marker.Pending, preStates)
-			if !valid {
-				refuse([]RecoveryFinding{{Code: FindingResolutionInvalid, StepIndex: -1, Detail: "pending restoration indices do not match the captured bundle"}})
-				continue
-			}
-		}
-		if (!terminal || resumable) && entry.HostID == "" {
-			refuse([]RecoveryFinding{{Code: FindingResolutionInvalid, StepIndex: -1, Detail: "interrupted transaction has no stored host identity; an operator-supplied target cannot establish it"}})
-			continue
-		}
-		if (!terminal || resumable) && transport == nil {
+		preStates, marker, record, terminal, pending := c.preStates, c.marker, c.record, c.terminal, c.pending
+		restoring := c.restoring
+		if restoring && transport == nil {
 			return nil, fmt.Errorf("interrupted transaction needs a transport before restoration")
 		}
-		// restoring: this entry is restored now (an interrupted entry, or a
-		// recovery that did not finish), not only acknowledged.
-		restoring := !terminal || resumable
+		// Before the connection is used for this entry, to cancel its
+		// recorded legs, to restore it or to resume its restoration, and
+		// before any store write for it: establish that the connected
+		// target is the machine the entry changed (target-identity C-05,
+		// C-06). Legs a check cannot place on that machine are never
+		// reported gone.
+		// observed is the identity the check established; another
+		// transaction's gate clearance for this machine passes it.
+		var observed *api.TargetIdentity
+		if restoring || (acknowledging && marker != nil && len(marker.DeadmanLegs) > 0) {
+			if transport == nil {
+				return nil, fmt.Errorf("transaction %s needs a transport before its target is checked", entry.TxnID)
+			}
+			accept := ""
+			if selected == entry.TxnID {
+				accept = opts.AcceptTarget
+			}
+			var err error
+			if observed, err = targetid.CheckObserved(ctx, transport, entry.TxnID, entry.TargetIdentity, accept); err != nil {
+				var tie *api.TargetIdentityError
+				if !errors.As(err, &tie) {
+					return nil, err
+				}
+				// A different machine, told apart from the recorded one: no
+				// override applies, and the entry cannot be restored here.
+				clearable := tie.Class == api.TargetMismatch && tie.Token == "" && !targetid.CannotTellApart(entry.TargetIdentity, tie.Observed)
+				switch {
+				case clearable && acknowledging && selected == entry.TxnID && opts.AcceptTarget != "":
+					// A token accepts an observation; it never asks for a
+					// clearance, and this refusal offers none to accept.
+					tie.Reason += "; no gate clearance was recorded: --accept-target was given, and a clearance is recorded only by an acknowledgment without it" + identityRefusalTail
+				case clearable && acknowledging && selected == entry.TxnID:
+					// The operator's explicit acknowledgment of this one
+					// entry on that machine records a gate clearance for it,
+					// and nothing else.
+					tail, cleared, cerr := e.clearGate(ctx, transport, entry, tie)
+					if cerr != nil {
+						return nil, cerr
+					}
+					if cleared {
+						report.ClearedWithoutRestore = append(report.ClearedWithoutRestore, entry.TxnID)
+					}
+					tie.Reason += tail
+				default:
+					tie.Reason += identityRefusalTail
+				}
+				if tie.Class == api.TargetMismatch && tie.Token == "" && !terminal {
+					// The entry cannot be restored anywhere else
+					// (target-identity AC-23).
+					tie.Reason += "; this interrupted entry stays open, and kensa recover --host exits nonzero while it remains; this release has no command that restores it on another machine or resolves it without restoring"
+				}
+				if clearable && !(acknowledging && selected == entry.TxnID) && marker != nil && marker.GateClearance != nil && marker.GateClearance.Admits(entry.TargetIdentity, tie.Observed) {
+					tie.Reason += "; a gate clearance already admits new work on this machine beside it"
+				} else if clearable && !(acknowledging && selected == entry.TxnID) {
+					tie.Reason += fmt.Sprintf("; to start new work on this machine beside it, run kensa recover --host %s --txn %s --acknowledge-quiescence against this machine, with the same connection flags and store (--db) as this run: that records a gate clearance for this machine only, and restores, cancels and resolves nothing", entry.HostID, entry.TxnID)
+				}
+				report.Refusals = append(report.Refusals, RecoveryRefusal{
+					TransactionID: entry.TxnID, HostID: entry.HostID, RuleID: entry.RuleID,
+					Findings: []RecoveryFinding{{Code: RecoveryFindingCode(tie.Class), StepIndex: -1, Detail: tie.Reason}},
+					Target:   tie, Acknowledgeable: recoveryFlagged(marker), NeedsAcknowledgment: needsAcknowledgment(marker, restoring),
+				})
+				continue
+			}
+		}
 		// The host stays gated from the first restoring command until a
 		// write records the restoration's outcome with nothing pending: the
 		// gate is marked running before that command, in the write that
@@ -224,13 +275,7 @@ func (e *Engine) recoverReport(ctx context.Context, transport api.Transport, hos
 		// own gate replaces them and keeps new work out.
 		otherWork := func(parked bool) bool {
 			checked = true
-			keys := hostKeys(transport, entry.HostID)
-			code := FindingNewerRestorationPending
-			refusal := e.newerRestorationRefusal(ctx, keys, entry.TxnID)
-			if refusal == nil {
-				code = FindingQuiescenceUnknown
-				refusal = e.restorationRefusal(ctx, keys, entry.TxnID)
-			}
+			code, refusal := e.otherWorkRefusal(ctx, transport, entry, observed)
 			if refusal == nil {
 				return false
 			}
@@ -245,7 +290,7 @@ func (e *Engine) recoverReport(ctx context.Context, transport api.Transport, hos
 			refuse([]RecoveryFinding{{Code: code, StepIndex: -1, Detail: detail}})
 			return true
 		}
-		if marker != nil && !marker.QuiescenceUnknown && len(marker.DeadmanLegs) > 0 && selected == uuid.Nil && restoring {
+		if cancelsOwnLegsFirst(marker, acknowledging, restoring) {
 			// The entry's own recorded legs are its only obstacle. Cancel
 			// them over this connection; restoration goes on only when every
 			// one is confirmed gone.
@@ -271,15 +316,9 @@ func (e *Engine) recoverReport(ctx context.Context, transport api.Transport, hos
 			marker.DeadmanLegs = nil
 			gated = gating
 		}
-		if marker != nil && (marker.QuiescenceUnknown || len(marker.DeadmanLegs) > 0) {
-			if selected == uuid.Nil {
-				detail := "remote completion is unknown; " + store.QuiescenceAcknowledgmentPrecondition + ", then use --txn with --acknowledge-quiescence for this transaction only"
-				if len(marker.DeadmanLegs) > 0 {
-					detail += "; retained deadman work: " + describeRetained(store.RetainedDeadman{
-						TransactionID: entry.TxnID, HostID: entry.HostID, FiresAt: marker.DeadmanFiresAt, Legs: marker.DeadmanLegs,
-					})
-				}
-				refuse([]RecoveryFinding{{Code: FindingQuiescenceUnknown, StepIndex: -1, Detail: detail}})
+		if recoveryFlagged(marker) {
+			if !acknowledging {
+				refuse([]RecoveryFinding{quiescenceFinding(entry, marker)})
 				continue
 			}
 			if len(marker.DeadmanLegs) > 0 {
@@ -307,8 +346,8 @@ func (e *Engine) recoverReport(ctx context.Context, transport api.Transport, hos
 			marker.QuiescenceUnknown = false
 			marker.DeadmanLegs = nil
 			report.Acknowledged = append(report.Acknowledged, entry.TxnID)
-		} else if selected != uuid.Nil {
-			return nil, fmt.Errorf("%s is not marked quiescence unknown", selected)
+		} else if acknowledging {
+			return nil, notFlaggedError(selected)
 		}
 		if !restoring {
 			continue
@@ -367,6 +406,204 @@ func (e *Engine) recoverReport(ctx context.Context, transport api.Transport, hos
 		return nil, fmt.Errorf("no unknown unresolved transaction %s for host %q", selected, hostID)
 	}
 	return report, nil
+}
+
+// recoveryChecked is what recovery's store-only checks read for one entry.
+type recoveryChecked struct {
+	preStates []api.PreState
+	marker    *store.Resolution
+	record    *api.TransactionRecord
+	terminal  bool
+	// resumable: a terminal entry whose restoration did not finish.
+	resumable bool
+	// restoring: the entry is restored now (an interrupted entry, or a
+	// recovery that did not finish), not only acknowledged.
+	restoring bool
+	pending   map[int]bool
+	// skip: a recovery of every entry passes over this finished one.
+	skip bool
+}
+
+// recoveryStoreChecks makes recovery's checks of one entry that need only
+// the store, in the order recovery makes them: the pre-state bundle loads
+// and matches the journal's intent and the registry, the safety record and
+// the terminal row read, a finished entry is restored only when its
+// restoration did not finish (or is acknowledged), pending indices name
+// capturable steps, and an entry to restore carries its host. A refusal is
+// returned as findings; err ends the run. Recovery and its pre-write check
+// ([Engine.RecoverPreWriteCheck]) both call it, so they refuse alike.
+func (e *Engine) recoveryStoreChecks(ctx context.Context, entry api.JournalEntry, selected uuid.UUID, acknowledging bool) (recoveryChecked, []RecoveryFinding, error) {
+	var c recoveryChecked
+	preStates, err := e.store.LoadPreStates(ctx, entry.TxnID)
+	if err != nil {
+		// The bundle cannot be read, so nothing can be compensated
+		// safely. Leave the entry open for a later attempt.
+		return c, []RecoveryFinding{{Code: FindingPreStatesUnloadable, StepIndex: -1, Detail: err.Error(), Undecodable: errors.Is(err, store.ErrUndecodable)}}, nil
+	}
+	c.preStates = preStates
+	if findings := e.validateRecoveryIdentity(entry.Intent, preStates); len(findings) > 0 {
+		return c, findings, nil
+	}
+	if rs, ok := e.store.(resolutionStore); ok {
+		c.marker, err = rs.LoadResolution(ctx, entry.TxnID)
+		if err != nil {
+			return c, []RecoveryFinding{{Code: FindingResolutionInvalid, StepIndex: -1, Detail: err.Error(), Undecodable: errors.Is(err, store.ErrUndecodable)}}, nil
+		}
+	}
+	if reader, ok := e.store.(interface {
+		Get(context.Context, uuid.UUID, ...api.GetOption) (*api.TransactionRecord, error)
+	}); ok {
+		var readErr error
+		c.record, readErr = reader.Get(ctx, entry.TxnID)
+		if readErr == nil {
+			c.terminal = true
+		} else if !errors.Is(readErr, sql.ErrNoRows) {
+			return c, []RecoveryFinding{{Code: FindingResolutionInvalid, StepIndex: -1, Detail: readErr.Error(), Undecodable: errors.Is(readErr, store.ErrUndecodable)}}, nil
+		}
+	}
+	// A terminal entry is never replayed, with one exception: a
+	// restoration that did not finish. Its pending steps resume, and
+	// only those.
+	c.resumable = c.terminal && ResumableRestoration(c.record, c.marker)
+	if c.terminal && !c.resumable && !acknowledging {
+		if selected == uuid.Nil {
+			c.skip = true
+			return c, nil, nil
+		}
+		return c, nil, fmt.Errorf("transaction %s has finished and has nothing to restore", entry.TxnID)
+	}
+	// Validate private pending indices before an explicit clearance, too.
+	c.pending = map[int]bool{}
+	if c.marker != nil && c.marker.Pending != nil {
+		var valid bool
+		c.pending, valid = pendingSet(c.marker.Pending, preStates)
+		if !valid {
+			return c, []RecoveryFinding{{Code: FindingResolutionInvalid, StepIndex: -1, Detail: "pending restoration indices do not match the captured bundle"}}, nil
+		}
+	}
+	c.restoring = !c.terminal || c.resumable
+	if c.restoring && entry.HostID == "" {
+		return c, []RecoveryFinding{{Code: FindingResolutionInvalid, StepIndex: -1, Detail: "interrupted transaction has no stored host identity; an operator-supplied target cannot establish it"}}, nil
+	}
+	return c, nil, nil
+}
+
+// cancelsOwnLegsFirst reports whether recovery cancels an entry's own
+// recorded legs before anything else: they are its only obstacle, it is
+// restored now, and it is not acknowledged. Once they are confirmed gone
+// the entry is no longer flagged.
+func cancelsOwnLegsFirst(marker *store.Resolution, acknowledging, restoring bool) bool {
+	return marker != nil && !marker.QuiescenceUnknown && len(marker.DeadmanLegs) > 0 && !acknowledging && restoring
+}
+
+// recoveryFlagged reports whether an entry needs an acknowledgment before
+// it is recovered: unknown quiescence or retained deadman legs.
+func recoveryFlagged(marker *store.Resolution) bool {
+	return marker != nil && (marker.QuiescenceUnknown || len(marker.DeadmanLegs) > 0)
+}
+
+// needsAcknowledgment reports whether recovery without an acknowledgment
+// refuses the entry for its flag: every flagged entry except one that
+// cancels its own legs first.
+func needsAcknowledgment(marker *store.Resolution, restoring bool) bool {
+	return recoveryFlagged(marker) && !cancelsOwnLegsFirst(marker, false, restoring)
+}
+
+// quiescenceFinding refuses a flagged entry recovered without the
+// acknowledgment.
+func quiescenceFinding(entry api.JournalEntry, marker *store.Resolution) RecoveryFinding {
+	detail := "remote completion is unknown; " + store.QuiescenceAcknowledgmentPrecondition + ", then use --txn with --acknowledge-quiescence for this transaction only"
+	if len(marker.DeadmanLegs) > 0 {
+		detail += "; retained deadman work: " + describeRetained(store.RetainedDeadman{
+			TransactionID: entry.TxnID, HostID: entry.HostID, FiresAt: marker.DeadmanFiresAt, Legs: marker.DeadmanLegs,
+		})
+	}
+	return RecoveryFinding{Code: FindingQuiescenceUnknown, StepIndex: -1, Detail: detail}
+}
+
+// notFlaggedError refuses an acknowledgment of an entry that is not flagged.
+func notFlaggedError(id uuid.UUID) error {
+	return fmt.Errorf("%s is not marked quiescence unknown", id)
+}
+
+// otherWorkRefusal refuses the restoration of entry while a newer entry on
+// its host has steps to restore, and while another transaction's retained
+// work is on the host, with the finding code to report.
+func (e *Engine) otherWorkRefusal(ctx context.Context, transport api.Transport, entry api.JournalEntry, observed *api.TargetIdentity) (RecoveryFindingCode, error) {
+	keys := hostKeys(transport, entry.HostID)
+	if refusal := e.newerRestorationRefusal(ctx, keys, entry.TxnID); refusal != nil {
+		return FindingNewerRestorationPending, refusal
+	}
+	return FindingQuiescenceUnknown, e.restorationRefusal(ctx, keys, entry.TxnID, observed)
+}
+
+// RecoverPreWriteCheck makes, writing nothing, the refusals of
+// [Engine.RecoverSelected] for transaction id that the store decides,
+// with observed standing for the identity its target check will
+// establish: the store-only checks ([Engine.recoveryStoreChecks]), a
+// newer entry with steps to restore or other retained work on the host,
+// a flagged entry without the acknowledgment, and an acknowledgment of an
+// entry that is not flagged. It returns a report holding the refusal, or
+// the error recovery would return, or nil and nil when none applies. The
+// target check itself, the cancellation of recorded legs, store writes and
+// races with another process are not covered. It shares the store-only
+// checks and otherWorkRefusal with recovery but sequences them itself:
+// with the acknowledgment it refuses other work before the acknowledgment
+// would be recorded, where recovery records the acknowledgment (or parks
+// the entry) first, so with two flagged entries on one host the two can
+// differ. A caller about to write the instance marker runs it first.
+func (e *Engine) RecoverPreWriteCheck(ctx context.Context, transport api.Transport, hostID string, id uuid.UUID, opts RecoverOptions, observed *api.TargetIdentity) (*RecoveryReport, error) {
+	if id == uuid.Nil || observed == nil {
+		return nil, fmt.Errorf("recovery pre-write check: no transaction or no observation")
+	}
+	if _, ok := e.store.(JournalStore); !ok {
+		return nil, nil
+	}
+	lookup, ok := e.store.(interface {
+		LoadJournalEntry(context.Context, uuid.UUID) (api.JournalEntry, error)
+	})
+	if !ok {
+		return nil, fmt.Errorf("store cannot resolve transaction-ID acknowledgment")
+	}
+	entry, err := lookup.LoadJournalEntry(ctx, id)
+	if err != nil {
+		return nil, fmt.Errorf("load selected transaction: %w", err)
+	}
+	if hostID != "" && entry.HostID != hostID && entry.HostID != "" {
+		return nil, fmt.Errorf("no unknown unresolved transaction %s for host %q", id, hostID)
+	}
+	acknowledging := opts.AcknowledgeQuiescence
+	refused := func(f []RecoveryFinding) (*RecoveryReport, error) {
+		return &RecoveryReport{Refusals: []RecoveryRefusal{{TransactionID: entry.TxnID, HostID: entry.HostID, RuleID: entry.RuleID, Findings: f}}}, nil
+	}
+	c, findings, err := e.recoveryStoreChecks(ctx, entry, id, acknowledging)
+	if err != nil {
+		return nil, err
+	}
+	if len(findings) > 0 {
+		return refused(findings)
+	}
+	legsFirst := cancelsOwnLegsFirst(c.marker, acknowledging, c.restoring)
+	if legsFirst {
+		if code, refusal := e.otherWorkRefusal(ctx, transport, entry, observed); refusal != nil {
+			return refused([]RecoveryFinding{{Code: code, StepIndex: -1, Detail: refusal.Error()}})
+		}
+	}
+	// Legs canceled first are dropped from the record before the flag is
+	// read again.
+	flagged := c.marker != nil && (c.marker.QuiescenceUnknown || (len(c.marker.DeadmanLegs) > 0 && !legsFirst))
+	switch {
+	case flagged && !acknowledging:
+		return refused([]RecoveryFinding{quiescenceFinding(entry, c.marker)})
+	case !flagged && acknowledging:
+		return nil, notFlaggedError(id)
+	}
+	if c.restoring && !legsFirst {
+		if code, refusal := e.otherWorkRefusal(ctx, transport, entry, observed); refusal != nil {
+			return refused([]RecoveryFinding{{Code: code, StepIndex: -1, Detail: refusal.Error()}})
+		}
+	}
+	return nil, nil
 }
 
 // pendingSet validates a safety record's pending step indices against the
@@ -461,4 +698,48 @@ func (e *Engine) resumeOutcome(ctx context.Context, entry api.JournalEntry, reco
 		result.Error = errors.Join(result.Error, fmt.Errorf("restoration resumed but is not finished: %s", unresolvedReason(marker)))
 	}
 	return result
+}
+
+// gateClearanceStore records a gate clearance (store.SQLite).
+type gateClearanceStore interface {
+	RecordGateClearance(context.Context, uuid.UUID, string, *api.TargetIdentity) error
+}
+
+// clearGate records a gate clearance of entry for the connected machine,
+// which tie refused as told apart from the machine entry changed, and
+// returns the text that says what it did and what it left. Nothing on the
+// recorded machine, in entry's flags, legs or pending steps, or in its
+// restoration changes. A machine with no instance marker gets one first,
+// from the PREPARE probe, which never rewrites a marker; it must read back
+// as the same machine, still told apart. When no clearance can be
+// recorded, the text says why and nothing was written.
+func (e *Engine) clearGate(ctx context.Context, tr api.Transport, entry api.JournalEntry, tie *api.TargetIdentityError) (string, bool, error) {
+	cs, ok := e.store.(gateClearanceStore)
+	if !ok {
+		return identityRefusalTail + "; this store cannot record a gate clearance", false, nil
+	}
+	observed := tie.Observed
+	created := ""
+	if observed == nil || observed.InstanceID == "" {
+		outcome, marked, err := targetid.Probe(ctx, tr, true)
+		if outcome != targetid.Observed || marked == nil || observed == nil ||
+			marked.MachineID != observed.MachineID || marked.HostKeysSHA256 != observed.HostKeysSHA256 ||
+			targetid.CannotTellApart(entry.TargetIdentity, marked) {
+			why := outcome.String()
+			if err != nil {
+				why += ": " + err.Error()
+			}
+			return fmt.Sprintf("; no gate clearance was recorded: this machine has no instance marker, and writing one did not leave it identified as the same, distinct machine (%s); the probe may have created %s; nothing was canceled, restored or recorded for this transaction", why, targetid.MarkerPath), false, nil
+		}
+		observed = marked
+		created = fmt.Sprintf("; this machine had no instance marker, so the acknowledgment created Kensa's instance marker %s on it", targetid.MarkerPath)
+	}
+	if err := cs.RecordGateClearance(ctx, entry.TxnID, entry.HostID, observed); err != nil {
+		if ctx.Err() != nil {
+			return "", false, err
+		}
+		return fmt.Sprintf("%s; no gate clearance was recorded: %v; nothing was canceled, restored or recorded for this transaction", created, err), false, nil
+	}
+	return fmt.Sprintf("%s; the acknowledgment recorded a gate clearance for this machine (%s): work under host %q is now admitted on this machine only, beside this transaction, which recorded %s; nothing was canceled, restored or resolved for it, its flags, timers and pending steps are unchanged, and it is still refused here; an acknowledgment on the machine it recorded drops the clearance",
+		created, targetid.Describe(observed), entry.HostID, targetid.Describe(entry.TargetIdentity)), true, nil
 }

@@ -21,7 +21,10 @@ func TestSwallowedSSHFailureLatchesHandlerInvocation(t *testing.T) {
 	t.Log("// @spec engine-transaction\n// @ac AC-29")
 	f := newCancellationFixture(t)
 	dir := t.TempDir()
-	script := "#!/bin/sh\nfor arg do\n case \"$arg\" in -fN|-O) exit 0;; esac\n command=$arg\ndone\ncase \"$command\" in 'grep -qxF '*) exit 255;; esac\nexec /bin/sh -c \"$command\"\n"
+	// The fake ssh runs every command on this machine's real shell, so it
+	// answers the target-identity probe itself and refuses one it missed.
+	script := "#!/bin/sh\nfor arg do\n case \"$arg\" in -fN|-O) exit 0;; esac\n command=$arg\ndone\ncase \"$command\" in 'grep -qxF '*) exit 255;; esac\n" +
+		probeAnswerScript() + guardScript(t, dir) + "exec /bin/sh -c \"$command\"\n"
 	if err := os.WriteFile(filepath.Join(dir, "ssh"), []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}

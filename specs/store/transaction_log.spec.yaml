@@ -1,6 +1,6 @@
 spec:
     id: transaction-log
-    version: 0.5.2
+    version: 0.6.0
     status: draft
     tier: 1
 
@@ -134,6 +134,24 @@ spec:
               its transactions that have no session.
 
           type: technical
+          enforcement: error
+        - id: C-11
+          description: |
+              Migration 5 appends nullable target_identity_json columns to recover_journal
+              and transactions and a nullable identity_clearance_json column to
+              transaction_resolution, and moves the guarded version view to kensa-store:5.
+              Migration 4 is not edited, so a store already at format 4 upgrades here, and a
+              format-3 store goes through 4 to 5 in one open. Existing rows stay NULL: no
+              identity or clearance is inferred for history, and signed terminal bytes are
+              unchanged. A build that supports only format 4 reads history 5 and refuses the
+              store as newer. PREPARE writes the target identity in the journal commit; the
+              terminal row copies it from the journal entry, or keeps it from the row it
+              replaces once the entry is deleted (target-identity C-03).
+              identity_clearance_json holds a gate clearance, the observed identity and the
+              time, and an acknowledgment drops it (target-identity C-13). A stored identity
+              without an instance_id, or a clearance without its observed identity, that
+              identity's instance marker or its time, cannot be decoded (C-10).
+          type: security
           enforcement: error
 
     acceptance_criteria:
@@ -307,7 +325,9 @@ spec:
           inputs:
               fixture: |
                   Schema 3 corpus with committed/rolled_back/rollback_failed envelopes and
-                  leftover journal rows; snapshot all signed bytes before migration.
+                  leftover journal rows; snapshot all signed bytes before migration. A
+                  schema-4 store with terminal rows, a leftover journal row and an
+                  unfinished entry with its safety record.
           expected_output:
               assertions: |
                   After migration each legacy terminal byte/signature is identical; no new
@@ -317,22 +337,30 @@ spec:
                   migration: the error names it and the earlier release's kensa recover, and
                   the store's contents are unchanged afterwards: its file is byte-identical
                   when the store was closed cleanly, and a WAL that was never checkpointed is
-                  folded into the main file, with the logical contents unchanged.
-          references_constraints: [C-06, C-07]
+                  folded into the main file, with the logical contents unchanged. Every
+                  existing row is kept, and none records a target identity or a gate
+                  clearance after migration 5; a schema-4 store's unfinished entry keeps its
+                  start order.
+          references_constraints: [C-06, C-07, C-11]
           priority: critical
         - id: AC-15
           description: |
-              The new marker migration and format guard install atomically and idempotently.
+              The appended migrations and the format guard install atomically and
+              idempotently.
           inputs:
               fixture: |
                   Schema 3 database; interrupt appended migration 4 before commit, retry, then
-                  reopen twice.
+                  reopen twice. Schema 3 and schema 4 databases opened once, then a PREPARE
+                  and a terminal commit on each.
           expected_output:
               assertions: |
                   Interrupted state remains schema 3 without half-installed flags; committed
                   state has marker and deadman-identity schema plus the guarded version view;
-                  history rows 1..3 are preserved and version 4 is recorded once.
-          references_constraints: [C-06, C-08]
+                  history rows 1..3 are preserved and every later version is recorded once,
+                  up to 5. Each upgraded store's view reads kensa-store:5, an
+                  integer-reading opener cannot parse it, and a new journal entry and its
+                  terminal row return the same target identity.
+          references_constraints: [C-06, C-08, C-11]
           priority: critical
         - id: AC-16
           description: |
@@ -367,8 +395,12 @@ spec:
                   the cold-upgraded store's numeric history as 1 to 4. Cold upgrade requires
                   stopped clients and a backup; returning to v0.12.0 requires restoring that
                   pre-upgrade backup. The CHANGELOG discloses bootstrap's inherited cache
-                  footprint; already-open old handles are not protected.
-          references_constraints: [C-08]
+                  footprint; already-open old handles are not protected. That matrix was
+                  recorded against format-4 stores. This version upgrades a store to format
+                  5, whose view reads kensa-store:5; the unit check shows that an
+                  integer-reading opener cannot parse it either, and that this version
+                  reads the current format.
+          references_constraints: [C-08, C-11]
           priority: critical
 
         - id: AC-17
@@ -417,8 +449,9 @@ spec:
                   barrier-start trials.
           expected_output:
               assertions: |
-                  Every open succeeds; the two schema probes observe one snapshot; version 4
-                  exists exactly once; signed legacy bytes and old-reader refusal remain intact.
+                  Every open succeeds; the two schema probes observe one snapshot; every
+                  opener reads the current format; signed legacy bytes and old-reader refusal
+                  remain intact.
                   Opening an already-current store remains read-only and does not wait behind an
                   unrelated writer.
           references_constraints: [C-06]
@@ -450,7 +483,10 @@ spec:
           description: |
               A host holds at most one unfinished transaction: a PREPARE is admitted only
               while no other transaction on any of its host keys is unfinished, and the
-              check and the write are one step for every process on the store.
+              check and the write are one step for every process on the store. The one
+              exception is an unfinished transaction whose gate clearance admits the target
+              identity the PREPARE records (target-identity C-13): it does not refuse that
+              PREPARE.
           inputs:
               fixture: |
                   One transaction on a host in each unfinished state: a journal entry with
@@ -467,8 +503,11 @@ spec:
                   PREPARE beside it is refused naming it and writes neither its entry nor its
                   safety record; one on another host is admitted. Finished transactions hold
                   nothing. Of the three processes exactly one is admitted and the store
-                  holds one PREPARE.
-          references_constraints: [C-06]
+                  holds one PREPARE. Beside an unfinished transaction with a gate clearance,
+                  a PREPARE is admitted only when it records the cleared machine, marker
+                  included, and is refused for the recorded machine, a third machine, no
+                  identity, and a machine that cannot be told apart from the recorded one.
+          references_constraints: [C-06, C-11]
           priority: critical
         - id: AC-23
           description: |
@@ -484,15 +523,22 @@ spec:
                   accepts: the transaction's transactional flag and envelope; each pre-state
                   column; the safety record's pending steps, legs and fire time; the
                   journal's cursor, transactional flag, intent, start order (not a number,
-                  and missing) and transaction id. Then a store whose connection is closed.
+                  and missing) and transaction id. The recorded target identity in the
+                  journal and the transaction row, and the safety record's gate clearance,
+                  each as a value without its required fields and as one that is not JSON.
+                  Then a store whose connection is closed.
           expected_output:
               assertions: |
                   Each reader of the corrupted column (Get, LoadPreStates, LoadResolution,
                   RetainedDeadmen, LoadJournalEntry, LoadRecoverableJournalEntries,
                   NewerJournalEntries, UnfinishedOn) returns an error that is
-                  ErrUndecodable, and succeeds on the intact record. The failed reads are
-                  not ErrUndecodable.
-          references_constraints: [C-10]
+                  ErrUndecodable, and succeeds on the intact record. A damaged target
+                  identity is ErrUndecodable from LoadJournalEntry, LoadOpenJournalEntries,
+                  LoadRecoverableJournalEntries, LoadResumableJournalEntries and Get, and a
+                  damaged gate clearance from UnfinishedOn, LoadResolution and
+                  PrepareAdmitted, never read as no identity or no clearance. The failed
+                  reads are not ErrUndecodable.
+          references_constraints: [C-10, C-11]
           priority: high
 
     depends_on:

@@ -9,43 +9,51 @@ import (
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/prestatecheck"
 	"github.com/Hanalyx/kensa/internal/store"
+	"github.com/Hanalyx/kensa/internal/targetid"
 )
 
-// prepare writes the PREPARE. On a store with the admission gate it is
-// refused, writing nothing, while another transaction is unfinished on any
-// of keys; the check and the write are one step under the store's write
-// lock, so two processes on one store cannot both be admitted.
+// prepare writes the PREPARE with the target identity the PREPARE probe
+// observed (nil when the target cannot hold one). On a store with the
+// admission gate it is refused, writing nothing, while another transaction
+// is unfinished on any of keys, unless that transaction's gate clearance
+// admits the identity this PREPARE records; the check and the write are one
+// step under the store's write lock, so two processes on one store cannot
+// both be admitted. The probe has already run by then, so every refusal from here
+// says the instance marker may have been written.
 //
-// A pre-state holding text that is not valid UTF-8 is refused first, before
-// anything is written or armed: the store would keep it altered and a
-// rollback from the log would write the altered bytes (C-24).
-func (e *Engine) prepare(ctx context.Context, txn *api.Transaction, pre []api.PreState, keys []string) error {
-	if err := refuseUnstorable(pre); err != nil {
-		return err
+// A pre-state holding text that is not valid UTF-8 is refused before
+// anything else is written or armed: the store would keep it altered and a
+// rollback from the log would write the altered bytes (C-24). Run and
+// ExecutePlan refuse it before the probe; this check and the store's own
+// stay as a second barrier.
+func (e *Engine) prepare(ctx context.Context, txn *api.Transaction, pre []api.PreState, keys []string, identity *api.TargetIdentity) error {
+	if err := prestatecheck.PreStates(pre); err != nil {
+		return fmt.Errorf("refused: %w; %s", err, afterProbe)
 	}
-	entry := api.JournalEntry{TxnID: txn.ID, HostID: txn.HostID, RuleID: txn.RuleID, Transactional: txn.Transactional, Phase: "prepared", Cursor: -1, Intent: txn.Steps, CreatedAt: time.Now().UTC()}
+	entry := api.JournalEntry{TxnID: txn.ID, HostID: txn.HostID, RuleID: txn.RuleID, Transactional: txn.Transactional, Phase: "prepared", Cursor: -1, Intent: txn.Steps, CreatedAt: time.Now().UTC(), TargetIdentity: identity}
 	if as, ok := e.store.(interface {
 		PrepareAdmitted(context.Context, api.JournalEntry, []api.PreState, []string) error
 	}); ok {
 		err := as.PrepareAdmitted(ctx, entry, pre, keys)
 		var unfinished *store.UnfinishedError
 		if errors.As(err, &unfinished) {
-			return e.describeUnfinished(ctx, unfinished.Unfinished, admissionConsequence)
+			return e.describeUnfinished(ctx, unfinished.Unfinished, admissionAfterProbe, identity)
 		}
 		if errors.Is(err, store.ErrUndecodable) {
-			return &UnfinishedTransactionError{msg: fmt.Sprintf("could not check the host for unfinished transactions, so %s: %v%s", admissionConsequence, err, readFault(err)), cause: err}
+			return &UnfinishedTransactionError{msg: fmt.Sprintf("could not check the host for unfinished transactions, so %s: %v%s", admissionAfterProbe, err, readFault(err)), cause: err}
 		}
-		return err
+		return afterProbeErr(err)
 	}
 	if js, ok := e.store.(JournalStore); ok {
-		return js.PrepareTransaction(ctx, entry, pre)
+		return afterProbeErr(js.PrepareTransaction(ctx, entry, pre))
 	}
-	return e.store.PersistPreStates(ctx, txn.ID, pre)
+	return afterProbeErr(e.store.PersistPreStates(ctx, txn.ID, pre))
 }
 
-// refuseUnstorable refuses a pre-state bundle the transaction log cannot keep
-// byte for byte. The error names the step, the mechanism and the Data key
-// path, never the bytes.
+// refuseUnstorable refuses a pre-state bundle holding text that is not valid
+// UTF-8, which the transaction log cannot keep byte for byte. It checks
+// nothing else: a value JSON cannot encode is refused by the store. The error
+// names the step, the mechanism and the Data key path, never the bytes.
 func refuseUnstorable(pre []api.PreState) error {
 	if err := prestatecheck.PreStates(pre); err != nil {
 		return fmt.Errorf("refused before any change: %w", err)
@@ -54,8 +62,47 @@ func refuseUnstorable(pre []api.PreState) error {
 }
 
 // admissionConsequence is what an unfinished transaction refuses for new
-// work on its host.
+// work on its host, found by the read that runs before any command is sent.
 const admissionConsequence = "no new work starts on the host until it is finished; nothing was changed"
+
+// afterProbe is what a refusal inside PREPARE leaves on the host: the
+// identity probe has run, and nothing else.
+const afterProbe = "no change was applied, and only Kensa's instance marker (" + targetid.MarkerPath + ") may have been created"
+
+// afterProbeErr adds afterProbe to a PREPARE write that failed.
+func afterProbeErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("%w; %s", err, afterProbe)
+}
+
+// admissionAfterProbe is the same refusal from the check inside PREPARE,
+// which runs after the PREPARE identity probe: by then the probe may have
+// created the instance marker, and nothing else was changed.
+const admissionAfterProbe = "no new work starts on the host until it is finished; no change was applied, and only Kensa's instance marker (" + targetid.MarkerPath + ") may have been created"
+
+// prepareTargetIdentity runs the PREPARE identity probe over the
+// transaction's own transport, after the admission reads and before the
+// journal write (target-identity C-02). It returns a nil identity, without
+// error, when the target answered but cannot hold one; the transaction then
+// proceeds and records none, and a later compensation refuses it as
+// unverified unless an operator accepts the target. A probe with no usable
+// answer is an error, so the transaction ends before the journal write and
+// before any change is applied.
+func (e *Engine) prepareTargetIdentity(ctx context.Context, tr api.Transport) (*api.TargetIdentity, error) {
+	outcome, identity, err := targetid.Probe(ctx, tr, true)
+	switch outcome {
+	case targetid.Observed:
+		return identity, nil
+	case targetid.CannotHold:
+		return nil, nil
+	}
+	if err == nil {
+		err = errors.New("no usable result")
+	}
+	return nil, fmt.Errorf("target identity unknown before PREPARE, so no change was applied; the probe may have created Kensa's instance marker (%s): %w", targetid.MarkerPath, err)
+}
 
 // errMissingArmHost refuses an arm with no host identity: its record could
 // not be matched to the host it guards.
@@ -72,7 +119,7 @@ func (e *Engine) refusesEmptyHost(txn *api.Transaction, arm bool) bool {
 // executePrepared is shared by Run and ExecutePlan after their admission and
 // freshness checks and durable PREPARE. The final decision precedes recording;
 // cancellation while recording cannot turn a committed host into a rollback.
-func (e *Engine) executePrepared(ctx context.Context, tr api.Transport, txn *api.Transaction, start time.Time, pre []api.PreState, arm bool) *api.TransactionResult {
+func (e *Engine) executePrepared(ctx context.Context, tr api.Transport, txn *api.Transaction, start time.Time, pre []api.PreState, arm bool, identity *api.TargetIdentity) *api.TransactionResult {
 	x := executionOf(ctx)
 	if err := ctx.Err(); err != nil {
 		return e.errored(ctx, txn, start, api.PhaseCapture, err)
@@ -216,11 +263,14 @@ func (e *Engine) executePrepared(ctx context.Context, tr api.Transport, txn *api
 		// With a store that implements PrepareAdmitted (every shipped path:
 		// the CLI and pkg/kensa both use *store.SQLite), every PREPARE, armed
 		// or not, was admitted under the store's write lock, so no other
-		// transaction on these hosts is unfinished here. This
-		// check after the arm remains as a defense for a store written without
-		// that rule: a contender that sees another live record refuses before
-		// its first Apply, and two such contenders may both refuse.
-		if err := e.retainedDeadmanRefusal(ctx, hostKeys(tr, txn.HostID), txn.ID); err != nil {
+		// transaction on these host names is unfinished here, except one
+		// whose gate clearance admitted this run on a replacement machine;
+		// that one stays unfinished, and this check passes it too, for the
+		// identity the clearance admits. This check after the arm remains
+		// as a defense for a store written without the rule: a contender
+		// that sees another live record refuses before its first Apply, and
+		// two such contenders may both refuse.
+		if err := e.retainedDeadmanRefusal(ctx, hostKeys(tr, txn.HostID), txn.ID, identity); err != nil {
 			_, cancelErr := cancelDeadman()
 			return e.errored(ctx, txn, start, api.PhaseCapture, errors.Join(err, cancelErr))
 		}

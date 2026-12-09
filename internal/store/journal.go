@@ -38,9 +38,10 @@ type execer interface {
 }
 
 // insertPrepared writes a PREPARE: the journal entry with the next start
-// order, its pre-states and an unresolved safety record. A bundle holding
-// text that is not valid UTF-8 is refused before anything is written: JSON
-// would store it altered (engine-transaction spec C-24).
+// order and the target identity it records, its pre-states and an
+// unresolved safety record. A bundle holding text that is not valid UTF-8 is
+// refused before anything is written: JSON would store it altered
+// (engine-transaction spec C-24).
 func insertPrepared(ctx context.Context, tx execer, entry api.JournalEntry, preStates []api.PreState) error {
 	if err := prestatecheck.PreStates(preStates); err != nil {
 		return fmt.Errorf("store: refuse pre-state: %w", err)
@@ -49,13 +50,17 @@ func insertPrepared(ctx context.Context, tx execer, entry api.JournalEntry, preS
 	if err != nil {
 		return fmt.Errorf("store: marshal journal intent: %w", err)
 	}
+	identityJSON, err := marshalTargetIdentity(entry.TargetIdentity)
+	if err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `
         INSERT OR REPLACE INTO recover_journal
-            (txn_id, host_id, rule_id, transactional, session_id, phase, cursor, intent_json, created_at, start_seq)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, `+nextStartSeq+`)`,
+            (txn_id, host_id, rule_id, transactional, session_id, phase, cursor, intent_json, created_at, target_identity_json, start_seq)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, `+nextStartSeq+`)`,
 		entry.TxnID.String(), entry.HostID, entry.RuleID, boolToInt(entry.Transactional),
 		nullString(entry.SessionID), entry.Phase, entry.Cursor, string(intentJSON),
-		entry.CreatedAt.UTC().Format(time.RFC3339Nano),
+		entry.CreatedAt.UTC().Format(time.RFC3339Nano), identityJSON,
 	); err != nil {
 		return fmt.Errorf("store: insert journal entry: %w", err)
 	}
@@ -102,7 +107,7 @@ func (s *SQLite) AdvanceJournalCursor(ctx context.Context, txnID uuid.UUID, curs
 // LoadOpenJournalEntries selects only unfinished entries without a terminal.
 // A resolved marker excludes replay despite a failed physical journal deletion.
 func (s *SQLite) LoadOpenJournalEntries(ctx context.Context) ([]api.JournalEntry, error) {
-	return s.loadJournalEntries(ctx, `SELECT rj.txn_id,rj.host_id,rj.rule_id,rj.transactional,rj.session_id,rj.phase,rj.cursor,rj.intent_json,rj.created_at
+	return s.loadJournalEntries(ctx, `SELECT rj.txn_id,rj.host_id,rj.rule_id,rj.transactional,rj.session_id,rj.phase,rj.cursor,rj.intent_json,rj.created_at,rj.target_identity_json
  FROM recover_journal rj
  LEFT JOIN transactions t ON t.id=rj.txn_id
  LEFT JOIN transaction_resolution m ON m.txn_id=rj.txn_id
@@ -114,7 +119,7 @@ func (s *SQLite) LoadOpenJournalEntries(ctx context.Context) ([]api.JournalEntry
 // record is unresolved and still names pending steps. Recovery decides from
 // the record which of them it wrote and resumes only those.
 func (s *SQLite) LoadResumableJournalEntries(ctx context.Context) ([]api.JournalEntry, error) {
-	return s.loadJournalEntries(ctx, `SELECT rj.txn_id,rj.host_id,rj.rule_id,rj.transactional,rj.session_id,rj.phase,rj.cursor,rj.intent_json,rj.created_at
+	return s.loadJournalEntries(ctx, `SELECT rj.txn_id,rj.host_id,rj.rule_id,rj.transactional,rj.session_id,rj.phase,rj.cursor,rj.intent_json,rj.created_at,rj.target_identity_json
  FROM recover_journal rj
  JOIN transactions t ON t.id=rj.txn_id
  JOIN transaction_resolution m ON m.txn_id=rj.txn_id
@@ -127,7 +132,7 @@ func (s *SQLite) LoadResumableJournalEntries(ctx context.Context) ([]api.Journal
 // were prepared, so that entries on one host restore newest first: two
 // entries that changed one file then leave it at its bytes from before both.
 func (s *SQLite) LoadRecoverableJournalEntries(ctx context.Context) ([]api.JournalEntry, error) {
-	return s.loadJournalEntries(ctx, `SELECT txn_id,host_id,rule_id,transactional,session_id,phase,cursor,intent_json,created_at FROM (
+	return s.loadJournalEntries(ctx, `SELECT txn_id,host_id,rule_id,transactional,session_id,phase,cursor,intent_json,created_at,target_identity_json FROM (
  SELECT rj.*
  FROM recover_journal rj
  LEFT JOIN transactions t ON t.id=rj.txn_id
@@ -218,7 +223,7 @@ func (s *SQLite) StartOrder(ctx context.Context, id uuid.UUID) (seq int64, known
 // LoadJournalEntry resolves an explicit UUID independently of host wiring.
 // It does not make a terminal entry eligible for restoration.
 func (s *SQLite) LoadJournalEntry(ctx context.Context, id uuid.UUID) (api.JournalEntry, error) {
-	entries, err := s.loadJournalEntries(ctx, `SELECT txn_id,host_id,rule_id,transactional,session_id,phase,cursor,intent_json,created_at FROM recover_journal WHERE txn_id=?`, id.String())
+	entries, err := s.loadJournalEntries(ctx, `SELECT txn_id,host_id,rule_id,transactional,session_id,phase,cursor,intent_json,created_at,target_identity_json FROM recover_journal WHERE txn_id=?`, id.String())
 	if err != nil {
 		return api.JournalEntry{}, err
 	}
@@ -227,7 +232,7 @@ func (s *SQLite) LoadJournalEntry(ctx context.Context, id uuid.UUID) (api.Journa
 		if err != nil {
 			return api.JournalEntry{}, err
 		}
-		entry := api.JournalEntry{TxnID: id, HostID: record.HostID, RuleID: record.RuleID, Transactional: record.Transactional, CreatedAt: record.StartedAt}
+		entry := api.JournalEntry{TxnID: id, HostID: record.HostID, RuleID: record.RuleID, Transactional: record.Transactional, CreatedAt: record.StartedAt, TargetIdentity: record.TargetIdentity}
 		for _, step := range record.Steps {
 			entry.Intent = append(entry.Intent, api.Step{Index: step.StepIndex, Mechanism: step.Mechanism})
 		}
@@ -246,11 +251,11 @@ func (s *SQLite) loadJournalEntries(ctx context.Context, query string, args ...a
 	for rows.Next() {
 		var (
 			idStr, hostID, ruleID, phase, intentJSON, createdAt string
-			sessionID                                           sql.NullString
+			sessionID, identityJSON                             sql.NullString
 			transactional, cursor                               int
 		)
 		if err := markScan(rows.Scan(&idStr, &hostID, &ruleID, &transactional,
-			&sessionID, &phase, &cursor, &intentJSON, &createdAt)); err != nil {
+			&sessionID, &phase, &cursor, &intentJSON, &createdAt, &identityJSON)); err != nil {
 			return nil, fmt.Errorf("store: scan journal entry: %w", err)
 		}
 		id, err := uuid.Parse(idStr)
@@ -261,17 +266,22 @@ func (s *SQLite) loadJournalEntries(ctx context.Context, query string, args ...a
 		if err := json.Unmarshal([]byte(intentJSON), &intent); err != nil {
 			return nil, fmt.Errorf("store: unmarshal journal intent for %s: %w: %w", idStr, ErrUndecodable, err)
 		}
+		identity, err := unmarshalTargetIdentity(identityJSON)
+		if err != nil {
+			return nil, fmt.Errorf("store: journal target identity for %s: %w", idStr, err)
+		}
 		created, _ := time.Parse(time.RFC3339Nano, createdAt)
 		out = append(out, api.JournalEntry{
-			TxnID:         id,
-			HostID:        hostID,
-			RuleID:        ruleID,
-			Transactional: transactional != 0,
-			SessionID:     sessionID.String,
-			Phase:         phase,
-			Cursor:        cursor,
-			Intent:        intent,
-			CreatedAt:     created,
+			TxnID:          id,
+			HostID:         hostID,
+			RuleID:         ruleID,
+			Transactional:  transactional != 0,
+			SessionID:      sessionID.String,
+			Phase:          phase,
+			Cursor:         cursor,
+			Intent:         intent,
+			CreatedAt:      created,
+			TargetIdentity: identity,
 		})
 	}
 	return out, rows.Err()
@@ -304,4 +314,35 @@ func nullString(s string) interface{} {
 		return nil
 	}
 	return s
+}
+
+// marshalTargetIdentity encodes a recorded identity, or SQL NULL when none
+// was recorded.
+func marshalTargetIdentity(id *api.TargetIdentity) (sql.NullString, error) {
+	if id == nil {
+		return sql.NullString{}, nil
+	}
+	b, err := json.Marshal(id)
+	if err != nil {
+		return sql.NullString{}, fmt.Errorf("store: marshal target identity: %w", err)
+	}
+	return sql.NullString{String: string(b), Valid: true}, nil
+}
+
+// unmarshalTargetIdentity decodes a stored identity. NULL is no identity. A
+// stored value that does not decode, or decodes without an instance_id, is
+// ErrUndecodable rather than "no identity": a damaged record must not read
+// as one that predates identity.
+func unmarshalTargetIdentity(v sql.NullString) (*api.TargetIdentity, error) {
+	if !v.Valid {
+		return nil, nil
+	}
+	var id api.TargetIdentity
+	if err := json.Unmarshal([]byte(v.String), &id); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrUndecodable, err)
+	}
+	if id.InstanceID == "" {
+		return nil, fmt.Errorf("%w: the stored target identity has no instance_id", ErrUndecodable)
+	}
+	return &id, nil
 }
