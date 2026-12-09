@@ -159,7 +159,7 @@ func TestRollback_AMemberOutsideThePlanWithAStepNoRollbackRestoresIsNamed(t *tes
 		{"partially_applied: a command_exec whose post-check failed", func(t *testing.T, dbPath string) (*api.TransactionResult, string, string) {
 			return engineMember(t, dbPath, host, validateFails, &engine.FakeHandler{HandlerName: "command_exec"}), "partially_applied",
 				"step 0 (command_exec) was not restored: no rollback restores it"
-		}, true, "", "", false},
+		}, true, "may have run before its run stopped", "", false},
 		{"partially_applied: a command_exec beside a step its run restored", func(t *testing.T, dbPath string) (*api.TransactionResult, string, string) {
 			return engineMember(t, dbPath, host, validateFails, &engine.FakeHandler{HandlerName: "command_exec"}, &engine.FakeHandler{HandlerName: "file_permissions", IsCapturable: true}), "partially_applied",
 				"step 0 (command_exec) was not restored: no rollback restores it"
@@ -418,6 +418,53 @@ func TestRollback_AMemberOutsideThePlanWithAStepNoRollbackRestoresIsNamed(t *tes
 			!strings.Contains(stderr, "1 member(s) not rolled back may have changed the host and are not known to be restored") ||
 			strings.Contains(stderr, "have a run unfinished on the host") {
 			t.Fatalf("--start counts a rollback_failed member with only its unfinished line as unfinished only: exit %d", code)
+		}
+	})
+	// A member with a step line whose run is unfinished: constructed in the
+	// store (a safety record whose completion is unknown). Its step line
+	// says it may have changed the host, so the exit message counts it so,
+	// not as one with only an unfinished run.
+	t.Run("partially_applied, a command_exec, its run unfinished (constructed)", func(t *testing.T) {
+		localSSH(t)
+		dbPath := filepath.Join(t.TempDir(), "store.db")
+		res := engineMember(t, dbPath, host, validateFails, &engine.FakeHandler{HandlerName: "command_exec"})
+		sid := sessionWith(t, dbPath, host, []*api.TransactionResult{res})
+		db, err := sql.Open("sqlite", dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		txn := res.TransactionID.String()
+		for _, q := range []string{
+			`INSERT INTO transaction_resolution (txn_id) VALUES (?) ON CONFLICT(txn_id) DO NOTHING`,
+			`UPDATE transaction_resolution SET resolved = 0, quiescence_unknown = 1 WHERE txn_id = ?`,
+		} {
+			if _, err := db.Exec(q, txn); err != nil {
+				t.Fatal(err)
+			}
+		}
+		_ = db.Close()
+		code, out, stderr := runCLICapture(t, "--db="+dbPath, "rollback", "--start", sid, "--host="+host)
+		t.Logf("exit %d\nstdout:\n%s\nstderr:\n%s", code, out, stderr)
+		if code == 0 || !strings.Contains(out, "step 0 (command_exec) was not restored: no rollback restores it") || !strings.Contains(out, "its run is unfinished: ") ||
+			!strings.Contains(stderr, "1 member(s) not rolled back may have changed the host and are not known to be restored") ||
+			strings.Contains(stderr, "have a run unfinished on the host") {
+			t.Fatalf("--start counts a member with a step line and an unfinished run as unfinished only: exit %d", code)
+		}
+	})
+	// An acceptance naming a transaction that holds nothing this --start
+	// could write over is refused before any change, as everywhere else.
+	t.Run("a stale acceptance with no holder is refused before any change", func(t *testing.T) {
+		localSSH(t)
+		dbPath := filepath.Join(t.TempDir(), "store.db")
+		res := engineMember(t, dbPath, host, nil, &engine.FakeHandler{HandlerName: "file_permissions", IsCapturable: true})
+		sid := sessionWith(t, dbPath, host, []*api.TransactionResult{res})
+		code, out, stderr := runCLICapture(t, "--db="+dbPath, "rollback", "--start", sid, "--host="+host, "--accept-unrestorable="+uuid.New().String())
+		t.Logf("exit %d\nstdout:\n%s\nstderr:\n%s", code, out, stderr)
+		if code == 0 || !strings.Contains(stderr, "is not rolled back and nothing was changed: --accept-unrestorable names transactions that do not hold a change") {
+			t.Fatalf("--start does not refuse a stale acceptance with no holder: exit %d", code)
+		}
+		if got := storedStatus(t, dbPath, res.TransactionID.String()); got != "committed" {
+			t.Fatalf("the refused --start changed the member's status to %s", got)
 		}
 	})
 	// A recovered member with only its pre-state marker: kensa recover does
