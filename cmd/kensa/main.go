@@ -2226,6 +2226,7 @@ func runHistory(ctx context.Context, dbPath string, args []string) error {
 	// breaking the output file.
 	if w.Format() == "text" {
 		writeFilesRestoredNote(ctx, out, svc, result.Transactions)
+		writeAgentLegsAfterRebootNote(ctx, out, svc, result.Transactions)
 		// Trailer is part of the human-readable body; --quiet suppresses
 		// it alongside the table itself.
 		fmt.Fprintf(out, "\n%d of %d transactions shown\n", len(result.Transactions), result.Total)
@@ -2762,5 +2763,27 @@ func writeFilesRestoredNote(ctx context.Context, w io.Writer, svc *kensa.Service
 	fmt.Fprintln(w, "\nfiles restored by a rollback, running state not reconciled (status kept):")
 	for _, id := range ids {
 		fmt.Fprintf(w, "  %s\n", id)
+	}
+}
+
+// writeAgentLegsAfterRebootNote names, under the history table, the
+// transactions whose deadman legs held by the kensa agent process were
+// released by an acknowledgment after the target rebooted, with the latest
+// recorded reason. The legs may have run before or during that reboot, so
+// the transaction keeps its status and the note records no restoration. A
+// transaction whose reasons cannot be read is left out of the note.
+func writeAgentLegsAfterRebootNote(ctx context.Context, w io.Writer, svc *kensa.Service, txns []api.TransactionRecord) {
+	var lines []string
+	for _, t := range txns {
+		if notes, err := svc.AgentLegsReleasedAfterReboot(ctx, t.ID); err == nil && len(notes) > 0 {
+			lines = append(lines, fmt.Sprintf("  %s  %s", t.ID, notes[len(notes)-1]))
+		}
+	}
+	if len(lines) == 0 {
+		return
+	}
+	fmt.Fprintln(w, "\nagent deadman legs released after a reboot (status kept; they may have run, so check the host with kensa check):")
+	for _, l := range lines {
+		fmt.Fprintln(w, l)
 	}
 }
