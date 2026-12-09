@@ -197,3 +197,82 @@ func stdoutOf(t *testing.T, run func() error) ([]byte, error) {
 	os.Stdout = old
 	return <-outC, runErr
 }
+
+// A rollback accepted past a newer change Kensa cannot restore is shown in
+// the text output of history, rollback --info and rollback --list --detail:
+// the target's line, and history's note, say it ran with the acceptance and
+// name the newer transaction.
+//
+// @spec cli-rollback-session-aware
+// @ac AC-23
+func TestRollback_TheAcceptedOutcomeIsShownInTheTextDisplays(t *testing.T) {
+	t.Run("cli-rollback-session-aware/AC-23", func(t *testing.T) {})
+	const host = "fixture.invalid"
+	ctx := context.Background()
+	localSSH(t)
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pa, pb := filepath.Join(dir, "a"), filepath.Join(dir, "b")
+	for _, p := range []string{pa, pb} {
+		if err := os.WriteFile(p, []byte("original\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dbPath := filepath.Join(t.TempDir(), "store.db")
+	sid := remediateSession(t, dbPath, host, writeRule("write-a", pa, "A"), writeRule("write-b", pb, "B"))
+	newer := commandExecOn(t, dbPath, host)
+	s, err := store.OpenSQLite(ctx, dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var target uuid.UUID
+	for _, id := range txnsOf(t, dbPath, sid) {
+		rec, gerr := s.Get(ctx, id)
+		if gerr != nil {
+			t.Fatal(gerr)
+		}
+		if rec.RuleID == "write-b" {
+			target = id
+		}
+	}
+	_ = s.Close()
+	// write-b is the session's newer member, so no restorable newer change
+	// holds it; only the command_exec transaction does.
+	if err := runRollback(ctx, dbPath, []string{"--txn", target.String(), "--accept-unrestorable=" + newer.String(), "--host=" + host, "--quiet"}); err == nil || !strings.Contains(err.Error(), "may have written over") {
+		t.Fatalf("the accepted rollback was not reported partial: %v", err)
+	}
+	const marker = "with --accept-unrestorable past changes Kensa cannot restore"
+	lineOf := func(out, rule string) string {
+		for _, l := range strings.Split(out, "\n") {
+			if strings.Contains(l, rule) {
+				return l
+			}
+		}
+		return ""
+	}
+	for _, argv := range [][]string{
+		{"--db", dbPath, "rollback", "--info", sid},
+		{"--db", dbPath, "rollback", "--list", "--detail"},
+	} {
+		out, _ := captureRunCLI(argv, t)
+		t.Logf("%v:\n%s", argv[2:], out)
+		if l := lineOf(out, "write-b"); !strings.Contains(l, marker) {
+			t.Errorf("%v: the accepted target's line does not say so: %q\n%s", argv[2:], l, out)
+		}
+		if l := lineOf(out, "write-a"); strings.Contains(l, marker) {
+			t.Errorf("%v: a transaction not rolled back is marked as accepted: %q", argv[2:], l)
+		}
+	}
+	out, _ := captureRunCLI([]string{"--db", dbPath, "history"}, t)
+	t.Logf("history:\n%s", out)
+	i := strings.Index(out, marker)
+	if i < 0 {
+		t.Fatalf("history does not note the accepted rollback:\n%s", out)
+	}
+	note := out[i:]
+	if !strings.Contains(note, target.String()) || !strings.Contains(note, newer.String()) || !strings.Contains(note, "ssh-host-key-permissions") {
+		t.Fatalf("history's note does not name the target and the newer transaction:\n%s", note)
+	}
+}

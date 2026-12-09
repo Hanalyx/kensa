@@ -392,7 +392,11 @@ spec:
               success, naming those transactions; when its
               own outcome is recorded, the acceptance is
               recorded with it, and --start goes on to the
-              older transactions. This check comes after
+              older transactions. The text output of kensa
+              history, rollback --info and rollback --list
+              --detail marks a transaction whose recorded
+              rollback ran this way; history names the
+              newer transactions. This check comes after
               the one in C-12.
           type: business
           enforcement: error
@@ -680,8 +684,12 @@ spec:
               subpolicy only over crypto_policy_set or
               /etc/crypto-policies, and a change on another
               host, an older one, or one that failed to
-              apply never counts. Locked by
+              apply never counts. The text output of
+              history, --info and --list --detail marks the
+              accepted transaction, and history names the
+              newer one. Locked by
               TestRollback_AnUnrestorableNewerChangeNeedsTheNamedAcceptance,
+              TestRollback_TheAcceptedOutcomeIsShownInTheTextDisplays,
               TestAnOlderRollbackUnderAnUnrestorableNewerChangeIsRefusedOrPartial,
               TestAStaleAcceptanceIsRefusedBeforeAnyChange
               and TestOnlyANewerUnrestorableChangeThatCanReachTheRestoredStateCounts.

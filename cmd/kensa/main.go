@@ -2259,6 +2259,7 @@ func runHistory(ctx context.Context, dbPath string, args []string) error {
 	if w.Format() == "text" {
 		writeFilesRestoredNote(ctx, out, svc, result.Transactions)
 		writeAgentLegsAfterRebootNote(ctx, out, svc, result.Transactions)
+		writeAcceptedUnrestorableNote(ctx, out, svc, result.Transactions)
 		// Trailer is part of the human-readable body; --quiet suppresses
 		// it alongside the table itself.
 		fmt.Fprintf(out, "\n%d of %d transactions shown\n", len(result.Transactions), result.Total)
@@ -2818,6 +2819,31 @@ func writeAgentLegsAfterRebootNote(ctx context.Context, w io.Writer, svc *kensa.
 		return
 	}
 	fmt.Fprintln(w, "\nagent deadman legs released on a changed boot id (the release restored nothing; they may have run, so check the host with kensa check):")
+	for _, l := range lines {
+		fmt.Fprintln(w, l)
+	}
+}
+
+// writeAcceptedUnrestorableNote names, under the history table, the
+// rolled-back transactions whose manual rollback ran with
+// --accept-unrestorable, with the recorded note naming the newer
+// transactions it may have written over: their status reads rolled_back,
+// which holds for their own steps only. A transaction whose record cannot be
+// read is left out of the note.
+func writeAcceptedUnrestorableNote(ctx context.Context, w io.Writer, svc *kensa.Service, txns []api.TransactionRecord) {
+	var lines []string
+	for _, t := range txns {
+		if t.Status != api.StatusRolledBack {
+			continue
+		}
+		if notes, err := svc.UnrestorableAccepted(ctx, t.ID); err == nil && len(notes) > 0 {
+			lines = append(lines, fmt.Sprintf("  %s  %s", t.ID, notes[len(notes)-1]))
+		}
+	}
+	if len(lines) == 0 {
+		return
+	}
+	fmt.Fprintf(w, "\nrolled back %s (reported partial; check the host with kensa check):\n", acceptedUnrestorableLabel)
 	for _, l := range lines {
 		fmt.Fprintln(w, l)
 	}

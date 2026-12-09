@@ -100,6 +100,9 @@ func TestAnOlderRollbackUnderAnUnrestorableNewerChangeIsRefusedOrPartial(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !strings.HasPrefix(res.Detail, "this transaction's own steps were restored; ") || strings.Contains(res.Detail, "all rollback steps succeeded") {
+		t.Errorf("the accepted detail does not say the target's own steps were restored: %q", res.Detail)
+	}
 	if res.Success || !res.PartialRestore || !strings.Contains(res.Detail, newer.ID.String()) || !strings.Contains(res.Detail, "may have written over") {
 		t.Fatalf("an accepted rollback was not a partial naming the newer transaction: %+v", res)
 	}

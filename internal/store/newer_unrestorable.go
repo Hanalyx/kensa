@@ -146,6 +146,12 @@ func (s *SQLite) PersistUnrestorableAccepted(ctx context.Context, txnID uuid.UUI
 
 // UnrestorableAccepted returns the notes recorded for txnID under
 // [SourceUnrestorableAccepted], oldest first.
+// acceptedUnrestorable is the SQL test, on transactions aliased t, that an
+// unrestorable_accepted outcome is recorded for t.
+const acceptedUnrestorable = `EXISTS (
+	SELECT 1 FROM rollback_events r
+	 WHERE r.transaction_id = t.id AND r.source = '` + SourceUnrestorableAccepted + `')`
+
 func (s *SQLite) UnrestorableAccepted(ctx context.Context, txnID uuid.UUID) ([]string, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT detail FROM rollback_events WHERE transaction_id = ? AND source = ? ORDER BY executed_at`, txnID.String(), SourceUnrestorableAccepted)
 	if err != nil {

@@ -266,5 +266,5 @@ func UnrestorableAcceptedNote(holders []store.NewerUnrestorable) string {
 	for _, h := range holders {
 		names = append(names, fmt.Sprintf("%s (%s)", h.TransactionID, h.RuleID))
 	}
-	return "restored with --accept-unrestorable: this rollback may have written over changes Kensa cannot restore, made by " + strings.Join(names, ", ")
+	return "it ran with --accept-unrestorable past changes Kensa cannot restore, made by " + strings.Join(names, ", ") + ", and may have written over them; no rollback restores those changes"
 }

@@ -101,6 +101,12 @@ func toListSessionRows(ctx context.Context, s *store.SQLite, sessions []*store.S
 	return out
 }
 
+// acceptedUnrestorableLabel marks, in the text displays, a transaction whose
+// manual rollback ran with --accept-unrestorable: its status reads
+// rolled_back, which holds for its own steps, while the newer changes it
+// was accepted past may have been written over.
+const acceptedUnrestorableLabel = "with --accept-unrestorable past changes Kensa cannot restore"
+
 func writeRollbackListText(ctx context.Context, s *store.SQLite, w io.Writer, sessions []*store.Session, detail bool) {
 	fmt.Fprintln(w, "kensa rollback --list")
 	if len(sessions) == 0 {
@@ -128,6 +134,10 @@ func writeRollbackListText(ctx context.Context, s *store.SQLite, w io.Writer, se
 				continue
 			}
 			for _, t := range txns {
+				if t.AcceptedUnrestorable {
+					fmt.Fprintf(w, "    - %-40s %s (%s)\n", t.RuleID, t.Status, acceptedUnrestorableLabel)
+					continue
+				}
 				if t.FilesRestored {
 					fmt.Fprintf(w, "    - %-40s %s (files restored; running state not reconciled)\n", t.RuleID, t.Status)
 					continue
@@ -219,6 +229,10 @@ func writeRollbackInfoText(w io.Writer, sess *store.Session, txns []store.Sessio
 		fmt.Fprintln(w, "\n  transactions:")
 	}
 	for _, t := range txns {
+		if t.AcceptedUnrestorable {
+			fmt.Fprintf(w, "    %-40s %s (%s)\n", t.RuleID, t.Status, acceptedUnrestorableLabel)
+			continue
+		}
 		if t.FilesRestored {
 			fmt.Fprintf(w, "    %-40s %s (files restored; running state not reconciled)\n", t.RuleID, t.Status)
 			continue

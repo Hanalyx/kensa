@@ -840,7 +840,10 @@ func (e *Engine) unrestorableAcceptedOutcome(ctx context.Context, id uuid.UUID, 
 	out := *res
 	if out.Success {
 		out.Success, out.PartialRestore = false, true
-		out.Detail = note + "; " + out.Detail
+		out.Detail = "this transaction's own steps were restored; " + note + "; check the host with kensa check"
+		if w := strings.Index(res.Detail, "; WARNING:"); w >= 0 {
+			out.Detail += res.Detail[w:]
+		}
 	} else {
 		out.Detail = out.Detail + "; " + note
 	}

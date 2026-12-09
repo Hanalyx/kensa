@@ -326,7 +326,10 @@ unreleased development build of this change) or one edited by hand. There:
   path under `/etc/crypto-policies`. With `--start`, the session's own
   transactions do not count, the set is checked against the whole session
   before anything changes, and an accepted rollback is listed as partial and
-  accepted while `--start` goes on to the older transactions. Check the host
+  accepted while `--start` goes on to the older transactions. The text output
+  of `kensa history`, `kensa rollback --info` and `kensa rollback --list
+  --detail` marks a transaction rolled back this way, and `kensa history`
+  names the newer transactions. Check the host
   with `kensa check` afterwards, and remediate again where the newer change
   is still needed.
 
