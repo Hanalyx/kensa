@@ -205,7 +205,7 @@ func TestRecoveryCancelsRecordedLegsBeforeItClearsThem(t *testing.T) {
 					t.Fatalf("the agent leg was not released with both boot ids: %+v", report)
 				}
 				if len(notes) != 1 || !strings.Contains(notes[0], armedBoot) || !strings.Contains(notes[0], FakeBootID) ||
-					!strings.Contains(notes[0], "may have run") || strings.Contains(notes[0], "restored the") {
+					!strings.Contains(notes[0], "may have run before the boot id changed") || strings.Contains(notes[0], "reboot") || strings.Contains(notes[0], "restored the") {
 					t.Fatalf("the acknowledgment's reason was not recorded as stated: %q", notes)
 				}
 				if m != nil && len(m.DeadmanLegs) != 0 {
