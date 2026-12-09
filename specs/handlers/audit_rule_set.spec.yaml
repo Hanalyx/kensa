@@ -1,6 +1,6 @@
 spec:
     id: handler-audit-rule-set
-    version: 0.5.1
+    version: 0.6.0
     status: draft
     tier: 1
     context:
@@ -22,6 +22,7 @@ spec:
                 - capture of prior file state
                 - rollback restoring prior file and reloading
                 - persist_only mode, writing the drop-in without loading it
+                - capture of /etc/audit/audit.rules and audit.rules.prev, which augenrules --load writes, and their handling on rollback
             excludes:
                 - auditctl direct (runtime-only) rules
     constraints:
@@ -125,6 +126,113 @@ spec:
               through, and "restored" by removing only the link.
           type: security
           enforcement: error
+        - id: C-09
+          description: |
+              augenrules --load, when the compiled rules differ from
+              /etc/audit/audit.rules and the config is not immutable, copies
+              audit.rules to audit.rules.prev (creating it when absent), copies
+              the new rules over audit.rules, sets its mode to 0640 and runs
+              restorecon -F on it. The shell Apply and the shell Rollback both
+              run it. Both files are host-wide: audit.rules is compiled from
+              all of rules.d, and any later reload, by another transaction or
+              by an operator, rewrites both.
+
+              Every Capture but a persist_only one, on both paths, MUST record
+              the absence, or the sha256, mode, numeric owner and group, and
+              SELinux label (or that SELinux is not active), of audit.rules,
+              and the same plus the bytes of audit.rules.prev. It MUST fail
+              with ErrCaptureIncomplete, before any change, when it cannot: a
+              read that fails or cannot be parsed, a symbolic link at either
+              file or an unsafe one among its parents, anything other than a
+              regular file, an /etc/audit it cannot search, or, while
+              /sys/fs/selinux/enforce exists, a label that stat -c %C does not
+              print as an SELinux context (user:role:type, then an optional
+              level; no blanks). When that file does not exist, Kensa treats
+              SELinux as not active and records the label as "-" without
+              reading it, whatever stat would print. The capture read and the rollback's
+              reads of the label follow this one rule.
+
+              Every command that runs augenrules (Apply, and a Rollback that
+              is not persist_only) MUST refuse, before any change, a symbolic
+              link at either file or an unsafe one among its parents, and an
+              existing file there that is not a regular file: augenrules
+              copies onto them through their names.
+
+              A shell Rollback with a valid record runs, in the command that
+              restores the drop-in and reloads: the guards; a read of the
+              mode, owner, label and sha256 of audit.rules and of
+              audit.rules.prev and an augenrules --check, refusing before any
+              change when a read fails; the restore and reload; then the
+              outputs. It MUST NOT write audit.rules content or its owner or
+              group: the reload compiled the content from the restored
+              rules.d, and augenrules never changes the owner or group. It
+              gives audit.rules its captured mode only when the mode read just
+              before the reload matched the capture, or when this rollback's
+              reload installed new rules (the sha256 of audit.rules changed)
+              and the mode before it equals the mode that install set;
+              otherwise it keeps the mode read just before the reload and the
+              rollback is partial. The label follows the same rule. A later
+              mode of 0640, which is what the install sets, is therefore given
+              back without a partial verdict. An audit.rules.prev that existed
+              at capture gets its captured bytes only when its sha256 just
+              before the reload was that of the captured audit.rules or of the
+              captured audit.rules.prev and, when the reload installed and so
+              copied audit.rules over it, augenrules --check had reported no
+              change before the reload; otherwise it is left as the reload
+              wrote it and the rollback is partial, so a hand edit to
+              audit.rules made after the Apply survives there, and bytes that
+              something else had put in audit.rules.prev are lost when the
+              reload installs. An audit.rules.prev that was absent at capture
+              is removed under the same test (its sha256 before the reload
+              absent or that of the captured audit.rules), whatever its mode,
+              owner or label. The rollback MUST NOT write the mode, owner or
+              label of an audit.rules.prev that existed at capture: augenrules
+              copies onto an existing file, which keeps them, so when they
+              differ from the capture just before the reload they are kept and
+              the rollback is partial. A read-back then decides: the result is
+              clean only when nothing was kept and both files read back equal
+              to their capture, taken before the Apply (audit.rules in sha256, mode,
+              owner and label; audit.rules.prev absent, or in bytes, mode,
+              owner and label), and is otherwise a partial restore that says
+              what differs. When the reload did not rewrite audit.rules, as on
+              a config that became immutable, the partial restore says so. A
+              guard that refuses stops the command before any change, the
+              outputs included.
+
+              The rule is per step, and the engine captures every step before
+              any step applies, so in a transaction with more than one shell
+              audit_rule_set step no step's capture is the host just before
+              its own Apply, and each step's rollback is partial. kensa
+              rollback --start rolls a session's transactions back oldest
+              first, so with two or more direct-SSH audit_rule_set
+              transactions in one session each of their rollbacks is partial
+              too. In both flows each rollback leaves audit.rules.prev as its
+              reload wrote it unless, before the reload, that file held the
+              captured audit.rules or audit.rules.prev digest.
+
+              A shell Rollback whose record is malformed MUST refuse before
+              any change. One whose pre-state predates the record runs the
+              restore and reload as before, writes neither output, and is
+              never clean: it says the state was not recorded. A shell Apply
+              that would run augenrules, given a pre-state through the engine
+              (which passes every capturable step its captured pre-state),
+              MUST refuse, before any change, a pre-state without the record.
+              A direct call of Apply with no pre-state, or one with no data,
+              is not refused.
+
+              The command calls exit only in a guard's refusal and ends with
+              the reload's status through a subshell. The agent deadman runs
+              each recorded command in its own sh -c. The direct-SSH deadman
+              runs them inline under set -eu, where a refusal or a failed
+              reload ends the script after this command and skips the steps
+              recorded after it.
+
+              augenrules' other file, a mktemp file under /tmp, is removed by
+              augenrules on the mutable path. On an immutable config with
+              changed rules its check_immutable exits first, and the file is
+              left behind.
+          type: security
+          enforcement: error
 
     acceptance_criteria:
         - id: AC-01
@@ -185,6 +293,114 @@ spec:
               plain path; a dangling link refuses Capture, a live link refuses Apply with
               its target unchanged, and Rollback refuses and leaves the link.
           references_constraints: [C-08]
+          priority: critical
+        - id: AC-09
+          description: |
+              With the installed augenrules (paths moved into a test
+              directory, only the kernel load stubbed), one transaction's
+              Capture, Apply and Rollback leave audit.rules.prev absent when it
+              was absent, give back the bytes, mode, owner and inode of one
+              that existed, and give back an audit.rules whose mode was 0600,
+              each after an Apply that changed audit.rules.prev; the rollback
+              is clean and leaves no augenrules temporary file. make test-root
+              runs these cases and fails rather than skips when augenrules or
+              cmp is missing.
+          references_constraints: [C-09]
+          priority: critical
+        - id: AC-10
+          description: |
+              A shell or netlink Capture records both files, audit.rules
+              without its content, and refuses each unreadable or malformed
+              read, with an error that names the handler and the cause and
+              wraps ErrCaptureIncomplete; a persist_only one reads neither.
+              Without SELinux it records the label "-" whatever stat -c %C
+              prints, including uutils' "unsupported for this operating
+              system"; with SELinux it records a label only when stat prints
+              an SELinux context and otherwise refuses, and the shell read and
+              the Go check of a recorded label accept the same labels. Over
+              the installed augenrules, with uutils' stat output and no
+              SELinux a remediation and its rollback are clean and exact;
+              with SELinux, a label read at rollback that is not a context
+              refuses before any change, and a captured label the installs
+              replaced is given back.
+              The rollback command writes no audit.rules content and does not
+              change its owner, writes no mode, owner or label of
+              audit.rules.prev, gives audit.rules.prev back its bytes or
+              removes it under a check of its sha256 and of augenrules
+              --check before the reload, runs that check before the reload,
+              puts the guards first, and calls exit nowhere else. The verdict
+              is clean for one transaction and for a netlink capture, and
+              partial when audit.rules.prev changed since the Apply, when its
+              mode, owner or label changed, when audit.rules was not what
+              rules.d compiled to before an installing reload, when
+              audit.rules holds other bytes than at capture, when its owner
+              differs, when its mode or label was kept or not given back,
+              when audit.rules did not exist before, when the command stopped
+              first or did not finish, and when the
+              read-back fails; a JSON round trip of the record judges the
+              same. A Capture of an audit.rules.prev holding bytes that are
+              not valid UTF-8 records them as they are, and the pre-state
+              check every remediation runs before any change refuses that
+              pre-state, naming augenrules_outputs. A malformed record refuses with nothing changed. A
+              pre-state from before the record writes neither output and is
+              partial. A shell Apply refuses a pre-state without the record
+              with nothing changed. A deadman dry run records the whole
+              command. Over a real shell, a link at audit.rules.prev after
+              capture makes Apply and Rollback refuse with the drop-in, the
+              link and its target unchanged, and so does a directory there
+              with the installed augenrules, on a mutable and on an immutable
+              config; a rollback refused at a linked drop-in leaves both
+              outputs unchanged.
+          references_constraints: [C-09]
+          priority: critical
+        - id: AC-11
+          description: |
+              With the installed augenrules, two transactions on one host
+              rolled back newest first, oldest first as a session rolls back,
+              the older one alone, one rolled back after an operator's reload,
+              and one from a pre-state without the record, each end with
+              audit.rules matching rules.d (augenrules --check), and no
+              rollback is clean unless both files read back equal to their
+              pre-Apply capture, which is the host just before the Apply it
+              undid. Newest first, both are
+              clean and the host ends as it began, for audit.rules at 0640 and
+              at 0600. Oldest first, audit.rules ends with its first bytes and
+              mode. The same holds from a start where audit.rules.prev holds
+              the rules compiled with the older transaction's rule: oldest
+              first and the older one alone are partial, and newest first is
+              clean and ends as it began. One transaction with two steps, each
+              captured before either applies, rolls back partial for both, and
+              two transactions with distinct rules rolled back oldest first
+              are both partial; in both cases each rollback leaves
+              audit.rules.prev as its reload wrote it.
+          references_constraints: [C-09]
+          priority: critical
+        - id: AC-12
+          description: |
+              With the installed augenrules, one transaction's rollback is
+              partial, and keeps the later change, when the owner or the group
+              of audit.rules changed after the Apply, when its mode changed
+              to 0644 after the Apply, and when its mode changed after an
+              Apply whose reload, like the rollback's, found no change. When
+              the mode was set to 0640 after an Apply that installed, which is
+              the mode the install itself set, the rollback gives back the
+              captured mode and is clean. It is partial when audit.rules held
+              a hand edit or rules.d held a change that was never loaded at
+              capture. When the mode, the owner or the label of an
+              audit.rules.prev that existed at capture changed after the
+              Apply, the rollback gives it
+              its captured bytes, keeps the later mode, owner or label, and is
+              partial. When audit.rules was edited by hand after the Apply,
+              the rollback is partial and the edit is in audit.rules.prev
+              afterwards, whether that file was absent or present at capture.
+              When cmp does not work after an Apply that installed new rules,
+              augenrules --check cannot confirm audit.rules, the rollback's
+              reload installs, and the rollback is partial. When the mode of an
+              audit.rules.prev that was absent at capture changed after the
+              Apply created it, the rollback removes it and is clean. When the config became
+              immutable after the Apply, it is partial, says the reload did
+              not rewrite audit.rules, and claims no verified audit.rules.
+          references_constraints: [C-09]
           priority: critical
 
     depends_on:

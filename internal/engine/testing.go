@@ -17,7 +17,11 @@ type FakeTransport struct {
 	Results map[string]*api.CommandResult // command → result
 	// CCSensitive is returned by [FakeTransport.ControlChannelSensitive].
 	CCSensitive bool
-	closed      bool
+	// Respond, when set, answers a command that Results does not hold, for
+	// commands a test cannot spell out in advance. Returning false falls
+	// back to the default result.
+	Respond func(cmd string) (*api.CommandResult, bool)
+	closed  bool
 }
 
 // NewFakeTransport returns a transport whose [api.CommandResult] for
@@ -34,6 +38,11 @@ func (f *FakeTransport) Run(_ context.Context, cmd string) (*api.CommandResult, 
 	f.Runs = append(f.Runs, cmd)
 	if r, ok := f.Results[cmd]; ok {
 		return r, nil
+	}
+	if f.Respond != nil {
+		if r, ok := f.Respond(cmd); ok {
+			return r, nil
+		}
 	}
 	return &api.CommandResult{ExitCode: 0}, nil
 }

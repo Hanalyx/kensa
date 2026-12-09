@@ -93,16 +93,25 @@ test: build
 # the pidfd tests read as "reparented to init". TestInvoke_BuildsSudoArgv checks the argv a non-root caller
 # builds, so it is skipped here and runs in `make test`. internal/supplychain
 # needs git and curl, which the image lacks, and has no root-only test.
+#
+# The audit_rule_set tests that drive the installed augenrules skip where it
+# is missing. Here the pinned image gets the audit package (and diffutils,
+# whose cmp augenrules uses) in a build step
+# that has network, before the network-less run, and KENSA_REQUIRE_AUGENRULES
+# makes those tests fail instead of skip.
 ROOT_TEST_IMAGE ?= rockylinux/rockylinux:9@sha256:bb5755f96bec05ff26165e779ec843d7167544be9e50770508f307019a6d05c4
+ROOT_TEST_AUDIT_IMAGE ?= kensa-test-root-audit:local
 
 test-root: build
 	go mod download
+	printf 'FROM %s\nRUN dnf -y install audit diffutils && dnf clean all\n' '$(ROOT_TEST_IMAGE)' | docker build -q -t $(ROOT_TEST_AUDIT_IMAGE) -
 	docker run --rm --init --network none \
 		-v "$$(go env GOROOT)":/goroot:ro -v "$$(go env GOMODCACHE)":/gomod:ro \
 		-v "$(CURDIR)":/src -w /src \
 		-e GOROOT=/goroot -e GOMODCACHE=/gomod -e GOCACHE=/tmp/gocache \
 		-e GOFLAGS=-buildvcs=false -e GOPROXY=off -e GOTOOLCHAIN=local -e CGO_ENABLED=0 \
-		$(ROOT_TEST_IMAGE) sh -c 'test "$$(id -u)" = 0 && /goroot/bin/go test -count=1 -skip "^TestInvoke_BuildsSudoArgv$$" $$(/goroot/bin/go list ./internal/... | grep -v "/internal/supplychain$$")'
+		-e KENSA_REQUIRE_AUGENRULES=1 \
+		$(ROOT_TEST_AUDIT_IMAGE) sh -c 'test "$$(id -u)" = 0 && /goroot/bin/go test -count=1 -skip "^TestInvoke_BuildsSudoArgv$$" $$(/goroot/bin/go list ./internal/... | grep -v "/internal/supplychain$$")'
 
 # vuln runs govulncheck against the binary call graph. Track S S-005.
 #

@@ -8,8 +8,6 @@ import (
 	"testing"
 
 	"github.com/Hanalyx/kensa/api"
-	"github.com/Hanalyx/kensa/internal/agent/auditnl"
-	"github.com/Hanalyx/kensa/internal/engine"
 	"github.com/Hanalyx/kensa/internal/handlers/auditruleset"
 )
 
@@ -50,7 +48,9 @@ func bareLoad(runs []string) bool {
 // it. A persist_only -e 2 captured on a mutable host is rolled back as staged:
 // clean when the status reads enabled 1, partial when it reads 2 or cannot be
 // read. Without audit_immutable_at_capture an -e 2 captured on an immutable
-// host reads the status too, which gives a cautious partial.
+// host reads the status too, which gives a cautious partial. A shell rule
+// pre-state from then records no state for audit.rules or audit.rules.prev,
+// which its Apply's augenrules --load may have changed, so it is partial.
 //
 // @spec auditnl-rule-set
 // @ac AC-15
@@ -67,9 +67,12 @@ func TestRollback_PreStateFrom2a07253(t *testing.T) {
 			{"shell-persist-only-e2-mutable", "enabled 2", "No rules", true},
 			{"shell-persist-only-e2-mutable", "", "No rules", true},
 			{"shell-persist-only-e2-immutable", "enabled 2", "No rules", true},
-			{"shell-rule-mutable", "enabled 1", "No rules", false},
+			// A shell pre-state from that release records no state for
+			// audit.rules or audit.rules.prev, which its Apply's augenrules
+			// --load may have changed, so a rule rollback is never clean.
+			{"shell-rule-mutable", "enabled 1", "No rules", true},
 			{"shell-rule-mutable", "enabled 1", listed, true},
-			{"shell-rule-immutable", "enabled 2", "No rules", false},
+			{"shell-rule-immutable", "enabled 2", "No rules", true},
 			{"shell-rule-immutable", "enabled 2", listed, true},
 		}
 		for _, c := range shell {
@@ -77,7 +80,7 @@ func TestRollback_PreStateFrom2a07253(t *testing.T) {
 			if !ok {
 				t.Fatalf("fixture %s missing", c.name)
 			}
-			tp := engine.NewFakeTransport()
+			tp := shellFake()
 			if c.status == "" {
 				tp.Results["auditctl -s 2>/dev/null"] = &api.CommandResult{ExitCode: 1}
 			} else {
@@ -92,6 +95,9 @@ func TestRollback_PreStateFrom2a07253(t *testing.T) {
 			if rb.PartialRestore != c.partial || rb.Success == c.partial {
 				t.Errorf("%s (%q, %q): Success=%v Partial=%v detail=%q, want Partial=%v",
 					c.name, c.status, c.listing, rb.Success, rb.PartialRestore, rb.Detail, c.partial)
+			}
+			if strings.Contains(c.name, "shell-rule") && !strings.Contains(rb.Detail, "predates that record") {
+				t.Errorf("%s: detail %q does not say the pre-state predates the augenrules outputs record", c.name, rb.Detail)
 			}
 			if strings.Contains(c.name, "persist-only") || strings.Contains(c.name, "immutable") {
 				if bareLoad(tp.Runs) {
@@ -118,7 +124,7 @@ func TestRollback_PreStateFrom2a07253(t *testing.T) {
 			{"netlink-rule-immutable", 2, false},
 		}
 		for _, c := range netlink {
-			f := auditnl.NewFakeAudit()
+			f := fakeAudit()
 			f.Enabled = c.enabled
 			rb, err := auditruleset.New().Rollback(context.Background(), f, old[c.name])
 			if err != nil {
@@ -140,7 +146,7 @@ func TestRollback_PreStateFrom2a07253(t *testing.T) {
 // @ac AC-15
 func TestRollback_Netlink_AddedControlLineIsPartial(t *testing.T) {
 	t.Run("auditnl-rule-set/AC-15", func(t *testing.T) {
-		f := auditnl.NewFakeAudit()
+		f := fakeAudit()
 		f.Enabled = 1
 		pre := &api.PreState{Mechanism: "audit_rule_set", Capturable: true, Data: map[string]interface{}{
 			"path":             "/etc/audit/rules.d/99-kensa.rules",

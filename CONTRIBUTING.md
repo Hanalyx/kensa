@@ -30,7 +30,10 @@ make spec-sync        # spec + coverage gate (see "Spec before code")
 
 Some tests need root and skip under `make test`. Run them with
 `make test-root`, which needs Docker. It runs them as root inside a
-disposable container with no network. Never run the test suite as root on
+disposable container with no network. It first builds that container's
+image from a pinned Rocky Linux 9 image with the audit and diffutils packages added, which
+needs network, so the audit_rule_set tests that drive the real `augenrules`
+run there instead of skipping. Never run the test suite as root on
 your own machine, for example with `sudo go test`: some tests invoke the
 deadman's real commands, such as `systemctl` and `at`, and as root on a
 real host those commands run.

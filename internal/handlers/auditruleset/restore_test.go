@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/Hanalyx/kensa/api"
-	"github.com/Hanalyx/kensa/internal/agent/auditnl"
 	"github.com/Hanalyx/kensa/internal/engine"
 	"github.com/Hanalyx/kensa/internal/handlers/auditruleset"
 	"github.com/Hanalyx/kensa/internal/shellcapture"
@@ -38,7 +37,7 @@ func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''
 func TestRollback_Netlink_RestoresPriorFileBytes(t *testing.T) {
 	t.Run("handler-audit-rule-set/AC-07", func(t *testing.T) {
 		for name, prior := range priorFiles {
-			f := auditnl.NewFakeAudit()
+			f := fakeAudit()
 			f.Enabled = 1
 			f.Files[auditPath] = prior
 			h := auditruleset.New()
@@ -63,7 +62,7 @@ func TestRollback_Netlink_RestoresPriorFileBytes(t *testing.T) {
 
 // shellHost answers the shell rollback's read of the drop-in with current.
 func shellHost(current string, exists bool) *engine.FakeTransport {
-	tp := engine.NewFakeTransport()
+	tp := shellFake()
 	out := "__KENSA_ABSENT__"
 	if exists {
 		out = base64.StdEncoding.EncodeToString([]byte(current))
@@ -78,6 +77,13 @@ func shellHost(current string, exists bool) *engine.FakeTransport {
 func restoreCmd(t *testing.T, runs []string) string {
 	t.Helper()
 	for _, r := range runs {
+		// A rollback that handles the augenrules outputs runs the restore as
+		// the condition of an if.
+		if i := strings.Index(r, "\nif "); i >= 0 {
+			if j := strings.Index(r, "; then _krc=0; else _krc=$?; fi"); j > i {
+				return r[i+4 : j]
+			}
+		}
 		// The restore command follows the leaf guard (pathguard.Wrap): its
 		// last line is the restore itself.
 		if i := strings.Index(r, "\nkensa_guard_leaf "); i >= 0 {
@@ -103,10 +109,10 @@ func TestRollback_Shell_RestoresPriorFileBytes(t *testing.T) {
 		for name, prior := range priorFiles {
 			// What applyShell writes: the merge of the prior file and the rule.
 			merged := mergedForTest(prior)
-			pre := &api.PreState{Mechanism: "audit_rule_set", Data: map[string]interface{}{
+			pre := &api.PreState{Mechanism: "audit_rule_set", Data: auditruleset.WithSteadyOutputs(map[string]interface{}{
 				"path": auditPath, "file_existed": true, "prior_content": prior,
 				"file_added_lines": []string{restoreRule}, "persist_only": false,
-			}}
+			})}
 			tp := shellHost(merged, true)
 			if _, err := auditruleset.New().Rollback(context.Background(), tp, pre); err != nil {
 				t.Fatalf("%s: %v", name, err)
@@ -117,10 +123,10 @@ func TestRollback_Shell_RestoresPriorFileBytes(t *testing.T) {
 			}
 		}
 		// Kensa created the file: removed.
-		pre := &api.PreState{Mechanism: "audit_rule_set", Data: map[string]interface{}{
+		pre := &api.PreState{Mechanism: "audit_rule_set", Data: auditruleset.WithSteadyOutputs(map[string]interface{}{
 			"path": auditPath, "file_existed": false, "prior_content": "",
 			"file_added_lines": []string{restoreRule}, "persist_only": false,
-		}}
+		})}
 		tp := shellHost(mergedForTest(""), true)
 		if _, err := auditruleset.New().Rollback(context.Background(), tp, pre); err != nil {
 			t.Fatal(err)
@@ -134,7 +140,7 @@ func TestRollback_Shell_RestoresPriorFileBytes(t *testing.T) {
 // mergedForTest is what Apply writes for restoreRule over prior: Capture and
 // Apply on a netlink fake give the same bytes as the shell merge.
 func mergedForTest(prior string) string {
-	f := auditnl.NewFakeAudit()
+	f := fakeAudit()
 	f.Enabled = 2 // stage only: write the file, load nothing
 	f.Files[auditPath] = prior
 	params := api.Params{"rule": restoreRule, "persist_file": auditPath}
@@ -168,7 +174,7 @@ func TestRollback_KeepsCommentAddedAfterApply(t *testing.T) {
 				// the operator's line.
 				want = "# Managed by Kensa.\n" + note
 			}
-			f := auditnl.NewFakeAudit()
+			f := fakeAudit()
 			f.Enabled = 1
 			if prior != "" {
 				f.Files[auditPath] = prior
@@ -215,7 +221,7 @@ func TestRollback_KeepsSiblingAddedAfterApply(t *testing.T) {
 		afterSibling := mergedForTest(prior) + sibling + "\n"
 		want := prior + sibling + "\n"
 
-		f := auditnl.NewFakeAudit()
+		f := fakeAudit()
 		f.Enabled = 1
 		f.Files[auditPath] = prior
 		h := auditruleset.New()
@@ -235,10 +241,10 @@ func TestRollback_KeepsSiblingAddedAfterApply(t *testing.T) {
 			t.Errorf("netlink: file = %q, want %q", got, want)
 		}
 
-		spre := &api.PreState{Mechanism: "audit_rule_set", Data: map[string]interface{}{
+		spre := &api.PreState{Mechanism: "audit_rule_set", Data: auditruleset.WithSteadyOutputs(map[string]interface{}{
 			"path": auditPath, "file_existed": true, "prior_content": prior,
 			"file_added_lines": []string{restoreRule}, "persist_only": false,
-		}}
+		})}
 		tp := shellHost(afterSibling, true)
 		if _, err := auditruleset.New().Rollback(context.Background(), tp, spre); err != nil {
 			t.Fatal(err)
@@ -258,7 +264,7 @@ func TestRollback_KeepsSiblingAddedAfterApply(t *testing.T) {
 func TestRollback_Netlink_GoneFileAndEdit(t *testing.T) {
 	t.Run("handler-audit-rule-set/AC-07", func(t *testing.T) {
 		for name, after := range map[string]*string{"gone": nil, "edited": strPtr("# edited by the operator\n" + restoreRule + "\n")} {
-			f := auditnl.NewFakeAudit()
+			f := fakeAudit()
 			f.Enabled = 1
 			f.Files[auditPath] = "# operator\n"
 			h := auditruleset.New()

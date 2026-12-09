@@ -104,7 +104,7 @@ func TestRollback_Netlink_StagedRuleLoadedAtBoot(t *testing.T) {
 	t.Run("auditnl-rule-set/AC-10", func(t *testing.T) {
 		differ := 0
 		for _, r := range bootRows(t) {
-			f := auditnl.NewFakeAudit()
+			f := fakeAudit()
 			pre := stagedNetlink(t, f, r.source)
 			boot, err := auditnl.BuildRule(r.listed)
 			if err != nil {
@@ -171,7 +171,7 @@ func TestRollback_Netlink_StagedReadsFailClosed(t *testing.T) {
 		const excludeRule = "-a always,exclude -F msgtype=CWD"
 		run := func(name, source string, setup func(f *auditnl.FakeAuditTransport), wantPartial bool, wantDetail string) {
 			t.Helper()
-			f := auditnl.NewFakeAudit()
+			f := fakeAudit()
 			pre := stagedNetlink(t, f, source)
 			setup(f)
 			rb, err := auditruleset.New().Rollback(context.Background(), f, pre)
@@ -234,7 +234,7 @@ func TestRollback_Netlink_StagedImmutableDirective(t *testing.T) {
 		params := api.Params{"rule": "-e 2", "persist_file": "/etc/audit/rules.d/99-finalize.rules", "persist_only": true}
 		run := func(name string, atCapture int, after func(f *auditnl.FakeAuditTransport), wantPartial bool) {
 			t.Helper()
-			f := auditnl.NewFakeAudit()
+			f := fakeAudit()
 			f.Enabled = atCapture
 			h := auditruleset.New()
 			pre, err := h.Capture(context.Background(), f, params)
@@ -280,7 +280,7 @@ func (f *failingTransport) Run(ctx context.Context, cmd string) (*api.CommandRes
 func stagedShellPre(line string) *api.PreState {
 	return &api.PreState{
 		Mechanism: "audit_rule_set",
-		Data: map[string]interface{}{
+		Data: auditruleset.WithSteadyOutputs(map[string]interface{}{
 			"path":                       auditPath,
 			"file_existed":               false,
 			"prior_content":              "",
@@ -288,7 +288,7 @@ func stagedShellPre(line string) *api.PreState {
 			"persist_only":               false,
 			"immutable_staged":           true,
 			"audit_immutable_at_capture": true,
-		},
+		}),
 	}
 }
 
@@ -327,13 +327,13 @@ func TestRollback_Shell_StagedReadsFailClosed(t *testing.T) {
 				tp.Results["auditctl -l"] = &api.CommandResult{Stdout: "No rules\n"}
 			}, false, "no staged rule loaded"},
 		}
-		tp := &failingTransport{FakeTransport: engine.NewFakeTransport(), cmd: "auditctl -l"}
+		tp := &failingTransport{FakeTransport: shellFake(), cmd: "auditctl -l"}
 		rb, err := auditruleset.New().Rollback(context.Background(), tp, stagedShellPre(staged))
 		if err != nil || rb.Success || !rb.PartialRestore || !strings.Contains(rb.Detail, "could not be read") {
 			t.Errorf("auditctl -l transport error: err=%v Success=%v Partial=%v detail=%q", err, rb.Success, rb.PartialRestore, rb.Detail)
 		}
 		for _, c := range cases {
-			tp := engine.NewFakeTransport()
+			tp := shellFake()
 			c.setup(tp)
 			rb, err := auditruleset.New().Rollback(context.Background(), tp, stagedShellPre(staged))
 			if err != nil {
@@ -361,13 +361,13 @@ func TestRollback_Shell_CommittedStatusUnreadable(t *testing.T) {
 		pre := func(line string) *api.PreState {
 			return &api.PreState{
 				Mechanism: "audit_rule_set",
-				Data: map[string]interface{}{
+				Data: auditruleset.WithSteadyOutputs(map[string]interface{}{
 					"path":             auditPath,
 					"file_existed":     false,
 					"prior_content":    "",
 					"file_added_lines": []string{line},
 					"persist_only":     false,
-				},
+				}),
 			}
 		}
 		cases := []struct {
@@ -390,7 +390,7 @@ func TestRollback_Shell_CommittedStatusUnreadable(t *testing.T) {
 			}, false},
 		}
 		for _, c := range cases {
-			tp := engine.NewFakeTransport()
+			tp := shellFake()
 			tp.Results["auditctl -s 2>/dev/null"] = &api.CommandResult{ExitCode: 1}
 			c.setup(tp)
 			rb, err := auditruleset.New().Rollback(context.Background(), tp, pre(c.line))
@@ -426,7 +426,7 @@ func TestRollback_Netlink_CommittedRuleReloadedAtBoot(t *testing.T) {
 				continue
 			}
 			checked++
-			f := auditnl.NewFakeAudit()
+			f := fakeAudit()
 			f.Enabled = 1
 			h := auditruleset.New()
 			params := api.Params{"rule": r.source, "persist_file": auditPath}
@@ -469,7 +469,7 @@ func shellPre(line string, flags ...string) *api.PreState {
 	for _, f := range flags {
 		data[f] = true
 	}
-	return &api.PreState{Mechanism: "audit_rule_set", Data: data}
+	return &api.PreState{Mechanism: "audit_rule_set", Data: auditruleset.WithSteadyOutputs(data)}
 }
 
 // A persist_only directive over the shell path is staged on any host. Its
@@ -485,7 +485,7 @@ func TestRollback_Shell_PersistOnlyAndControlLines(t *testing.T) {
 	t.Run("auditnl-rule-set/AC-14", func(t *testing.T) {
 		h := auditruleset.New()
 		params := api.Params{"rule": "-e 2", "persist_file": "/etc/audit/rules.d/99-finalize.rules", "persist_only": true}
-		tp := engine.NewFakeTransport()
+		tp := shellFake()
 		tp.Results["auditctl -s 2>/dev/null"] = &api.CommandResult{Stdout: "enabled 1\nfailure 1\n"}
 		pre, err := h.Capture(context.Background(), tp, params)
 		if err != nil {
@@ -506,7 +506,7 @@ func TestRollback_Shell_PersistOnlyAndControlLines(t *testing.T) {
 			{"rebooted into enabled 2", &api.CommandResult{Stdout: "enabled 2\n"}, true},
 			{"status unreadable", &api.CommandResult{ExitCode: 1}, true},
 		} {
-			rt := engine.NewFakeTransport()
+			rt := shellFake()
 			rt.Results["auditctl -s 2>/dev/null"] = c.status
 			rt.Results["auditctl -l"] = &api.CommandResult{Stdout: "No rules\n"}
 			rb, err := h.Rollback(context.Background(), rt, pre)
@@ -526,7 +526,7 @@ func TestRollback_Shell_PersistOnlyAndControlLines(t *testing.T) {
 			"staged":    shellPre("-b 8192", "immutable_staged", "audit_immutable_at_capture"),
 			"committed": shellPre("-b 8192"),
 		} {
-			rt := engine.NewFakeTransport()
+			rt := shellFake()
 			rt.Results["auditctl -s 2>/dev/null"] = &api.CommandResult{Stdout: "enabled 1\n"}
 			rt.Results["auditctl -l"] = &api.CommandResult{Stdout: "No rules\n"}
 			rb, err := h.Rollback(context.Background(), rt, pre)
@@ -559,7 +559,7 @@ func TestRollback_Shell_CommittedMutableVerifiesListing(t *testing.T) {
 			{"unreadable listed line", "-x something unexpected", true},
 			{"rule gone", "-a always,exit -F arch=b64 -S chmod -F key=other", false},
 		} {
-			tp := engine.NewFakeTransport()
+			tp := shellFake()
 			tp.Results["auditctl -s 2>/dev/null"] = &api.CommandResult{Stdout: "enabled 1\n"}
 			tp.Results["auditctl -l"] = &api.CommandResult{Stdout: c.listing + "\n"}
 			measuredHost(tp, added, listed)
@@ -590,7 +590,7 @@ func TestRollback_Netlink_StagedWatchTypeChangedSinceBoot(t *testing.T) {
 			{"-a always,exit -S all -F dir=/var/run/faillock -F perm=wa -F key=logins", "missing"},
 			{"-a always,exit -S all -F dir=/var/run/faillock -F perm=wa -F key=logins", "other"},
 		} {
-			f := auditnl.NewFakeAudit()
+			f := fakeAudit()
 			pre := stagedNetlink(t, f, staged)
 			w, err := auditnl.BuildRule(c.boot)
 			if err != nil {
@@ -620,7 +620,7 @@ func TestRollback_Netlink_StagedWatchTypeChangedSinceBoot(t *testing.T) {
 func TestRollback_Shell_StatusWithoutEnabledLine(t *testing.T) {
 	t.Run("auditnl-rule-set/AC-12", func(t *testing.T) {
 		const added = "-a always,exit -F arch=b64 -S execve -k exec"
-		tp := engine.NewFakeTransport()
+		tp := shellFake()
 		tp.Results["auditctl -s 2>/dev/null"] = &api.CommandResult{Stdout: "garbage\n"}
 		tp.Results["auditctl -l"] = &api.CommandResult{ExitCode: 1}
 		rb, err := auditruleset.New().Rollback(context.Background(), tp, shellPre(added))
@@ -643,17 +643,17 @@ func TestRollback_Shell_StatusWithoutEnabledLine(t *testing.T) {
 func TestRollback_Netlink_CommittedUnrenderedList(t *testing.T) {
 	t.Run("auditnl-rule-set/AC-11", func(t *testing.T) {
 		const excludeRule = "-a always,exclude -F msgtype=CWD"
-		f := auditnl.NewFakeAudit()
+		f := fakeAudit()
 		f.Enabled = 1
 		loadWire(f, corrupt(t, excludeRule, 5))
-		pre := &api.PreState{Mechanism: "audit_rule_set", Capturable: true, Data: map[string]interface{}{
+		pre := &api.PreState{Mechanism: "audit_rule_set", Capturable: true, Data: auditruleset.WithSteadyOutputs(map[string]interface{}{
 			"path":             auditPath,
 			"file_existed":     false,
 			"prior_content":    "",
 			"added_rules":      []interface{}{excludeRule},
 			"file_added_lines": []interface{}{excludeRule},
 			"persist_only":     false,
-		}}
+		})}
 		rb, err := auditruleset.New().Rollback(context.Background(), f, pre)
 		if err != nil {
 			t.Fatal(err)
@@ -687,7 +687,7 @@ func TestRollback_Netlink_FieldOperators(t *testing.T) {
 			text, _ := auditnl.RuleText(w)
 
 			// Staged: loaded at boot.
-			f := auditnl.NewFakeAudit()
+			f := fakeAudit()
 			pre := stagedNetlink(t, f, line)
 			loadWire(f, w)
 			answerProbe(f, "4.0.3", line, text)
@@ -700,7 +700,7 @@ func TestRollback_Netlink_FieldOperators(t *testing.T) {
 			}
 
 			// Committed: a kernel that keeps the rule after DeleteRule.
-			f = auditnl.NewFakeAudit()
+			f = fakeAudit()
 			f.Enabled = 1
 			h := auditruleset.New()
 			params := api.Params{"rule": line, "persist_file": auditPath}
@@ -733,7 +733,7 @@ func TestRollback_Netlink_FieldOperators(t *testing.T) {
 func TestRollback_Shell_ControlFlagInRuleLine(t *testing.T) {
 	t.Run("auditnl-rule-set/AC-16", func(t *testing.T) {
 		const line = "-a always,exit -F arch=b64 -S execve -k k -b 8192"
-		tp := engine.NewFakeTransport()
+		tp := shellFake()
 		tp.Results["auditctl -l"] = &api.CommandResult{Stdout: "No rules\n"}
 		rb, err := auditruleset.New().Rollback(context.Background(), tp, stagedShellPre(line))
 		if err != nil {

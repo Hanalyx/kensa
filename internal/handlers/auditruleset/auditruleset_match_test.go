@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/Hanalyx/kensa/api"
-	"github.com/Hanalyx/kensa/internal/engine"
 	"github.com/Hanalyx/kensa/internal/handlers/auditruleset"
 )
 
@@ -14,7 +13,7 @@ import (
 // onDisk, and reports whether the duplicate guard refused it.
 func applyAgainstRulesD(t *testing.T, rule, onDisk string) (refused bool, detail string) {
 	t.Helper()
-	tp := engine.NewFakeTransport()
+	tp := shellFake()
 	tp.Results[scanCmd] = &api.CommandResult{Stdout: onDisk + "\n"}
 	measuredHost(tp, rule, onDisk)
 	res, err := auditruleset.New().Apply(context.Background(), tp,
@@ -89,19 +88,19 @@ func TestRollback_Shell_StagedVerdictUsesKernelRule(t *testing.T) {
 			{"an unrelated rule loaded", "-a always,exit -F arch=b64 -S chown -F auid>=1000 -F auid!=-1 -F key=perm_mod", false},
 		}
 		for _, c := range cases {
-			tp := engine.NewFakeTransport()
+			tp := shellFake()
 			tp.Results["auditctl -l"] = &api.CommandResult{Stdout: c.loaded + "\n"}
 			measuredHost(tp, staged, c.loaded)
 			pre := &api.PreState{
 				Mechanism: "audit_rule_set",
-				Data: map[string]interface{}{
+				Data: auditruleset.WithSteadyOutputs(map[string]interface{}{
 					"path":             auditPath,
 					"file_existed":     false,
 					"prior_content":    "",
 					"file_added_lines": []string{staged},
 					"persist_only":     false,
 					"immutable_staged": true,
-				},
+				}),
 			}
 			rb, err := auditruleset.New().Rollback(context.Background(), tp, pre)
 			if err != nil {
@@ -127,19 +126,19 @@ func TestRollback_Shell_StagedVerdictUsesKernelRule(t *testing.T) {
 // @ac AC-06
 func TestRollback_Shell_StagedWatchTrailingSlash(t *testing.T) {
 	t.Run("check-audit-rule-match/AC-06", func(t *testing.T) {
-		tp := engine.NewFakeTransport()
+		tp := shellFake()
 		tp.Results["auditctl -l"] = &api.CommandResult{Stdout: "-w /etc/sudoers.d -p wa -k identity\n"}
 		measuredHost(tp, "-w /etc/sudoers.d/ -p wa -k identity", "-w /etc/sudoers.d -p wa -k identity")
 		pre := &api.PreState{
 			Mechanism: "audit_rule_set",
-			Data: map[string]interface{}{
+			Data: auditruleset.WithSteadyOutputs(map[string]interface{}{
 				"path":             auditPath,
 				"file_existed":     false,
 				"prior_content":    "",
 				"file_added_lines": []string{"-w /etc/sudoers.d/ -p wa -k identity"},
 				"persist_only":     false,
 				"immutable_staged": true,
-			},
+			}),
 		}
 		rb, err := auditruleset.New().Rollback(context.Background(), tp, pre)
 		if err != nil {

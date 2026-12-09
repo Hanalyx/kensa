@@ -500,6 +500,41 @@ any pair).
   refuses replacing a file carrying extended attributes now also sees an
   attribute whose name is not valid UTF-8.
 
+- **For an `audit_rule_set` rule that is not `persist_only`, a direct-SSH
+  rollback no longer reports success unless `/etc/audit/audit.rules` and
+  `audit.rules.prev` read back as they were before the remediation.** The
+  change applies on every host; it was tested live on Rocky Linux 8.10 and
+  9.8, with SELinux enforcing, and on Ubuntu 26.04. The rollback never
+  writes the content, owner or group of
+  `audit.rules`. It gives back the mode and SELinux label of `audit.rules`
+  when the value just before the rollback's reload is the captured one, or
+  is the value that reload set when it installed new rules; otherwise it
+  keeps that value and reports a partial restore. It gives back the bytes of
+  an `audit.rules.prev` that existed before when, just before the reload,
+  that file holds what capture recorded for it or for `audit.rules` and, if
+  the reload installed new rules, `augenrules --check` had found
+  `audit.rules` to be what `rules.d` compiles to. Otherwise it leaves the
+  file as the reload wrote it and reports a partial restore: a hand edit
+  made to `audit.rules` after the remediation is kept there, and bytes that
+  something else had put in `audit.rules.prev` are lost when the reload
+  installs new rules. It does not change the mode, owner or SELinux label of
+  an `audit.rules.prev` that existed before; a change to them is kept and
+  reported. It removes an `audit.rules.prev` that did not exist before when,
+  just before the reload, the file is absent or holds what capture recorded
+  for `audit.rules`, under the same `augenrules --check` condition, whatever
+  its mode, owner or label. The remediation now records both files first,
+  and is refused before any change when it cannot read them or, with SELinux
+  active, cannot read their SELinux label as a context. The rollback is
+  clean only when it kept nothing and a read-back finds both files with the
+  bytes, mode, owner and label they had at capture; otherwise it reports a
+  partial restore that names the difference. A rule with more than one
+  `audit_rule_set` step, and `kensa rollback --start` of a session with two
+  or more direct-SSH `audit_rule_set` transactions, which it rolls back
+  oldest first, now report a partial restore for each of those rollbacks. A
+  shell-path rollback of an `audit_rule_set` transaction that an earlier
+  release recorded, for a rule that is not `persist_only`, now reports a
+  partial restore, because that release did not record these files.
+
 - **`Kensa.Remediate` transactions now carry their host and fleet, so
   `kensa recover --host` finds an interrupted one; `Service.RemediateWithProgress`
   transactions now also carry the fleet.** The scanner `pkg/kensa` wires into `api.Kensa`

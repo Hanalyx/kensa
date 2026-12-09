@@ -1,7 +1,9 @@
 // Package auditruleset implements the audit_rule_set handler:
 // write an audit rule to /etc/audit/rules.d/ and load it into the kernel.
 // Capture records whether the rule file existed and its prior content for
-// rollback. Spec: specs/handlers/audit_rule_set.spec.yaml.
+// rollback, and the state of /etc/audit/audit.rules and audit.rules.prev,
+// which the shell path's augenrules --load rewrites (outputs.go). Spec:
+// specs/handlers/audit_rule_set.spec.yaml.
 //
 // Dual path: when the transport implements auditnl.AuditTransport (agent
 // mode with AUDIT netlink available) the handler loads each rule line into
@@ -277,7 +279,7 @@ func (h *Handler) Apply(ctx context.Context, transport api.Transport, params api
 		}
 		// Netlink unavailable (no privilege / immutable audit) → shell.
 	}
-	return h.applyShell(ctx, transport, p)
+	return h.applyShell(ctx, transport, p, pre)
 }
 
 // guardConflict returns a non-nil, Success=false StepResult when applying this
@@ -671,8 +673,19 @@ func (h *Handler) stagePersistNetlink(ctx context.Context, at auditnl.AuditTrans
 // applyShell merges the rule into the drop-in and reloads via augenrules. It
 // reads the current file first so a rule sharing a CIS-grouped file (e.g.
 // 50-privileged.rules) merges in rather than overwriting its siblings.
-func (h *Handler) applyShell(ctx context.Context, transport api.Transport, p *Params) (*api.StepResult, error) {
+func (h *Handler) applyShell(ctx context.Context, transport api.Transport, p *Params, pre *api.PreState) (*api.StepResult, error) {
 	path := p.RuleFile
+
+	// Every shell Apply but persist_only runs augenrules --load, which writes
+	// /etc/audit/audit.rules and audit.rules.prev. Capture records them on
+	// both paths; a pre-state that does not (one built some other way) could
+	// not restore them, so refuse before any change.
+	if pre != nil && pre.Data != nil && !p.PersistOnly {
+		if _, oerr := capturedOutputs(pre.Data); oerr != nil {
+			return &api.StepResult{Success: false, Detail: fmt.Sprintf(
+				"audit_rule_set: not applied: augenrules --load would change %s, and %v", strings.Join(augenrulesOutputs, " and "), oerr)}, nil
+		}
+	}
 
 	existing, rerr := h.readFileShell(ctx, transport, path)
 	if rerr != nil {
@@ -713,7 +726,7 @@ func (h *Handler) applyShell(ctx context.Context, transport api.Transport, p *Pa
 			"printf '%%s' %s > %s && { augenrules --load >/dev/null 2>&1 || true; }",
 			shellEscape(merged), shellEscape(path),
 		)
-		cmd = pathguard.Wrap(cmd, pathguard.Leaf(path))
+		cmd = pathguard.Wrap(cmd, outputsGuard(), pathguard.Leaf(path))
 		res, err := transport.Run(ctx, cmd)
 		if err != nil {
 			return nil, fmt.Errorf("audit_rule_set: staged apply transport error: %w", err)
@@ -735,7 +748,7 @@ func (h *Handler) applyShell(ctx context.Context, transport api.Transport, p *Pa
 		"printf '%%s' %s > %s && augenrules --load",
 		shellEscape(merged), shellEscape(path),
 	)
-	cmd = pathguard.Wrap(cmd, pathguard.Leaf(path))
+	cmd = pathguard.Wrap(cmd, outputsGuard(), pathguard.Leaf(path))
 	res, err := transport.Run(ctx, cmd)
 	if err != nil {
 		return nil, fmt.Errorf("audit_rule_set: apply transport error: %w", err)
@@ -784,14 +797,15 @@ func (h *Handler) readFileShellExists(ctx context.Context, transport api.Transpo
 
 // Capture records whether the rule file existed and its prior content,
 // plus (on the netlink path) which of the rule's lines are NOT already
-// loaded in the kernel — the set Rollback will unload.
+// loaded in the kernel — the set Rollback will unload — and, unless the rule
+// is persist_only, the state of the augenrules outputs (recordOutputs).
 func (h *Handler) Capture(ctx context.Context, transport api.Transport, params api.Params) (*api.PreState, error) {
 	p, err := decodeParams(params)
 	if err != nil {
 		return nil, err
 	}
 	if at, ok := transport.(auditnl.AuditTransport); ok {
-		pre, err := h.captureNetlink(ctx, at, p)
+		pre, err := h.captureNetlink(ctx, transport, at, p)
 		if !errors.Is(err, auditnl.ErrAuditUnavailable) {
 			return pre, err
 		}
@@ -803,7 +817,7 @@ func (h *Handler) Capture(ctx context.Context, transport api.Transport, params a
 // captureNetlink records the file state and the added_rules set (rule
 // lines not already loaded — by wire-format equality against the kernel's
 // current rule list).
-func (h *Handler) captureNetlink(ctx context.Context, at auditnl.AuditTransport, p *Params) (*api.PreState, error) {
+func (h *Handler) captureNetlink(ctx context.Context, transport api.Transport, at auditnl.AuditTransport, p *Params) (*api.PreState, error) {
 	c, err := at.AuditClient()
 	if err != nil {
 		return nil, err
@@ -849,7 +863,15 @@ func (h *Handler) captureNetlink(ctx context.Context, at auditnl.AuditTransport,
 	// Which of this rule's lines are NOT already in the drop-in — the lines
 	// Apply will add and Rollback must remove (leaving any sibling's lines).
 	_, fileAdded := mergeRuleLines(content, auditnl.RuleLines(p.Rule))
-	return h.preState(p, existed, content, added, fileAdded, staged, immutableStaged), nil
+	pre := h.preState(p, existed, content, added, fileAdded, staged, immutableStaged)
+	// A netlink Apply runs no augenrules, but a rollback falls back to the
+	// shell path, whose augenrules --load rewrites /etc/audit/audit.rules and
+	// audit.rules.prev, when netlink cannot be opened then. Record both, or
+	// refuse before any change, as captureShell does.
+	if err := recordOutputs(ctx, transport, p, pre); err != nil {
+		return nil, err
+	}
+	return pre, nil
 }
 
 // captureShell records whether the rule file existed and its content.
@@ -880,7 +902,29 @@ func (h *Handler) captureShell(ctx context.Context, transport api.Transport, p *
 	// applyShell stages a persist_only directive on any host, as the netlink
 	// path does, so mark that staged too.
 	immutable := auditImmutableShell(ctx, transport)
-	return h.preState(p, fileExisted, priorContent, nil, fileAdded, immutable || p.PersistOnly, immutable), nil
+	pre := h.preState(p, fileExisted, priorContent, nil, fileAdded, immutable || p.PersistOnly, immutable)
+	// augenrules --load, which the shell Apply and Rollback run, rewrites
+	// /etc/audit/audit.rules and writes /etc/audit/audit.rules.prev. Record
+	// both, or refuse before any change.
+	if err := recordOutputs(ctx, transport, p, pre); err != nil {
+		return nil, err
+	}
+	return pre, nil
+}
+
+// recordOutputs adds the state of the augenrules outputs to pre, or returns
+// ErrCaptureIncomplete when it cannot be read. A persist_only Apply and its
+// rollback run no augenrules on either path, so they need no record.
+func recordOutputs(ctx context.Context, transport api.Transport, p *Params, pre *api.PreState) error {
+	if p.PersistOnly {
+		return nil
+	}
+	outputs, err := readOutputs(ctx, transport)
+	if err != nil {
+		return fmt.Errorf("audit_rule_set: %v: %w", err, api.ErrCaptureIncomplete)
+	}
+	pre.Data[outputsKey] = outputsData(outputs)
+	return nil
 }
 
 // preState builds the canonical PreState. added is the netlink-path set of
@@ -1038,7 +1082,7 @@ func (h *Handler) Rollback(ctx context.Context, transport api.Transport, pre *ap
 		}
 		// Netlink unavailable → shell rollback.
 	}
-	return h.rollbackShell(ctx, transport, path, prior, fileAdded, immutableStaged, persistOnly, capturedImmutable(pre.Data))
+	return h.rollbackShell(ctx, transport, path, prior, fileAdded, immutableStaged, persistOnly, capturedImmutable(pre.Data), pre.Data)
 }
 
 // priorFile is the drop-in as capture recorded it.
@@ -1174,11 +1218,58 @@ func (h *Handler) rollbackNetlink(ctx context.Context, transport api.Transport, 
 
 // rollbackShell restores the drop-in from the capture (restoreFile), which
 // keeps any sibling rule's lines in a shared file, then reloads augenrules.
-func (h *Handler) rollbackShell(ctx context.Context, transport api.Transport, path string, prior priorFile, fileAdded []string, immutableStaged, persistOnly, wasImmutable bool) (*api.RollbackResult, error) {
+// The same command handles /etc/audit/audit.rules and audit.rules.prev,
+// which that reload rewrites (rollbackScript), and a read-back decides
+// whether they are where a rollback should leave them (judgeOutputs). A
+// malformed record refuses before any change. A pre-state from before the
+// record keeps the recompiled audit.rules, leaves audit.rules.prev as the
+// reload wrote it, and is never clean.
+func (h *Handler) rollbackShell(ctx context.Context, transport api.Transport, path string, prior priorFile, fileAdded []string, immutableStaged, persistOnly, wasImmutable bool, data map[string]interface{}) (*api.RollbackResult, error) {
 	current, exists, rerr := h.readFileShellExists(ctx, transport, path)
 	if rerr != nil {
 		return nil, rerr
 	}
+	if persistOnly {
+		// No augenrules runs, in the Apply or here.
+		res, _, err := h.reloadShell(ctx, transport, path, current, exists, prior, fileAdded, immutableStaged, persistOnly, wasImmutable, nil)
+		return res, err
+	}
+	want, oerr := capturedOutputs(data)
+	if oerr != nil && !errors.Is(oerr, errNoOutputs) {
+		return &api.RollbackResult{
+			Success:    false,
+			Detail:     fmt.Sprintf("audit_rule_set: rollback refused before any change: %v", oerr),
+			ExecutedAt: time.Now().UTC(),
+		}, nil
+	}
+	res, out, err := h.reloadShell(ctx, transport, path, current, exists, prior, fileAdded, immutableStaged, persistOnly, wasImmutable, want)
+	if err != nil {
+		return nil, err
+	}
+	if want == nil {
+		return withOutputs(res, fmt.Sprintf("the pre-state records no state for %s (it predates that record): %s was compiled from the restored rules.d and %s was left as the reload wrote it",
+			strings.Join(augenrulesOutputs, " or "), compiledRules, previousRules), false), nil
+	}
+	after, aerr := readOutputs(ctx, transport)
+	detail, ok := judgeOutputs(out, want, after, aerr)
+	return withOutputs(res, detail, ok), nil
+}
+
+// reloadShell is the shell rollback once the drop-in has been read: it
+// restores the drop-in, reloads augenrules unless the Apply was persist_only,
+// and decides the verdict from the live audit state. With outputs, the
+// command is rollbackScript around the restore and reload; its stdout is
+// returned for judgeOutputs.
+func (h *Handler) reloadShell(ctx context.Context, transport api.Transport, path, current string, exists bool, prior priorFile, fileAdded []string, immutableStaged, persistOnly, wasImmutable bool, outputs []outputState) (*api.RollbackResult, string, error) {
+	res, err := h.reloadShellRun(ctx, transport, path, current, exists, prior, fileAdded, immutableStaged, persistOnly, outputs)
+	if err != nil {
+		return nil, "", err
+	}
+	return h.reloadVerdict(ctx, transport, path, fileAdded, immutableStaged, wasImmutable, res), res.Stdout, nil
+}
+
+// reloadShellRun builds and runs the rollback's restore-and-reload command.
+func (h *Handler) reloadShellRun(ctx context.Context, transport api.Transport, path, current string, exists bool, prior priorFile, fileAdded []string, immutableStaged, persistOnly bool, outputs []outputState) (*api.CommandResult, error) {
 	// For a staged rollback the drop-in removal IS the complete restore (nothing
 	// was loaded), and augenrules --load fails on the immutable kernel — so
 	// tolerate the load failure exactly as the staged apply path (applyShell)
@@ -1204,18 +1295,30 @@ func (h *Handler) rollbackShell(ctx context.Context, transport api.Transport, pa
 			shellEscape(r.content), shellEscape(path), augenrules,
 		)
 	}
-	cmd = pathguard.Wrap(cmd, pathguard.Leaf(path))
-
+	switch {
+	case augenrules == "":
+		cmd = pathguard.Wrap(cmd, pathguard.Leaf(path))
+	case outputs != nil:
+		cmd = pathguard.Wrap(rollbackScript(cmd, outputs), outputsGuard(), pathguard.Leaf(path))
+	default:
+		cmd = pathguard.Wrap(cmd, outputsGuard(), pathguard.Leaf(path))
+	}
 	res, err := transport.Run(ctx, cmd)
 	if err != nil {
 		return nil, fmt.Errorf("audit_rule_set: rollback transport error: %w", err)
 	}
+	return res, nil
+}
+
+// reloadVerdict decides the rollback's verdict on the drop-in and the live
+// audit state once the restore-and-reload command has run.
+func (h *Handler) reloadVerdict(ctx context.Context, transport api.Transport, path string, fileAdded []string, immutableStaged, wasImmutable bool, res *api.CommandResult) *api.RollbackResult {
 	if !res.OK() {
 		return &api.RollbackResult{
 			Success:    false,
 			Detail:     fmt.Sprintf("audit_rule_set: rollback failed (exit %d): %s", res.ExitCode, strings.TrimSpace(res.Stderr)),
 			ExecutedAt: time.Now().UTC(),
-		}, nil
+		}
 	}
 	// Staged transaction: the drop-in is removed (won't reload next reboot). If
 	// the host rebooted before this rollback, auditd loaded the rule into the
@@ -1229,7 +1332,7 @@ func (h *Handler) rollbackShell(ctx context.Context, transport api.Transport, pa
 		if !wasImmutable && stagedImmutableDirective(fileAdded) {
 			bootImmutable, bootErr = auditStatusShell(ctx, transport)
 		}
-		return stagedVerdict(ctx, transport, path, fileAdded, listed, lerr, bootImmutable, bootErr, "shell"), nil
+		return stagedVerdict(ctx, transport, path, fileAdded, listed, lerr, bootImmutable, bootErr, "shell")
 	}
 	// augenrules --load exited cleanly, but on an immutable audit config
 	// (enabled 2) the kernel silently refuses live rule changes — a rule that
@@ -1242,12 +1345,12 @@ func (h *Handler) rollbackShell(ctx context.Context, transport api.Transport, pa
 			PartialRestore: true,
 			Detail:         fmt.Sprintf("audit_rule_set: restored %s but audit config is immutable (enabled 2); live ruleset unchanged until reboot", path),
 			ExecutedAt:     time.Now().UTC(),
-		}, nil
+		}
 	}
 	// augenrules --load removes a rule from the kernel only when the compiled
 	// rules start with -D, so its exit alone does not show the rule is gone.
 	// Verify through the listing whether or not the status could be read.
-	return verifyUnloadedShell(ctx, transport, path, fileAdded, serr), nil
+	return verifyUnloadedShell(ctx, transport, path, fileAdded, serr)
 }
 
 // verifyUnloadedShell finishes a committed shell rollback on a config that
