@@ -4,12 +4,16 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/handler"
+	"github.com/Hanalyx/kensa/internal/store"
 )
 
 // eventCount counts the rollback_events rows of id, by source.
@@ -387,5 +391,61 @@ func TestAnAcceptanceRerunThatEndsAsResidueSaysSo(t *testing.T) {
 				t.Errorf("accepted_partial rows = %d, want 0", n)
 			}
 		})
+	}
+}
+
+// A transaction that also holds a step no rollback restores is not offered
+// the acceptance: its audit partial that kept the outputs is returned as
+// it is, with no kept_outputs row and no accept command, the transaction
+// keeps its status, and --accept-kept-outputs is refused before any change.
+// Accepting it as final would release older rollbacks over the step left
+// in place.
+//
+// @spec cli-rollback-session-aware
+// @ac AC-25
+func TestAKeptPartialBesideAStepNoRollbackRestoresIsNotOffered(t *testing.T) {
+	t.Run("cli-rollback-session-aware/AC-25", func(t *testing.T) {})
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "s.db")
+	s, err := store.OpenSQLite(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	audit := &FakeHandler{HandlerName: "audit_rule_set", IsCapturable: true}
+	reg := handler.NewRegistry()
+	reg.Register(audit)
+	reg.Register(&FakeHandler{HandlerName: "command_exec", IsCapturable: false})
+	e := New(WithStore(s), WithRegistry(reg))
+	f := &gateFixture{ctx: ctx, path: path, s: s, e: e, handlers: map[string]*FakeHandler{"audit_rule_set": audit}}
+	txn := &api.Transaction{ID: uuid.New(), HostID: "web1", RuleID: "rule-audit+cmd", StartedAt: time.Now().UTC(),
+		Steps: []api.Step{{Index: 0, Mechanism: "audit_rule_set"}, {Index: 1, Mechanism: "command_exec"}}}
+	if res, err := e.Run(ctx, NewFakeTransport(), txn, false); err != nil || res.Status != api.StatusCommitted {
+		t.Fatalf("fixture transaction did not commit: %+v, %v", res, err)
+	}
+	rec, err := s.Get(ctx, txn.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.keptPartial(true, false, false)
+	res, err := e.RollbackTransaction(ctx, NewFakeTransport(), rec)
+	if err != nil || res == nil || res.Success || !res.PartialRestore {
+		t.Fatalf("not a partial: %+v, %v", res, err)
+	}
+	if strings.Contains(res.Detail, "--accept-kept-outputs") {
+		t.Errorf("the partial offers the acceptance: %s", res.Detail)
+	}
+	if n := f.eventCount(t, rec.ID, store.SourceKeptOutputs); n != 0 {
+		t.Errorf("%d kept_outputs row(s) recorded", n)
+	}
+	if f.status(t, rec.ID) != string(api.StatusCommitted) {
+		t.Errorf("status changed: %s", f.status(t, rec.ID))
+	}
+	calls, rows := audit.RollbackCalls, f.eventCount(t, rec.ID, "")
+	if _, err := e.RollbackTransaction(WithKeptOutputsAccepted(ctx, rec.ID), NewFakeTransport(), rec); !errors.Is(err, ErrNoKeptOutputs) {
+		t.Errorf("the acceptance was not refused: %v", err)
+	}
+	if audit.RollbackCalls != calls || f.eventCount(t, rec.ID, "") != rows || f.eventCount(t, rec.ID, store.SourceAcceptedPartial) != 0 {
+		t.Error("the refused acceptance reached the handler or wrote a row")
 	}
 }
