@@ -2014,9 +2014,9 @@ Roll back transactions using captured pre-state. Pick ONE mode:
   --accept-unrestorable ID[,ID]
                           with --start or --txn: roll back past these
                           newer transactions, exactly as the refusal
-                          names them, which ran steps Kensa cannot
-                          restore; the rollback may write over them and
-                          is reported partial
+                          names them, which may hold changes no
+                          rollback restores; the rollback may write over
+                          them and is reported partial
 
 A rollback is refused before any step is undone when a newer transaction
 recorded under the same host name holds a change Kensa can restore, read
@@ -2025,19 +2025,17 @@ first. It is also refused when every restorable step the transaction
 applied is already restored, by its run's own rollback or an earlier one
 (a rolled back or recovered transaction counts only when its safety
 record is clear). With --txn in agent mode, the agent is started before
-these refusals. A rollback is also refused when a newer transaction
-on the host holds a change no rollback restores (a command_exec, for one,
-even one recorded as failed or finished by kensa recover, or a step
-recorded as failed after it may have written) that the rollback may
-write over; the
-refusal names the command with --accept-unrestorable that rolls it back
-anyway, reported partial.
-A partial rollback
-of audit_rule_set, sysctl_set, mount_option_set or kernel_module_disable
-on a clear record, with no step failed, that restored the files the
-change wrote is kept as "files restored; running state not reconciled":
---start goes on to the older transactions, and no later rollback restores
-those files again.
+these refusals. A rollback is also refused when a newer transaction on
+the host may hold a change no rollback restores (a command_exec, for
+one, even one recorded as failed, finished by kensa recover, or stopped
+before its first step; or a step recorded as failed after it may have
+written) that the rollback may write over; the refusal names the command
+with --accept-unrestorable that rolls it back anyway, reported partial.
+A partial rollback of audit_rule_set, sysctl_set, mount_option_set or
+kernel_module_disable on a clear record, with no step failed, that
+restored the files the change wrote is kept as "files restored; running
+state not reconciled": --start goes on to the older transactions, and no
+later rollback restores those files again.
 
   --detail                modifier: per-step breakdown (composes with
                           --list and --info; not --start or --txn)

@@ -43,42 +43,56 @@ func (f *gateFixture) runFailing(t *testing.T, host, m string, transactional boo
 
 // A newer capturable step recorded as failed may have written before it
 // failed, and no rollback restores a failed step: an older rollback whose
-// saved state it may have changed is refused before any change, as for a
+// saved state it may have written is refused before any change, as for a
 // step Kensa cannot restore, whether the newer run was transactional (and
-// rolled its other steps back) or not. It may have changed the saved state
-// when both are of one mechanism, or when the paths they name or write
-// overlap; a failed step that a rollback did restore, and one on an
-// unrelated resource, do not count. Accepted by name, the older rollback
-// runs and is partial.
+// rolled its other steps back) or not. It may have written the saved state
+// when a path one names is, contains or lies under a path the other names
+// (with /etc/fstab for mount_option_set), or when both name the same
+// resource no path names (a sysctl key), or, for config_set and
+// mount_option_set against their own kind, the same line. A step on another
+// file, key or mount does not count, and a mount point is not a path the
+// step writes. A failed step a rollback_events row records as restored does
+// not count; no shipped handler restores a failed apply. Accepted by name,
+// the older rollback runs and is partial.
 //
 // @spec cli-rollback-session-aware
 // @ac AC-23
 func TestANewerFailedCapturableStepCountsAgainstWhatItMayHaveWritten(t *testing.T) {
 	t.Run("cli-rollback-session-aware/AC-23", func(t *testing.T) {})
-	data := map[string]map[string]interface{}{
-		"file_content":     {"path": "/etc/issue", "content": "before\n"},
-		"config_set":       {"file": "/etc/issue", "key": "x"},
-		"sysctl_set":       {"key": "net.ipv4.ip_forward", "persist_file": "/etc/sysctl.d/99-kensa.conf"},
-		"mount_option_set": {"mount_point": "/tmp", "option": "nodev"},
-		"file_permissions": {"path": "/etc/fstab"},
+	type side struct {
+		m string
+		d map[string]interface{}
 	}
+	issue := side{"file_content", map[string]interface{}{"path": "/etc/issue", "content": "before\n"}}
 	for _, tc := range []struct {
-		name, target, newer string
-		transactional       bool
-		restored            bool
-		refused             bool
+		name          string
+		target, newer side
+		transactional bool
+		restored      bool
+		refused       bool
 	}{
-		{"same mechanism, non-transactional", "file_content", "file_content", false, false, true},
-		{"same mechanism, transactional", "file_content", "file_content", true, false, true},
-		{"another mechanism on the same path", "file_content", "config_set", true, false, true},
-		{"a path the newer mechanism writes without naming it", "file_permissions", "mount_option_set", true, false, true},
-		{"an unrelated resource", "file_content", "sysctl_set", true, false, false},
-		{"a failed step a rollback restored", "file_content", "file_content", false, true, false},
+		{"same path, non-transactional", issue, issue, false, false, true},
+		{"same path, transactional", issue, issue, true, false, true},
+		{"another file of the same mechanism", issue, side{"file_content", map[string]interface{}{"path": "/etc/motd", "content": "x\n"}}, true, false, false},
+		{"another mechanism on the same path", issue, side{"config_set", map[string]interface{}{"file": "/etc/issue", "key": "x"}}, true, false, true},
+		{"config_set on another file", side{"config_set", map[string]interface{}{"file": "/etc/ssh/sshd_config", "key": "PermitRootLogin"}}, side{"config_set", map[string]interface{}{"file": "/etc/login.defs", "key": "PASS_MAX_DAYS"}}, true, false, false},
+		{"config_set on another key of the same file", side{"config_set", map[string]interface{}{"file": "/etc/ssh/sshd_config", "key": "PermitRootLogin"}}, side{"config_set", map[string]interface{}{"file": "/etc/ssh/sshd_config", "key": "MaxAuthTries"}}, true, false, false},
+		{"config_set on the same key", side{"config_set", map[string]interface{}{"file": "/etc/ssh/sshd_config", "key": "PermitRootLogin"}}, side{"config_set", map[string]interface{}{"file": "/etc/ssh/sshd_config", "key": "PermitRootLogin"}}, true, false, true},
+		{"a remount of /var under /var/log/audit", side{"file_permissions", map[string]interface{}{"path": "/var/log/audit/audit.log"}}, side{"mount_option_set", map[string]interface{}{"mount_point": "/var", "option": "nodev"}}, true, false, false},
+		{"mount_option_set over /etc/fstab, which it writes", side{"file_content", map[string]interface{}{"path": "/etc/fstab", "content": "x\n"}}, side{"mount_option_set", map[string]interface{}{"mount_point": "/tmp", "option": "nodev"}}, true, false, true},
+		{"mount_option_set on another mount", side{"mount_option_set", map[string]interface{}{"mount_point": "/tmp", "option": "nodev"}}, side{"mount_option_set", map[string]interface{}{"mount_point": "/var", "option": "nodev"}}, true, false, false},
+		{"the same sysctl key", side{"sysctl_set", map[string]interface{}{"key": "net.ipv4.ip_forward", "persist_file": "/etc/sysctl.d/a.conf"}}, side{"sysctl_set", map[string]interface{}{"key": "net.ipv4.ip_forward", "persist_file": "/etc/sysctl.d/b.conf"}}, true, false, true},
+		{"another sysctl key", side{"sysctl_set", map[string]interface{}{"key": "net.ipv4.ip_forward", "persist_file": "/etc/sysctl.d/a.conf"}}, side{"sysctl_set", map[string]interface{}{"key": "kernel.dmesg_restrict", "persist_file": "/etc/sysctl.d/b.conf"}}, true, false, false},
+		{"an unrelated resource", issue, side{"sysctl_set", map[string]interface{}{"key": "net.ipv4.ip_forward", "persist_file": "/etc/sysctl.d/99-kensa.conf"}}, true, false, false},
+		{"a failed step recorded as restored", issue, issue, false, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newUnrestorableFixture(t, data)
-			older := f.commit(t, "web1", tc.target)
-			newer := f.runFailing(t, "web1", tc.newer, tc.transactional)
+			caps := map[string]map[string]interface{}{tc.target.m: tc.target.d, tc.newer.m: tc.newer.d}
+			f := newUnrestorableFixture(t, caps)
+			f.handlers[tc.target.m].CapturePreState = &api.PreState{Mechanism: tc.target.m, Data: tc.target.d}
+			older := f.commit(t, "web1", tc.target.m)
+			f.handlers[tc.newer.m].CapturePreState = &api.PreState{Mechanism: tc.newer.m, Data: tc.newer.d}
+			newer := f.runFailing(t, "web1", tc.newer.m, tc.transactional)
 			if tc.restored {
 				db, err := sql.Open("sqlite", f.path)
 				if err != nil {
@@ -89,7 +103,7 @@ func TestANewerFailedCapturableStepCountsAgainstWhatItMayHaveWritten(t *testing.
 				}
 				_ = db.Close()
 			}
-			h := f.handlers[tc.target]
+			h := f.handlers[tc.target.m]
 			calls := h.RollbackCalls
 			res, err := f.e.RollbackTransaction(f.ctx, NewFakeTransport(), older)
 			var ne *NewerTransactionError
@@ -102,7 +116,7 @@ func TestANewerFailedCapturableStepCountsAgainstWhatItMayHaveWritten(t *testing.
 				}
 				return
 			}
-			for _, want := range []string{"nothing was changed", newer.ID.String(), "failed " + tc.newer, "--accept-unrestorable=" + newer.ID.String()} {
+			for _, want := range []string{"nothing was changed", newer.ID.String(), "failed " + tc.newer.m, "--accept-unrestorable=" + newer.ID.String()} {
 				if !strings.Contains(err.Error(), want) {
 					t.Errorf("the refusal does not say %q: %v", want, err)
 				}
@@ -154,6 +168,88 @@ func TestAStoredCheckDoesNotHoldARollback(t *testing.T) {
 	}
 }
 
+// TestRecoverCutChild is the process cutAndRecover cuts off: it runs one
+// transaction on web1 whose one step is of the mechanism named, and exits
+// when the run is about to record its outcome. Run alone, it does nothing.
+func TestRecoverCutChild(t *testing.T) {
+	db := os.Getenv("KENSA_TEST_RECOVER_CUT_DB")
+	if db == "" {
+		t.Skip("run by cutAndRecover")
+	}
+	s, err := store.OpenSQLite(context.Background(), db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mech := os.Getenv("KENSA_TEST_RECOVER_CUT_MECH")
+	e := New(WithStore(recoverCutStore{s}), WithRegistry(recoverFixtureRegistry()))
+	txn := &api.Transaction{ID: uuid.MustParse(os.Getenv("KENSA_TEST_RECOVER_CUT_ID")), HostID: "web1", RuleID: "rule-" + mech, StartedAt: time.Now().UTC(),
+		Transactional: mech != "command_exec", Steps: []api.Step{{Index: 0, Mechanism: mech}}}
+	_, err = e.Run(context.Background(), NewFakeTransport(), txn, false)
+	t.Fatalf("the run was not cut off: %v", err)
+}
+
+// cutAndRecover runs, in a child process on the store at path, a
+// transaction id whose one step is of mechanism mech, cut off after the
+// step ran, then finishes it with recover and returns the report.
+func cutAndRecover(t *testing.T, e *Engine, path string, id uuid.UUID, mech string) *RecoveryReport {
+	t.Helper()
+	ctx := context.Background()
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(cctx, binary, "-test.run=^TestRecoverCutChild$")
+	cmd.Env = append(os.Environ(), "KENSA_TEST_RECOVER_CUT_DB="+path, "KENSA_TEST_RECOVER_CUT_ID="+id.String(), "KENSA_TEST_RECOVER_CUT_MECH="+mech)
+	out, err := cmd.CombinedOutput()
+	if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 77 {
+		t.Fatalf("the run was not cut off at its outcome: %v\n%s", err, out)
+	}
+	report, err := e.RecoverReport(ctx, NewFakeTransport(), "web1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Results) != 1 && len(report.Refusals) == 1 {
+		report, err = e.RecoverAcknowledged(ctx, NewFakeTransport(), "web1", id)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(report.Results) != 1 || report.Results[0].Status != api.StatusRecovered {
+		t.Fatalf("recover did not finish the transaction: %+v", report)
+	}
+	return report
+}
+
+// A transaction kensa recover finished reports the host unchanged only
+// when no step it may have run is one Kensa cannot restore: recovery
+// restores a capturable step, and a command_exec that may have run stays.
+//
+// @spec recovery-replay
+// @ac AC-33
+func TestARecoveredUnrestorableStepIsNotReportedHostUnchanged(t *testing.T) {
+	t.Run("recovery-replay/AC-33", func(t *testing.T) {})
+	for _, tc := range []struct {
+		mech      string
+		unchanged bool
+	}{{"command_exec", false}, {"file_content", true}} {
+		t.Run(tc.mech, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "s.db")
+			s, err := store.OpenSQLite(context.Background(), path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			e := New(WithStore(s), WithRegistry(recoverFixtureRegistry()))
+			report := cutAndRecover(t, e, path, uuid.New(), tc.mech)
+			if got := report.Results[0].HostUnchanged; got != tc.unchanged {
+				t.Fatalf("HostUnchanged = %v, want %v, for a recovered %s: %+v", got, tc.unchanged, tc.mech, report.Results[0])
+			}
+		})
+	}
+}
+
 // recoverCutStore ends the process when the run is about to record its
 // outcome, after every step was handed to its handler: an interrupted
 // client.
@@ -180,17 +276,6 @@ func recoverFixtureRegistry() *handler.Registry {
 // @ac AC-23
 func TestANewerUnrestorableStepFinishedByRecoverCounts(t *testing.T) {
 	t.Run("cli-rollback-session-aware/AC-23", func(t *testing.T) {})
-	if db := os.Getenv("KENSA_TEST_RECOVER_CUT_DB"); db != "" {
-		s, err := store.OpenSQLite(context.Background(), db)
-		if err != nil {
-			t.Fatal(err)
-		}
-		e := New(WithStore(recoverCutStore{s}), WithRegistry(recoverFixtureRegistry()))
-		txn := &api.Transaction{ID: uuid.MustParse(os.Getenv("KENSA_TEST_RECOVER_CUT_ID")), HostID: "web1", RuleID: "rule-command_exec", StartedAt: time.Now().UTC(),
-			Steps: []api.Step{{Index: 0, Mechanism: "command_exec"}}}
-		_, err = e.Run(context.Background(), NewFakeTransport(), txn, false)
-		t.Fatalf("the run was not cut off: %v", err)
-	}
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "s.db")
 	s, err := store.OpenSQLite(ctx, path)
@@ -204,31 +289,9 @@ func TestANewerUnrestorableStepFinishedByRecoverCounts(t *testing.T) {
 	older := f.commit(t, "web1", "file_content")
 
 	newer := uuid.New()
-	binary, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	cctx, cancel := context.WithTimeout(ctx, 60*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(cctx, binary, "-test.run=^TestANewerUnrestorableStepFinishedByRecoverCounts$")
-	cmd.Env = append(os.Environ(), "KENSA_TEST_RECOVER_CUT_DB="+path, "KENSA_TEST_RECOVER_CUT_ID="+newer.String())
-	out, err := cmd.CombinedOutput()
-	if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 77 {
-		t.Fatalf("the newer run was not cut off at its outcome: %v\n%s", err, out)
-	}
-
-	report, err := e.RecoverReport(ctx, NewFakeTransport(), "web1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(report.Results) != 1 && len(report.Refusals) == 1 {
-		report, err = e.RecoverAcknowledged(ctx, NewFakeTransport(), "web1", newer)
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	if len(report.Results) != 1 || report.Results[0].Status != api.StatusRecovered {
-		t.Fatalf("recover did not finish the newer transaction: %+v", report)
+	report := cutAndRecover(t, e, path, newer, "command_exec")
+	if report.Results[0].HostUnchanged {
+		t.Errorf("recover reports the host unchanged after a command_exec that may have run: %+v", report.Results[0])
 	}
 	rec, err := s.Get(ctx, newer)
 	if err != nil {

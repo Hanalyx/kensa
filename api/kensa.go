@@ -539,9 +539,10 @@ func remediateWithOptionalOverrides(ctx context.Context, scanner ScannerBackend,
 // after txnID or not ordered against it, holds a change no rollback
 // restores that may reach what this rollback restores: a command_exec,
 // grub or crypto subpolicy step, whatever its recorded success, also one
-// of a transaction kensa recover finished; or a capturable step recorded
-// as failed that no rollback restored. A manual step and a stored check
-// do not count. The error names each such transaction and the command with
+// named by a pre-state marker of a transaction that records no step (one
+// kensa recover finished, or one that stopped before its first step); or a
+// capturable step recorded as failed that no rollback restored. A manual
+// step and a stored check do not count. The error names each such transaction and the command with
 // --accept-unrestorable. Under a context from [WithAcceptedUnrestorable]
 // naming exactly those transactions, the rollback proceeds: the result has
 // Success false and PartialRestore set, its detail names them, and the

@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"testing"
 
+	"github.com/Hanalyx/kensa/internal/engine"
 	"github.com/Hanalyx/kensa/internal/handler"
 	"github.com/Hanalyx/kensa/internal/store"
 )
@@ -109,5 +110,31 @@ func TestEveryHandlerKensaCannotRestoreIsCounted(t *testing.T) {
 		if !ok || h.Capturable() {
 			t.Errorf("the newer-change gate counts %q, which is not a registered handler that cannot be restored", name)
 		}
+	}
+}
+
+// Every registered capturable handler is compared, when a newer step of it
+// failed, by the paths its saved state names, by a resource key, or both:
+// a new capturable handler must be classified, or the comparison would fall
+// back to its mechanism alone.
+//
+// @spec cli-rollback-session-aware
+// @ac AC-23
+func TestEveryCapturableHandlerHasAFailedStepScope(t *testing.T) {
+	t.Run("cli-rollback-session-aware/AC-23", func(t *testing.T) {})
+	reg := handler.Default()
+	n := 0
+	for _, name := range reg.Names() {
+		h, _ := reg.Get(name)
+		if !h.Capturable() {
+			continue
+		}
+		n++
+		if !engine.WrittenScopeKnown(name) {
+			t.Errorf("capturable handler %q has no failed-step scope", name)
+		}
+	}
+	if n == 0 {
+		t.Fatal("no capturable handler is registered, so nothing was checked")
 	}
 }

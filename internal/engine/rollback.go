@@ -298,7 +298,7 @@ func (e *Engine) rollbackTransaction(ctx context.Context, transport api.Transpor
 // transaction already restored or with a runtime-residue outcome, pending
 // steps that cannot be checked or restored, every restorable step already
 // restored, and a newer transaction on the host that may still hold a
-// change, or a newer change Kensa cannot restore that the rollback may
+// change, or a newer change no rollback restores that the rollback may
 // write over and that is not accepted. It returns the safety record, the
 // set of the record's pending steps when the rollback also restores them,
 // the steps to roll back, and the accepted newer changes it may write over.
@@ -419,7 +419,7 @@ func (e *Engine) rollbackStoreChecks(ctx context.Context, transport api.Transpor
 	if err := e.newerRevertibleRefusal(ctx, keys, record.ID); err != nil {
 		return nil, nil, nil, nil, fmt.Errorf("manual rollback refused: %w", err)
 	}
-	// Then newer changes Kensa cannot restore that restoring this one may
+	// Then newer changes no rollback restores that restoring this one may
 	// write over: refused unless accepted by name, and a rollback that
 	// proceeds past them is partial, never a success.
 	accepted, err = e.unrestorableNewerCheck(ctx, keys, record.ID, RestoreTargetsOf(applyResults, record.PreStates))
@@ -819,7 +819,7 @@ func (e *Engine) runtimeResidueOutcome(ctx context.Context, id uuid.UUID, all, r
 }
 
 // unrestorableAcceptedOutcome turns the result of a rollback that proceeded
-// past accepted newer changes Kensa cannot restore into a partial carrying
+// past accepted newer changes no rollback restores into a partial carrying
 // note, which names them: the rollback may have written over those changes,
 // so it is never a success. The note is recorded with the rollback's own
 // outcome, in the same write (see [store.WithUnrestorableAcceptedNote]).

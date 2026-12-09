@@ -169,26 +169,49 @@ func rollbackSession(ctx context.Context) (string, bool) {
 }
 
 // WrittenReaches reports whether one of written, a newer capturable step
-// recorded as failed that no rollback restored, may have changed what one of
-// targets restores. It does when both are of one mechanism family, or when a
-// path one of them names or writes is, contains or lies under a path the
-// other names or writes. Paths are read from the captured pre-states (see
-// [resourcePaths]); the check reads no host state.
+// recorded as failed that no rollback restored, may have written what one of
+// targets restores. Two steps of a mechanism whose rollback restores one
+// line of a file (see [lineKeyOf]) reach each other only on the same line.
+// Otherwise it does when a path one of them names is, contains or
+// lies under a path the other names (see [resourcePaths]), or when both name
+// the same resource of a kind no path names (see [resourceKeys]). Only when
+// one of them names neither does a match of mechanism, or of the package or
+// service family, decide it. The check reads no host state.
 func WrittenReaches(written []store.WrittenStep, targets []RestoreTarget) bool {
 	for _, w := range written {
-		wp := resourcePaths(w.Mechanism, w.Data)
 		for _, t := range targets {
-			if mechanismFamily(w.Mechanism) == mechanismFamily(t.Mechanism) {
+			if writtenReaches(w.Mechanism, w.Data, t.Mechanism, t.Data) {
 				return true
 			}
-			for _, tp := range resourcePaths(t.Mechanism, t.Data) {
-				for _, p := range wp {
-					if pathsOverlap(p, tp) {
-						return true
-					}
-				}
+		}
+	}
+	return false
+}
+
+func writtenReaches(wm string, wd map[string]interface{}, tm string, td map[string]interface{}) bool {
+	if f := lineKeyOf[wm]; f != nil && wm == tm {
+		if a, b := f(wd), f(td); a != "" && b != "" {
+			return a == b
+		}
+	}
+	wp, tp := resourcePaths(wm, wd), resourcePaths(tm, td)
+	for _, a := range wp {
+		for _, b := range tp {
+			if pathsOverlap(a, b) {
+				return true
 			}
 		}
+	}
+	wk, tk := resourceKeys(wm, wd), resourceKeys(tm, td)
+	for _, a := range wk {
+		for _, b := range tk {
+			if a == b {
+				return true
+			}
+		}
+	}
+	if (len(wp) == 0 && len(wk) == 0) || (len(tp) == 0 && len(tk) == 0) {
+		return mechanismFamily(wm) == mechanismFamily(tm)
 	}
 	return false
 }
@@ -199,28 +222,141 @@ func mechanismFamily(m string) string {
 	switch m {
 	case "package_present", "package_absent", "apt_present", "apt_absent":
 		return "package"
-	case "service_enabled", "service_disabled", "service_masked", "service_dbus":
+	case "service_enabled", "service_disabled", "service_masked":
 		return "service"
 	}
 	return m
 }
 
-// impliedPaths are the paths a mechanism writes that its captured pre-state
-// does not name.
+// pathMechanisms are the capturable mechanisms compared by the paths their
+// captured pre-state names, plus their [impliedPaths]. A test keeps every
+// registered capturable handler in this list or in [resourceKeyOf], or
+// both.
+var pathMechanisms = []string{
+	"audit_rule_set", "authselect_feature_enable", "config_append", "config_set", "config_set_dropin",
+	"cron_job", "crypto_policy_set", "dconf_set", "file_absent", "file_content", "file_permissions",
+	"kernel_module_disable", "mount_option_set", "pam_module_arg", "pam_module_configure", "sysctl_set",
+}
+
+// impliedPaths are paths a mechanism writes that its captured pre-state
+// does not name, for the mechanisms listed here only.
 var impliedPaths = map[string][]string{
 	"mount_option_set":          {"/etc/fstab"},
 	"crypto_policy_set":         {"/etc/crypto-policies"},
 	"authselect_feature_enable": {"/etc/authselect", "/etc/pam.d", "/etc/nsswitch.conf"},
 }
 
+// resourceKeyOf names, for the mechanisms listed, a resource a step of the
+// mechanism changes that no path names: a package, a systemd unit, an
+// SELinux boolean, a kernel parameter at runtime, a loaded kernel module, a
+// mount's options. Keys of one kind match across the mechanisms that share
+// it.
+var resourceKeyOf = map[string]func(map[string]interface{}) string{
+	"package_present":       keyed("package", "name"),
+	"package_absent":        keyed("package", "name"),
+	"apt_present":           keyed("package", "name"),
+	"apt_absent":            keyed("package", "name"),
+	"service_enabled":       keyed("service", "name"),
+	"service_disabled":      keyed("service", "name"),
+	"service_masked":        keyed("service", "name"),
+	"selinux_boolean_set":   keyed("selinux_boolean", "boolean"),
+	"sysctl_set":            keyed("sysctl", "key"),
+	"kernel_module_disable": keyed("kernel_module", "module", "name"),
+	"mount_option_set":      keyed("mount", "mount_point"),
+}
+
+// lineKeyOf names the line of a file a step of the mechanism writes and its
+// rollback restores, for mechanisms whose rollback restores that line only:
+// config_set restores its key's line, mount_option_set its mount point's
+// /etc/fstab line.
+var lineKeyOf = map[string]func(map[string]interface{}) string{
+	"config_set": func(d map[string]interface{}) string {
+		file, _ := d["file"].(string)
+		key, _ := d["key"].(string)
+		if file == "" || key == "" {
+			return ""
+		}
+		return path.Clean(file) + "\x00" + key
+	},
+	"mount_option_set": func(d map[string]interface{}) string { return keyed("mount", "mount_point")(d) },
+}
+
+// keyed reads the first non-empty string of fields from a pre-state as a
+// key of kind.
+func keyed(kind string, fields ...string) func(map[string]interface{}) string {
+	return func(d map[string]interface{}) string {
+		for _, f := range fields {
+			if v, _ := d[f].(string); v != "" {
+				if strings.HasPrefix(v, "/") {
+					v = path.Clean(v)
+				}
+				return kind + ":" + v
+			}
+		}
+		return ""
+	}
+}
+
+// WrittenScopeKnown reports whether a failed step of capturable mechanism m
+// is compared by path, by resource key, or both (see [WrittenReaches]).
+func WrittenScopeKnown(m string) bool {
+	if _, ok := resourceKeyOf[m]; ok {
+		return true
+	}
+	for _, p := range pathMechanisms {
+		if p == m {
+			return true
+		}
+	}
+	return false
+}
+
+// resourceKeys is the resource a step of mechanism m with captured
+// pre-state data changes that no path names, if m has one.
+func resourceKeys(m string, data map[string]interface{}) []string {
+	if f := resourceKeyOf[m]; f != nil {
+		if k := f(data); k != "" {
+			return []string{k}
+		}
+	}
+	return nil
+}
+
+// contentFields hold captured file content or text, not paths; notPaths
+// hold a path the step does not write (a mount point names a mount, whose
+// options are a [resourceKeys] key). keysOnly maps paths to content.
+var (
+	contentFields = map[string]bool{"content": true, "prior_content": true, "prior_line": true, "lock_content": true, "persist_file_content": true, "prior_output": true}
+	notPaths      = map[string]bool{"mount_point": true}
+	keysOnly      = map[string]bool{"files_content": true, "files_existed": true}
+)
+
 // resourcePaths is the absolute paths a step of mechanism m with captured
-// pre-state data names or writes: every whole string value or map key in
-// data that is an absolute path on one line, cleaned, plus m's
-// [impliedPaths].
+// pre-state data names: every whole string value or map key in data that is
+// an absolute path on one line, cleaned, leaving out content fields and a
+// mount point, plus m's [impliedPaths].
 func resourcePaths(m string, data map[string]interface{}) []string {
 	out := append([]string(nil), impliedPaths[m]...)
-	collectPaths(reflect.ValueOf(data), &out, 0)
+	for k, v := range data {
+		switch {
+		case contentFields[k], notPaths[k]:
+		case keysOnly[k]:
+			if mv, ok := v.(map[string]interface{}); ok {
+				for p := range mv {
+					addPath(p, &out)
+				}
+			}
+		default:
+			collectPaths(reflect.ValueOf(v), &out, 0)
+		}
+	}
 	return out
+}
+
+func addPath(s string, out *[]string) {
+	if strings.HasPrefix(s, "/") && !strings.ContainsAny(s, "\n\x00") {
+		*out = append(*out, path.Clean(s))
+	}
 }
 
 func collectPaths(v reflect.Value, out *[]string, depth int) {
@@ -233,12 +369,13 @@ func collectPaths(v reflect.Value, out *[]string, depth int) {
 			collectPaths(v.Elem(), out, depth+1)
 		}
 	case reflect.String:
-		if s := v.String(); strings.HasPrefix(s, "/") && !strings.ContainsAny(s, "\n\x00") {
-			*out = append(*out, path.Clean(s))
-		}
+		addPath(v.String(), out)
 	case reflect.Map:
 		iter := v.MapRange()
 		for iter.Next() {
+			if k, ok := iter.Key().Interface().(string); ok && (contentFields[k] || notPaths[k]) {
+				continue
+			}
 			collectPaths(iter.Key(), out, depth+1)
 			collectPaths(iter.Value(), out, depth+1)
 		}
@@ -332,7 +469,7 @@ func (e *Engine) unrestorableNewerCheck(ctx context.Context, keys []string, targ
 	}
 	found, err := us.NewerUnrestorableOn(ctx, keys, target)
 	if err != nil {
-		return nil, &NewerTransactionError{msg: fmt.Sprintf("could not check for newer changes Kensa cannot restore on this host, so transaction %s is not rolled back and nothing was changed: %v%s", target, err, readFault(err)), cause: err}
+		return nil, &NewerTransactionError{msg: fmt.Sprintf("could not check for newer changes no rollback restores on this host, so transaction %s is not rolled back and nothing was changed: %v%s", target, err, readFault(err)), cause: err}
 	}
 	session, inSession := rollbackSession(ctx)
 	holders := UnrestorableHolders(found, targets, session)
@@ -393,7 +530,7 @@ func UnrestorableNewerAdvice(subject, command string, holders []store.NewerUnres
 	if len(accepted) > 0 {
 		stale = "; the transactions --accept-unrestorable named do not match these"
 	}
-	return fmt.Sprintf("%s is not rolled back and nothing was changed: newer transactions on the same host ran steps whose changes no rollback restores, which may have changed the host even when recorded as failed or cut off, and restoring its saved state may write over those changes: %s%s. No rollback undoes those changes, so rolling them back first does not help. To roll it back anyway, accepting that it may write over them, run: %s --accept-unrestorable=%s with the same connection flags; the rollback is then reported partial and names them",
+	return fmt.Sprintf("%s is not rolled back and nothing was changed: newer transactions on the same host may hold changes no rollback restores (a step recorded as failed, cut off, or stopped before its first step may have changed the host), and restoring its saved state may write over those changes: %s%s. No rollback undoes those changes, so rolling them back first does not help. To roll it back anyway, accepting that it may write over them, run: %s --accept-unrestorable=%s with the same connection flags; the rollback is then reported partial and names them",
 		subject, strings.Join(names, ", "), stale, command, strings.Join(ids, ","))
 }
 
@@ -418,5 +555,5 @@ func UnrestorableAcceptedNote(holders []store.NewerUnrestorable) string {
 	for _, h := range holders {
 		names = append(names, fmt.Sprintf("%s (%s)", h.TransactionID, h.RuleID))
 	}
-	return "it ran with --accept-unrestorable past changes Kensa cannot restore, made by " + strings.Join(names, ", ") + ", and may have written over them; no rollback restores those changes"
+	return "it ran with --accept-unrestorable past changes no rollback restores, made by " + strings.Join(names, ", ") + ", and may have written over them"
 }

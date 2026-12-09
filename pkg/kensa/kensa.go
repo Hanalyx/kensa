@@ -271,7 +271,7 @@ func (s *Service) UnrestorableHoldersForSession(ctx context.Context, sessID uuid
 }
 
 // UnrestorableAccepted returns the notes recorded for txnID by a manual
-// rollback that proceeded past newer changes Kensa cannot restore.
+// rollback that proceeded past newer changes no rollback restores.
 func (s *Service) UnrestorableAccepted(ctx context.Context, txnID uuid.UUID) ([]string, error) {
 	if s.store == nil {
 		return nil, fmt.Errorf("kensa: service has no store")

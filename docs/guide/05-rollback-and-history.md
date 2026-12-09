@@ -310,16 +310,24 @@ unreleased development build of this change) or one edited by hand. There:
   undoes neither; check the host by hand. The same refusal applies to
   `--start`.
 - a newer transaction recorded under the same host name, or one Kensa cannot
-  order against this one, that holds a change no rollback restores and that
+  order against this one, that may hold a change no rollback restores and that
   the rollback may write over:
   - a `command_exec`, `grub_parameter_set`, `grub_parameter_remove` or
     `crypto_policy_subpolicy` step, even one recorded as failed, since it may
-    have changed the host before it failed, and also when `kensa recover`
-    finished its transaction after the run was cut off;
+    have changed the host before it failed. In a transaction that records no
+    step, such as one `kensa recover` finished after the run was cut off, the
+    step counts from its saved marker; this also counts one that stopped
+    before its first step, though that step never ran;
   - a capturable step recorded as failed that no rollback restored, since its
-    handler may have written before it failed. It counts only against a step
-    of the same mechanism, or of the same package or service family, or one
-    whose path is, contains or lies under a path it names or writes.
+    handler may have written before it failed. It counts when a path its saved
+    state names, or `/etc/fstab` for `mount_option_set` (and the policy and
+    PAM files for `crypto_policy_set` and `authselect_feature_enable`), is,
+    contains or lies under a path the older change's saved state names; or
+    when both name the same package, unit, SELinux boolean, sysctl key, kernel
+    module or mount. Two `config_set` steps count only on the same key line,
+    and two `mount_option_set` steps only on the same mount. A mount point is
+    not a path these compare. These are the paths compared, not every path a
+    mechanism writes.
 
   A `manual` step and the checks `kensa check --store` records run nothing on
   the host and do not count. No rollback undoes these changes, so rolling the

@@ -105,7 +105,7 @@ func toListSessionRows(ctx context.Context, s *store.SQLite, sessions []*store.S
 // manual rollback ran with --accept-unrestorable: whatever its status says
 // holds for its own steps only, while the newer changes it was accepted
 // past may have been written over.
-const acceptedUnrestorableLabel = "with --accept-unrestorable past changes Kensa cannot restore"
+const acceptedUnrestorableLabel = "with --accept-unrestorable past changes no rollback restores"
 
 // sessionTxnMarks is the parenthesized note after a transaction's status in
 // the --info and --list --detail text: each recorded rollback outcome the
@@ -283,7 +283,7 @@ type rollbackStartTxnEntry struct {
 	// --start went on to the older transactions.
 	RuntimePending bool `json:"runtime_pending,omitempty"`
 	// AcceptedUnrestorable marks a partial rollback recorded as restored past
-	// newer changes Kensa cannot restore, which --accept-unrestorable named:
+	// newer changes no rollback restores, which --accept-unrestorable named:
 	// its saved state is restored, it may have written over those changes
 	// (Warning names them), and --start went on to the older transactions.
 	AcceptedUnrestorable bool   `json:"accepted_unrestorable,omitempty"`
@@ -384,14 +384,14 @@ func sessionRollbackPlan(ctx context.Context, svc *kensa.Service, sessID uuid.UU
 	if last >= 0 {
 		return store.SessionRollbackPlan{}, errors.New(engine.NewerRevertibleSessionAdvice(sessID.String(), found[:last+1]))
 	}
-	// A transaction outside the session that ran a step Kensa cannot
-	// restore, which rolling the session back may write over, is refused
+	// A transaction outside the session that may hold a change no rollback
+	// restores, which rolling the session back may write over, is refused
 	// unless --accept-unrestorable names exactly those transactions. Checked
 	// here against the whole session, so no member is refused for it after
 	// another was rolled back.
 	holders, err := svc.UnrestorableHoldersForSession(ctx, sessID, plan.Refs)
 	if err != nil {
-		return store.SessionRollbackPlan{}, fmt.Errorf("refusing to roll back session %s; nothing was changed: could not check for newer changes Kensa cannot restore on the host: %w", sessID, err)
+		return store.SessionRollbackPlan{}, fmt.Errorf("refusing to roll back session %s; nothing was changed: could not check for newer changes no rollback restores on the host: %w", sessID, err)
 	}
 	accepted := api.AcceptedUnrestorable(ctx)
 	if (len(holders) > 0 || len(accepted) > 0) && !engine.AcceptanceCovers(accepted, holders, true) {
@@ -413,7 +413,7 @@ type hostRollback struct {
 	rollback        txnRollbacker
 	residueStanding residueReader
 	// acceptedStanding reports whether a transaction's rollback is recorded
-	// as restored past newer changes Kensa cannot restore, accepted with
+	// as restored past newer changes no rollback restores, accepted with
 	// --accept-unrestorable.
 	acceptedStanding residueReader
 }
@@ -514,7 +514,7 @@ func residueOnly(ctx context.Context, h hostRollback, ref store.TxnRef) bool {
 }
 
 // acceptedOnly reports whether ref's partial rollback is recorded as
-// restored past accepted newer changes Kensa cannot restore. A read that
+// restored past accepted newer changes no rollback restores. A read that
 // fails counts as not: --start then stops.
 func acceptedOnly(ctx context.Context, h hostRollback, ref store.TxnRef) bool {
 	if h.acceptedStanding == nil {
@@ -618,7 +618,7 @@ func writeRollbackStartText(w io.Writer, r *rollbackStartResult) {
 		}
 	}
 	if len(accepted) > 0 {
-		fmt.Fprintf(w, "\n  restored past accepted changes Kensa cannot restore: %s\n", strings.Join(accepted, ", "))
+		fmt.Fprintf(w, "\n  restored past accepted changes no rollback restores: %s\n", strings.Join(accepted, ", "))
 		fmt.Fprintln(w, "  next step: check the host with kensa check; each warning names the newer transactions whose changes these rollbacks may have written over, and remediate again where they are needed")
 	}
 	if len(r.FilesRestored) > 0 {

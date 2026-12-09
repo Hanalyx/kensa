@@ -69,14 +69,18 @@ func unrestorableStep() string {
 // unrestorableMarker is the SQL test, on pre_states aliased p of a
 // transaction t that records no step, for such a step. kensa recover
 // finishes an interrupted transaction without recording its steps, so its
-// pre-state markers are the only record of them.
+// pre-state markers are the only record of them. A transaction that stopped
+// after its markers were written and before its first step also records
+// no step and is counted too, though its step never ran: the log does not
+// tell the two apart.
 func unrestorableMarker() string {
 	return `NOT EXISTS (SELECT 1 FROM steps s0 WHERE s0.transaction_id = t.id)
 	        AND p.capturable = 0 AND p.mechanism IN ` + hostUnrestorableIn()
 }
 
 // writtenStep is the SQL test, on steps aliased s, for a capturable step
-// recorded as failed that no rollback restored.
+// recorded as failed that no rollback_events row records as restored. No
+// shipped handler restores a failed apply, so today no row does.
 const writtenStep = `s.capturable = 1 AND s.success = 0
 	AND NOT EXISTS (SELECT 1 FROM rollback_events r
 	                 WHERE r.transaction_id = s.transaction_id AND r.step_index = s.step_index AND r.success = 1)`
@@ -90,9 +94,10 @@ const writtenStep = `s.capturable = 1 AND s.success = 0
 //     whatever its recorded success: a step that failed may have changed
 //     the host before it failed, and the log cannot tell that from a step
 //     that changed nothing;
-//   - for a transaction that records no step, as one kensa recover finished
-//     does, a pre-state marker of such a mechanism: the step may have run
-//     before the run was cut off;
+//   - for a transaction that records no step, such as one kensa recover
+//     finished or one that stopped before its first step, a pre-state
+//     marker of such a mechanism: the step may have run before the run was
+//     cut off;
 //   - a capturable step recorded as failed that no rollback restored (see
 //     [WrittenStep]).
 //
@@ -278,7 +283,7 @@ func insertAcceptedNote(ctx context.Context, tx *sql.Tx, txnID uuid.UUID, at tim
         INSERT INTO rollback_events (transaction_id, step_index, source, executed_at, success, detail)
         VALUES (?, -1, ?, ?, 0, ?)`,
 		txnID.String(), SourceUnrestorableAccepted, at.UTC().Format(time.RFC3339Nano), note); err != nil {
-		return fmt.Errorf("store: record that the rollback of %s ran past changes Kensa cannot restore: %w", txnID, err)
+		return fmt.Errorf("store: record that the rollback of %s ran past changes no rollback restores: %w", txnID, err)
 	}
 	return nil
 }

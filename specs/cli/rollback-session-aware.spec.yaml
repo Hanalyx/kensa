@@ -371,9 +371,12 @@ spec:
               crypto_policy_subpolicy step, whatever its
               recorded success, since one that failed may
               have changed the host before it failed; such
-              a step of a transaction kensa recover
-              finished, which records no step, from its
-              pre-state marker; and a capturable step
+              a step's pre-state marker in a transaction
+              that records no step, such as one kensa
+              recover finished (the step may have run) or
+              one that stopped before its first step (it
+              did not, and this over-refuses); and a
+              capturable step
               recorded as failed that no rollback restored,
               since its handler may have written before it
               failed. The status of that transaction does
@@ -393,11 +396,22 @@ spec:
               counts only against crypto_policy_set and a
               step whose saved state names a path under
               /etc/crypto-policies. A failed capturable
-              step counts only against a step of the same
-              mechanism, or of the same package or service
-              family, or one where a path either names or
-              writes is, contains or lies under a path the
-              other names or writes. The refusal names
+              step counts against a step when a path one's
+              saved state names, or one Kensa lists for
+              mount_option_set (/etc/fstab),
+              crypto_policy_set or
+              authselect_feature_enable, is, contains or
+              lies under a path the other names or lists
+              (a mount point is not such a path); or when
+              both name the same package, systemd unit,
+              SELinux boolean, sysctl key, kernel module or
+              mount; or, for two config_set or two
+              mount_option_set steps, only when they are on
+              the same line. Only when one of them names
+              none of these does a match of mechanism, or
+              of package or service family, decide it.
+              These are the paths compared, not every path
+              a mechanism writes. The refusal names
               each such transaction (id, rule, status and
               mechanisms, a failed capturable one as
               "failed <mechanism>") and the exact command
@@ -722,11 +736,16 @@ spec:
               as failed counts, and so does a newer
               command_exec that kensa recover finished
               after its run was cut off. A newer capturable
-              step recorded as failed and not restored
-              counts over the same mechanism or an
-              overlapping path, transactional or not, and
-              not over an unrelated resource or once a
-              rollback restored it. A newer manual step,
+              step recorded as failed counts, transactional
+              or not, over the same path, the same sysctl
+              key, the same config_set key line, or
+              /etc/fstab for mount_option_set; not over
+              another file, another key of the same file,
+              another sysctl key, another mount, or a path
+              under a remounted mount point. A failed step
+              a rollback_events row records as restored
+              does not count; no shipped handler restores
+              a failed apply. A newer manual step,
               any step of a mechanism that runs nothing on
               the host, checks stored by kensa check
               --store before or after the target, a change
@@ -734,7 +753,8 @@ spec:
               known order do not count; a transaction with
               no start order counts as order unknown. Every
               registered handler that is not capturable is
-              manual or counted. The --start pre-check
+              manual or counted, and every capturable one
+              has a failed-step scope. The --start pre-check
               counts a member's pending step. The text
               output of history, --info and --list --detail
               marks the accepted transaction whatever
@@ -754,8 +774,9 @@ spec:
               TestANewerUnrestorableStepFinishedByRecoverCounts,
               TestRollback_StoredChecksDoNotHoldIt,
               TestHistory_ListsAnAcceptedRollbackWhateverStatusItKept,
-              TestThePreCheckCountsAMembersPendingSteps
-              and TestEveryHandlerKensaCannotRestoreIsCounted.
+              TestThePreCheckCountsAMembersPendingSteps,
+              TestEveryHandlerKensaCannotRestoreIsCounted
+              and TestEveryCapturableHandlerHasAFailedStepScope.
           references_constraints: [C-13]
           priority: critical
     tags: [cli, rollback, session, store, phase-4, c-049]

@@ -228,7 +228,7 @@ func TestRollback_TheAcceptedOutcomeIsShownInTheTextDisplays(t *testing.T) {
 	if err := runRollback(ctx, dbPath, []string{"--txn", target.String(), "--accept-unrestorable=" + newer.String(), "--host=" + host, "--quiet"}); err == nil || !strings.Contains(err.Error(), "may have written over") {
 		t.Fatalf("the accepted rollback was not reported partial: %v", err)
 	}
-	const marker = "with --accept-unrestorable past changes Kensa cannot restore"
+	const marker = "with --accept-unrestorable past changes no rollback restores"
 	lineOf := func(out, rule string) string {
 		for _, l := range strings.Split(out, "\n") {
 			if strings.Contains(l, rule) {
@@ -299,14 +299,14 @@ func TestRollback_AnAcceptedRollbackWithRuntimeResidueShowsBoth(t *testing.T) {
 		}
 	}
 	newer := uuid.New()
-	note := "it ran with --accept-unrestorable past changes Kensa cannot restore, made by " + newer.String() + " (ssh-host-key-permissions), and may have written over them"
+	note := "it ran with --accept-unrestorable past changes no rollback restores, made by " + newer.String() + " (ssh-host-key-permissions), and may have written over them"
 	at := time.Now().UTC()
 	if err := s.PersistRuntimeResidue(store.WithUnrestorableAcceptedNote(ctx, note), target,
 		[]api.RollbackResult{{StepIndex: 0, Success: false, PartialRestore: true, Detail: "running state not reconciled", ExecutedAt: at}}, at); err != nil {
 		t.Fatal(err)
 	}
 	_ = s.Close()
-	const accepted, residue = "with --accept-unrestorable past changes Kensa cannot restore", "files restored; running state not reconciled"
+	const accepted, residue = "with --accept-unrestorable past changes no rollback restores", "files restored; running state not reconciled"
 	for _, argv := range [][]string{
 		{"--db", dbPath, "rollback", "--info", sid},
 		{"--db", dbPath, "rollback", "--list", "--detail"},
@@ -455,7 +455,7 @@ func TestHistory_ListsAnAcceptedRollbackWhateverStatusItKept(t *testing.T) {
 				t.Fatal(err)
 			}
 			if _, err := db.Exec(`INSERT INTO rollback_events (transaction_id, step_index, source, executed_at, success, detail) VALUES (?, -1, ?, ?, 0, ?)`,
-				target.String(), store.SourceUnrestorableAccepted, time.Now().UTC().Format(time.RFC3339Nano), "it ran with --accept-unrestorable past changes Kensa cannot restore, made by "+newer.String()+" (x), and may have written over them"); err != nil {
+				target.String(), store.SourceUnrestorableAccepted, time.Now().UTC().Format(time.RFC3339Nano), "it ran with --accept-unrestorable past changes no rollback restores, made by "+newer.String()+" (x), and may have written over them"); err != nil {
 				t.Fatal(err)
 			}
 			_ = db.Close()

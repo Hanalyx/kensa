@@ -65,7 +65,10 @@ spec:
               Durably resolved transactions must not be compensated again, even if journal
               deletion failed. Compensation of validated captured state is idempotent only
               within the qualified/established restoration contract; an acknowledgment flag is
-              not evidence that the host was restored.
+              not evidence that the host was restored. A recovered outcome reports the host
+              unchanged only when its pre-state markers hold no step Kensa cannot restore that
+              runs on the host (command_exec, grub_parameter_set, grub_parameter_remove,
+              crypto_policy_subpolicy): such a step may have run before the run was cut off.
           type: security
           enforcement: error
         - id: C-03
@@ -837,6 +840,21 @@ spec:
                   the clean failure and new work is then admitted, the acknowledgment resumes
                   the killed restoration, and the entry with an at leg is recovered.
           references_constraints: [C-01, C-06, C-07]
+          priority: critical
+        - id: AC-33
+          description: |
+              A recovered transaction that may have run a step Kensa cannot restore is not
+              reported as leaving the host unchanged.
+          inputs:
+              fixture: |
+                  A run of one command_exec step, and separately a run of one capturable
+                  file_content step, each cut off in a child process after its step ran and
+                  before its outcome was recorded, then finished by recover.
+          expected_output:
+              assertions: |
+                  Both are recorded recovered. The command_exec one has HostUnchanged false;
+                  the file_content one, whose step recovery restored, has HostUnchanged true.
+          references_constraints: [C-02]
           priority: critical
 
     depends_on:
