@@ -11,13 +11,13 @@ import (
 )
 
 // signedRollbackPin is the sha256 of the v2 signature over the fixture
-// below, computed at the commit before the rollback outcome classes and
-// the running-state-only record (90abe2b8). Neither may change what an
+// below, computed at 90abe2b8, the base of the running-state-only record;
+// the value is the same at d1894185^. The record must not change what an
 // envelope signs: no field joins api.RollbackResult or the envelope.
 const signedRollbackPin = "ff0e2a6d35072818daa03c51d4a17a750e72adeff90613f7fdc0b7e2eff4eb6a" // pragma: allowlist secret (a digest of a test signature)
 
 // A v2 envelope carrying a clean and a partial rollback result signs to the
-// same bytes as before the rollback outcome work, so every verifier of
+// same bytes as at 90abe2b8, so every verifier of
 // earlier envelopes verifies the new ones.
 //
 // @spec cli-rollback-session-aware

@@ -332,6 +332,12 @@ type SessionTxn struct {
 	// no rollback restores them, as "step N (mechanism)" joined by ", ", or
 	// is empty (see [SQLite.PersistNotRestored]).
 	NotRestored string
+	// KeptOutputsAccepted is true when the operator accepted, as final, a
+	// partial rollback that kept the audit outputs (see
+	// [SourceAcceptedPartial]); KeptOutputs is the detail of each step it
+	// left partial, naming the files kept and their sha256.
+	KeptOutputsAccepted bool
+	KeptOutputs         string
 }
 
 // TransactionsForSession returns the slim per-rule projection
@@ -347,7 +353,9 @@ type SessionTxn struct {
 // transactions for the same rule within one session.
 func (s *SQLite) TransactionsForSession(ctx context.Context, sessID uuid.UUID) ([]SessionTxn, error) {
 	rows, err := s.db.QueryContext(ctx, `
-        SELECT t.rule_id, t.host_id, t.status, t.severity, `+standingResidue+`, `+acceptedUnrestorable+`, COALESCE(`+notRestoredSteps+`, '')
+        SELECT t.rule_id, t.host_id, t.status, t.severity, `+standingResidue+`, `+acceptedUnrestorable+`, COALESCE(`+notRestoredSteps+`, ''), `+standingAccepted+`,
+               COALESCE((SELECT group_concat(r.detail, '; ') FROM rollback_events r
+                          WHERE r.transaction_id = t.id AND r.source = '`+SourceAcceptedPartial+`' AND r.success = 0), '')
         FROM transactions t
         WHERE t.session_id = ?
         ORDER BY t.started_at ASC`,
@@ -361,7 +369,7 @@ func (s *SQLite) TransactionsForSession(ctx context.Context, sessID uuid.UUID) (
 	var out []SessionTxn
 	for rows.Next() {
 		var t SessionTxn
-		if err := markScan(rows.Scan(&t.RuleID, &t.HostID, &t.Status, &t.Severity, &t.FilesRestored, &t.AcceptedUnrestorable, &t.NotRestored)); err != nil {
+		if err := markScan(rows.Scan(&t.RuleID, &t.HostID, &t.Status, &t.Severity, &t.FilesRestored, &t.AcceptedUnrestorable, &t.NotRestored, &t.KeptOutputsAccepted, &t.KeptOutputs)); err != nil {
 			return nil, fmt.Errorf("store: scan session txn: %w", err)
 		}
 		out = append(out, t)

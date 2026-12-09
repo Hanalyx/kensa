@@ -551,6 +551,41 @@ spec:
               rollback left in place, and the legend of
               history --stats says a committed remediate
               transaction may have been rolled back in part.
+          type: business
+          enforcement: error
+        - id: C-15
+          description: |
+              On the direct SSH path, an audit_rule_set
+              rollback that restored the rule's drop-in but
+              kept the augenrules outputs (audit.rules or
+              audit.rules.prev) as another writer left them,
+              or could not judge them for a pre-state that
+              predates their record, names each output as it
+              is, with its full sha256. When that is the
+              only state on disk left unrestored (every
+              other partial is runtime residue, no step
+              failed, and the safety record is clear), the
+              partial is recorded so the operator can accept
+              it, and its detail names the command:
+              kensa rollback --txn ID --accept-kept-outputs=ID.
+              That command MUST roll the transaction back
+              again and record the outcome as final only
+              when it ends the same way. The acceptance
+              rests on the handler's own mark, never on the
+              partial flag or the detail text: a step that
+              also marked other state on disk unrestored is
+              not accepted. It MUST be refused before any
+              change without --txn, with --start, for an id
+              other than --txn's, for more than one id, with
+              --accept-unrestorable, and for a transaction
+              with no such partial recorded. Once accepted, the transaction no
+              longer holds older rollbacks back and is
+              never rolled back again. Only the CLI can
+              accept; a library caller cannot. The agent
+              does not judge the outputs, so no partial
+              through the agent can be accepted.
+          type: business
+          enforcement: error
     acceptance_criteria:
         - id: AC-01
           description: |
@@ -743,9 +778,10 @@ spec:
               step's state on disk is restored and only
               running state is left, over the agent wire as
               well, and its mechanism is one of the four that
-              can say so: an audit_rule_set rollback that kept
-              audit.rules or audit.rules.prev is not, and an
-              agent that does not say it is read as not. A
+              can say so: an audit_rule_set rollback on the
+              direct SSH path that kept audit.rules or
+              audit.rules.prev is not, and an agent that does
+              not say it is read as not. A
               failed step outranks
               a partial one, a partial on a safety record
               that is not clear is not runtime residue, and
@@ -1005,5 +1041,35 @@ spec:
               TestANotRestoredRowLeavesAFailedStepCounted
               and TestWriteHistoryStatsText_LegendSaysCommittedMayBePartlyRestored.
           references_constraints: [C-13, C-14]
+          priority: critical
+        - id: AC-25
+          description: |
+              A v0.13 audit_rule_set pre-state with no
+              record of the augenrules outputs, rolled back
+              over direct SSH, is a partial that names both
+              outputs and the accept command, and an older
+              rollback is refused; --accept-kept-outputs
+              then records it as final, the older rollback
+              runs, and a further rollback or acceptance is
+              refused with the disk unchanged. A step marked
+              with the kept outputs and any other state on
+              disk is not accepted; the flag without --txn,
+              with --start, with another id or two ids,
+              with --accept-unrestorable, and for a transaction with no kept partial
+              recorded, is refused with no handler call and
+              no row written; a library caller cannot
+              accept. --info, --list --detail, --start and
+              history text label the transaction with the
+              files kept. Locked by
+              TestAV013AuditPreStateCanBeAcceptedAndOlderRollbacksGoOn,
+              TestAKeptOutputsPartialIsAcceptedOnlyWhenItIsAllThatIsLeft,
+              TestAnAcceptanceIsRefusedBeforeAnyChange,
+              TestTheRecordSaysOutputsKeptOnlyWithNothingElse,
+              TestRollbackTxn_AcceptKeptOutputsUsageIsRefused,
+              TestAKeptOutputsAcceptanceIsLabeledInText,
+              TestSessionRollbackPlan_LeavesOutAcceptedKeptOutputs,
+              TestEveryAuditPartialSaysWhatItLeft
+              and TestALibraryCallerCannotAcceptKeptOutputs.
+          references_constraints: [C-15]
           priority: critical
     tags: [cli, rollback, session, store, phase-4, c-049]

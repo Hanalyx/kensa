@@ -16,21 +16,37 @@ type scope struct {
 	mu      sync.Mutex
 	running bool
 	kept    bool
+	outputs bool
 	closed  bool
 }
 
 // Begin starts one invocation's record. Its function reports whether the
 // handler said only running state is left: it called RunningStateOnly and
-// never DiskNotRestored. The first call of the function freezes the
-// record; a mark made after it is ignored.
+// neither DiskNotRestored nor OutputsKept. The first call of the function
+// freezes the record; a mark made after it is ignored.
 func Begin(ctx context.Context) (context.Context, func() bool) {
 	s := &scope{}
 	return context.WithValue(ctx, scopeKey{}, s), func() bool {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		s.closed = true
-		return s.running && !s.kept
+		return s.running && !s.kept && !s.outputs
 	}
+}
+
+// KeptOutputsOnly reports whether the record in ctx, once frozen by
+// Begin's function, says the only state on disk left unrestored is files
+// derived from the step's own file that the handler names as they are: it
+// called OutputsKept and never DiskNotRestored. It is false for a record
+// not yet frozen, and without a record.
+func KeptOutputsOnly(ctx context.Context) bool {
+	s, _ := ctx.Value(scopeKey{}).(*scope)
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closed && s.outputs && !s.kept
 }
 
 // RunningStateOnly records that the step's state on disk is restored and
@@ -41,6 +57,12 @@ func RunningStateOnly(ctx context.Context) { mark(ctx, func(s *scope) { s.runnin
 // DiskNotRestored records that state on disk may be left unrestored. It
 // outranks RunningStateOnly, whichever came first.
 func DiskNotRestored(ctx context.Context) { mark(ctx, func(s *scope) { s.kept = true }) }
+
+// OutputsKept records that files the system derives from the step's file
+// (the augenrules outputs) were left as another writer left them, and the
+// handler's detail names each as it is. It outranks RunningStateOnly, as
+// DiskNotRestored does; only it lets an operator accept the partial.
+func OutputsKept(ctx context.Context) { mark(ctx, func(s *scope) { s.outputs = true }) }
 
 func mark(ctx context.Context, set func(*scope)) {
 	s, _ := ctx.Value(scopeKey{}).(*scope)

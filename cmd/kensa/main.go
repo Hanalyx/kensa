@@ -1792,6 +1792,7 @@ func runRollback(ctx context.Context, dbPath string, args []string) error {
 		txnIDStr           string
 		acceptTarget       string
 		acceptUnrestorable []string
+		acceptKept         []string
 		// Target/transport flags (used by --start and --txn):
 		host         string
 		user         string
@@ -1811,6 +1812,7 @@ func runRollback(ctx context.Context, dbPath string, args []string) error {
 	fs.StringVarP(&txnIDStr, "txn", ShortTransaction, "", "legacy: roll back a single transaction by UUID")
 	fs.StringVar(&acceptTarget, "accept-target", "", "with --txn: accept one target-identity refusal, by the token that refusal printed")
 	fs.StringSliceVar(&acceptUnrestorable, "accept-unrestorable", nil, "roll back past these newer transactions, named by the refusal, which hold changes no rollback restores; the rollback may write over them and is reported partial (with --start or --txn)")
+	fs.StringArrayVar(&acceptKept, "accept-kept-outputs", nil, "with --txn `ID`, the same id: accept, as final, a partial rollback of ID that kept the audit outputs (direct SSH only)")
 	fs.StringVarP(&host, "host", ShortHost, "", "target hostname (required for --start and --txn)")
 	fs.StringVarP(&user, "user", ShortUser, "", "SSH user (default: current user)")
 	fs.IntVarP(&port, "port", ShortPort, 22, "SSH port")
@@ -1868,6 +1870,12 @@ func runRollback(ctx context.Context, dbPath string, args []string) error {
 	if detail && (startSpec != "" || txnIDStr != "") {
 		return NewUsageError("--detail is a render modifier; it doesn't compose with --start or --txn (the executing modes)")
 	}
+	if fs.Changed("accept-kept-outputs") && (txnIDStr == "" || startSpec != "") {
+		return NewUsageError("--accept-kept-outputs takes the id given to --txn, and applies to --txn only; --start accepts nothing")
+	}
+	if fs.Changed("accept-kept-outputs") && fs.Changed("accept-unrestorable") {
+		return NewUsageError("--accept-kept-outputs and --accept-unrestorable cannot be combined: accept the kept audit outputs of the newer transaction first, then roll back the older one; nothing was changed")
+	}
 	if fs.Changed("accept-target") && (txnIDStr == "" || acceptTarget == "") {
 		return NewUsageError("--accept-target takes the token a target-identity refusal printed, and applies to --txn only; --start checks every transaction and accepts no token")
 	}
@@ -1913,6 +1921,12 @@ func runRollback(ctx context.Context, dbPath string, args []string) error {
 	// A rollback command a refusal prints keeps the --accept-target token,
 	// so the two acceptances do not drop each other.
 	ctx = withAcceptTargetCommand(ctx, dbPath, acceptTarget)
+	if fs.Changed("accept-kept-outputs") {
+		if err := checkAcceptKeptOutputs(acceptKept, txnID); err != nil {
+			return err
+		}
+		ctx = engine.WithKeptOutputsAccepted(ctx, txnID)
+	}
 	hostCfg, err := buildRollbackHostCfg(fs, host, user, port, keyPath, sudo, sudoPassword)
 	if err != nil {
 		return err
@@ -1962,7 +1976,31 @@ func runRollback(ctx context.Context, dbPath string, args []string) error {
 		return err
 	}
 	if result != nil && (!result.Success || result.PartialRestore) {
+		if fs.Changed("accept-kept-outputs") {
+			if _, ok, err := svc.KeptOutputsAccepted(ctx, txnID); err == nil && ok {
+				fmt.Fprintf(os.Stderr, "kensa rollback --txn %s: rolled back except audit outputs kept, accepted with --accept-kept-outputs; rollbacks of older transactions on this host can go on\n", txnID)
+				return nil
+			}
+			fmt.Fprintf(os.Stderr, "kensa rollback --txn %s: the acceptance was not recorded: this rollback did not end with only the audit outputs kept\n", txnID)
+		}
 		return accepted.note(fmt.Errorf("rollback incomplete: %s", result.Detail))
+	}
+	return nil
+}
+
+// checkAcceptKeptOutputs refuses, before anything is read or run, an
+// --accept-kept-outputs that does not name exactly the transaction given to
+// --txn.
+func checkAcceptKeptOutputs(values []string, txnID uuid.UUID) error {
+	if len(values) != 1 {
+		return NewUsageError(fmt.Sprintf("--accept-kept-outputs names one transaction, the one given to --txn; it was given %d times", len(values)))
+	}
+	id, err := uuid.Parse(strings.TrimSpace(values[0]))
+	if err != nil {
+		return WrapUsageError(fmt.Sprintf("--accept-kept-outputs %q: it takes one transaction id", values[0]), err)
+	}
+	if id != txnID {
+		return NewUsageError(fmt.Sprintf("--accept-kept-outputs=%s does not name the transaction given to --txn (%s); nothing was changed", id, txnID))
 	}
 	return nil
 }
@@ -2838,12 +2876,26 @@ func writeFilesRestoredNote(ctx context.Context, w io.Writer, svc *kensa.Service
 			ids = append(ids, t.ID.String())
 		}
 	}
-	if len(ids) == 0 {
-		return
+	if len(ids) > 0 {
+		fmt.Fprintln(w, "\nfiles restored by a rollback, running state not reconciled (status kept):")
+		for _, id := range ids {
+			fmt.Fprintf(w, "  %s\n", id)
+		}
 	}
-	fmt.Fprintln(w, "\nfiles restored by a rollback, running state not reconciled (status kept):")
-	for _, id := range ids {
-		fmt.Fprintf(w, "  %s\n", id)
+	var accepted []string
+	for _, t := range txns {
+		if t.Status != api.StatusCommitted && t.Status != api.StatusStaged {
+			continue
+		}
+		if detail, ok, err := svc.KeptOutputsAccepted(ctx, t.ID); err == nil && ok {
+			accepted = append(accepted, fmt.Sprintf("  %s: %s", t.ID, keptOutputsLabel(detail)))
+		}
+	}
+	if len(accepted) > 0 {
+		fmt.Fprintln(w, "\nrolled back except audit outputs kept, accepted as final (status kept):")
+		for _, line := range accepted {
+			fmt.Fprintln(w, line)
+		}
 	}
 }
 

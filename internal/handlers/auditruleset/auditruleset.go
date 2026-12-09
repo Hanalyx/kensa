@@ -1251,12 +1251,21 @@ func (h *Handler) rollbackShell(ctx context.Context, transport api.Transport, pa
 		return nil, err
 	}
 	if want == nil {
-		return withOutputs(ctx, res, fmt.Sprintf("the pre-state records no state for %s (it predates that record): %s was compiled from the restored rules.d and %s was left as the reload wrote it",
-			strings.Join(augenrulesOutputs, " or "), compiledRules, previousRules), false), nil
+		// Without a captured state the outputs cannot be judged. They are
+		// named as they are, so an operator can accept them; when they
+		// cannot be read, nothing names them, and the partial is not one an
+		// operator can accept.
+		detail := fmt.Sprintf("the pre-state records no state for %s (it predates that record): %s was compiled from the restored rules.d and %s was left as the reload wrote it",
+			strings.Join(augenrulesOutputs, " or "), compiledRules, previousRules)
+		after, aerr := readOutputs(ctx, transport)
+		if aerr != nil {
+			return withOutputs(ctx, res, fmt.Sprintf("%s; they could not be read back: %v", detail, aerr), false, false), nil
+		}
+		return withOutputs(ctx, res, detail+"; "+keptNow(after), false, true), nil
 	}
 	after, aerr := readOutputs(ctx, transport)
-	detail, ok := judgeOutputs(out, want, after, aerr)
-	return withOutputs(ctx, res, detail, ok), nil
+	detail, ok, kept := judgeOutputs(out, want, after, aerr)
+	return withOutputs(ctx, res, detail, ok, kept), nil
 }
 
 // reloadShell is the shell rollback once the drop-in has been read: it

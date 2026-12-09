@@ -132,6 +132,10 @@ type FakeHandler struct {
 	// at such a partial, that the step's state on disk is restored and
 	// only running state is left (package restoration).
 	RollbackRunningStateOnly bool
+	// RollbackOutputsKept and RollbackDiskNotRestored make Rollback mark
+	// the other two records of package restoration.
+	RollbackOutputsKept     bool
+	RollbackDiskNotRestored bool
 
 	mu            sync.Mutex
 	ApplyCalls    int
@@ -182,6 +186,12 @@ func (f *FakeHandler) Rollback(ctx context.Context, _ api.Transport, _ *api.PreS
 	f.mu.Unlock()
 	if f.RollbackRunningStateOnly {
 		restoration.RunningStateOnly(ctx)
+	}
+	if f.RollbackOutputsKept {
+		restoration.OutputsKept(ctx)
+	}
+	if f.RollbackDiskNotRestored {
+		restoration.DiskNotRestored(ctx)
 	}
 	if f.RollbackErr != nil {
 		return nil, f.RollbackErr

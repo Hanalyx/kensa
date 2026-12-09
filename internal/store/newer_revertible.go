@@ -130,7 +130,8 @@ func (s *SQLite) NewerRevertibleOn(ctx context.Context, keys []string, target uu
 	                          AND NOT EXISTS (SELECT 1 FROM rollback_events r
 	                                           WHERE r.transaction_id = t.id AND r.step_index = s.step_index
 	                                             AND r.source = 'manual' AND r.success = 1))
-	           AND NOT `+standingResidue,
+	           AND NOT `+standingResidue+`
+	           AND NOT `+standingAccepted,
 			target.String(), key, key)
 		if err != nil {
 			return nil, fmt.Errorf("store: read revertible transactions on host %q: %w", key, err)

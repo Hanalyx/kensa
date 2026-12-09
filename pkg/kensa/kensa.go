@@ -232,6 +232,17 @@ func (s *Service) RuntimeResidueStanding(ctx context.Context, txnID uuid.UUID) (
 	return s.store.RuntimeResidueStanding(ctx, txnID)
 }
 
+// KeptOutputsAccepted reports whether the operator accepted as final a
+// partial manual rollback of txnID that kept the audit outputs, and the
+// detail of each step it left partial, which names the files kept and their
+// sha256. A library caller cannot make that acceptance.
+func (s *Service) KeptOutputsAccepted(ctx context.Context, txnID uuid.UUID) (string, bool, error) {
+	if s.store == nil {
+		return "", false, fmt.Errorf("kensa: service has no store")
+	}
+	return s.store.AcceptedPartial(ctx, txnID)
+}
+
 // AgentLegReleaseNotes returns, oldest first, the reasons recorded when an
 // acknowledgment released txnID's deadman legs held by the kensa agent
 // process because the machine the identity check accepted reported a boot

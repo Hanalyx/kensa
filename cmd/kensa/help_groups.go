@@ -159,7 +159,7 @@ var infoFlagGroups = []flagGroup{
 var rollbackFlagGroups = []flagGroup{
 	{
 		title: "Mode (pick one)",
-		flags: []string{"list", "info", "start", "txn", "accept-target", "detail"},
+		flags: []string{"list", "info", "start", "txn", "accept-target", "accept-kept-outputs", "detail"},
 	},
 	{
 		title: "Rollback options (with --start or --txn)",
