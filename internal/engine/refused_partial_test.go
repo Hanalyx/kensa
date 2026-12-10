@@ -134,6 +134,7 @@ func TestARefusedRollbackNamesItsHandlersReportAsNotConfirmed(t *testing.T) {
 		{"a success", &api.RollbackResult{Success: true, Detail: "file restored"}, "the handler reported: file restored; " + note + ", so that report is not confirmed"},
 		{"a partial", &api.RollbackResult{PartialRestore: true, Detail: "file restored; running value not set"}, "the handler reported: file restored; running value not set; " + note + ", so that report is not confirmed"},
 		{"a success with no detail", &api.RollbackResult{Success: true}, note + ", so the handler's report of a restoration is not confirmed"},
+		{"a partial with no detail", &api.RollbackResult{PartialRestore: true}, note + ", so the handler's report of a restoration is not confirmed"},
 		{"a failure", &api.RollbackResult{Detail: "restore exited 1"}, "restore exited 1; " + note},
 		{"a failure with no detail", &api.RollbackResult{}, note},
 	} {
