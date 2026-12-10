@@ -1,0 +1,91 @@
+spec:
+    id: transport-ssh-connect
+    version: 0.1.0
+    status: approved
+    tier: 2
+
+    context:
+        system: kensa
+        feature: ssh-connect
+        description: |
+            The SSH transport's Connect starts a ControlMaster with
+            `ssh -fN` (through `sshpass -e` when a password is set). The
+            foreground ssh exits once the master is up; the master stays
+            in the background for later commands. An OpenSSH 8.0 client,
+            such as RHEL 8's, leaves that master holding the stderr it was
+            started with. When Connect read ssh's stderr through a pipe, it
+            waited until the master closed it, which the master does
+            when it exits at its ControlPersist idle limit (600 seconds).
+
+    objective:
+        summary: |
+            Connect returns when the ssh that starts the master exits,
+            whatever the master keeps open, and keeps the error text of a
+            failed connect.
+        scope:
+            includes:
+                - Where Connect sends the master ssh's stderr
+                - What a failed connect reads back of it
+            excludes:
+                - "The commands run over the master (Run, Put, Get)"
+
+    constraints:
+        - id: C-01
+          description: |
+              Connect MUST send the stderr of the ssh that starts the master to
+              a file, never a pipe: created mode 0600 in the socket directory
+              and unlinked before ssh runs. Connect returns when that ssh
+              exits, whatever the master it leaves keeps open.
+          type: technical
+          enforcement: error
+        - id: C-02
+          description: |
+              A failed connect's error MUST carry at most 64 KiB of ssh's
+              stderr. The strict host-key hint is kept. A password is scrubbed
+              before the cut, so one that starts before the bound is replaced
+              whole.
+          type: security
+          enforcement: error
+        - id: C-03
+          description: |
+              When the file cannot be created in the socket directory, or
+              cannot be unlinked, Connect MUST refuse before ssh runs; it never
+              falls back to a pipe.
+          type: technical
+          enforcement: error
+
+    acceptance_criteria:
+        - id: AC-01
+          description: |
+              A stand-in ssh that leaves a background child holding its
+              stderr, as a master does, and exits 0, run with a key and with a
+              password through a stand-in sshpass: Connect returns within
+              seconds, and no error file is left in the socket directory.
+              Locked by TestConnectReturnsWhileTheMasterKeepsItsStderr.
+          references_constraints: [C-01]
+          priority: critical
+        - id: AC-02
+          description: |
+              A stand-in ssh that fails: its "Host key verification failed."
+              text and the strict host-key hint reach the error; a password it
+              writes reads as ***, also when it starts four bytes before the
+              bound; of 100000 bytes of output, 65536 reach the error. Locked by
+              TestConnectReturnsWhileTheMasterKeepsItsStderr.
+          references_constraints: [C-02]
+          priority: critical
+        - id: AC-03
+          description: |
+              A socket directory that does not exist: Connect refuses with an
+              error naming the file for ssh's error output, and ssh does not
+              run. Locked by TestConnectReturnsWhileTheMasterKeepsItsStderr.
+          references_constraints: [C-03]
+          priority: high
+        - id: AC-04
+          description: |
+              The file is mode 0600 and no longer linked in the socket
+              directory when it is handed to ssh. Locked by
+              TestTheConnectErrorFileIsPrivateAndUnlinked.
+          references_constraints: [C-01]
+          priority: high
+
+    tags: [transport, ssh, connect]

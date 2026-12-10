@@ -293,7 +293,7 @@ func defaultSSHCommand(ctx context.Context, controlSocket, user, host, remotePat
 	// agent subprocess's stderr — which we forward to the operator's
 	// stderr for agent-side diagnostics. The transport (direct-SSH /
 	// check path) already hides the banner by capturing its
-	// ControlMaster stderr into a buffer; this keeps agent-mode
+	// ControlMaster stderr into a file; this keeps agent-mode
 	// (remediate/rollback) consistent. ERROR (not QUIET/-q) is chosen
 	// deliberately: it silences the info-level banner while preserving
 	// genuine ssh error diagnostics.

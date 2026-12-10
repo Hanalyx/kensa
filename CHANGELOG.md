@@ -667,6 +667,11 @@ any pair).
 
 ### Fixed
 
+- **With an OpenSSH 8.0 client, such as RHEL 8's, connecting to a host no
+  longer waits for the ten-minute idle limit of the connection it starts.**
+  This held with a key and with `--password`. A failed connect still
+  reports ssh's error text.
+
 - **On the direct SSH rollback path, an `audit_rule_set` rollback that kept
   `/etc/audit/audit.rules` or `audit.rules.prev` no longer lets
   `kensa rollback --start` continue.** On that path (no agent, as with
