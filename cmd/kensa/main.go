@@ -1998,9 +1998,9 @@ func runRollback(ctx context.Context, dbPath string, args []string) error {
 	return nil
 }
 
-// rollbackTxnEngineOptions are engine options the --txn rollback adds after
-// the agent's. It is empty; tests replace it to drive a rollback through
-// stand-in handlers.
+// rollbackTxnEngineOptions are engine options the --txn and --start
+// rollbacks add after the agent's. It is empty; tests replace it to drive a
+// rollback through stand-in handlers.
 var rollbackTxnEngineOptions = func() []engine.Option { return nil }
 
 // keptOutputsAcceptanceRead is what a rollback given --accept-kept-outputs

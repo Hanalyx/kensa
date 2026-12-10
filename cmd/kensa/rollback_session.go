@@ -503,7 +503,9 @@ var openTxnRollbacker = func(ctx context.Context, dbPath string, sessID uuid.UUI
 	if err != nil {
 		return hostRollback{}, nil, err
 	}
-	svc, err := kensa.DefaultWithEngineOptions(ctx, dbPath, append(engineOpts, engine.WithStorePath(printedStorePath(dbPath)))...)
+	engineOpts = append(engineOpts, engine.WithStorePath(printedStorePath(dbPath)))
+	engineOpts = append(engineOpts, rollbackTxnEngineOptions()...)
+	svc, err := kensa.DefaultWithEngineOptions(ctx, dbPath, engineOpts...)
 	if err != nil {
 		agentCleanup()
 		return hostRollback{}, nil, fmt.Errorf("open store: %w", err)
