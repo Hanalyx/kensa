@@ -165,3 +165,46 @@ func TestConnectReturnsWhileTheMasterKeepsItsStderr(t *testing.T) {
 		}
 	})
 }
+
+// The file ssh's stderr goes to is mode 0600 and is unlinked before
+// Connect runs ssh.
+//
+// @spec transport-ssh-connect
+// @ac AC-04
+func TestTheConnectErrorFileIsPrivateAndUnlinked(t *testing.T) {
+	t.Run("transport-ssh-connect/AC-04", func(t *testing.T) {
+		dir := t.TempDir()
+		f, err := connectStderrFile(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = f.Close() }()
+		st, err := f.Stat()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Mode().Perm() != 0o600 {
+			t.Errorf("mode %v, want 0600", st.Mode().Perm())
+		}
+		if _, err := os.Stat(f.Name()); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s is still linked: %v", f.Name(), err)
+		}
+		entries, _ := os.ReadDir(dir)
+		if len(entries) != 0 {
+			t.Errorf("the directory holds %d entries", len(entries))
+		}
+	})
+}
+
+// readConnectStderr returns an error, not empty text, when the file it
+// reads back is closed.
+func TestReadingBackAClosedErrorFileIsAnError(t *testing.T) {
+	f, err := connectStderrFile(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = f.Close()
+	if text, err := readConnectStderr(f, ""); err == nil {
+		t.Errorf("reading a closed file gave %q and no error", text)
+	}
+}
