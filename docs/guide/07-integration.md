@@ -33,6 +33,17 @@ their `committed`/`rolled_back` statuses are a legacy encoding of
 compliant/non-compliant; prefer `Outcomes` for an unambiguous verdict.
 The doc comments in `api/scan.go` are the authoritative reference.
 
+A remediation has the same verdict surface: `RemediationResult.Outcomes`
+holds one `RuleOutcome` per rule, index-aligned with `Transactions`. Each
+`TransactionResult` also carries `Verified`, true only when the change
+committed and the rule's own check passed after the apply; the signed
+post-apply re-check result in the evidence envelope is the authority for
+it. A committed change that is not `Verified` has the outcome `error`.
+Only a pass is checked again: when a later rule may have changed the host,
+the runner re-runs the check of each pass decided before that rule after
+the last rule, and revises one that no longer holds. A `fail`, `error` or
+`skipped` outcome reflects the host when its own rule ran.
+
 Loading the rule corpus from a consuming program is public surface too
 (package `github.com/Hanalyx/kensa/pkg/kensa`, since v0.3.1):
 
@@ -153,8 +164,15 @@ shelling out to the CLI:
   `ScanResult`.
 - `kensa.ExportOSCAL(envelope)` / `kensa.WriteOSCAL(w, envelope)`: the
   remediation counterpart, rendering a signed `api.EvidenceEnvelope`
-  (the audit-truth-of-record a transaction produces) as OSCAL. This path
-  is anchored on the envelope's Ed25519 signature.
+  (the audit-truth-of-record a transaction produces) as OSCAL from the
+  envelope's fields alone. It does not verify the signature; verify the
+  envelope first when integrity matters.
+- `kensa.ExportOSCALForOutcome(envelope, outcome)`: for a live
+  remediation result, pass each transaction's envelope with the rule's
+  outcome from the same result (`RemediationResult.Outcomes`). A pass
+  the run revised after a later rule then exports `not-satisfied`, as
+  `kensa remediate -o oscal` does; `ExportOSCAL` on the envelope alone
+  would report it `satisfied`.
 
 ### Evidence migration for v0.13.0
 

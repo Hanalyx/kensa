@@ -315,7 +315,15 @@ func (r *Runner) remediate(ctx context.Context, transport api.Transport, rules [
 	result := &api.RemediationResult{HostID: hostID}
 
 	total := len(rules)
+	// A pass is decided when its own rule is done, and a later rule may
+	// change the host under it. rechecks lists the passes, and lastChange
+	// is the index of the last rule whose transaction may have changed the
+	// host; recheckPasses re-runs every pass decided before that.
+	var rechecks []passRecheck
+	lastChange := -1
 	for i, rl := range rules {
+		base := api.RuleOutcome{RuleID: rl.ID, Severity: rl.Severity, FrameworkRefs: mappings.RefsFromReferences(rl.References)}
+
 		// A rule whose platforms don't cover this host is skipped BEFORE any
 		// check or apply — the engine must never run a non-applicable rule's
 		// remediation. Transactions records StatusErrored (the legacy seam,
@@ -323,6 +331,7 @@ func (r *Runner) remediate(ctx context.Context, transport api.Transport, rules [
 		if !detect.AppliesTo(rl.Platforms, osInfo) {
 			detail := platformSkipDetail(rl, osInfo)
 			result.Transactions = append(result.Transactions, erroredResult(rl, errors.New(detail), true))
+			result.Outcomes = append(result.Outcomes, skippedOutcome(base, detail, api.SkipPlatformNotApplicable, nil))
 			r.emit(progress.Update{
 				Kind: progress.RuleChecked, RuleID: rl.ID,
 				Index: i + 1, Total: total, OK: false, Skipped: true, Detail: detail,
@@ -333,9 +342,17 @@ func (r *Runner) remediate(ctx context.Context, transport api.Transport, rules [
 		impl, err := rule.Select(rl, caps)
 		if err != nil {
 			result.Transactions = append(result.Transactions, erroredResult(rl, err, true))
+			// As in Scan: no implementation for this host is a skip, and an
+			// invalid `when` is an error. Progress says the same.
+			skipped := errors.Is(err, rule.ErrNoImplementation)
+			outcome := errorOutcome(base, err.Error(), err)
+			if skipped {
+				outcome = skippedOutcome(base, "no applicable implementation for this host", api.SkipImplementationUnavailable, nil)
+			}
+			result.Outcomes = append(result.Outcomes, outcome)
 			r.emit(progress.Update{
 				Kind: progress.RuleChecked, RuleID: rl.ID,
-				Index: i + 1, Total: total, OK: false, Errored: true, Detail: err.Error(),
+				Index: i + 1, Total: total, OK: false, Skipped: skipped, Errored: !skipped, Detail: err.Error(),
 			})
 			continue
 		}
@@ -350,11 +367,18 @@ func (r *Runner) remediate(ctx context.Context, transport api.Transport, rules [
 			// it could not verify the result. Skip it exactly as the platform
 			// gate does: StatusErrored, HostUnchanged, nothing committed, and
 			// the engine is never run.
+			//
+			// The verdict follows Scan: a skip only when every part of the
+			// error is a not-assessable one. A multi check whose other part
+			// failed to run is an error, still without running the engine.
 			result.Transactions = append(result.Transactions, erroredResult(rl, checkErr, true))
-			r.emit(progress.Update{
-				Kind: progress.RuleChecked, RuleID: rl.ID,
-				Index: i + 1, Total: total, OK: false, Skipped: true, Detail: checkErr.Error(),
-			})
+			outcome := errorOutcome(base, checkErr.Error(), checkErr)
+			outcome.Evidence = checkRes.Evidence
+			if check.OnlyNotAssessable(checkErr) {
+				outcome = skippedOutcome(base, checkErr.Error(), check.SkipReasonOf(checkErr), checkRes.Evidence)
+			}
+			result.Outcomes = append(result.Outcomes, outcome)
+			r.emit(progressOf(rl.ID, i, total, outcome, nil))
 			continue
 		}
 		if checkErr == nil && passed {
@@ -393,6 +417,12 @@ func (r *Runner) remediate(ctx context.Context, transport api.Transport, rules [
 					Detail: "already in desired state — skipped",
 				}},
 			})
+			pass := base
+			pass.Status = api.CompliancePass
+			pass.Detail = "already in desired state"
+			pass.Evidence = checkRes.Evidence
+			rechecks = append(rechecks, passRecheck{index: len(result.Outcomes), chk: impl.Check})
+			result.Outcomes = append(result.Outcomes, pass)
 			r.emit(progress.Update{
 				Kind: progress.RuleChecked, RuleID: rl.ID,
 				Index: i + 1, Total: total, OK: true, Detail: "already in desired state",
@@ -410,22 +440,27 @@ func (r *Runner) remediate(ctx context.Context, transport api.Transport, rules [
 			// partial result so the caller can still see the rules that committed
 			// before the abort (they are durably persisted regardless).
 			if errors.Is(runErr, api.ErrRecoverActive) {
+				r.recheckPasses(ctx, transport, result, rechecks, lastChange, total)
 				return result, runErr
 			}
 			result.Transactions = append(result.Transactions, erroredResult(rl, runErr, false))
+			result.Outcomes = append(result.Outcomes, errorOutcome(base, runErr.Error(), runErr))
 			r.emit(progress.Update{
 				Kind: progress.RuleChecked, RuleID: rl.ID,
 				Index: i + 1, Total: total, OK: false, Errored: true, Detail: runErr.Error(),
 			})
+			// The engine may have changed the host before it failed.
+			lastChange = len(result.Outcomes) - 1
 			continue
 		}
 		result.Transactions = append(result.Transactions, *txr)
-		fixed := txr.Status == api.StatusCommitted
-		staged := txr.Status == api.StatusStaged
+		if !txr.HostUnchanged {
+			lastChange = len(result.Outcomes)
+		}
 		detail := ""
-		if staged {
+		if txr.Status == api.StatusStaged {
 			detail = "reboot required to load"
-		} else if !fixed {
+		} else if txr.Status != api.StatusCommitted {
 			detail = string(txr.Status)
 			if txr.Error != nil {
 				detail = txr.Error.Error()
@@ -440,11 +475,17 @@ func (r *Runner) remediate(ctx context.Context, transport api.Transport, rules [
 				}
 			}
 		}
-		r.emit(progress.Update{
-			Kind: progress.RuleChecked, RuleID: rl.ID,
-			Index: i + 1, Total: total, OK: fixed, Fixed: fixed, Staged: staged, Detail: detail,
-		})
+		// Only a pre-check that ran and found the rule failing can stand
+		// behind a fail verdict for a host the transaction left unchanged.
+		preFailed := checkErr == nil && !passed
+		outcome := transactionOutcome(base, txr, preFailed, detail, checkRes.Evidence)
+		if outcome.Status == api.CompliancePass {
+			rechecks = append(rechecks, passRecheck{index: len(result.Outcomes), chk: impl.Check})
+		}
+		result.Outcomes = append(result.Outcomes, outcome)
+		r.emit(progressOf(rl.ID, i, total, outcome, txr))
 	}
+	r.recheckPasses(ctx, transport, result, rechecks, lastChange, total)
 	return result, nil
 }
 

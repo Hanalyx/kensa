@@ -154,7 +154,24 @@ func (jsonRemediationWriter) Format() string { return "json" }
 func (jsonRemediationWriter) WriteRemediationResult(w io.Writer, _ string, _ []*api.Rule, result *api.RemediationResult) error {
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
-	return enc.Encode(result)
+	if result == nil {
+		return enc.Encode(result)
+	}
+	return enc.Encode(remediationResultJSON{
+		HostID:       result.HostID,
+		Transactions: result.Transactions,
+		Outcomes:     outcomesJSON(result.Outcomes),
+	})
+}
+
+// remediationResultJSON is api.RemediationResult field for field and in the
+// same order; each outcome is encoded as in -o json for a scan (see
+// outcomeJSON). A test fails when api.RemediationResult gains a field this
+// mirror lacks.
+type remediationResultJSON struct {
+	HostID       string
+	Transactions []api.TransactionResult
+	Outcomes     []outcomeJSON
 }
 
 // History JSON output deliberately does NOT have a HistoryWriter

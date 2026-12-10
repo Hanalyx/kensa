@@ -126,7 +126,7 @@ func TestStreamScanWriter_SummaryTally(t *testing.T) {
 		w.Update(progress.Update{Kind: progress.RuleChecked, RuleID: "rule-b", OK: true})
 		w.Update(progress.Update{Kind: progress.RuleChecked, RuleID: "rule-c", OK: true, Fixed: true})
 		w.Update(progress.Update{Kind: progress.RuleChecked, RuleID: "rule-d", OK: false})
-		w.Update(progress.Update{Kind: progress.RuleChecked, RuleID: "rule-a", Errored: true})
+		w.Update(progress.Update{Kind: progress.RuleChecked, RuleID: "rule-f", Errored: true})
 		w.Update(progress.Update{Kind: progress.RuleChecked, RuleID: "rule-e", Skipped: true})
 
 		// Reset the rendered rows; only assert against the Summary line.

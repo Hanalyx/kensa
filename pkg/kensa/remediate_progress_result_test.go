@@ -149,11 +149,12 @@ func progressCommittedTransaction(id uuid.UUID, ruleID string) api.TransactionRe
 	pre := []api.PreState{{StepIndex: 0, Mechanism: "sysctl_set", Capturable: true, Data: map[string]interface{}{"value": "1"}, CapturedAt: at}}
 	return api.TransactionResult{
 		TransactionID: id, Status: api.StatusCommitted, Steps: steps, PreStates: pre,
-		StartedAt: at, FinishedAt: at, CommittedAt: &at,
+		StartedAt: at, FinishedAt: at, CommittedAt: &at, Verified: true,
 		Envelope: &api.EvidenceEnvelope{
 			SchemaVersion: "v2", TransactionID: id, RuleID: ruleID, HostID: "fixture-host",
 			Decision: api.StatusCommitted, ApplySteps: steps, PreStateBundle: pre,
-			SigningKeyID: "fixture-key", Signature: []byte{1, 2, 3},
+			ValidatorResults: []api.ValidatorResult{{Name: "post-apply-recheck", Passed: true, Detail: "verified: rule check passes after apply"}},
+			SigningKeyID:     "fixture-key", Signature: []byte{1, 2, 3},
 		},
 	}
 }

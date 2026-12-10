@@ -43,6 +43,12 @@ type StreamScanWriter struct {
 	fail    int
 	errored int
 	skipped int
+
+	// counted holds the tally bucket each rule was last counted in. A
+	// second row for the same rule revises the first (remediate re-checks
+	// its passes after the last rule), so the rule moves bucket rather
+	// than being counted twice.
+	counted map[string]*int
 }
 
 // NewStreamScanWriter builds a writer over w. color enables ANSI styling
@@ -94,26 +100,35 @@ func (s *StreamScanWriter) Update(u progress.Update) {
 	}
 
 	var statusCell string
+	var bucket *int
 	switch {
 	case u.Skipped:
-		s.skipped++
+		bucket = &s.skipped
 		statusCell = s.status("SKIP", sgrDim)
 	case u.Errored:
-		s.errored++
+		bucket = &s.errored
 		statusCell = s.status("ERROR", sgrRed)
 	case u.Fixed:
-		s.fixed++
+		bucket = &s.fixed
 		statusCell = s.status("FIXED", sgrGreen)
 	case u.Staged:
-		s.staged++
+		bucket = &s.staged
 		statusCell = s.status("STAGED", sgrYellow)
 	case u.OK:
-		s.pass++
+		bucket = &s.pass
 		statusCell = s.status("PASS", sgrGreen)
 	default:
-		s.fail++
+		bucket = &s.fail
 		statusCell = s.status("FAIL", sgrRed)
 	}
+	if s.counted == nil {
+		s.counted = make(map[string]*int)
+	}
+	if prev, ok := s.counted[u.RuleID]; ok && u.RuleID != "" {
+		*prev--
+	}
+	*bucket++
+	s.counted[u.RuleID] = bucket
 
 	detail := ""
 	if !u.OK && u.Detail != "" {

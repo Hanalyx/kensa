@@ -210,7 +210,11 @@ channel; the rows *are* the text result, on stdout.
 - Columns are `STATUS  SEVERITY  RULE-ID  DESCRIPTION`, with a trailing detail
   appended on `FAIL` / `ERROR` / `SKIP` rows.
 - `STATUS` is `PASS` / `FAIL` / `ERROR` / `SKIP`. `remediate` adds `FIXED`
-  (remediated this run); `PASS` there means already compliant.
+  (remediated this run and verified by the rule's check) and `STAGED`;
+  `PASS` there means already compliant. On `remediate` each row follows the
+  rule's outcome (below). A rule whose pass no longer holds after the last
+  rule gets a second row, and the tally counts the rule once, by its
+  latest row.
 - `SEVERITY` renders as `CRIT` / `HIGH` / `MED` / `LOW`.
 - `STATUS` and `SEVERITY` are colored **only when stdout is a terminal**;
   redirected or piped output is plain text with no escape sequences.
@@ -234,15 +238,21 @@ are the same data rendered for a human as it arrives.
 
 ## Outcomes: pass, fail, skipped, error
 
-Every rule resolves to exactly one of four outcomes, the canonical
-compliance verdict carried on `ScanResult.Outcomes`:
+Each rule processed resolves to one of four outcomes, the canonical
+compliance verdict carried on `ScanResult.Outcomes` and
+`RemediationResult.Outcomes`. A remediation stopped early, while a recovery
+holds the store, returns outcomes only for the rules it processed. On a
+scan:
 
 | Outcome | Meaning |
 |---|---|
-| `pass` | The host already satisfies the rule. |
-| `fail` | The host does not satisfy the rule. On `remediate`, this is what gets applied (and becomes `FIXED` on success). |
-| `skipped` | The rule has no verdict on this host, and nothing went wrong. The skip reason says why (below). It was not evaluated to a verdict and, on `remediate`, never applied. |
+| `pass` | The host satisfies the rule. |
+| `fail` | The host does not satisfy the rule. |
+| `skipped` | The rule has no verdict on this host, and nothing went wrong. The skip reason says why (below). |
 | `error` | The check could not be completed (a command failed, the host was unreachable mid-scan, a capability could not be probed). |
+
+On `remediate` the same four outcomes have the meanings in
+[Outcomes after `remediate`](#outcomes-after-remediate).
 
 A skipped outcome can carry a skip reason (`RuleOutcome.SkipReason`;
 `SkipReason` in `-o json`, and `skip_reason` in `-o jsonl` and native
@@ -269,6 +279,41 @@ one of its skipped checks gives the same reason.
 These outcomes are what an embedder (OpenWatch) consumes; the legacy
 `Transactions` surface, where `committed`/`rolled_back` double as
 compliant/non-compliant, is kept only for backward compatibility.
+
+### Outcomes after `remediate`
+
+On `remediate`, each rule's outcome is `pass` or `fail` only where the
+evidence proves it. Only a pass is checked again: when a later rule may
+have changed the host, the check of each pass decided before that rule
+runs again after the last rule, and a pass that no longer holds is
+revised. A `fail`, `error` or `skipped` outcome reflects the host when its
+own rule ran.
+
+| Outcome | When |
+|---|---|
+| `pass` | The rule already passed, or the change committed and the rule's own check ran after the apply and passed (`TransactionResult.Verified`); and the check still passes after the last rule. |
+| `fail` | The rule's check failed before any change, and the host was left unchanged (the transaction rolled back or stopped before any apply, including a rollback recorded as `errored` because its evidence could not be signed or stored) or the change is staged until a reboot; or a pass whose check, run again after the last rule, now fails. |
+| `skipped` | The rule was not run: not this host's platform, no implementation of it could be selected, or ambiguous evidence. The skip reason says which when there is one reason. |
+| `error` | Anything else. This includes a change that committed but that the check could not verify after the apply, a host left changed without that proof, any outcome other than a verified commit after a check that could not run before the change, and a pass whose check cannot run again. |
+
+The signed evidence record is the authority for what the check found
+after the apply, and `Verified` reports it. `-o oscal` marks a control
+`satisfied` only when that record shows the check passed and the rule's
+outcome is `pass`; a pass revised after a later rule is `not-satisfied`,
+with a remark naming the revision. OSCAL exported later from stored
+records reads only the signed record, which holds no revision, and does
+not verify its signature.
+
+The live rows, the buffered text report, `-o json` and `-o oscal` follow
+the outcome. `FIXED` is shown only for a verified commit, and `ERROR` for
+an outcome that is an error, such as a commit the check did not verify. A
+revised pass is streamed as a second row for the rule, and the stream's
+tally counts the rule once, by its latest outcome. Each row of the
+buffered text report names the outcome it is counted under, then what
+Kensa did, for example `error: applied (unverified)` or `fail: stopped
+(host unchanged)`. A pass revised to `fail` is counted as `failed after a
+later rule`, and its row gives the reason. `-o csv`, `-o pdf` and native
+evidence output still report each transaction's status, not the outcome.
 
 ---
 

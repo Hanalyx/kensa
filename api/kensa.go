@@ -279,9 +279,10 @@ type DetectedPlatform struct {
 	Version string
 }
 
-// RemediationResult is the outcome of [Kensa.Remediate]. Each entry
-// in [RemediationResult.Transactions] is a full transaction for a
-// rule whose check failed during the scan phase.
+// RemediationResult is the outcome of [Kensa.Remediate]. Each entry in
+// [RemediationResult.Transactions] records what Kensa did for one rule: a
+// full transaction for a rule whose check failed, or a record that the
+// rule was already compliant, skipped, or could not be run.
 //
 // Every non-nil result returned by [Kensa.Remediate] carries the requested
 // HostID, including a partial result returned with an error. The error is
@@ -300,15 +301,51 @@ type DetectedPlatform struct {
 // transaction's Status, HostUnchanged, and Error. Cancellation or deadline
 // expiry during the rule loop can still return a result with a nil call error.
 //
-// Unlike [ScanResult], this type does NOT yet expose a [RuleOutcome] surface,
-// and its already-compliant entries reuse StatusCommitted with a synthetic
-// "check" step — the same transaction-status overload that [ScanResult.Outcomes]
-// was introduced to replace. Giving Remediate a compliance-verdict surface is
-// tracked as a follow-up; for now read [TransactionResult.Status] with that
-// caveat in mind.
+// Transactions says what Kensa did for each rule; Outcomes says whether the
+// host is correct for it. Read Outcomes for the verdict. A transaction's
+// Status is not one: an already-compliant entry reuses StatusCommitted with
+// a synthetic "check" step, and a commit whose post-apply check could not
+// verify it is also StatusCommitted.
 type RemediationResult struct {
 	HostID       string
 	Transactions []TransactionResult
+	// Outcomes is the compliance verdict for each rule processed, in input
+	// order and index-aligned with Transactions, also on a partial result
+	// returned with an error. The shipped runner sets one for every
+	// transaction; a backend that does not set it leaves it nil.
+	//
+	// Only a pass is checked again. When a later rule may have changed the
+	// host, the runner re-runs the check of each pass decided before that
+	// rule, after the last rule, and revises a pass that no longer holds. A
+	// fail, error or skip reflects the host when its own rule ran.
+	//
+	//   - pass: the rule's check passed before any change (the transaction
+	//     is AlreadyCompliant), or the remediation committed and
+	//     [TransactionResult.Verified] is true; and, when a later rule may
+	//     have changed the host, the check passed again after the last rule.
+	//   - fail: the rule's check failed before any change, and the host was
+	//     left unchanged (the transaction rolled back or stopped before any
+	//     apply, including a rollback recorded as errored because its
+	//     evidence could not be signed or stored) or the change is staged
+	//     until a reboot; or a pass whose check, run again after the last
+	//     rule, now fails.
+	//   - error: the result is not known. This includes a commit that is
+	//     not Verified, a host left changed without that proof, any outcome
+	//     other than a Verified commit after a check that could not run
+	//     before the change, a pass whose check cannot run again, a rule
+	//     with an invalid `when`, and an engine that could not run the rule.
+	//   - skipped: the rule was not run. [RuleOutcome.SkipReason] says why
+	//     when there is one reason: the rule does not apply to the host's
+	//     platform, no implementation of it could be selected, or its
+	//     evidence is ambiguous. A check whose parts are not assessable for
+	//     different reasons gives SkipUnspecified.
+	//
+	// Evidence is set only where it supports the verdict: the check's
+	// evidence from before any change for an already-compliant pass, a fail,
+	// an ambiguous skip, and the error given for an ambiguous check that is
+	// not wholly not-assessable; and the evidence of the check run after
+	// the last rule for a revised pass. Outcomes is not persisted.
+	Outcomes []RuleOutcome
 }
 
 // New returns a [Kensa] configured by cfg.

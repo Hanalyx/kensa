@@ -49,22 +49,29 @@ func (textScanWriter) WriteScanResult(w io.Writer, hostID string, rules []*api.R
 }
 
 // textRemediationWriter renders a RemediationResult as a tabular listing
-// with a committed/rolled-back/error/skipped tally footer.
+// with a tally footer that counts each rule once, by its verdict.
 type textRemediationWriter struct{}
 
 func (textRemediationWriter) Format() string { return "text" }
 
+// WriteRemediationResult lists each rule's verdict, from result.Outcomes,
+// followed by what Kensa did for it, and tallies the rules by the same
+// verdict, so every row is counted in the bucket it names and the buckets
+// add up to the number of rules:
+//
+//	pass     applied (a verified commit), already-compliant
+//	fail     staged (reboot required), rolled_back, stopped (host unchanged),
+//	         failed after a later rule (a pass whose check failed when
+//	         re-run after a later rule in the run may have changed the host)
+//	error    errors, which include a commit the rule's check did not
+//	         verify, a pass whose check could not run again after a later
+//	         rule, and a rule with no outcome
+//	skipped  skipped
+//
+// A row revised after a later rule prints the outcome's Detail, which says
+// why.
 func (textRemediationWriter) WriteRemediationResult(w io.Writer, hostID string, rules []*api.Rule, result *api.RemediationResult) error {
-	// B6 (2026-05-13): split the "committed" count into
-	// (a) already-compliant skips (scanner's pre-check
-	// returned passed → no engine.Run, no store record)
-	// and (b) actually-applied commits (engine.Run wrote a
-	// transaction record). Pre-fix both were tallied under
-	// "committed" — operators couldn't tell whether kensa
-	// did real work or just verified state. The 2026-05-13
-	// live test on 192.168.1.211 surfaced this: a 433-rule
-	// "committed" summary against a 36-row history table.
-	applied, alreadyCompliant, rolledBack, skipped, errs, staged := 0, 0, 0, 0, 0, 0
+	applied, alreadyCompliant, staged, rolledBack, stopped, revisedFail, errs, skipped := 0, 0, 0, 0, 0, 0, 0, 0
 	if _, err := fmt.Fprintf(w, "Remediation results for %s:\n\n", hostID); err != nil {
 		return err
 	}
@@ -79,50 +86,89 @@ func (textRemediationWriter) WriteRemediationResult(w io.Writer, hostID string, 
 		if i < len(rules) {
 			ruleID = rules[i].ID
 		}
-		status := string(txr.Status)
-		switch txr.Status {
-		case api.StatusCommitted:
-			if isAlreadyCompliantSkip(&txr) {
-				if txr.Error == nil {
-					alreadyCompliant++
-				}
-				status = "already-compliant"
-			} else {
-				if txr.Error == nil {
-					applied++
-				}
-				status = "applied"
-			}
-		case api.StatusRolledBack:
-			if txr.Error == nil {
-				rolledBack++
-			}
-		case api.StatusStaged:
-			if txr.Error == nil {
-				staged++
-			}
-			status = "staged (reboot required)"
-		case api.StatusErrored:
+		// A row with no outcome has no verdict, and is counted as an error
+		// rather than guessed from the transaction status.
+		var o *api.RuleOutcome
+		if i < len(result.Outcomes) {
+			o = &result.Outcomes[i]
+		}
+		// A pass-shaped transaction (a verified commit or an already-compliant
+		// record) whose outcome is not a pass was revised by the re-check
+		// after a later rule: no other outcome comes from such a transaction.
+		revised := o != nil && o.Status != api.CompliancePass && o.Status != api.ComplianceSkipped &&
+			txr.Status == api.StatusCommitted && (txr.Verified || isAlreadyCompliantSkip(&txr))
+		var row string
+		switch {
+		case o == nil:
 			errs++
-			if txr.Error != nil {
-				status = "errored: " + truncate(txr.Error.Error(), 30)
+			row = "no verdict: " + remediationAction(&txr)
+		case o.Status == api.CompliancePass:
+			if isAlreadyCompliantSkip(&txr) {
+				alreadyCompliant++
+				row = "pass: already-compliant"
+			} else {
+				applied++
+				row = "pass: applied"
+			}
+		case o.Status == api.ComplianceFail:
+			switch {
+			case revised:
+				revisedFail++
+			case txr.Status == api.StatusStaged:
+				staged++
+			case txr.Status == api.StatusRolledBack:
+				rolledBack++
+			default:
+				stopped++
+			}
+			row = "fail: " + remediationAction(&txr)
+		case o.Status == api.ComplianceSkipped:
+			skipped++
+			row = "skipped"
+			if o.SkipReason != api.SkipUnspecified {
+				row += ": " + string(o.SkipReason)
 			}
 		default:
-			if txr.Error == nil {
-				skipped++
-			}
-		}
-		if txr.Error != nil && txr.Status != api.StatusErrored {
 			errs++
-			status += ": " + truncate(txr.Error.Error(), 80)
+			row = "error: " + remediationAction(&txr)
 		}
-		if _, err := fmt.Fprintf(w, "  %-40s  %-20s\n", truncate(ruleID, 40), status); err != nil {
+		// A skip's transaction error is the legacy record of why it was
+		// skipped, not a failure; every other row shows its error.
+		if txr.Error != nil && (o == nil || o.Status != api.ComplianceSkipped) {
+			row += ": " + truncate(txr.Error.Error(), 80)
+		}
+		if revised && o.Detail != "" {
+			row += ": " + o.Detail
+		}
+		if _, err := fmt.Fprintf(w, "  %-40s  %-20s\n", truncate(ruleID, 40), row); err != nil {
 			return err
 		}
 	}
-	_, err := fmt.Fprintf(w, "\n  %d applied, %d already-compliant, %d staged (reboot required), %d rolled_back, %d errors, %d skipped\n",
-		applied, alreadyCompliant, staged, rolledBack, errs, skipped)
+	_, err := fmt.Fprintf(w, "\n  %d applied, %d already-compliant, %d staged (reboot required), %d rolled_back, %d stopped (host unchanged), %d failed after a later rule, %d errors, %d skipped\n",
+		applied, alreadyCompliant, staged, rolledBack, stopped, revisedFail, errs, skipped)
 	return err
+}
+
+// remediationAction says what Kensa did for a rule, from its transaction.
+func remediationAction(txr *api.TransactionResult) string {
+	switch txr.Status {
+	case api.StatusCommitted:
+		switch {
+		case isAlreadyCompliantSkip(txr):
+			return "already-compliant"
+		case txr.Verified:
+			return "applied"
+		}
+		return "applied (unverified)"
+	case api.StatusStaged:
+		return "staged (reboot required)"
+	case api.StatusErrored:
+		if txr.HostUnchanged {
+			return "stopped (host unchanged)"
+		}
+		return "errored"
+	}
+	return string(txr.Status)
 }
 
 // isAlreadyCompliantSkip reports whether the given TransactionResult is the

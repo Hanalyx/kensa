@@ -62,9 +62,10 @@ type Update struct {
 	// OK is the boolean outcome for milestones that have one (a passing
 	// check, a successful phase).
 	OK bool
-	// Errored distinguishes an ERRORED check (the check could not run —
-	// no matching implementation, transport error) from a clean FAIL
-	// (the rule ran and is not in desired state). Both have OK=false;
+	// Errored distinguishes an ERRORED check (the check could not run,
+	// such as a transport error, or on the remediate path a verdict that is
+	// not known) from a clean FAIL (the rule ran and is not in desired
+	// state). Both have OK=false;
 	// Errored separates them so a renderer can show ERROR vs FAIL. Only
 	// meaningful for RuleChecked updates.
 	Errored bool
@@ -74,10 +75,16 @@ type Update struct {
 	// (distinct from a FAIL or an ERROR). Only meaningful for RuleChecked
 	// updates.
 	Skipped bool
-	// Fixed marks a remediation that committed a fix (the rule was not in
-	// desired state and a transaction brought it there). OK=true && Fixed
-	// renders as FIXED; OK=true && !Fixed renders as PASS (already
-	// compliant). Only meaningful for the remediate path.
+	// Fixed marks a remediation whose change committed and was verified by
+	// the rule's own check after the apply, so its verdict is pass.
+	// OK=true && Fixed renders as FIXED; OK=true && !Fixed renders as PASS
+	// (already compliant). A commit the check did not verify is Errored,
+	// not Fixed. Only meaningful for the remediate path.
+	//
+	// On the remediate path every RuleChecked update follows the rule's
+	// verdict in RemediationResult.Outcomes, and a second update for a
+	// RuleID already reported revises the first: the runner checks its
+	// passes again after the last rule and reports any that no longer hold.
 	Fixed bool
 	// Staged marks a remediation that wrote a reboot-deferred change it could
 	// not converge at runtime (audit_rule_set on an immutable audit config).

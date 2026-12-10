@@ -288,6 +288,22 @@ type TransactionResult struct {
 	// Budget shortfalls alone are diagnostics; Error requires an actual failure
 	// or cutoff within these documented cases.
 	Error error
+	// Verified is true only when Status is [StatusCommitted], at least one
+	// step was applied, and the rule's own check ran on the host after the
+	// apply and passed. It is false when that post-apply check could not
+	// read the host, read it but could not show the result, or did not run,
+	// and for every other status. Kensa's engine can be built with the
+	// post-apply check disabled, an option that is internal and not exposed
+	// by the CLI or the public packages; then every commit is unverified.
+	//
+	// The signed record is the authority: the "post-apply-recheck" entry in
+	// [EvidenceEnvelope.ValidatorResults] says what the check found, and
+	// Verified only reports it so a consumer need not read that entry's
+	// Detail text. Verified is neither signed nor persisted, so it is false
+	// on a record read back from the transaction log. It is also false on
+	// an AlreadyCompliant record and on every [ScanResult.Transactions]
+	// entry, where nothing was applied.
+	Verified bool
 }
 
 // StepResult records the outcome of one mechanism invocation.

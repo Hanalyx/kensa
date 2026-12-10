@@ -73,6 +73,7 @@ func (e *fakeEngine) Run(_ context.Context, _ api.Transport, txn *api.Transactio
 	return &api.TransactionResult{
 		TransactionID: txn.ID,
 		Status:        api.StatusCommitted,
+		Verified:      true, // a real commit whose re-check passed
 		StartedAt:     time.Now().UTC(),
 		FinishedAt:    time.Now().UTC(),
 		Envelope: &api.EvidenceEnvelope{
