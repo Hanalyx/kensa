@@ -470,7 +470,7 @@ func (e *Engine) rollbackStoreChecks(ctx context.Context, transport api.Transpor
 	// check comes later, after the refusals about this transaction's own
 	// state, so a transaction already restored is told so rather than sent
 	// to undo a newer change.
-	keys := hostKeys(transport, record.HostID)
+	keys := gateKeys(transport, record.HostID, record.HostUUID)
 	if err := e.manualRollbackRefusal(ctx, keys, record.ID, observed); err != nil {
 		return nil, nil, nil, nil, nil, fmt.Errorf("manual rollback refused: %w", err)
 	}
@@ -489,7 +489,7 @@ func (e *Engine) rollbackStoreChecks(ctx context.Context, transport api.Transpor
 			// The transaction holds its own host until recover acknowledges
 			// it, as an unfinished one holds new work.
 			return nil, nil, nil, nil, nil, &UnfinishedTransactionError{msg: fmt.Sprintf("manual rollback refused: remote quiescence unknown; %s, then use %s", store.QuiescenceAcknowledgmentPrecondition, command),
-				kind: api.HoldUnfinished, holders: []api.HostHolder{{TransactionID: record.ID, Host: record.HostID}}}
+				kind: api.HoldUnfinished, holders: []api.HostHolder{{TransactionID: record.ID, Host: record.HostID, HostUUID: record.HostUUID}}}
 		}
 	}
 

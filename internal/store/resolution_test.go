@@ -175,20 +175,20 @@ func TestRetainedDeadmanAdmissionIdentityAndClearance(t *testing.T) {
 	if err := s.PersistOutcome(ctx, result, resolution); err != nil {
 		t.Fatal(err)
 	}
-	retained, err := s.RetainedDeadmen(ctx, "host", uuid.Nil)
+	retained, err := s.RetainedDeadmen(ctx, store.HostNames("host"), uuid.Nil)
 	if err != nil || len(retained) != 1 || retained[0].TransactionID != result.TransactionID || !retained[0].FiresAt.Equal(firesAt) || !reflect.DeepEqual(retained[0].Legs, resolution.DeadmanLegs) {
 		t.Fatalf("retained timer not found: %+v %v", retained, err)
 	}
-	if other, err := s.RetainedDeadmen(ctx, "other-host", uuid.Nil); err != nil || len(other) != 0 {
+	if other, err := s.RetainedDeadmen(ctx, store.HostNames("other-host"), uuid.Nil); err != nil || len(other) != 0 {
 		t.Fatalf("timer leaked across hosts: %+v %v", other, err)
 	}
-	if excluded, err := s.RetainedDeadmen(ctx, "host", result.TransactionID); err != nil || len(excluded) != 0 {
+	if excluded, err := s.RetainedDeadmen(ctx, store.HostNames("host"), result.TransactionID); err != nil || len(excluded) != 0 {
 		t.Fatalf("own timer was not excluded: %+v %v", excluded, err)
 	}
 	if err := s.AcknowledgeQuiescence(ctx, result.TransactionID, "host"); err != nil {
 		t.Fatal(err)
 	}
-	if cleared, err := s.RetainedDeadmen(ctx, "host", uuid.Nil); err != nil || len(cleared) != 0 {
+	if cleared, err := s.RetainedDeadmen(ctx, store.HostNames("host"), uuid.Nil); err != nil || len(cleared) != 0 {
 		t.Fatalf("explicit clearance kept timer gate: %+v %v", cleared, err)
 	}
 	marker, err := s.LoadResolution(ctx, result.TransactionID)

@@ -185,7 +185,7 @@ func TestAStoredCheckDoesNotHoldARollback(t *testing.T) {
 	older := f.commit(t, "web1", "file_content")
 	persistCheck(t, f, time.Now().UTC())
 	f.commitUnrestorable(t, "web1", "custom_noncap")
-	found, err := f.s.NewerUnrestorableOn(f.ctx, []string{"web1"}, older.ID)
+	found, err := f.s.NewerUnrestorableOn(f.ctx, store.HostNames("web1"), older.ID)
 	if err != nil || len(found) != 0 {
 		t.Fatalf("stored checks or a step that runs nothing on the host were counted: %+v, %v", found, err)
 	}

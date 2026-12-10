@@ -44,10 +44,11 @@ spec:
                 - pkg/kensa.CheckStore and pkg/kensa.ErrInterruptedLegacy
                 - engine.WithStorePath and the store in printed commands
                 - tests of what a commit's failed cleanup leaves holding the host
+                - holds keyed on the optional HostConfig.HostUUID as well as the host name, its setting on each transaction or plan that carries none, its recording at PREPARE, and the schema migration that records it
             excludes:
-                - "Holds keyed on the machine's FleetID (a later change, with migration 6)"
                 - "Rollback refused under a newer transaction: an order refusal, not a hold"
-                - "Any change to which work is refused or admitted"
+                - "Narrowing a hold by target identity, and recovery selected under a new host name"
+                - "Any other change to which work is refused or admitted"
 
     constraints:
         - id: C-01
@@ -101,6 +102,36 @@ spec:
               command that runs the same rollback again keeps the
               --accept-target token given for it, since a token is bound to
               one transaction.
+          type: technical
+          enforcement: error
+        - id: C-06
+          description: |
+              Every hold check matches a recorded transaction by its host
+              name, or, when the work, record or entry it is made for has a
+              non-empty HostUUID, by an equal recorded HostUUID: admission,
+              the PREPARE under the store's write lock, the check after the
+              arm, a manual rollback's checks, recovery's ordering, and the
+              record-keyed newer-change checks. The HostUUID only adds
+              matches; empty on either side matches by name alone, as
+              before. An added match can also widen what an exact
+              acceptance covers: in a manual rollback, or the
+              session-level check of --start, an accepted newer
+              unrestorable transaction matched only by HostUUID is now a
+              holder that the acceptance names. FleetID keeps its
+              fleet-membership meaning and is never a hold key.
+              HostConfig.HostUUID is set on each transaction or plan run
+              for the host that carries none; a PREPARE records it on the
+              journal entry and the terminal row copies it from the entry
+              (a schema migration adds both columns). A row stored before
+              PREPARE, and an entry or row from before the migration,
+              records none, and a Scanner without ScannerWithTarget does not
+              receive it. A rollback and recovery match on the HostUUID
+              recorded on their own record or entry, not on the caller's. A
+              refusal by a holder matched by HostUUID alone names the
+              holder, the host and HostUUID it recorded, says it was held by
+              host id, and prints a recover command for the recorded host;
+              HostHolder carries the HostUUID. Selecting one named
+              transaction stays by host name.
           type: technical
           enforcement: error
 
@@ -267,5 +298,106 @@ spec:
               and TestTheCLIKeepsTheTargetTokenOffOtherAdvice.
           references_constraints: [C-05]
           priority: high
+
+        - id: AC-18
+          description: |
+              New work under a host name other than an unfinished
+              transaction's or retained deadman work's, with the same
+              HostUUID, is refused before it runs, at admission and at the
+              PREPARE under the write lock, as a hold naming the holder, the
+              host and HostUUID it recorded, "held by host id", and a
+              recover command for the recorded host, never the caller's
+              name. Two names with one HostUUID are one host to the hold
+              checks for new work. Another HostUUID, or
+              none on either side, matches by name alone; the same name is
+              held whatever the HostUUIDs and is not reported as a host id
+              match. Two hosts sharing a FleetID with different HostUUIDs,
+              or none, are admitted apart. Locked by
+              TestAHostWhoseNameChangedStaysHeldByItsHostUUID,
+              TestTwoNamesWithOneHostUUIDAreOneHost and
+              TestHostsSharingAFleetIDAreHeldApart.
+          references_constraints: [C-06]
+          priority: critical
+        - id: AC-19
+          description: |
+              The check after the arm, behind the admission gate for a
+              store written without it, refuses by HostUUID before Apply.
+              Locked by TestTheCheckAfterTheArmHoldsByHostUUID.
+          references_constraints: [C-06]
+          priority: critical
+        - id: AC-20
+          description: |
+              A manual rollback is refused, writing nothing, while a
+              transaction recorded under another name with the record's
+              HostUUID is unfinished, or holds a newer change; each refusal
+              says it was held by host id. A change under another HostUUID
+              does not refuse it. Locked by
+              TestAManualRollbackWaitsForAHolderWithItsHostUUID.
+          references_constraints: [C-06]
+          priority: critical
+        - id: AC-21
+          description: |
+              Recovery orders an entry behind a newer entry recorded under
+              another name with the entry's own HostUUID, saying it was held
+              by host id; the loaded entry carries its HostUUID. Locked by
+              TestRecoveryOrdersEntriesAcrossANameChange.
+          references_constraints: [C-06]
+          priority: critical
+        - id: AC-22
+          description: |
+              No hold check keys on names alone or on FleetID: hostKeys is
+              gone, each of the eight gateKeys calls and the agent binding's
+              NewWorkRefusal call passes a HostUUID, the engine builds keys
+              only through gateKeys, the store builds them only in HostNames
+              and in the two ForTxn wrappers, from the transaction's own
+              host and HostUUID, and the one names-only key outside the
+              store is the session-member lookup in pkg/kensa. Locked by
+              TestNoHoldCheckIsLeftOnHostNamesAlone.
+          references_constraints: [C-06]
+          priority: high
+        - id: AC-23
+          description: |
+              Each store hold query (UnfinishedOn, PrepareAdmitted,
+              RetainedDeadmen, NewerJournalEntries, NewerRevertibleOn,
+              NewerUnrestorableOn and the two ForTxn variants) matches by an
+              equal HostUUID and marks a match by HostUUID alone; another
+              HostUUID, a shared FleetID, a name alone, or an entry with no
+              HostUUID does not match by host id. The terminal row copies
+              its entry's HostUUID. No other store function builds a host
+              key clause. Locked by TestEveryHoldQueryMatchesByHostUUID and
+              TestNoOtherQueryBuildsAHostKeyClause.
+          references_constraints: [C-06]
+          priority: critical
+        - id: AC-24
+          description: |
+              The migration that adds the HostUUID columns to the journal
+              and the transaction log upgrades a store at the format before
+              it in one open to the current format, keeps existing entries
+              and rows with no HostUUID, and an entry a PREPARE records after
+              it, as an interrupted run leaves it, loads with its HostUUID.
+              Locked by TestTheHostUUIDMigrationRecordsItOnAnEntry.
+          references_constraints: [C-06]
+          priority: critical
+        - id: AC-25
+          description: |
+              HostConfig.HostUUID reaches the stored record through
+              Remediate, Plan then Execute, and RemediateWithProgress, and
+              Transact fills an empty transaction HostUUID from it while
+              keeping one the caller set. Locked by
+              TestAHostUUIDIsRecordedOnEveryPath and
+              TestTransactFillsAnEmptyHostUUID.
+          references_constraints: [C-06]
+          priority: critical
+        - id: AC-26
+          description: |
+              Through the library, a run canceled mid-apply leaves a journal
+              entry carrying its HostUUID; new work under another name with
+              that HostUUID is refused as a hold by host id naming the
+              holder, its host and HostUUID, and work under other names that
+              share only the FleetID is admitted to PREPARE. The refusal's
+              recover command names the recorded host. Locked by
+              TestAHostUUIDHoldsItsHostUnderAnotherName.
+          references_constraints: [C-06]
+          priority: critical
 
     tags: [pkg-kensa, api, holds, store, openwatch, tier-2]

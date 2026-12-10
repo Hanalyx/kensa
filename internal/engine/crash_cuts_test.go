@@ -30,7 +30,7 @@ func (s crashStore) PrepareTransaction(ctx context.Context, e api.JournalEntry, 
 	return s.SQLite.PrepareTransaction(ctx, e, pre)
 }
 
-func (s crashStore) PrepareAdmitted(ctx context.Context, e api.JournalEntry, pre []api.PreState, keys []string) error {
+func (s crashStore) PrepareAdmitted(ctx context.Context, e api.JournalEntry, pre []api.PreState, keys store.HostKeys) error {
 	if s.cut == "before-prepare" {
 		os.Exit(77)
 	}

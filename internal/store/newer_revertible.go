@@ -22,6 +22,11 @@ type NewerRevertible struct {
 	TransactionID uuid.UUID
 	RuleID        string
 	HostID        string
+	// UniqueID is the UniqueID the transaction recorded, or empty.
+	UniqueID string
+	// ByUniqueID reports that no host name of the keys matched it: it was
+	// found by its host id alone.
+	ByUniqueID bool
 	// SessionID is the session the transaction belongs to, empty when it
 	// has none.
 	SessionID string
@@ -83,16 +88,16 @@ func startedAfter(c, t orderKey, legacyMax int64) (newer, known bool) {
 	return newer, true
 }
 
-// NewerRevertibleOn returns the transactions recorded under any of the host
-// keys, other than target, that a rollback of target must wait for, newest
+// NewerRevertibleOn returns the transactions that match keys (see
+// [HostKeys]), other than target, that a rollback of target must wait for, newest
 // first. Each
 // still holds a change Kensa can restore: its status is committed, staged,
 // rollback_failed, partially_applied or errored; it has a capturable step
 // that applied successfully and that neither its run's own rollback nor a
 // manual rollback restored (see [SQLite.holdsChange]); and no runtime-residue
 // outcome is recorded for it (see [SQLite.PersistRuntimeResidue]). It also
-// started after target, or cannot be ordered against it. An empty key
-// matches every host, as in [SQLite.UnfinishedOn]. Restoring target's
+// started after target, or cannot be ordered against it. Keys that match
+// every host match every transaction, as in [SQLite.UnfinishedOn]. Restoring target's
 // pre-state underneath such a transaction, and that transaction's pre-state
 // later, would leave the state between the two changes.
 //
@@ -100,7 +105,7 @@ func startedAfter(c, t orderKey, legacyMax int64) (newer, known bool) {
 // failed step, so rolling its transaction back first would not clear it.
 // [SQLite.NewerUnrestorableOn] counts it instead, as a change no rollback
 // restores, which the operator may accept.
-func (s *SQLite) NewerRevertibleOn(ctx context.Context, keys []string, target uuid.UUID) ([]NewerRevertible, error) {
+func (s *SQLite) NewerRevertibleOn(ctx context.Context, keys HostKeys, target uuid.UUID) ([]NewerRevertible, error) {
 	var tk orderKey
 	var tseq sql.NullInt64
 	if err := markScan(s.db.QueryRowContext(ctx, `SELECT start_seq, started_at FROM transactions WHERE id = ?`, target.String()).Scan(&tseq, &tk.startedAt)); err != nil {
@@ -114,60 +119,57 @@ func (s *SQLite) NewerRevertibleOn(ctx context.Context, keys []string, target uu
 	if err := markScan(s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(legacy_max), 0) FROM start_order_mark`).Scan(&legacyMax)); err != nil {
 		return nil, fmt.Errorf("store: read the start order mark: %w", err)
 	}
-	if len(keys) == 0 {
-		keys = []string{""}
-	}
+	cond, args := keys.clause("t.host_id", "t."+uniqueIDColumn)
 	var found []NewerRevertible
 	seen := map[uuid.UUID]bool{}
-	for _, key := range keys {
-		rows, err := s.db.QueryContext(ctx, `
-	        SELECT t.id, t.status, t.rule_id, t.host_id, COALESCE(t.session_id, ''), t.start_seq, t.started_at
-	          FROM transactions t
-	         WHERE t.id <> ?
-	           AND t.status IN ('committed', 'staged', 'rollback_failed', 'partially_applied', 'errored')
-	           AND (? = '' OR t.host_id = ?)
-	           AND EXISTS (SELECT 1 FROM steps s
-	                        WHERE s.transaction_id = t.id AND s.capturable = 1 AND s.success = 1
-	                          AND NOT EXISTS (SELECT 1 FROM rollback_events r
-	                                           WHERE r.transaction_id = t.id AND r.step_index = s.step_index
-	                                             AND r.source = 'manual' AND r.success = 1))
-	           AND NOT `+standingResidue+`
-	           AND NOT `+standingAccepted,
-			target.String(), key, key)
-		if err != nil {
-			return nil, fmt.Errorf("store: read revertible transactions on host %q: %w", key, err)
-		}
-		for rows.Next() {
-			var raw, status string
-			var n NewerRevertible
-			var ck orderKey
-			var cseq sql.NullInt64
-			if err := markScan(rows.Scan(&raw, &status, &n.RuleID, &n.HostID, &n.SessionID, &cseq, &ck.startedAt)); err != nil {
-				_ = rows.Close()
-				return nil, err
-			}
-			id, err := uuid.Parse(raw)
-			if err != nil {
-				_ = rows.Close()
-				return nil, fmt.Errorf("store: parse transaction id %q: %w: %w", raw, ErrUndecodable, err)
-			}
-			if seen[id] {
-				continue
-			}
-			seen[id] = true
-			ck.seq, ck.seqKnown = cseq.Int64, cseq.Valid
-			newer, known := startedAfter(ck, tk, legacyMax)
-			if known && !newer {
-				continue
-			}
-			n.TransactionID, n.Status, n.OrderUnknown, n.order = id, status, !known, ck
-			found = append(found, n)
-		}
-		err = rows.Err()
-		_ = rows.Close()
-		if err != nil {
+	rows, err := s.db.QueryContext(ctx, `
+        SELECT t.id, t.status, t.rule_id, t.host_id, COALESCE(t.`+uniqueIDColumn+`, ''), COALESCE(t.session_id, ''), t.start_seq, t.started_at
+          FROM transactions t
+         WHERE t.id <> ?
+           AND t.status IN ('committed', 'staged', 'rollback_failed', 'partially_applied', 'errored')
+           AND `+cond+`
+           AND EXISTS (SELECT 1 FROM steps s
+                        WHERE s.transaction_id = t.id AND s.capturable = 1 AND s.success = 1
+                          AND NOT EXISTS (SELECT 1 FROM rollback_events r
+                                           WHERE r.transaction_id = t.id AND r.step_index = s.step_index
+                                             AND r.source = 'manual' AND r.success = 1))
+           AND NOT `+standingResidue+`
+           AND NOT `+standingAccepted,
+		append([]any{target.String()}, args...)...)
+	if err != nil {
+		return nil, fmt.Errorf("store: read revertible transactions on host %s: %w", keys, err)
+	}
+	for rows.Next() {
+		var raw, status string
+		var n NewerRevertible
+		var ck orderKey
+		var cseq sql.NullInt64
+		if err := markScan(rows.Scan(&raw, &status, &n.RuleID, &n.HostID, &n.UniqueID, &n.SessionID, &cseq, &ck.startedAt)); err != nil {
+			_ = rows.Close()
 			return nil, err
 		}
+		id, err := uuid.Parse(raw)
+		if err != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("store: parse transaction id %q: %w: %w", raw, ErrUndecodable, err)
+		}
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		ck.seq, ck.seqKnown = cseq.Int64, cseq.Valid
+		newer, known := startedAfter(ck, tk, legacyMax)
+		if known && !newer {
+			continue
+		}
+		n.TransactionID, n.Status, n.OrderUnknown, n.order = id, status, !known, ck
+		n.ByUniqueID = keys.MatchedByUniqueIDOnly(n.HostID, n.UniqueID)
+		found = append(found, n)
+	}
+	err = rows.Err()
+	_ = rows.Close()
+	if err != nil {
+		return nil, err
 	}
 	// The query above leaves out a step a manual rollback restored. A
 	// transaction whose run failed also ran its own rollback; a step that
@@ -193,16 +195,17 @@ func (s *SQLite) NewerRevertibleOn(ctx context.Context, keys []string, target uu
 }
 
 // NewerRevertibleForTxn is [SQLite.NewerRevertibleOn] for txnID's recorded
-// host. A transaction that records no host is checked against every host.
+// host and host id. A transaction that records no host is checked against
+// every host.
 func (s *SQLite) NewerRevertibleForTxn(ctx context.Context, txnID uuid.UUID) ([]NewerRevertible, error) {
-	var host string
-	if err := markScan(s.db.QueryRowContext(ctx, `SELECT host_id FROM transactions WHERE id = ?`, txnID.String()).Scan(&host)); err != nil {
+	var host, hostUUID string
+	if err := markScan(s.db.QueryRowContext(ctx, `SELECT host_id, COALESCE(`+uniqueIDColumn+`, '') FROM transactions WHERE id = ?`, txnID.String()).Scan(&host, &hostUUID)); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, fmt.Errorf("store: transaction %s is not in the transaction log", txnID)
 		}
 		return nil, fmt.Errorf("store: read the host of %s: %w", txnID, err)
 	}
-	return s.NewerRevertibleOn(ctx, []string{host}, txnID)
+	return s.NewerRevertibleOn(ctx, HostKeys{Names: []string{host}, UniqueID: hostUUID}, txnID)
 }
 
 // holdsChange reports whether txnID has a capturable step that applied

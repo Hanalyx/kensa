@@ -104,10 +104,12 @@ one session that changed the same file end at the file's original bytes. A
 rollback of an older change is refused, with nothing changed, when a newer
 change recorded under the same host name holds a change Kensa can restore
 (see the `--txn` refusals below). This covers two sessions, and `--start`
-and `--txn`, recorded under the same host name; the same host reached under
-another name is not matched. The check reads the store once, before the
-first step: a remediation started on the same host while the rollback runs
-is not seen.
+and `--txn`, recorded under the same host name. The same host reached under
+another name is matched only when both transactions recorded the same
+HostUUID, which a library caller sets (`HostConfig.HostUUID`); then a newer
+transaction refuses whatever host name it recorded. The check reads the
+store once, before the first step: a remediation started on the same host
+while the rollback runs is not seen.
 
 `--start` stops at the first rollback that fails, leaves every older
 transaction in place, lists those as not attempted, and exits non-zero; run
@@ -351,8 +353,9 @@ unreleased development build of this change) or one edited by hand. There:
   outcome: the refusal names the plain `kensa recover` that finishes its
   restoration, and the rollback is not needed;
 - a running gate, or recorded timers;
-- a newer transaction recorded under the same host name that still holds a
-  change Kensa can restore: a step that applied and that neither its run's
+- a newer transaction recorded under the same host name, or under any name
+  with the same recorded HostUUID, that still holds a change Kensa can
+  restore: a step that applied and that neither its run's
   rollback nor a manual rollback restored. A step that failed to apply does
   not count here; the next item covers it. The refusal names the transactions and the `kensa rollback --txn`
   commands that undo them. When the order of each is known they are listed
@@ -363,8 +366,9 @@ unreleased development build of this change) or one edited by hand. There:
   which of two transactions recorded before this release came last, it
   undoes neither; check the host by hand. The same refusal applies to
   `--start`.
-- a newer transaction recorded under the same host name, or one Kensa cannot
-  order against this one, that may hold a change no rollback restores and that
+- a newer transaction recorded under the same host name, or under any name
+  with the same recorded HostUUID, or one Kensa cannot order against this
+  one, that may hold a change no rollback restores and that
   the rollback may write over:
   - a `command_exec`, `grub_parameter_set`, `grub_parameter_remove` or
     `crypto_policy_subpolicy` step, even one recorded as failed, since it may

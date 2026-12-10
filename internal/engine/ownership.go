@@ -51,7 +51,7 @@ type resolutionStore interface {
 type retainedDeadmanStore interface {
 	RecordDeadman(context.Context, uuid.UUID, []store.DeadmanLeg, time.Time) error
 	ClearDeadman(context.Context, uuid.UUID) error
-	RetainedDeadmen(context.Context, string, uuid.UUID) ([]store.RetainedDeadman, error)
+	RetainedDeadmen(context.Context, store.HostKeys, uuid.UUID) ([]store.RetainedDeadman, error)
 }
 
 // restorationGateStore keeps a host gated while a recovery's restoration is
@@ -167,19 +167,30 @@ func describeRetained(recover string, record store.RetainedDeadman) string {
 		record.TransactionID, record.HostID, fire, strings.Join(legs, ", "), command)
 }
 
-// hostKeys returns every host key a gate check uses: the caller's label or
-// the record's host, kept even when empty (an empty key matches every
-// record), and the identity the transport reports, when it reports one.
-// A name that neither reports, such as another alias or an address, is not
-// matched.
-func hostKeys(tr api.Transport, primary string) []string {
-	keys := []string{primary}
+// gateKeys returns the keys a hold check uses: the caller's label or the
+// record's host, kept even when empty (an empty name matches every
+// record), the name the transport reports, when it reports one, and
+// uniqueID, the caller's unique id for the host on the run or the record,
+// which, when set, also matches every transaction that recorded it. A name that none of these gives, such as
+// another alias or an address, is not matched.
+func gateKeys(tr api.Transport, primary, uniqueID string) store.HostKeys {
+	keys := store.HostKeys{Names: []string{primary}, UniqueID: uniqueID}
 	if identified, ok := tr.(interface{ HostID() string }); ok {
 		if id := identified.HostID(); id != "" && id != primary {
-			keys = append(keys, id)
+			keys.Names = append(keys.Names, id)
 		}
 	}
 	return keys
+}
+
+// uniqueIDNote says that a holder recorded under a host name the keys do
+// not hold was found by its host id, naming the host and host id it
+// recorded. It is empty for a holder a host name matched.
+func uniqueIDNote(byUniqueID bool, host, uniqueID string) string {
+	if !byUniqueID {
+		return ""
+	}
+	return fmt.Sprintf(" (held by %s %q: it recorded host %q under the same %s)", store.UniqueIDLabel, uniqueID, host, store.UniqueIDLabel)
 }
 
 // RecordedCancel is the outcome of canceling a transaction's recorded
@@ -334,7 +345,7 @@ func heldAs(kind api.HoldKind, holders []api.HostHolder, msg string, cause error
 // observed is the target identity already established for the work, or
 // nil. A transaction whose gate clearance admits it does not refuse; with
 // nil no clearance applies.
-func (e *Engine) retainedDeadmanRefusal(ctx context.Context, keys []string, exclude uuid.UUID, observed *api.TargetIdentity) error {
+func (e *Engine) retainedDeadmanRefusal(ctx context.Context, keys store.HostKeys, exclude uuid.UUID, observed *api.TargetIdentity) error {
 	return e.retainedWorkRefusal(ctx, keys, exclude, nil, observed)
 }
 
@@ -357,9 +368,9 @@ func (e *Engine) retainedDeadmanRefusal(ctx context.Context, keys []string, excl
 // the gate. An error reading the newer entries refuses, and
 // so does an entry with no journal row or no recorded order; a store
 // without NewerJournalEntries does not order entries.
-func (e *Engine) newerRestorationRefusal(ctx context.Context, keys []string, id uuid.UUID) error {
+func (e *Engine) newerRestorationRefusal(ctx context.Context, keys store.HostKeys, id uuid.UUID) error {
 	ns, ok := e.store.(interface {
-		NewerJournalEntries(context.Context, uuid.UUID, []string) ([]uuid.UUID, error)
+		NewerJournalEntries(context.Context, uuid.UUID, store.HostKeys) ([]uuid.UUID, error)
 	})
 	if !ok {
 		return nil
@@ -400,14 +411,30 @@ func (e *Engine) newerRestorationRefusal(ctx context.Context, keys []string, id 
 			}
 		}
 	}
-	return refuse(fmt.Sprintf("transaction %s on this host was prepared after this one and has steps still to restore: %s", other, first))
+	return refuse(fmt.Sprintf("transaction %s on this host%s was prepared after this one and has steps still to restore: %s", other, e.journalUniqueIDNote(ctx, keys, other), first))
+}
+
+// journalUniqueIDNote is [uniqueIDNote] for the journal entry id, read from
+// the store. It is empty when the entry cannot be read.
+func (e *Engine) journalUniqueIDNote(ctx context.Context, keys store.HostKeys, id uuid.UUID) string {
+	js, ok := e.store.(interface {
+		LoadJournalEntry(context.Context, uuid.UUID) (api.JournalEntry, error)
+	})
+	if !ok {
+		return ""
+	}
+	entry, err := js.LoadJournalEntry(ctx, id)
+	if err != nil {
+		return ""
+	}
+	return uniqueIDNote(keys.MatchedByUniqueIDOnly(entry.HostID, entry.HostUUID), entry.HostID, entry.HostUUID)
 }
 
 // restorationRefusal is retainedDeadmanRefusal for a recovery about to
 // restore exclude. Another entry's idle restoration gate does not refuse
 // it: no restoration of that entry is running. Recovery orders entries
 // itself, by newerRestorationRefusal.
-func (e *Engine) restorationRefusal(ctx context.Context, keys []string, exclude uuid.UUID, observed *api.TargetIdentity) error {
+func (e *Engine) restorationRefusal(ctx context.Context, keys store.HostKeys, exclude uuid.UUID, observed *api.TargetIdentity) error {
 	return e.retainedWorkRefusal(ctx, keys, exclude, func(r store.RetainedDeadman) bool { return r.RestorationIdle }, observed)
 }
 
@@ -422,7 +449,7 @@ func (e *Engine) restorationRefusal(ctx context.Context, keys []string, exclude 
 // Another transaction whose gate clearance admits observed, the identity
 // the rollback's own check established, does not refuse it: that one
 // changed a different machine.
-func (e *Engine) manualRollbackRefusal(ctx context.Context, keys []string, target uuid.UUID, observed *api.TargetIdentity) error {
+func (e *Engine) manualRollbackRefusal(ctx context.Context, keys store.HostKeys, target uuid.UUID, observed *api.TargetIdentity) error {
 	if err := e.retainedWorkRefusal(ctx, keys, uuid.Nil, func(r store.RetainedDeadman) bool { return r.RestorationIdle }, observed); err != nil {
 		return err
 	}
@@ -433,20 +460,18 @@ func (e *Engine) manualRollbackRefusal(ctx context.Context, keys []string, targe
 	if !ok {
 		return nil
 	}
-	for _, key := range keys {
-		found, err := rs.RetainedDeadmen(ctx, key, uuid.Nil)
-		if err != nil {
-			return &RetainedDeadmanError{msg: fmt.Sprintf("could not check host %q for restoration gates, so transaction %s is not rolled back: %v%s", key, target, err, readFault(err)), cause: err, kind: api.HoldCheckFailed}
-		}
-		for _, r := range found {
-			if r.RestorationIdle && r.TransactionID == target {
-				host := r.HostID
-				if host == "" {
-					host = "HOST (the host the transaction changed; its record names none)"
-				}
-				return &RetainedDeadmanError{msg: fmt.Sprintf("transaction %s waits on its own restoration gate, with steps still to restore and no restoration running: a plain %s --host %s, with the connection flags you use to reach it, finishes its restoration, and a manual rollback of it is not needed", target, e.kensaCommand("recover"), host),
-					kind: api.HoldRetainedDeadman, holders: []api.HostHolder{{TransactionID: target, Host: r.HostID}}}
+	found, err := rs.RetainedDeadmen(ctx, keys, uuid.Nil)
+	if err != nil {
+		return &RetainedDeadmanError{msg: fmt.Sprintf("could not check host %s for restoration gates, so transaction %s is not rolled back: %v%s", keys, target, err, readFault(err)), cause: err, kind: api.HoldCheckFailed}
+	}
+	for _, r := range found {
+		if r.RestorationIdle && r.TransactionID == target {
+			host := r.HostID
+			if host == "" {
+				host = "HOST (the host the transaction changed; its record names none)"
 			}
+			return &RetainedDeadmanError{msg: fmt.Sprintf("transaction %s waits on its own restoration gate, with steps still to restore and no restoration running: a plain %s --host %s, with the connection flags you use to reach it, finishes its restoration, and a manual rollback of it is not needed", target, e.kensaCommand("recover"), host),
+				kind: api.HoldRetainedDeadman, holders: []api.HostHolder{{TransactionID: target, Host: r.HostID, HostUUID: r.UniqueID}}}
 		}
 	}
 	return nil
@@ -482,14 +507,14 @@ func (e *UnfinishedTransactionError) As(target any) bool {
 }
 
 type unfinishedStore interface {
-	UnfinishedOn(context.Context, []string, uuid.UUID) ([]store.Unfinished, error)
+	UnfinishedOn(context.Context, store.HostKeys, uuid.UUID) ([]store.Unfinished, error)
 }
 
 // unfinishedRefusal refuses, with consequence, while a transaction other
 // than exclude is unfinished on any of keys. A store that cannot report
 // unfinished transactions admits. A transaction whose gate clearance
 // admits observed does not refuse; with nil no clearance applies.
-func (e *Engine) unfinishedRefusal(ctx context.Context, keys []string, exclude uuid.UUID, consequence string, observed *api.TargetIdentity) error {
+func (e *Engine) unfinishedRefusal(ctx context.Context, keys store.HostKeys, exclude uuid.UUID, consequence string, observed *api.TargetIdentity) error {
 	us, ok := e.store.(unfinishedStore)
 	if !ok {
 		return nil
@@ -515,8 +540,8 @@ func (e *Engine) describeUnfinished(ctx context.Context, found []store.Unfinishe
 	parts := make([]string, 0, len(found))
 	holders := make([]api.HostHolder, 0, len(found))
 	for _, u := range found {
-		parts = append(parts, e.finishRoute(ctx, u)+clearanceNote(u.Clearance, observed))
-		holders = append(holders, api.HostHolder{TransactionID: u.TransactionID, Host: u.HostID})
+		parts = append(parts, e.finishRoute(ctx, u)+uniqueIDNote(u.ByUniqueID, u.HostID, u.UniqueID)+clearanceNote(u.Clearance, observed))
+		holders = append(holders, api.HostHolder{TransactionID: u.TransactionID, Host: u.HostID, HostUUID: u.UniqueID})
 	}
 	return &UnfinishedTransactionError{msg: fmt.Sprintf("the host has an unfinished transaction, and %s: %s", consequence, strings.Join(parts, "; ")),
 		kind: api.HoldUnfinished, holders: holders}
@@ -640,36 +665,29 @@ func RouteStoreFault(err error) error {
 // retainedWorkRefusal refuses while a host key has retained deadman work
 // other than exclude's. A record for which pass returns true does not
 // refuse.
-func (e *Engine) retainedWorkRefusal(ctx context.Context, keys []string, exclude uuid.UUID, pass func(store.RetainedDeadman) bool, observed *api.TargetIdentity) error {
+func (e *Engine) retainedWorkRefusal(ctx context.Context, keys store.HostKeys, exclude uuid.UUID, pass func(store.RetainedDeadman) bool, observed *api.TargetIdentity) error {
 	rs, ok := e.store.(retainedDeadmanStore)
 	if !ok {
 		return nil
 	}
-	var retained []store.RetainedDeadman
-	seen := map[uuid.UUID]bool{}
-	for _, host := range keys {
-		found, err := rs.RetainedDeadmen(ctx, host, exclude)
-		if err != nil {
-			if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-				return fmt.Errorf("check retained deadman for host %q: %w", host, err)
-			}
-			// Fail closed, as a gate refusal: the host may have retained
-			// work that could not be read.
-			return &RetainedDeadmanError{msg: fmt.Sprintf("could not check host %q for retained deadman work, so no new work starts on it: %v%s", host, err, readFault(err)), cause: err, kind: api.HoldCheckFailed}
+	found, err := rs.RetainedDeadmen(ctx, keys, exclude)
+	if err != nil {
+		if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return fmt.Errorf("check retained deadman for host %s: %w", keys, err)
 		}
-		for _, record := range found {
-			if pass != nil && pass(record) {
-				continue
-			}
-			if !seen[record.TransactionID] {
-				seen[record.TransactionID] = true
-				retained = append(retained, record)
-			}
+		// Fail closed, as a gate refusal: the host may have retained work
+		// that could not be read.
+		return &RetainedDeadmanError{msg: fmt.Sprintf("could not check host %s for retained deadman work, so no new work starts on it: %v%s", keys, err, readFault(err)), cause: err, kind: api.HoldCheckFailed}
+	}
+	var retained []store.RetainedDeadman
+	for _, record := range found {
+		if pass == nil || !pass(record) {
+			retained = append(retained, record)
 		}
 	}
 	host := ""
-	if len(keys) > 0 {
-		host = keys[0]
+	if len(keys.Names) > 0 {
+		host = keys.Names[0]
 	}
 	// A record's gate clearance is read only when it would refuse.
 	var cleared map[uuid.UUID]store.Unfinished
@@ -689,14 +707,14 @@ func (e *Engine) retainedWorkRefusal(ctx context.Context, keys []string, exclude
 		if ok && u.ClearedFor(observed) {
 			continue
 		}
-		records = append(records, describeRetained(e.kensaCommand("recover"), record)+clearanceNote(u.Clearance, observed))
-		holders = append(holders, api.HostHolder{TransactionID: record.TransactionID, Host: record.HostID})
+		records = append(records, describeRetained(e.kensaCommand("recover"), record)+uniqueIDNote(record.ByUniqueID, record.HostID, record.UniqueID)+clearanceNote(u.Clearance, observed))
+		holders = append(holders, api.HostHolder{TransactionID: record.TransactionID, Host: record.HostID, HostUUID: record.UniqueID})
 	}
 	if len(records) > 0 {
 		label := fmt.Sprintf("host %q", host)
-		if len(keys) > 1 {
-			quoted := make([]string, 0, len(keys)-1)
-			for _, k := range keys[1:] {
+		if len(keys.Names) > 1 {
+			quoted := make([]string, 0, len(keys.Names)-1)
+			for _, k := range keys.Names[1:] {
 				quoted = append(quoted, fmt.Sprintf("%q", k))
 			}
 			label += " (also reached as " + strings.Join(quoted, ", ") + ")"
@@ -1042,7 +1060,7 @@ func (e *NewerTransactionError) Error() string { return e.msg }
 func (e *NewerTransactionError) Unwrap() error { return e.cause }
 
 type newerRevertibleStore interface {
-	NewerRevertibleOn(context.Context, []string, uuid.UUID) ([]store.NewerRevertible, error)
+	NewerRevertibleOn(context.Context, store.HostKeys, uuid.UUID) ([]store.NewerRevertible, error)
 }
 
 // newerRevertibleRefusal refuses a manual rollback of target while another
@@ -1051,7 +1069,7 @@ type newerRevertibleStore interface {
 // as it was before that transaction: restoring target's underneath a newer
 // change, and the newer one's later, ends at the state between the two
 // changes. A store that cannot report this admits.
-func (e *Engine) newerRevertibleRefusal(ctx context.Context, keys []string, target uuid.UUID) error {
+func (e *Engine) newerRevertibleRefusal(ctx context.Context, keys store.HostKeys, target uuid.UUID) error {
 	ns, ok := e.store.(newerRevertibleStore)
 	if !ok {
 		return nil
@@ -1087,7 +1105,7 @@ func newerAdvice(subject, rerun, rollback string, found []store.NewerRevertible)
 	var newer, unknown []string
 	var steps []string
 	for _, n := range found {
-		name := fmt.Sprintf("%s (%s, %s)", n.TransactionID, n.RuleID, n.Status)
+		name := fmt.Sprintf("%s (%s, %s)%s", n.TransactionID, n.RuleID, n.Status, uniqueIDNote(n.ByUniqueID, n.HostID, n.UniqueID))
 		if n.OrderUnknown {
 			unknown = append(unknown, name)
 			continue
@@ -1110,7 +1128,7 @@ func newerAdvice(subject, rerun, rollback string, found []store.NewerRevertible)
 // clearances returns the unfinished transactions on keys, other than
 // exclude, that carry a gate clearance. A store that cannot report
 // unfinished transactions has none.
-func (e *Engine) clearances(ctx context.Context, keys []string, exclude uuid.UUID) (map[uuid.UUID]store.Unfinished, error) {
+func (e *Engine) clearances(ctx context.Context, keys store.HostKeys, exclude uuid.UUID) (map[uuid.UUID]store.Unfinished, error) {
 	us, ok := e.store.(unfinishedStore)
 	if !ok {
 		return nil, nil
@@ -1145,7 +1163,7 @@ func clearanceNote(c *store.GateClearance, observed *api.TargetIdentity) string 
 // target's identity was not read: retained deadman work, then unfinished
 // transactions, each admitted beside a gate clearance only on the cleared
 // machine.
-func (e *Engine) newWorkCheck(ctx context.Context, keys []string, exclude uuid.UUID, observed *api.TargetIdentity) error {
+func (e *Engine) newWorkCheck(ctx context.Context, keys store.HostKeys, exclude uuid.UUID, observed *api.TargetIdentity) error {
 	if err := e.retainedDeadmanRefusal(ctx, keys, exclude, observed); err != nil {
 		return err
 	}
@@ -1153,12 +1171,12 @@ func (e *Engine) newWorkCheck(ctx context.Context, keys []string, exclude uuid.U
 }
 
 // NewWorkRefusal is the admission check new work on host makes, with the
-// keys a run over tr uses, judged against observed, the target's identity
-// read read-only before it: retained deadman work, then unfinished
+// keys a run over tr with host id hostUUID uses, judged against observed,
+// the target's identity read read-only before it: retained deadman work, then unfinished
 // transactions, with gate clearances. It writes nothing and sends no
 // command. Agent-mode remediation runs it before the agent starts.
-func (e *Engine) NewWorkRefusal(ctx context.Context, tr api.Transport, host string, observed *api.TargetIdentity) error {
-	return e.newWorkCheck(ctx, hostKeys(tr, host), uuid.Nil, observed)
+func (e *Engine) NewWorkRefusal(ctx context.Context, tr api.Transport, host, hostUUID string, observed *api.TargetIdentity) error {
+	return e.newWorkCheck(ctx, gateKeys(tr, host, hostUUID), uuid.Nil, observed)
 }
 
 // newWorkRefusal is the admission check new work makes before any command
@@ -1168,7 +1186,7 @@ func (e *Engine) NewWorkRefusal(ctx context.Context, tr api.Transport, host stri
 // new work proceeds only on a cleared machine and nothing is written on
 // any other. PREPARE checks again under the store's write lock with the
 // identity it records.
-func (e *Engine) newWorkRefusal(ctx context.Context, tr api.Transport, keys []string, exclude uuid.UUID) error {
+func (e *Engine) newWorkRefusal(ctx context.Context, tr api.Transport, keys store.HostKeys, exclude uuid.UUID) error {
 	check := func(observed *api.TargetIdentity) error {
 		return e.newWorkCheck(ctx, keys, exclude, observed)
 	}

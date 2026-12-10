@@ -87,8 +87,8 @@ const writtenStep = `s.capturable = 1 AND s.success = 0
 	AND NOT EXISTS (SELECT 1 FROM rollback_events r
 	                 WHERE r.transaction_id = s.transaction_id AND r.step_index = s.step_index AND r.success = 1)`
 
-// NewerUnrestorableOn returns the transactions recorded under any of the
-// host keys, other than target, that started after target, or cannot be
+// NewerUnrestorableOn returns the transactions that match keys (see
+// [HostKeys]), other than target, that started after target, or cannot be
 // ordered against it (a transaction with no start order, such as one kensa
 // check --store recorded, cannot), newest first, and that hold one of these
 // steps:
@@ -105,13 +105,13 @@ const writtenStep = `s.capturable = 1 AND s.success = 0
 //
 // The status of such a transaction does not matter: no rollback, its run's
 // own or a manual one, undoes those steps, so their effect may stay on the
-// host whatever the transaction's status says. An empty key matches every
-// host.
+// host whatever the transaction's status says. Keys that match every host
+// match every transaction.
 //
 // Restoring target's pre-state can write over that effect. Which of these
 // a rollback of target must answer for is decided by the caller, from the
 // mechanisms of both (see the engine's unrestorable-newer check).
-func (s *SQLite) NewerUnrestorableOn(ctx context.Context, keys []string, target uuid.UUID) ([]NewerUnrestorable, error) {
+func (s *SQLite) NewerUnrestorableOn(ctx context.Context, keys HostKeys, target uuid.UUID) ([]NewerUnrestorable, error) {
 	var tk orderKey
 	var tseq sql.NullInt64
 	if err := markScan(s.db.QueryRowContext(ctx, `SELECT start_seq, started_at FROM transactions WHERE id = ?`, target.String()).Scan(&tseq, &tk.startedAt)); err != nil {
@@ -125,60 +125,57 @@ func (s *SQLite) NewerUnrestorableOn(ctx context.Context, keys []string, target 
 	if err := markScan(s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(legacy_max), 0) FROM start_order_mark`).Scan(&legacyMax)); err != nil {
 		return nil, fmt.Errorf("store: read the start order mark: %w", err)
 	}
-	if len(keys) == 0 {
-		keys = []string{""}
-	}
+	cond, args := keys.clause("t.host_id", "t."+uniqueIDColumn)
 	var found []NewerUnrestorable
 	seen := map[uuid.UUID]bool{}
-	for _, key := range keys {
-		rows, err := s.db.QueryContext(ctx, `
-	        SELECT t.id, t.status, t.rule_id, t.host_id, COALESCE(t.session_id, ''), t.start_seq, t.started_at,
-	               COALESCE((SELECT GROUP_CONCAT(DISTINCT s.mechanism) FROM steps s
-	                          WHERE s.transaction_id = t.id AND `+unrestorableStep()+`), '') || ',' ||
-	               COALESCE((SELECT GROUP_CONCAT(DISTINCT p.mechanism) FROM pre_states p
-	                          WHERE p.transaction_id = t.id AND `+unrestorableMarker()+`), '')
-	          FROM transactions t
-	         WHERE t.id <> ?
-	           AND (? = '' OR t.host_id = ?)
-	           AND (EXISTS (SELECT 1 FROM steps s WHERE s.transaction_id = t.id AND (`+unrestorableStep()+`))
-	                OR EXISTS (SELECT 1 FROM pre_states p WHERE p.transaction_id = t.id AND `+unrestorableMarker()+`)
-	                OR EXISTS (SELECT 1 FROM steps s WHERE s.transaction_id = t.id AND `+writtenStep+`))`,
-			target.String(), key, key)
-		if err != nil {
-			return nil, fmt.Errorf("store: read transactions with unrestorable steps on host %q: %w", key, err)
-		}
-		for rows.Next() {
-			var raw, status, mechs string
-			var n NewerUnrestorable
-			var ck orderKey
-			var cseq sql.NullInt64
-			if err := markScan(rows.Scan(&raw, &status, &n.RuleID, &n.HostID, &n.SessionID, &cseq, &ck.startedAt, &mechs)); err != nil {
-				_ = rows.Close()
-				return nil, err
-			}
-			id, err := uuid.Parse(raw)
-			if err != nil {
-				_ = rows.Close()
-				return nil, fmt.Errorf("store: parse transaction id %q: %w: %w", raw, ErrUndecodable, err)
-			}
-			if seen[id] {
-				continue
-			}
-			seen[id] = true
-			ck.seq, ck.seqKnown = cseq.Int64, cseq.Valid
-			newer, known := startedAfter(ck, tk, legacyMax)
-			if known && !newer {
-				continue
-			}
-			n.TransactionID, n.Status, n.OrderUnknown, n.order = id, status, !known, ck
-			n.Mechanisms = splitMechanisms(mechs)
-			found = append(found, n)
-		}
-		err = rows.Err()
-		_ = rows.Close()
-		if err != nil {
+	rows, err := s.db.QueryContext(ctx, `
+        SELECT t.id, t.status, t.rule_id, t.host_id, COALESCE(t.`+uniqueIDColumn+`, ''), COALESCE(t.session_id, ''), t.start_seq, t.started_at,
+               COALESCE((SELECT GROUP_CONCAT(DISTINCT s.mechanism) FROM steps s
+                          WHERE s.transaction_id = t.id AND `+unrestorableStep()+`), '') || ',' ||
+               COALESCE((SELECT GROUP_CONCAT(DISTINCT p.mechanism) FROM pre_states p
+                          WHERE p.transaction_id = t.id AND `+unrestorableMarker()+`), '')
+          FROM transactions t
+         WHERE t.id <> ?
+           AND `+cond+`
+           AND (EXISTS (SELECT 1 FROM steps s WHERE s.transaction_id = t.id AND (`+unrestorableStep()+`))
+                OR EXISTS (SELECT 1 FROM pre_states p WHERE p.transaction_id = t.id AND `+unrestorableMarker()+`)
+                OR EXISTS (SELECT 1 FROM steps s WHERE s.transaction_id = t.id AND `+writtenStep+`))`,
+		append([]any{target.String()}, args...)...)
+	if err != nil {
+		return nil, fmt.Errorf("store: read transactions with unrestorable steps on host %s: %w", keys, err)
+	}
+	for rows.Next() {
+		var raw, status, mechs string
+		var n NewerUnrestorable
+		var ck orderKey
+		var cseq sql.NullInt64
+		if err := markScan(rows.Scan(&raw, &status, &n.RuleID, &n.HostID, &n.UniqueID, &n.SessionID, &cseq, &ck.startedAt, &mechs)); err != nil {
+			_ = rows.Close()
 			return nil, err
 		}
+		id, err := uuid.Parse(raw)
+		if err != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("store: parse transaction id %q: %w: %w", raw, ErrUndecodable, err)
+		}
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		ck.seq, ck.seqKnown = cseq.Int64, cseq.Valid
+		newer, known := startedAfter(ck, tk, legacyMax)
+		if known && !newer {
+			continue
+		}
+		n.TransactionID, n.Status, n.OrderUnknown, n.order = id, status, !known, ck
+		n.ByUniqueID = keys.MatchedByUniqueIDOnly(n.HostID, n.UniqueID)
+		n.Mechanisms = splitMechanisms(mechs)
+		found = append(found, n)
+	}
+	err = rows.Err()
+	_ = rows.Close()
+	if err != nil {
+		return nil, err
 	}
 	for i := range found {
 		w, err := s.writtenSteps(ctx, found[i].TransactionID)
@@ -239,17 +236,17 @@ func (s *SQLite) writtenSteps(ctx context.Context, txnID uuid.UUID) ([]WrittenSt
 }
 
 // NewerUnrestorableForTxn is [SQLite.NewerUnrestorableOn] for txnID's
-// recorded host. A transaction that records no host is checked against
-// every host.
+// recorded host and host id. A transaction that records no host is checked
+// against every host.
 func (s *SQLite) NewerUnrestorableForTxn(ctx context.Context, txnID uuid.UUID) ([]NewerUnrestorable, error) {
-	var host string
-	if err := markScan(s.db.QueryRowContext(ctx, `SELECT host_id FROM transactions WHERE id = ?`, txnID.String()).Scan(&host)); err != nil {
+	var host, hostUUID string
+	if err := markScan(s.db.QueryRowContext(ctx, `SELECT host_id, COALESCE(`+uniqueIDColumn+`, '') FROM transactions WHERE id = ?`, txnID.String()).Scan(&host, &hostUUID)); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, fmt.Errorf("store: transaction %s is not in the transaction log", txnID)
 		}
 		return nil, fmt.Errorf("store: read the host of %s: %w", txnID, err)
 	}
-	return s.NewerUnrestorableOn(ctx, []string{host}, txnID)
+	return s.NewerUnrestorableOn(ctx, HostKeys{Names: []string{host}, UniqueID: hostUUID}, txnID)
 }
 
 // SourceUnrestorableAccepted is the rollback_events source of the note a

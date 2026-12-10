@@ -26,13 +26,13 @@ import (
 // rollback from the log would write the altered bytes (C-24). Run and
 // ExecutePlan refuse it before the probe; this check and the store's own
 // stay as a second barrier.
-func (e *Engine) prepare(ctx context.Context, txn *api.Transaction, pre []api.PreState, keys []string, identity *api.TargetIdentity) error {
+func (e *Engine) prepare(ctx context.Context, txn *api.Transaction, pre []api.PreState, keys store.HostKeys, identity *api.TargetIdentity) error {
 	if err := prestatecheck.PreStates(pre); err != nil {
 		return fmt.Errorf("refused: %w; %s", err, afterProbe)
 	}
-	entry := api.JournalEntry{TxnID: txn.ID, HostID: txn.HostID, RuleID: txn.RuleID, Transactional: txn.Transactional, Phase: "prepared", Cursor: -1, Intent: txn.Steps, CreatedAt: time.Now().UTC(), TargetIdentity: identity}
+	entry := api.JournalEntry{TxnID: txn.ID, HostID: txn.HostID, RuleID: txn.RuleID, Transactional: txn.Transactional, Phase: "prepared", Cursor: -1, Intent: txn.Steps, CreatedAt: time.Now().UTC(), TargetIdentity: identity, HostUUID: txn.HostUUID}
 	if as, ok := e.store.(interface {
-		PrepareAdmitted(context.Context, api.JournalEntry, []api.PreState, []string) error
+		PrepareAdmitted(context.Context, api.JournalEntry, []api.PreState, store.HostKeys) error
 	}); ok {
 		err := as.PrepareAdmitted(ctx, entry, pre, keys)
 		var unfinished *store.UnfinishedError
@@ -345,7 +345,7 @@ func (e *Engine) executePrepared(ctx context.Context, tr api.Transport, txn *api
 		// as a defense for a store written without the rule: a contender
 		// that sees another live record refuses before its first Apply, and
 		// two such contenders may both refuse.
-		if err := e.retainedDeadmanRefusal(ctx, hostKeys(tr, txn.HostID), txn.ID, identity); err != nil {
+		if err := e.retainedDeadmanRefusal(ctx, gateKeys(tr, txn.HostID, txn.HostUUID), txn.ID, identity); err != nil {
 			_, cancelErr := cancelDeadman()
 			return e.errored(ctx, txn, start, api.PhaseCapture, errors.Join(err, cancelErr))
 		}

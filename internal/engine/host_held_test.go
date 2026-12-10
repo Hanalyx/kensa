@@ -21,7 +21,7 @@ var errInjectedRead = errors.New("injected: the store read failed")
 
 type unreadableUnfinishedStore struct{ *store.SQLite }
 
-func (unreadableUnfinishedStore) UnfinishedOn(context.Context, []string, uuid.UUID) ([]store.Unfinished, error) {
+func (unreadableUnfinishedStore) UnfinishedOn(context.Context, store.HostKeys, uuid.UUID) ([]store.Unfinished, error) {
 	return nil, errInjectedRead
 }
 
@@ -56,7 +56,7 @@ func (f *heldFixture) txn(host string, mech string) *api.Transaction {
 func (f *heldFixture) prepared(t *testing.T, e *Engine) uuid.UUID {
 	t.Helper()
 	txn := f.txn("h", f.h.Name())
-	if err := e.prepare(f.ctx, txn, []api.PreState{{StepIndex: 0, Mechanism: f.h.Name(), Capturable: true, Data: map[string]interface{}{"fake": true}}}, nil, FakeObservedIdentity(FakeTargetIdentity)); err != nil {
+	if err := e.prepare(f.ctx, txn, []api.PreState{{StepIndex: 0, Mechanism: f.h.Name(), Capturable: true, Data: map[string]interface{}{"fake": true}}}, store.HostKeys{}, FakeObservedIdentity(FakeTargetIdentity)); err != nil {
 		t.Fatal(err)
 	}
 	return txn.ID
@@ -166,7 +166,7 @@ func TestEveryHoldReachesTheCallerAsAHostHeldError(t *testing.T) {
 		}
 		txn := &api.Transaction{ID: uuid.New(), HostID: "h", RuleID: "r", Transactional: true, StartedAt: time.Now().UTC(),
 			Steps: []api.Step{{Index: 0, Mechanism: h.Name()}}}
-		err = e.prepare(context.Background(), txn, ownedPre(h), []string{"h"}, FakeObservedIdentity(FakeTargetIdentity))
+		err = e.prepare(context.Background(), txn, ownedPre(h), store.HostNames("h"), FakeObservedIdentity(FakeTargetIdentity))
 		held(t, err, api.HoldCheckFailed)
 		var hh *api.HostHeldError
 		if !errors.As(err, &hh) || hh.Cause == nil || !strings.Contains(hh.Cause.Error(), "transaction_resolution") {

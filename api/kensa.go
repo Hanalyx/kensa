@@ -109,6 +109,12 @@ type RemediationTarget struct {
 	// [Kensa.Remediate] sets it from [HostConfig.FleetID].
 	FleetID string
 
+	// HostUUID is set on each transaction the scanner runs that carries
+	// none, and recorded by each one that reaches PREPARE (see
+	// [HostConfig.HostUUID]).
+	// [Kensa.Remediate] sets it from [HostConfig.HostUUID].
+	HostUUID string
+
 	// Capabilities are operator overrides, merged over the detected
 	// capabilities before implementation selection exactly as
 	// [ScannerWithOverrides] merges them. Empty or nil means the detected
@@ -135,12 +141,14 @@ type RemediationTarget struct {
 type ScannerWithTarget interface {
 	// RemediateForTarget checks every rule against the host reachable via
 	// transport and runs a transaction for each rule whose check fails. It
-	// stamps target.HostID and target.FleetID on each transaction before
-	// running it. The host reaches the transaction record, the signed
-	// envelope, the crash-recovery journal entry, the events and the per-host
-	// lock. The fleet reaches the transaction record and the signed envelope,
-	// the only surfaces with a fleet field. Apart from that it behaves
-	// like [ScannerBackend.Remediate] when target.Capabilities is empty, and
+	// stamps target.HostID, target.FleetID and target.HostUUID on each
+	// transaction before running it. The host reaches the transaction
+	// record, the signed envelope, the crash-recovery journal entry, the
+	// events and the per-host lock. The fleet reaches the transaction record
+	// and the signed envelope, the only surfaces with a fleet field. The
+	// HostUUID reaches the crash-recovery journal entry and the transaction
+	// record of a transaction that reaches PREPARE. Apart from that it
+	// behaves like [ScannerBackend.Remediate] when target.Capabilities is empty, and
 	// like [ScannerWithOverrides.RemediateWithOverrides] with
 	// target.Capabilities otherwise.
 	//
@@ -202,6 +210,27 @@ type HostConfig struct {
 	// [Event.HostID] context and into the transaction log's
 	// FleetID column.
 	FleetID string
+	// HostUUID is an optional id unique to this host, such as the id the
+	// caller's inventory gives it. Empty means the hold checks match the
+	// host by name alone, as they did before this field existed.
+	//
+	// When set, it is set on each transaction or plan run against the host
+	// that carries none; one that carries its own keeps it. A transaction
+	// that reaches PREPARE records it on its crash-recovery
+	// journal entry and its transaction record; a run refused or failed
+	// before PREPARE is recorded without it. [Kensa.Remediate] passes it
+	// only to a Scanner that implements [ScannerWithTarget]; another Scanner
+	// does not receive it.
+	//
+	// The hold checks for new work treat names with one HostUUID as one
+	// host: an unfinished transaction, or retained deadman work, recorded
+	// with the same HostUUID refuses new work on this host whatever host
+	// name it recorded, so a host reached under a new address stays held. A
+	// manual rollback and recovery match on the HostUUID recorded on the
+	// transaction or entry they act on, not on this one. Unlike FleetID, it
+	// names one host: a value shared by several hosts makes work on any one
+	// of them refuse new work on all of them.
+	HostUUID string
 	// KeyPath is the SSH key path. Empty means use ssh-agent and
 	// ~/.ssh/config.
 	KeyPath string
@@ -379,6 +408,9 @@ func (k *Kensa) Transact(ctx context.Context, host HostConfig, txn *Transaction,
 	if txn != nil && txn.FleetID == "" {
 		txn.FleetID = host.FleetID
 	}
+	if txn != nil && txn.HostUUID == "" {
+		txn.HostUUID = host.HostUUID
+	}
 	return k.config.Engine.Run(ctx, transport, txn, nonBlocking)
 }
 
@@ -428,12 +460,14 @@ func scanWithOptionalOverrides(ctx context.Context, scanner ScannerBackend, tran
 // during the scan phase and returns a [RemediationResult].
 //
 // When [Config.Scanner] implements [ScannerWithTarget], every transaction
-// carries host.Hostname as its HostID and host.FleetID as its FleetID before
-// anything is persisted, so `kensa recover --host` finds an interrupted one
-// and transactions on different hosts take different per-host locks. The
-// recovery journal has no fleet field, so a transaction that recovery
-// restores is recorded without its fleet. A Scanner that does not implement
-// it is dispatched as before.
+// carries host.Hostname as its HostID, host.FleetID as its FleetID and
+// host.HostUUID as its HostUUID before anything is persisted, so
+// `kensa recover --host` finds an interrupted one and transactions on
+// different hosts take different per-host locks. The recovery journal has
+// no fleet field, so a transaction that recovery restores is recorded
+// without its fleet, and a transaction stored before PREPARE is recorded
+// without its HostUUID. A Scanner that does not implement it is dispatched
+// as before, and receives neither the host nor the HostUUID.
 //
 // An error may accompany a partial result. The error is authoritative;
 // the result records progress, not success, and gives no permission to replay
@@ -488,12 +522,13 @@ func (k *Kensa) Remediate(ctx context.Context, host HostConfig, rules []*Rule, o
 	return result, err
 }
 
-// planForHost returns plan with an empty HostID or FleetID filled from host.
+// planForHost returns plan with an empty HostID, FleetID or HostUUID filled
+// from host.
 // It fills a shallow copy, so the caller's plan is not changed, and returns
 // plan itself when nothing needs filling. The copy shares the plan's slices
 // and pointers; the engine only reads them.
 func planForHost(plan *Plan, host HostConfig) *Plan {
-	if plan == nil || (plan.HostID != "" && plan.FleetID != "") {
+	if plan == nil || (plan.HostID != "" && plan.FleetID != "" && plan.HostUUID != "") {
 		return plan
 	}
 	stamped := *plan
@@ -503,6 +538,9 @@ func planForHost(plan *Plan, host HostConfig) *Plan {
 	if stamped.FleetID == "" {
 		stamped.FleetID = host.FleetID
 	}
+	if stamped.HostUUID == "" {
+		stamped.HostUUID = host.HostUUID
+	}
 	return &stamped
 }
 
@@ -511,7 +549,7 @@ func planForHost(plan *Plan, host HostConfig) *Plan {
 // through [remediateWithOptionalOverrides] exactly as before.
 func remediateDispatch(ctx context.Context, scanner ScannerBackend, transport Transport, host HostConfig, rules []*Rule) (*RemediationResult, error) {
 	if st, ok := scanner.(ScannerWithTarget); ok {
-		target := RemediationTarget{HostID: host.Hostname, FleetID: host.FleetID, Capabilities: host.Capabilities}
+		target := RemediationTarget{HostID: host.Hostname, FleetID: host.FleetID, HostUUID: host.HostUUID, Capabilities: host.Capabilities}
 		return st.RemediateForTarget(ctx, transport, target, rules)
 	}
 	return remediateWithOptionalOverrides(ctx, scanner, transport, rules, host.Capabilities)
@@ -702,9 +740,10 @@ func (k *Kensa) Plan(ctx context.Context, host HostConfig, rule *Rule) (*Plan, e
 // [PlanStaleError] if host state has diverged since planning; the
 // caller must re-plan and seek fresh approval before retrying.
 //
-// The transaction carries the plan's HostID and FleetID. When either is
-// empty, Execute fills it from host.Hostname or host.FleetID on its own
-// shallow copy of the plan, so the caller's plan is not changed. A value
+// The transaction carries the plan's HostID, FleetID and HostUUID. When one
+// is empty, Execute fills it from host.Hostname, host.FleetID or
+// host.HostUUID on its own shallow copy of the plan, so the caller's plan is
+// not changed. A value
 // the caller set is kept, even when it differs from host, so a plan with a
 // caller-set HostID and no FleetID is recorded with the caller's host and
 // host.FleetID.

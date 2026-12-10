@@ -566,7 +566,7 @@ func notFlaggedError(id uuid.UUID) error {
 // its host has steps to restore, and while another transaction's retained
 // work is on the host, with the finding code to report.
 func (e *Engine) otherWorkRefusal(ctx context.Context, transport api.Transport, entry api.JournalEntry, observed *api.TargetIdentity) (RecoveryFindingCode, error) {
-	keys := hostKeys(transport, entry.HostID)
+	keys := gateKeys(transport, entry.HostID, entry.HostUUID)
 	if refusal := e.newerRestorationRefusal(ctx, keys, entry.TxnID); refusal != nil {
 		return FindingNewerRestorationPending, refusal
 	}

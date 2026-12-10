@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -56,11 +55,11 @@ func insertPrepared(ctx context.Context, tx execer, entry api.JournalEntry, preS
 	}
 	if _, err := tx.ExecContext(ctx, `
         INSERT OR REPLACE INTO recover_journal
-            (txn_id, host_id, rule_id, transactional, session_id, phase, cursor, intent_json, created_at, target_identity_json, start_seq)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, `+nextStartSeq+`)`,
+            (txn_id, host_id, rule_id, transactional, session_id, phase, cursor, intent_json, created_at, target_identity_json, `+uniqueIDColumn+`, start_seq)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, `+nextStartSeq+`)`,
 		entry.TxnID.String(), entry.HostID, entry.RuleID, boolToInt(entry.Transactional),
 		nullString(entry.SessionID), entry.Phase, entry.Cursor, string(intentJSON),
-		entry.CreatedAt.UTC().Format(time.RFC3339Nano), identityJSON,
+		entry.CreatedAt.UTC().Format(time.RFC3339Nano), identityJSON, nullString(entry.HostUUID),
 	); err != nil {
 		return fmt.Errorf("store: insert journal entry: %w", err)
 	}
@@ -107,7 +106,7 @@ func (s *SQLite) AdvanceJournalCursor(ctx context.Context, txnID uuid.UUID, curs
 // LoadOpenJournalEntries selects only unfinished entries without a terminal.
 // A resolved marker excludes replay despite a failed physical journal deletion.
 func (s *SQLite) LoadOpenJournalEntries(ctx context.Context) ([]api.JournalEntry, error) {
-	return s.loadJournalEntries(ctx, `SELECT rj.txn_id,rj.host_id,rj.rule_id,rj.transactional,rj.session_id,rj.phase,rj.cursor,rj.intent_json,rj.created_at,rj.target_identity_json
+	return s.loadJournalEntries(ctx, `SELECT rj.txn_id,rj.host_id,rj.rule_id,rj.transactional,rj.session_id,rj.phase,rj.cursor,rj.intent_json,rj.created_at,rj.target_identity_json,`+journalUniqueID("rj")+`
  FROM recover_journal rj
  LEFT JOIN transactions t ON t.id=rj.txn_id
  LEFT JOIN transaction_resolution m ON m.txn_id=rj.txn_id
@@ -119,7 +118,7 @@ func (s *SQLite) LoadOpenJournalEntries(ctx context.Context) ([]api.JournalEntry
 // record is unresolved and still names pending steps. Recovery decides from
 // the record which of them it wrote and resumes only those.
 func (s *SQLite) LoadResumableJournalEntries(ctx context.Context) ([]api.JournalEntry, error) {
-	return s.loadJournalEntries(ctx, `SELECT rj.txn_id,rj.host_id,rj.rule_id,rj.transactional,rj.session_id,rj.phase,rj.cursor,rj.intent_json,rj.created_at,rj.target_identity_json
+	return s.loadJournalEntries(ctx, `SELECT rj.txn_id,rj.host_id,rj.rule_id,rj.transactional,rj.session_id,rj.phase,rj.cursor,rj.intent_json,rj.created_at,rj.target_identity_json,`+journalUniqueID("rj")+`
  FROM recover_journal rj
  JOIN transactions t ON t.id=rj.txn_id
  JOIN transaction_resolution m ON m.txn_id=rj.txn_id
@@ -132,7 +131,7 @@ func (s *SQLite) LoadResumableJournalEntries(ctx context.Context) ([]api.Journal
 // were prepared, so that entries on one host restore newest first: two
 // entries that changed one file then leave it at its bytes from before both.
 func (s *SQLite) LoadRecoverableJournalEntries(ctx context.Context) ([]api.JournalEntry, error) {
-	return s.loadJournalEntries(ctx, `SELECT txn_id,host_id,rule_id,transactional,session_id,phase,cursor,intent_json,created_at,target_identity_json FROM (
+	return s.loadJournalEntries(ctx, `SELECT txn_id,host_id,rule_id,transactional,session_id,phase,cursor,intent_json,created_at,target_identity_json,`+journalUniqueID("")+` FROM (
  SELECT rj.*
  FROM recover_journal rj
  LEFT JOIN transactions t ON t.id=rj.txn_id
@@ -148,12 +147,13 @@ func (s *SQLite) LoadRecoverableJournalEntries(ctx context.Context) ([]api.Journ
 }
 
 // NewerJournalEntries returns, newest first, the entries recorded under any
-// of hosts that were prepared after id and that still have steps to
+// of hosts.Names, or with hosts.UniqueID when it is set, that were prepared
+// after id and that still have steps to
 // restore: an entry with no terminal record, or a rollback_failed or errored
 // one whose safety record is unresolved with steps pending, whoever wrote
 // it. An entry with no recorded order, which only an edited store has, is
 // returned too: it may be newer. An id with no journal entry is an error.
-func (s *SQLite) NewerJournalEntries(ctx context.Context, id uuid.UUID, hosts []string) ([]uuid.UUID, error) {
+func (s *SQLite) NewerJournalEntries(ctx context.Context, id uuid.UUID, hosts HostKeys) ([]uuid.UUID, error) {
 	var seq sql.NullInt64
 	if err := markScan(s.db.QueryRowContext(ctx, `SELECT start_seq FROM recover_journal WHERE txn_id=?`, id.String()).Scan(&seq)); err != nil {
 		return nil, fmt.Errorf("store: read the start order of %s: %w", id, err)
@@ -161,19 +161,16 @@ func (s *SQLite) NewerJournalEntries(ctx context.Context, id uuid.UUID, hosts []
 	if !seq.Valid || seq.Int64 <= 0 {
 		return nil, fmt.Errorf("store: %s has no recorded start order: %w", id, ErrUndecodable)
 	}
-	if len(hosts) == 0 {
+	if len(hosts.Names) == 0 {
 		return nil, fmt.Errorf("store: no host names to compare the start order of %s with", id)
 	}
-	args := []any{seq.Int64, id.String()}
-	marks := make([]string, 0, len(hosts))
-	for _, h := range hosts {
-		marks = append(marks, "?")
-		args = append(args, h)
-	}
+	// An empty name matches only an entry that recorded no host.
+	cond, keyArgs := hosts.exactClause("rj.host_id", journalUniqueID("rj"))
+	args := append([]any{seq.Int64, id.String()}, keyArgs...)
 	rows, err := s.db.QueryContext(ctx, `SELECT rj.txn_id FROM recover_journal rj
  LEFT JOIN transactions t ON t.id=rj.txn_id
  LEFT JOIN transaction_resolution m ON m.txn_id=rj.txn_id
- WHERE (rj.start_seq IS NULL OR rj.start_seq > ?) AND rj.txn_id<>? AND rj.host_id IN (`+strings.Join(marks, ",")+`) AND COALESCE(m.resolved,0)=0
+ WHERE (rj.start_seq IS NULL OR rj.start_seq > ?) AND rj.txn_id<>? AND `+cond+` AND COALESCE(m.resolved,0)=0
    AND (t.id IS NULL OR (t.status IN ('rollback_failed','errored') AND m.pending_json IS NOT NULL AND m.pending_json<>'[]'))
  ORDER BY rj.start_seq IS NULL DESC, rj.start_seq DESC`, args...)
 	if err != nil {
@@ -223,7 +220,7 @@ func (s *SQLite) StartOrder(ctx context.Context, id uuid.UUID) (seq int64, known
 // LoadJournalEntry resolves an explicit UUID independently of host wiring.
 // It does not make a terminal entry eligible for restoration.
 func (s *SQLite) LoadJournalEntry(ctx context.Context, id uuid.UUID) (api.JournalEntry, error) {
-	entries, err := s.loadJournalEntries(ctx, `SELECT txn_id,host_id,rule_id,transactional,session_id,phase,cursor,intent_json,created_at,target_identity_json FROM recover_journal WHERE txn_id=?`, id.String())
+	entries, err := s.loadJournalEntries(ctx, `SELECT txn_id,host_id,rule_id,transactional,session_id,phase,cursor,intent_json,created_at,target_identity_json,`+journalUniqueID("")+` FROM recover_journal WHERE txn_id=?`, id.String())
 	if err != nil {
 		return api.JournalEntry{}, err
 	}
@@ -232,7 +229,7 @@ func (s *SQLite) LoadJournalEntry(ctx context.Context, id uuid.UUID) (api.Journa
 		if err != nil {
 			return api.JournalEntry{}, err
 		}
-		entry := api.JournalEntry{TxnID: id, HostID: record.HostID, RuleID: record.RuleID, Transactional: record.Transactional, CreatedAt: record.StartedAt, TargetIdentity: record.TargetIdentity}
+		entry := api.JournalEntry{TxnID: id, HostID: record.HostID, RuleID: record.RuleID, Transactional: record.Transactional, CreatedAt: record.StartedAt, TargetIdentity: record.TargetIdentity, HostUUID: record.HostUUID}
 		for _, step := range record.Steps {
 			entry.Intent = append(entry.Intent, api.Step{Index: step.StepIndex, Mechanism: step.Mechanism})
 		}
@@ -240,6 +237,19 @@ func (s *SQLite) LoadJournalEntry(ctx context.Context, id uuid.UUID) (api.Journa
 	}
 	return entries[0], nil
 }
+
+// journalUniqueID is the SQL expression for the host id of the journal entry
+// whose recover_journal columns are qualified by alias ("" for none). It is
+// the empty string for an entry that recorded none, including every entry
+// written before entries recorded one.
+func journalUniqueID(alias string) string {
+	q := ""
+	if alias != "" {
+		q = alias + "."
+	}
+	return `COALESCE(` + q + uniqueIDColumn + `, '')`
+}
+
 func (s *SQLite) loadJournalEntries(ctx context.Context, query string, args ...any) ([]api.JournalEntry, error) {
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -252,10 +262,11 @@ func (s *SQLite) loadJournalEntries(ctx context.Context, query string, args ...a
 		var (
 			idStr, hostID, ruleID, phase, intentJSON, createdAt string
 			sessionID, identityJSON                             sql.NullString
+			hostUUID                                            string
 			transactional, cursor                               int
 		)
 		if err := markScan(rows.Scan(&idStr, &hostID, &ruleID, &transactional,
-			&sessionID, &phase, &cursor, &intentJSON, &createdAt, &identityJSON)); err != nil {
+			&sessionID, &phase, &cursor, &intentJSON, &createdAt, &identityJSON, &hostUUID)); err != nil {
 			return nil, fmt.Errorf("store: scan journal entry: %w", err)
 		}
 		id, err := uuid.Parse(idStr)
@@ -282,6 +293,7 @@ func (s *SQLite) loadJournalEntries(ctx context.Context, query string, args ...a
 			Intent:         intent,
 			CreatedAt:      created,
 			TargetIdentity: identity,
+			HostUUID:       hostUUID,
 		})
 	}
 	return out, rows.Err()

@@ -34,7 +34,12 @@ const (
 type Unfinished struct {
 	TransactionID uuid.UUID
 	HostID        string
-	Kind          UnfinishedKind
+	// UniqueID is the UniqueID the transaction recorded, or empty.
+	UniqueID string
+	// ByUniqueID reports that no host name of the keys matched it: it was
+	// found by its host id alone.
+	ByUniqueID bool
+	Kind       UnfinishedKind
 	// Recorded is the target identity the transaction recorded; nil when
 	// it recorded none.
 	Recorded *api.TargetIdentity
@@ -91,22 +96,25 @@ func heldBy(id string) string {
 	return `EXISTS (SELECT 1 FROM transaction_resolution m WHERE m.txn_id = ` + id + ` AND ` + unfinishedResolution + `)`
 }
 
-// unfinishedQuery selects, for one host key, every transaction other than
-// the one given that is unfinished: a journal entry with no transactions
+// unfinishedQuery selects every transaction other than the one given that
+// is unfinished and whose recorded host or host id meets cond (see
+// [HostKeys.clause]; its columns are host and unique_id): a journal entry with no transactions
 // row; or an unresolved safety record with restorable steps pending, an
 // unknown completion or unknown remote work, or recorded legs. Status does
 // not decide it: a committed, staged, partially applied, rolled-back or
 // recovered transaction, a scan row (no journal entry and no safety
 // record), and an unrestorable residual with nothing pending are finished.
-// An empty key matches every host, as the retained-work gate does.
-const unfinishedQuery = `SELECT id, host, kind, recorded, clearance FROM (
-    SELECT j.txn_id AS id, j.host_id AS host, 'open' AS kind, j.start_seq AS seq,
+// Keys that match every host match every transaction, as the retained-work
+// gate does.
+func unfinishedQuery(cond string) string {
+	return `SELECT id, host, unique_id, kind, recorded, clearance FROM (
+    SELECT j.txn_id AS id, j.host_id AS host, COALESCE(j.` + uniqueIDColumn + `, '') AS unique_id, 'open' AS kind, j.start_seq AS seq,
            j.target_identity_json AS recorded,
            (SELECT c.identity_clearance_json FROM transaction_resolution c WHERE c.txn_id = j.txn_id) AS clearance
       FROM recover_journal j
      WHERE NOT EXISTS (SELECT 1 FROM transactions t WHERE t.id = j.txn_id)
     UNION ALL
-    SELECT m.txn_id, COALESCE(t.host_id, j.host_id, ''),
+    SELECT m.txn_id, COALESCE(t.host_id, j.host_id, ''), COALESCE(NULLIF(t.` + uniqueIDColumn + `, ''), j.` + uniqueIDColumn + `, ''),
            CASE WHEN m.pending_json IS NOT NULL AND m.pending_json <> '[]' THEN 'pending'
                 WHEN m.quiescence_unknown = 1 OR m.work_quiescence_unknown = 1 THEN 'unknown'
                 ELSE 'timers' END,
@@ -117,8 +125,9 @@ const unfinishedQuery = `SELECT id, host, kind, recorded, clearance FROM (
       JOIN transactions t ON t.id = m.txn_id
       LEFT JOIN recover_journal j ON j.txn_id = m.txn_id
      WHERE ` + unfinishedResolution + `
-) WHERE id <> ? AND (? = '' OR host = ?)
+) WHERE id <> ? AND ` + cond + `
 ORDER BY seq IS NULL DESC, seq DESC, id`
+}
 
 // afterAdmissionCheck runs between an admission check that found nothing
 // and the PREPARE it admits. Tests set it to widen that window; it does
@@ -129,57 +138,42 @@ type querier interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 }
 
-func unfinishedOn(ctx context.Context, q querier, keys []string, exclude uuid.UUID) ([]Unfinished, error) {
-	if len(keys) == 0 {
-		keys = []string{""}
+func unfinishedOn(ctx context.Context, q querier, keys HostKeys, exclude uuid.UUID) ([]Unfinished, error) {
+	cond, args := keys.clause("host", "unique_id")
+	rows, err := q.QueryContext(ctx, unfinishedQuery(cond), append([]any{exclude.String()}, args...)...)
+	if err != nil {
+		return nil, fmt.Errorf("store: read unfinished transactions on host %s: %w", keys, err)
 	}
+	defer func() { _ = rows.Close() }()
 	var out []Unfinished
-	seen := map[uuid.UUID]bool{}
-	for _, key := range keys {
-		rows, err := q.QueryContext(ctx, unfinishedQuery, exclude.String(), key, key)
-		if err != nil {
-			return nil, fmt.Errorf("store: read unfinished transactions on host %q: %w", key, err)
-		}
-		for rows.Next() {
-			var raw, host, kind string
-			var recorded, clearance sql.NullString
-			if err := markScan(rows.Scan(&raw, &host, &kind, &recorded, &clearance)); err != nil {
-				_ = rows.Close()
-				return nil, err
-			}
-			id, err := uuid.Parse(raw)
-			if err != nil {
-				_ = rows.Close()
-				return nil, fmt.Errorf("store: parse transaction id %q: %w: %w", raw, ErrUndecodable, err)
-			}
-			if !seen[id] {
-				seen[id] = true
-				u := Unfinished{TransactionID: id, HostID: host, Kind: UnfinishedKind(kind)}
-				// The recorded identity matters only beside a clearance;
-				// without one the row refuses as on a store without either.
-				if u.Clearance, err = decodeClearance(clearance); err == nil && u.Clearance != nil {
-					u.Recorded, err = unmarshalTargetIdentity(recorded)
-				}
-				if err != nil {
-					_ = rows.Close()
-					return nil, fmt.Errorf("store: transaction %s: %w", id, err)
-				}
-				out = append(out, u)
-			}
-		}
-		err = rows.Err()
-		_ = rows.Close()
-		if err != nil {
+	for rows.Next() {
+		var raw, host, uniqueID, kind string
+		var recorded, clearance sql.NullString
+		if err := markScan(rows.Scan(&raw, &host, &uniqueID, &kind, &recorded, &clearance)); err != nil {
 			return nil, err
 		}
+		id, err := uuid.Parse(raw)
+		if err != nil {
+			return nil, fmt.Errorf("store: parse transaction id %q: %w: %w", raw, ErrUndecodable, err)
+		}
+		u := Unfinished{TransactionID: id, HostID: host, UniqueID: uniqueID, ByUniqueID: keys.MatchedByUniqueIDOnly(host, uniqueID), Kind: UnfinishedKind(kind)}
+		// The recorded identity matters only beside a clearance; without
+		// one the row refuses as on a store without either.
+		if u.Clearance, err = decodeClearance(clearance); err == nil && u.Clearance != nil {
+			u.Recorded, err = unmarshalTargetIdentity(recorded)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("store: transaction %s: %w", id, err)
+		}
+		out = append(out, u)
 	}
-	return out, nil
+	return out, rows.Err()
 }
 
 // UnfinishedOn returns the transactions other than exclude that are
 // unfinished on any of the host keys, newest first. It is a read: the
 // authoritative check is the one PrepareAdmitted makes under the write lock.
-func (s *SQLite) UnfinishedOn(ctx context.Context, keys []string, exclude uuid.UUID) ([]Unfinished, error) {
+func (s *SQLite) UnfinishedOn(ctx context.Context, keys HostKeys, exclude uuid.UUID) ([]Unfinished, error) {
 	return unfinishedOn(ctx, s.db, keys, exclude)
 }
 
@@ -205,7 +199,7 @@ func (e *AdmissionCheckError) Unwrap() error { return e.Err }
 // PREPARE and commits. An unfinished transaction whose gate clearance
 // admits entry.TargetIdentity, the identity this PREPARE records, does not
 // refuse.
-func (s *SQLite) PrepareAdmitted(ctx context.Context, entry api.JournalEntry, preStates []api.PreState, keys []string) error {
+func (s *SQLite) PrepareAdmitted(ctx context.Context, entry api.JournalEntry, preStates []api.PreState, keys HostKeys) error {
 	conn, err := s.db.Conn(ctx)
 	if err != nil {
 		return s.busy(err)

@@ -35,7 +35,7 @@ func TestAManualRollbackKeepsATransactionWithRecordedLegs(t *testing.T) {
 		if err != nil || m == nil || m.Resolved || len(m.DeadmanLegs) != 1 || len(m.Pending) != 0 {
 			t.Fatalf("pending %v: the rollback resolved a row whose legs remain: %+v, %v", pending, m, err)
 		}
-		retained, err := s.RetainedDeadmen(ctx, "host", uuid.Nil)
+		retained, err := s.RetainedDeadmen(ctx, store.HostNames("host"), uuid.Nil)
 		if err != nil || len(retained) != 1 {
 			t.Fatalf("pending %v: the host is no longer gated by the recorded legs: %+v, %v", pending, retained, err)
 		}

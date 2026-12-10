@@ -36,7 +36,7 @@ func TestTheGateChecksEveryHostKeyInPlay(t *testing.T) {
 		// A canceled timer that cannot be confirmed gone leaves retained
 		// deadman work recorded under recordedHost.
 		runOwned(t, New(WithStore(s), WithRegistry(reg), WithDeadman(&retainedFailureTimer{cancelErr: errors.New("completion unknown")})), h, recordedHost)
-		if got, err := s.RetainedDeadmen(ctx, recordedHost, uuid.Nil); err != nil || len(got) != 1 {
+		if got, err := s.RetainedDeadmen(ctx, store.HostNames(recordedHost), uuid.Nil); err != nil || len(got) != 1 {
 			t.Fatalf("fixture: no retained work under %q: %+v, %v", recordedHost, got, err)
 		}
 		return s, h, reg

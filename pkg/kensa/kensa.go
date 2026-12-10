@@ -82,7 +82,7 @@ func (s *Service) RemediateWithProgress(ctx context.Context, host api.HostConfig
 	defer func() { _ = transport.Close() }()
 
 	runner := scan.New(s.eng, scan.WithProgress(sink), scan.WithHostID(host.Hostname))
-	target := api.RemediationTarget{HostID: host.Hostname, FleetID: host.FleetID, Capabilities: host.Capabilities}
+	target := api.RemediationTarget{HostID: host.Hostname, FleetID: host.FleetID, HostUUID: host.HostUUID, Capabilities: host.Capabilities}
 	result, err := runner.RemediateForTarget(ctx, transport, target, rules)
 	if result == nil {
 		if err == nil {
@@ -385,7 +385,9 @@ func (s *Service) MembersNotRestored(ctx context.Context, sessID uuid.UUID, plan
 			}
 		}
 		if _, ok := unfinished[m.HostID]; !ok {
-			found, err := s.store.UnfinishedOn(ctx, []string{m.HostID}, uuid.Nil)
+			// Only the member's own transaction is looked up below, and it
+			// always matches the host it recorded.
+			found, err := s.store.UnfinishedOn(ctx, store.HostNames(m.HostID), uuid.Nil)
 			if err != nil {
 				return nil, err
 			}

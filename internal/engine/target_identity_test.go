@@ -476,7 +476,7 @@ func (failPrepare) PrepareTransaction(context.Context, api.JournalEntry, []api.P
 	return errors.New("fixture: controller died before the journal commit")
 }
 
-func (failPrepare) PrepareAdmitted(context.Context, api.JournalEntry, []api.PreState, []string) error {
+func (failPrepare) PrepareAdmitted(context.Context, api.JournalEntry, []api.PreState, store.HostKeys) error {
 	return errors.New("fixture: controller died before the journal commit")
 }
 
@@ -1613,17 +1613,17 @@ func TestTargetIdentity_NewWorkRefusalAdmitsOnlyTheClearedObservation(t *testing
 	if err != nil || outcome != targetid.Observed || cleared == nil || cleared.InstanceID == "" {
 		t.Fatalf("B was not read as a marked machine: %v %+v %v", outcome, cleared, err)
 	}
-	if err := f.engine.NewWorkRefusal(ctx, b, host, cleared); err != nil {
+	if err := f.engine.NewWorkRefusal(ctx, b, host, "", cleared); err != nil {
 		t.Fatalf("the cleared machine's observation was refused: %v", err)
 	}
-	if err := f.engine.NewWorkRefusal(ctx, b, host, nil); err == nil {
+	if err := f.engine.NewWorkRefusal(ctx, b, host, "", nil); err == nil {
 		t.Fatal("new work was admitted with no observation while the entry is unfinished")
 	}
 	_, other, err := targetid.Probe(ctx, a, false)
 	if err != nil || other == nil {
 		t.Fatalf("A was not read: %+v %v", other, err)
 	}
-	if err := f.engine.NewWorkRefusal(ctx, b, host, other); err == nil {
+	if err := f.engine.NewWorkRefusal(ctx, b, host, "", other); err == nil {
 		t.Fatal("new work was admitted with the observation of a machine that was not cleared")
 	}
 }

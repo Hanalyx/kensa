@@ -17,7 +17,7 @@ import (
 
 type unreadableGateStore struct{ *store.SQLite }
 
-func (unreadableGateStore) RetainedDeadmen(context.Context, string, uuid.UUID) ([]store.RetainedDeadman, error) {
+func (unreadableGateStore) RetainedDeadmen(context.Context, store.HostKeys, uuid.UUID) ([]store.RetainedDeadman, error) {
 	return nil, errors.New("database is locked")
 }
 

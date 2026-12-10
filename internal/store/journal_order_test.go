@@ -100,20 +100,20 @@ func TestJournalEntriesKeepTheirStartOrder(t *testing.T) {
 		}
 	}
 
-	newer, err := s.NewerJournalEntries(ctx, a, []string{"h"})
+	newer, err := s.NewerJournalEntries(ctx, a, HostNames("h"))
 	if err != nil || len(newer) != 1 || newer[0] != c {
 		t.Fatalf("newer entries on h than a: %v %v", newer, err)
 	}
 	if _, err := s.db.Exec(`UPDATE transaction_resolution SET resolved=1 WHERE txn_id=?`, c.String()); err != nil {
 		t.Fatal(err)
 	}
-	if newer, err := s.NewerJournalEntries(ctx, a, []string{"h"}); err != nil || len(newer) != 0 {
+	if newer, err := s.NewerJournalEntries(ctx, a, HostNames("h")); err != nil || len(newer) != 0 {
 		t.Fatalf("a resolved entry, or one prepared earlier, was named as newer: %v %v", newer, err)
 	}
-	if newer, err := s.NewerJournalEntries(ctx, a, []string{"h", "elsewhere"}); err != nil || len(newer) != 1 || newer[0] != other {
+	if newer, err := s.NewerJournalEntries(ctx, a, HostNames("h", "elsewhere")); err != nil || len(newer) != 1 || newer[0] != other {
 		t.Fatalf("an entry under another key of the host was not named as newer: %v %v", newer, err)
 	}
-	if _, err := s.NewerJournalEntries(ctx, uuid.New(), []string{"h"}); err == nil {
+	if _, err := s.NewerJournalEntries(ctx, uuid.New(), HostNames("h")); err == nil {
 		t.Fatal("an entry with no journal row was given an order")
 	}
 	// An entry with no recorded order, which only an edited store has, may
@@ -121,10 +121,10 @@ func TestJournalEntriesKeepTheirStartOrder(t *testing.T) {
 	if _, err := s.db.Exec(`UPDATE recover_journal SET start_seq=NULL WHERE txn_id=?`, other.String()); err != nil {
 		t.Fatal(err)
 	}
-	if newer, err := s.NewerJournalEntries(ctx, a, []string{"h", "elsewhere"}); err != nil || len(newer) != 1 || newer[0] != other {
+	if newer, err := s.NewerJournalEntries(ctx, a, HostNames("h", "elsewhere")); err != nil || len(newer) != 1 || newer[0] != other {
 		t.Fatalf("an entry with no recorded order was not named as possibly newer: %v %v", newer, err)
 	}
-	if _, err := s.NewerJournalEntries(ctx, other, []string{"h", "elsewhere"}); err == nil {
+	if _, err := s.NewerJournalEntries(ctx, other, HostNames("h", "elsewhere")); err == nil {
 		t.Fatal("an entry with no recorded order was given one")
 	}
 }

@@ -118,6 +118,10 @@ type HostHolder struct {
 	TransactionID uuid.UUID
 	// Host is the host the holding transaction recorded.
 	Host string
+	// HostUUID is the [HostConfig.HostUUID] the holding transaction
+	// recorded, or empty. A holder recorded under another host name holds
+	// this one because it recorded the same HostUUID.
+	HostUUID string
 }
 
 // HostHeldError describes a refusal because the host is held. It is reached

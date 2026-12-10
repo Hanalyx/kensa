@@ -253,7 +253,7 @@ func (r *Runner) Remediate(ctx context.Context, transport api.Transport, rules [
 // RemediateWithOverrides is the C-028 capability-override variant
 // of [Remediate]. See [ScanWithOverrides] for semantics.
 func (r *Runner) RemediateWithOverrides(ctx context.Context, transport api.Transport, rules []*api.Rule, overrides api.CapabilitySet) (*api.RemediationResult, error) {
-	return r.remediate(ctx, transport, rules, overrides, r.hostID, "")
+	return r.remediate(ctx, transport, rules, overrides, r.hostID, "", "")
 }
 
 // errTargetHostMismatch is the refusal [Runner.RemediateForTarget] returns
@@ -287,12 +287,13 @@ func (r *Runner) RemediateForTarget(ctx context.Context, transport api.Transport
 		}
 		hostID = target.HostID
 	}
-	return r.remediate(ctx, transport, rules, target.Capabilities, hostID, target.FleetID)
+	return r.remediate(ctx, transport, rules, target.Capabilities, hostID, target.FleetID, target.HostUUID)
 }
 
-// remediate is the shared body of every remediation entry point. hostID and
-// fleetID are stamped on each transaction before the engine runs it.
-func (r *Runner) remediate(ctx context.Context, transport api.Transport, rules []*api.Rule, overrides api.CapabilitySet, hostID, fleetID string) (*api.RemediationResult, error) {
+// remediate is the shared body of every remediation entry point. hostID,
+// fleetID and hostUUID are stamped on each transaction before the engine
+// runs it.
+func (r *Runner) remediate(ctx context.Context, transport api.Transport, rules []*api.Rule, overrides api.CapabilitySet, hostID, fleetID, hostUUID string) (*api.RemediationResult, error) {
 	if r.engine == nil {
 		return nil, fmt.Errorf("scan: engine not wired, cannot remediate")
 	}
@@ -431,7 +432,7 @@ func (r *Runner) remediate(ctx context.Context, transport api.Transport, rules [
 		}
 
 		// Build and run transaction.
-		txn := implToTransaction(rl, impl, caps, hostID, fleetID)
+		txn := implToTransaction(rl, impl, caps, hostID, fleetID, hostUUID)
 		txr, runErr := r.engine.Run(ctx, transport, txn, false)
 		if runErr != nil {
 			// A recover holds the store's exclusive lock — every remaining Run
@@ -504,12 +505,13 @@ func (r *Runner) emit(u progress.Update) {
 
 // implToTransaction converts a selected rule implementation into an
 // [api.Transaction] ready for the engine.
-func implToTransaction(rl *api.Rule, impl *api.Implementation, _ api.CapabilitySet, hostID, fleetID string) *api.Transaction {
+func implToTransaction(rl *api.Rule, impl *api.Implementation, _ api.CapabilitySet, hostID, fleetID, hostUUID string) *api.Transaction {
 	txn := &api.Transaction{
 		ID:            uuid.New(),
 		RuleID:        rl.ID,
 		HostID:        hostID,
 		FleetID:       fleetID,
+		HostUUID:      hostUUID,
 		Transactional: rl.Transactional,
 		Severity:      rl.Severity,
 		FrameworkRefs: mappings.RefsFromReferences(rl.References),

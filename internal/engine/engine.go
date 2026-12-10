@@ -418,7 +418,7 @@ func (e *Engine) Run(ctx context.Context, transport api.Transport, txn *api.Tran
 	// A read, so a refused run sends no capture command and, unless a gate
 	// clearance asks for the target's identity, no command at all; the
 	// check that decides is the one inside PREPARE.
-	if err := e.newWorkRefusal(ctx, transport, hostKeys(transport, txn.HostID), txn.ID); err != nil {
+	if err := e.newWorkRefusal(ctx, transport, gateKeys(transport, txn.HostID, txn.HostUUID), txn.ID); err != nil {
 		return e.errored(ctx, txn, startedAt, api.PhaseCapture, err), nil
 	}
 
@@ -456,7 +456,7 @@ func (e *Engine) Run(ctx context.Context, transport api.Transport, txn *api.Tran
 	if err != nil {
 		return e.errored(ctx, txn, startedAt, api.PhaseCapture, err), nil
 	}
-	if err := e.prepare(ctx, txn, preStates, hostKeys(transport, txn.HostID), identity); err != nil {
+	if err := e.prepare(ctx, txn, preStates, gateKeys(transport, txn.HostID, txn.HostUUID), identity); err != nil {
 		return e.errored(ctx, txn, startedAt, api.PhaseCapture, err), nil
 	}
 	// Crash-injection point (no-op unless built with -tags kensa_fault): the

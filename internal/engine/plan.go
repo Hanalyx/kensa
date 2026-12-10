@@ -100,6 +100,7 @@ func (e *Engine) ExecutePlan(ctx context.Context, transport api.Transport, plan 
 	}, plan.SelectedImpl)
 	txn.HostID = plan.HostID
 	txn.FleetID = plan.FleetID
+	txn.HostUUID = plan.HostUUID
 	if txn.HostID == "" {
 		if identified, ok := transport.(interface{ HostID() string }); ok {
 			txn.HostID = identified.HostID()
@@ -123,7 +124,7 @@ func (e *Engine) ExecutePlan(ctx context.Context, transport api.Transport, plan 
 	if e.refusesEmptyHost(txn, arm) && txn.HostID == "" {
 		return e.errored(ctx, txn, startedAt, api.PhaseCapture, errMissingArmHost), nil
 	}
-	if err := e.newWorkRefusal(ctx, transport, hostKeys(transport, txn.HostID), txn.ID); err != nil {
+	if err := e.newWorkRefusal(ctx, transport, gateKeys(transport, txn.HostID, txn.HostUUID), txn.ID); err != nil {
 		return e.errored(ctx, txn, startedAt, api.PhaseCapture, err), nil
 	}
 	if err := ctx.Err(); err != nil {
@@ -203,7 +204,7 @@ func (e *Engine) ExecutePlan(ctx context.Context, transport api.Transport, plan 
 	if err != nil {
 		return e.errored(ctx, txn, startedAt, api.PhaseCapture, err), nil
 	}
-	if err := e.prepare(ctx, txn, plan.PreStates, hostKeys(transport, txn.HostID), identity); err != nil {
+	if err := e.prepare(ctx, txn, plan.PreStates, gateKeys(transport, txn.HostID, txn.HostUUID), identity); err != nil {
 		return e.errored(ctx, txn, startedAt, api.PhaseCapture, err), nil
 	}
 	faultExitAfterPrepare()

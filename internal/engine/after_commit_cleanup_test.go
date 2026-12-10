@@ -45,7 +45,7 @@ func runIdentified(t *testing.T, e *Engine, h *FakeHandler, host string) (*api.T
 	ctx := context.Background()
 	txn := &api.Transaction{ID: uuid.New(), HostID: host, RuleID: "cleanup", Transactional: true, StartedAt: time.Now().UTC(),
 		Steps: []api.Step{{Index: 0, Mechanism: h.Name()}}}
-	if err := e.prepare(ctx, txn, ownedPre(h), nil, FakeObservedIdentity(FakeTargetIdentity)); err != nil {
+	if err := e.prepare(ctx, txn, ownedPre(h), store.HostKeys{}, FakeObservedIdentity(FakeTargetIdentity)); err != nil {
 		t.Fatal(err)
 	}
 	return txn, e.executePrepared(e.withExecution(ctx, txn), NewFakeTransport(), txn, txn.StartedAt, ownedPre(h), true, nil)
@@ -113,7 +113,7 @@ func TestAStaleJournalRowOfACommittedRunHoldsNothing(t *testing.T) {
 	if _, err := s.LoadJournalEntry(ctx, stale.ID); err != nil {
 		t.Fatalf("the stale journal row is not there: %v", err)
 	}
-	if found, err := s.UnfinishedOn(ctx, []string{"h"}, uuid.Nil); err != nil || len(found) != 0 {
+	if found, err := s.UnfinishedOn(ctx, store.HostNames("h"), uuid.Nil); err != nil || len(found) != 0 {
 		t.Fatalf("the stale row is unfinished work: %+v %v", found, err)
 	}
 	e := New(WithStore(s), WithRegistry(reg))
@@ -126,7 +126,7 @@ func TestAStaleJournalRowOfACommittedRunHoldsNothing(t *testing.T) {
 	// gate can hold it.
 	open := &api.Transaction{ID: uuid.New(), HostID: "h", RuleID: "open", Transactional: true, StartedAt: time.Now().UTC(),
 		Steps: []api.Step{{Index: 0, Mechanism: h.Name()}}}
-	if err := e.prepare(ctx, open, ownedPre(h), nil, FakeObservedIdentity(FakeTargetIdentity)); err != nil {
+	if err := e.prepare(ctx, open, ownedPre(h), store.HostKeys{}, FakeObservedIdentity(FakeTargetIdentity)); err != nil {
 		t.Fatal(err)
 	}
 	db, err := sql.Open("sqlite", path)
@@ -137,7 +137,7 @@ func TestAStaleJournalRowOfACommittedRunHoldsNothing(t *testing.T) {
 	if _, err := db.Exec(`UPDATE recover_journal SET start_seq=(SELECT MAX(start_seq) FROM recover_journal)+1 WHERE txn_id=?`, stale.ID.String()); err != nil {
 		t.Fatal(err)
 	}
-	if newer, err := s.NewerJournalEntries(ctx, open.ID, []string{"h"}); err != nil || len(newer) != 0 {
+	if newer, err := s.NewerJournalEntries(ctx, open.ID, store.HostNames("h")); err != nil || len(newer) != 0 {
 		t.Fatalf("the interrupted entry is ordered behind the stale row: %v %v", newer, err)
 	}
 	listed, err := s.LoadRecoverableJournalEntries(ctx)

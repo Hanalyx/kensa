@@ -32,7 +32,7 @@ func (s *SQLite) Query(ctx context.Context, filter api.LogFilter, page api.Page)
 	}
 
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, rule_id, host_id, fleet_id, status, transactional, severity,
+		`SELECT id, rule_id, host_id, fleet_id, COALESCE(`+uniqueIDColumn+`, ''), status, transactional, severity,
                 started_at, finished_at
          FROM transactions `+where+
 			` ORDER BY started_at DESC LIMIT ? OFFSET ?`,
@@ -57,18 +57,18 @@ func (s *SQLite) Query(ctx context.Context, filter api.LogFilter, page api.Page)
 // including envelope and pre-states; opts may opt out for performance.
 func (s *SQLite) Get(ctx context.Context, txnID uuid.UUID, opts ...api.GetOption) (*api.TransactionRecord, error) {
 	row := s.db.QueryRowContext(ctx, `
-        SELECT id, rule_id, host_id, fleet_id, status, transactional, severity,
+        SELECT id, rule_id, host_id, fleet_id, COALESCE(`+uniqueIDColumn+`, ''), status, transactional, severity,
                started_at, finished_at, envelope_json, target_identity_json
         FROM transactions WHERE id = ?`, txnID.String())
 
 	var (
-		idStr, ruleID, hostID, fleetID, status, severity string
-		transactional                                    int
-		startedAt, finishedAt                            string
-		envJSON                                          string
-		identityJSON                                     sql.NullString
+		idStr, ruleID, hostID, fleetID, hostUUID, status, severity string
+		transactional                                              int
+		startedAt, finishedAt                                      string
+		envJSON                                                    string
+		identityJSON                                               sql.NullString
 	)
-	if err := markScan(row.Scan(&idStr, &ruleID, &hostID, &fleetID, &status, &transactional, &severity,
+	if err := markScan(row.Scan(&idStr, &ruleID, &hostID, &fleetID, &hostUUID, &status, &transactional, &severity,
 		&startedAt, &finishedAt, &envJSON, &identityJSON)); err != nil {
 		return nil, fmt.Errorf("store: get %s: %w", txnID, err)
 	}
@@ -82,6 +82,7 @@ func (s *SQLite) Get(ctx context.Context, txnID uuid.UUID, opts ...api.GetOption
 		RuleID:         ruleID,
 		HostID:         hostID,
 		FleetID:        fleetID,
+		HostUUID:       hostUUID,
 		Status:         api.TransactionStatus(status),
 		Transactional:  transactional != 0,
 		Severity:       severity,
@@ -358,11 +359,11 @@ func scanRecord(scanner interface {
 	Scan(dest ...interface{}) error
 }) (*api.TransactionRecord, error) {
 	var (
-		idStr, ruleID, hostID, fleetID, status, severity string
-		transactional                                    int
-		startedAt, finishedAt                            string
+		idStr, ruleID, hostID, fleetID, hostUUID, status, severity string
+		transactional                                              int
+		startedAt, finishedAt                                      string
 	)
-	if err := markScan(scanner.Scan(&idStr, &ruleID, &hostID, &fleetID, &status, &transactional, &severity,
+	if err := markScan(scanner.Scan(&idStr, &ruleID, &hostID, &fleetID, &hostUUID, &status, &transactional, &severity,
 		&startedAt, &finishedAt)); err != nil {
 		return nil, err
 	}
@@ -372,6 +373,7 @@ func scanRecord(scanner interface {
 		RuleID:        ruleID,
 		HostID:        hostID,
 		FleetID:       fleetID,
+		HostUUID:      hostUUID,
 		Status:        api.TransactionStatus(status),
 		Transactional: transactional != 0,
 		Severity:      severity,
