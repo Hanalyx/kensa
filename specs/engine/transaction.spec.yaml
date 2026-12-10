@@ -330,9 +330,8 @@ spec:
           description: |
               Each step's rollback is classed by what reached the host, by the first of
               these that holds, in this order:
-              (1) A call of it lost its answer, or the owned completion limit (the time a
-              rollback is given once its caller cancels) had run out when Kensa stopped
-              waiting for the handler: completion unknown. The detail is "owned operation
+              (1) A call of it lost its answer, or the owned completion limit had run out
+              when Kensa stopped waiting for the handler: completion unknown. The detail is "owned operation
               ended before completion: " and the reason when Kensa stopped waiting before
               the handler returned; otherwise the handler's error, or "restoration
               completion was not acknowledged" when it returned none.
@@ -342,10 +341,11 @@ spec:
               error.
               (3) It is the compensation of a failed Apply, and the transport did not
               acknowledge it: not sent when the transport observes its calls and none of
-              them started; completion unknown otherwise, which includes every such
-              compensation on a transport that does not observe its calls, since it
-              acknowledges none. The detail is "restoration completion was not
-              acknowledged".
+              them started, completion unknown otherwise. The detail is "restoration
+              completion was not acknowledged". Kensa compensates a failed Apply only on a
+              transport that observes its calls, and a started call is acknowledged or
+              falls under (1), so in practice this rule reads not sent; its other branch
+              is in the code, and no caller reaches it.
               (4) The handler returned no result and no error: ran and did not restore,
               with the detail "the rollback handler returned no result and no error".
               (5) A call of it was refused before it was sent: not sent when none of its
@@ -356,8 +356,8 @@ spec:
               partial with a detail, "N, so the handler's report of a restoration is not
               confirmed" for one without, "<its detail>; N" for a reported failure with a
               detail, and N alone for one without. Such a step is never reported as
-              restored or partly restored, records no runtime residue or kept outputs,
-              and can be retried.
+              restored or partly restored, and records no runtime residue or kept
+              outputs.
               (6) The handler reported a partial: partly restored.
               (7) The handler reported a success: restored.
               (8) The transport observes its calls and none of them started: not sent.
@@ -375,12 +375,9 @@ spec:
               A partly restored step reads files restored, running state pending when its
               handler said only running state is left, on a mechanism that can say so;
               the store records runtime_pending only for a transaction recorded as
-              runtime residue (transaction-log C-12). A refusal
-              is not sent only in a rollback or compensation call: there it latches no
-              unknown completion and records no unknown quiescence, and a refused
-              compensation leaves its step pending. In an Apply call a refusal before
-              sending stays unknown completion, as before, so the step stays pending
-              with unknown quiescence. A manual rollback with a step that is neither
+              runtime residue (transaction-log C-12). A refusal before sending is not
+              sent only in a rollback or compensation call; in an Apply call it is
+              unknown completion, as before. A manual rollback with a step that is neither
               restored nor partial returns the worst such step, ranking unknown, failed,
               not sent, the first of its class in the order the steps ran; otherwise
               its partial steps are handled as before. It says the class of every step
@@ -1334,25 +1331,21 @@ spec:
                   or not, the calls none, [ack], [refused], [ack, refused], [refused, ack],
                   [unknown, refused] and [refused, unknown], and the results none, a
                   success, a success with a detail, a partial, a partial with a detail, a
-                  success and a partial, and a failure with a detail.
+                  success and a partial, and a failure with a detail; a rollback handler
+                  still running when the owned completion limit runs out, on a transport
+                  that observes its calls and on one that does not.
           expected_output:
               assertions: |
                   Each step reads the class C-25 gives it, and a success with a refused call
                   is not restored. In a rollback call, a closed ssh call, a closed agent
-                  request and an unencodable one latch neither acknowledgment nor unknown
-                  completion, run no detection hook and count as refused; in any other call
-                  they are unknown and run the hook. The unencodable request writes no frame
+                  request and an unencodable one count as refused; in any other call they
+                  are unknown. The unencodable request writes no frame
                   and leaves the client open. The Put whose upload ran is unknown. Each
-                  refused Apply is recorded as unknown completion with nothing unrestorable:
-                  the step refused before sending, and the step whose write was acknowledged
-                  before its refused call, stay pending, and so do the steps whose
-                  compensation the closed transport refused. After the acknowledgment the
-                  manual rollback restores every file to its bytes from before. The agent's
+                  refused Apply is recorded as unknown completion. The agent's
                   refusal reads failed. Worst ranks every pair of classes and puts an
                   unrecognized class above every known one. The manual rollback returns the
                   step whose answer was lost, and every step is in the caller's report. A
-                  refused compensation records no unknown quiescence and leaves its step
-                  pending; a lost answer still records it. A step with no rollback handler
+                  step with no rollback handler
                   or no pre-state is not sent. Only the sysctl_set partial that says only
                   running state is left reads runtime_pending; the others read partial. Calls
                   counts acknowledged and unknown calls as started and refused calls as
@@ -1360,17 +1353,17 @@ spec:
                   after a refused call reads not sent, or failed when another of its calls
                   started before or after the refused one, and
                   is neither a success nor a partial: no runtime residue and no kept outputs
-                  are recorded and no acceptance is offered, a
-                  rollback of an older transaction on the host still waits for it, and a
-                  retry of it runs. Its detail gives what the handler reported as the
+                  are recorded and no acceptance is offered. Its detail gives what the handler reported as the
                   handler's report and says it is not confirmed; a failure the handler
                   reported keeps its detail, followed by the refusal. Each combination given
                   to the step classifier reads the class, detail, success and partial of the
-                  first of C-25's numbered rules that holds. Locked by
+                  first of C-25's numbered rules that holds. The handler still running when
+                  the limit runs out reads completion unknown with the detail "owned
+                  operation ended before completion: " and the reason. Locked by
                   TestEachCombinationIsClassedByTheFirstRuleThatHolds,
+                  TestAnExpiredOwnedLimitIsUnknownWithItsDetail,
                   TestEachRollbackStepIsClassedByWhatReachedTheHost,
                   TestAManualRollbackReturnsItsWorstStep,
-                  TestARefusedCompensationRecordsNoUnknownQuiescence,
                   TestARollbackWithNoResultIsFailed, TestAClosedTransportRefusalIsNotSent,
                   TestAPutWhoseUploadRanIsUnknownWhenItsChmodIsRefused,
                   TestAClosedClientRefusalIsNotSent, TestAnUnencodableRequestIsNotSent,
