@@ -77,7 +77,7 @@ var version = "dev"
 // defaultDBPath is the documented default SQLite transaction-log path, applied
 // when --db is unset. It must match the default kensa.Default uses internally so
 // the read/rollback commands open the same store the write commands wrote to.
-const defaultDBPath = ".kensa/results.db"
+const defaultDBPath = store.DefaultPath
 
 func main() {
 	os.Exit(runCLI(os.Args[1:]))
@@ -1547,7 +1547,7 @@ func runRemediate(ctx context.Context, dbPath string, args []string) error {
 		engineOpts = append(engineOpts, engine.WithAgentClient(agentClient), engine.WithTargetBinding(bound))
 	}
 
-	svc, err := kensa.DefaultWithEngineOptions(ctx, dbPath, engineOpts...)
+	svc, err := kensa.DefaultWithEngineOptions(ctx, dbPath, append(engineOpts, engine.WithStorePath(printedStorePath(dbPath)))...)
 	if err != nil {
 		return fmt.Errorf("open store: %w", err)
 	}
@@ -1948,7 +1948,7 @@ func runRollback(ctx context.Context, dbPath string, args []string) error {
 	}
 	defer agentCleanup()
 
-	svc, err := kensa.DefaultWithEngineOptions(ctx, dbPath, engineOpts...)
+	svc, err := kensa.DefaultWithEngineOptions(ctx, dbPath, append(engineOpts, engine.WithStorePath(printedStorePath(dbPath)))...)
 	if err != nil {
 		return accepted.note(fmt.Errorf("open store: %w", err))
 	}
@@ -1980,7 +1980,7 @@ func rollbackPreWriteRefusal(ctx context.Context, dbPath string, tr api.Transpor
 	if err != nil {
 		return err
 	}
-	return engine.New(engine.WithStore(s)).RollbackPreWriteRefusal(ctx, tr, record, wouldBe)
+	return engine.New(engine.WithStore(s), engine.WithStorePath(printedStorePath(dbPath))).RollbackPreWriteRefusal(ctx, tr, record, wouldBe)
 }
 
 // buildRollbackHostCfg validates --host / strict-host-keys
@@ -2204,7 +2204,7 @@ func runHistory(ctx context.Context, dbPath string, args []string) error {
 			"--format jsonl is for the transaction listing only; --aggregate, --stats, and --txn emit single documents — use --format json for those")
 	}
 
-	svc, err := kensa.Default(ctx, dbPath)
+	svc, err := kensa.DefaultWithEngineOptions(ctx, dbPath, engine.WithStorePath(printedStorePath(dbPath)))
 	if err != nil {
 		return fmt.Errorf("open store: %w", err)
 	}
@@ -2407,7 +2407,7 @@ func runPlan(ctx context.Context, dbPath string, args []string) error {
 		return fmt.Errorf("parse rule: %w", err)
 	}
 
-	svc, err := kensa.Default(ctx, dbPath)
+	svc, err := kensa.DefaultWithEngineOptions(ctx, dbPath, engine.WithStorePath(printedStorePath(dbPath)))
 	if err != nil {
 		return fmt.Errorf("open store: %w", err)
 	}
@@ -2919,19 +2919,28 @@ func writeNotRestoredNote(ctx context.Context, w io.Writer, svc *kensa.Service, 
 // transaction log at dbPath: it names the log unless it is the default one,
 // so a command a refusal prints runs as printed.
 func rollbackCommandFor(dbPath string) string {
-	if dbPath == "" || dbPath == defaultDBPath {
-		return "kensa rollback"
-	}
-	return "kensa --db " + shellWord(dbPath) + " rollback"
+	return store.KensaCommand(printedStorePath(dbPath), "rollback")
 }
 
-// withAcceptTargetCommand returns ctx whose advised rollback command
-// carries --accept-target token, when there is one.
+// printedStorePath is the store path a command printed by this CLI names:
+// none for the default store, which kensa uses when --db is unset, and
+// dbPath otherwise (made absolute when printed; see [store.KensaCommand]).
+func printedStorePath(dbPath string) string {
+	if dbPath == defaultDBPath {
+		return ""
+	}
+	return dbPath
+}
+
+// withAcceptTargetCommand returns ctx whose command for running this
+// rollback again carries --accept-target token, when there is one. Advice to
+// roll back another transaction keeps the plain command: the token is
+// bound to this transaction.
 func withAcceptTargetCommand(ctx context.Context, dbPath, token string) context.Context {
 	if token == "" {
 		return ctx
 	}
-	return engine.WithRollbackCommand(ctx, rollbackCommandFor(dbPath)+" --accept-target "+shellWord(token))
+	return engine.WithTargetRollbackCommand(ctx, rollbackCommandFor(dbPath)+" --accept-target "+shellWord(token))
 }
 
 // withAcceptedUnrestorable returns ctx carrying the transactions named by

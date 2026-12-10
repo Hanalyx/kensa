@@ -145,10 +145,19 @@ func WithRollbackCommand(ctx context.Context, command string) context.Context {
 // RollbackCommand is the command [WithRollbackCommand] set on ctx, or
 // "kensa rollback".
 func RollbackCommand(ctx context.Context) string {
-	if c, _ := ctx.Value(rollbackCommandKey{}).(string); c != "" {
-		return c
-	}
-	return "kensa rollback"
+	var none *Engine
+	return none.rollbackCommand(ctx)
+}
+
+type targetRollbackCommandKey struct{}
+
+// WithTargetRollbackCommand returns ctx carrying the command that runs the
+// rollback in progress again, such as one that keeps its --accept-target
+// token. A refusal that says to run that rollback again prints it. Advice
+// to roll back another transaction prints the [WithRollbackCommand]
+// command instead, since such a token is bound to one transaction.
+func WithTargetRollbackCommand(ctx context.Context, command string) context.Context {
+	return context.WithValue(ctx, targetRollbackCommandKey{}, command)
 }
 
 type rollbackSessionKey struct{}
@@ -522,7 +531,7 @@ func (e *Engine) unrestorableNewerCheck(ctx context.Context, keys []string, targ
 		return nil, nil
 	}
 	if !AcceptanceCovers(accepted, holders, !inSession) {
-		return nil, &NewerTransactionError{msg: UnrestorableNewerAdvice(fmt.Sprintf("transaction %s", target), fmt.Sprintf("%s --txn %s", RollbackCommand(ctx), target), holders, accepted)}
+		return nil, &NewerTransactionError{msg: UnrestorableNewerAdvice(fmt.Sprintf("transaction %s", target), fmt.Sprintf("%s --txn %s", e.targetRollbackCommand(ctx), target), holders, accepted)}
 	}
 	return holders, nil
 }

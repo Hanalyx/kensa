@@ -254,7 +254,7 @@ func TestAManualRollbackRefusalNamesTheHostsUnfinishedTransaction(t *testing.T) 
 	if code == 0 {
 		t.Fatalf("the rollback was not refused: %q", stderr)
 	}
-	for _, want := range []string{"manual rollback refused", "the host has an unfinished transaction", "transaction " + holder.String() + " has no recorded outcome: it is still running, or it was interrupted", "plain kensa recover --host fixture.invalid"} {
+	for _, want := range []string{"manual rollback refused", "the host has an unfinished transaction", "transaction " + holder.String() + " has no recorded outcome: it is still running, or it was interrupted", "plain kensa --db " + shellWord(dbPath) + " recover --host fixture.invalid"} {
 		if !strings.Contains(stderr, want) {
 			t.Fatalf("the refusal does not say %q: %q", want, stderr)
 		}

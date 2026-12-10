@@ -357,7 +357,7 @@ func (s *SQLite) PersistRuntimeResidue(ctx context.Context, txnID uuid.UUID, res
 		return markerErr
 	}
 	if markerErr == nil && quiescenceUnknown {
-		return fmt.Errorf("manual rollback refused: quiescence unknown for %s; %s, then use kensa recover with --txn and --acknowledge-quiescence", txnID, QuiescenceAcknowledgmentPrecondition)
+		return s.quiescenceUnknown(ctx, tx, txnID)
 	}
 	if markerErr == nil && (!resolved || unrestorable || workUnknown || nonEmptyJSONList(pending) || nonEmptyJSONList(legs)) {
 		return fmt.Errorf("store: the safety record of %s is unresolved, so its rollback is not complete apart from running state", txnID)

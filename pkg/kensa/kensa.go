@@ -383,7 +383,7 @@ func (s *Service) MembersNotRestored(ctx context.Context, sessID uuid.UUID, plan
 			}
 		}
 		if u, ok := unfinished[m.HostID][m.Ref.TxnID]; ok {
-			route := fmt.Sprintf("its run is unfinished; run kensa rollback --txn %s to see what finishes it", m.Ref.TxnID)
+			route := fmt.Sprintf("its run is unfinished; run %s --txn %s to see what finishes it", store.KensaCommand(s.store.Path(), "rollback"), m.Ref.TxnID)
 			if fr, ok := s.eng.(interface {
 				FinishRoute(context.Context, store.Unfinished) string
 			}); ok {
@@ -523,7 +523,7 @@ func DefaultWithTransportFactory(ctx context.Context, storePath string, tf api.T
 // DefaultWithEngineOptions, and DefaultWithTransportFactory.
 func defaultService(ctx context.Context, storePath string, tf api.TransportFactory, engineOpts ...engine.Option) (*Service, error) {
 	if storePath == "" {
-		storePath = ".kensa/results.db"
+		storePath = store.DefaultPath
 	}
 	s, err := store.OpenSQLite(ctx, storePath)
 	if err != nil {
@@ -554,6 +554,8 @@ func defaultService(ctx context.Context, storePath string, tf api.TransportFacto
 		// engine takes this lock SHARED while a recover takes it EXCLUSIVE
 		// Keyed on the store path this service just opened.
 		engine.WithRecoverLock(store.RecoverLockPath(storePath)),
+		// Commands a refusal prints name this store.
+		engine.WithStorePath(storePath),
 		engine.WithDeadman(deadman.New(0, nil)),
 		engine.WithSigner(signer),
 		engine.WithEvents(bus),

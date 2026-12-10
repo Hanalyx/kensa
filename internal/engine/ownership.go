@@ -115,11 +115,11 @@ const agentLegRelease = "recovery cannot cancel it, and an acknowledgment releas
 // That does not show the legs never ran: the agent runs them when its
 // connection ends, a reboot's shutdown included. Otherwise it returns the
 // refusal, which names the way out.
-func agentLegsCannotFire(ctx context.Context, transport api.Transport, legs []store.DeadmanLeg) (AgentLegsReboot, string) {
+func agentLegsCannotFire(ctx context.Context, transport api.Transport, legs []store.DeadmanLeg, history string) (AgentLegsReboot, string) {
 	const lead = "the deadman legs held by the kensa agent process cannot be canceled by recovery"
 	for _, leg := range legs {
 		if leg.BootID == "" {
-			return AgentLegsReboot{}, lead + ", and they were recorded without the target's boot id, so recovery cannot show they can no longer fire; restore the host by hand to its state before the transaction (kensa history --txn shows the captured pre-states of a transaction with a recorded outcome; no command in this release shows those of an interrupted entry); no command in this release clears the record, so this store keeps refusing new work on the host"
+			return AgentLegsReboot{}, lead + ", and they were recorded without the target's boot id, so recovery cannot show they can no longer fire; restore the host by hand to its state before the transaction (" + history + " --txn shows the captured pre-states of a transaction with a recorded outcome; no command in this release shows those of an interrupted entry); no command in this release clears the record, so this store keeps refusing new work on the host"
 		}
 	}
 	now, err := targetid.ReadBootID(ctx, transport)
@@ -135,8 +135,9 @@ func agentLegsCannotFire(ctx context.Context, transport api.Transport, legs []st
 }
 
 // describeRetained names a transaction's retained deadman work, its legs,
-// and the acknowledgment that releases it.
-func describeRetained(record store.RetainedDeadman) string {
+// and the acknowledgment that releases it. recover is the kensa recover
+// command line (see [Engine.kensaCommand]).
+func describeRetained(recover string, record store.RetainedDeadman) string {
 	legs := make([]string, 0, len(record.Legs))
 	for _, leg := range record.Legs {
 		legs = append(legs, describeLeg(record.TransactionID, leg))
@@ -151,7 +152,7 @@ func describeRetained(record store.RetainedDeadman) string {
 	if host == "" {
 		host = "HOST"
 	}
-	command := fmt.Sprintf("kensa recover --host %s --txn %s --acknowledge-quiescence", host, record.TransactionID)
+	command := fmt.Sprintf("%s --host %s --txn %s --acknowledge-quiescence", recover, host, record.TransactionID)
 	if record.HostID == "" {
 		command += ", where HOST is the machine the transaction ran on"
 	}
@@ -159,8 +160,8 @@ func describeRetained(record store.RetainedDeadman) string {
 	if record.RestorationIdle {
 		// Only the gate is left and the restoration's completion is known:
 		// a plain recover resumes it, with no acknowledgment.
-		return fmt.Sprintf("transaction %s (recorded host %q%s): %s; resume it with a plain kensa recover --host %s, with the same connection flags; the acknowledgment, %s, is not needed for it",
-			record.TransactionID, record.HostID, fire, strings.Join(legs, ", "), host, command)
+		return fmt.Sprintf("transaction %s (recorded host %q%s): %s; resume it with a plain %s --host %s, with the same connection flags; the acknowledgment, %s, is not needed for it",
+			record.TransactionID, record.HostID, fire, strings.Join(legs, ", "), recover, host, command)
 	}
 	return fmt.Sprintf("transaction %s (recorded host %q%s): %s; acknowledge with %s",
 		record.TransactionID, record.HostID, fire, strings.Join(legs, ", "), command)
@@ -228,9 +229,9 @@ func (e *Engine) cancelRecordedLegs(ctx context.Context, transport api.Transport
 		}
 	}
 	if len(agentLegs) > 0 {
-		gone, refusal := agentLegsCannotFire(ctx, transport, agentLegs)
+		gone, refusal := agentLegsCannotFire(ctx, transport, agentLegs, e.kensaCommand("history"))
 		if refusal != "" {
-			return refusal + "; nothing was canceled or acknowledged, and the gate stays: " + describeRetained(record(marker.DeadmanLegs))
+			return refusal + "; nothing was canceled or acknowledged, and the gate stays: " + describeRetained(e.kensaCommand("recover"), record(marker.DeadmanLegs))
 		}
 		report.AgentLegsAfterReboot = append(report.AgentLegsAfterReboot, AgentLegsReboot{TransactionID: entry.TxnID, ArmedBootID: gone.ArmedBootID, BootIDNow: gone.BootIDNow})
 	}
@@ -239,7 +240,7 @@ func (e *Engine) cancelRecordedLegs(ctx context.Context, transport api.Transport
 	}
 	canceller, ok := e.deadman.(RecordedDeadmanCanceller)
 	if !ok || transport == nil {
-		return "recovery has no connection to the host that can cancel the retained deadman legs, so nothing was acknowledged and the gate stays: " + describeRetained(record(marker.DeadmanLegs))
+		return "recovery has no connection to the host that can cancel the retained deadman legs, so nothing was acknowledged and the gate stays: " + describeRetained(e.kensaCommand("recover"), record(marker.DeadmanLegs))
 	}
 	owned, done := ownedPhase(ctx, cancelBudget)
 	out, err := canceller.CancelRecorded(owned, transport, entry.TxnID, legs)
@@ -281,7 +282,7 @@ func (e *Engine) cancelRecordedLegs(ctx context.Context, transport api.Transport
 		reason = err.Error()
 	}
 	return fmt.Sprintf("the host could not be reached or did not confirm that the retained deadman legs are gone (%s), so nothing was acknowledged and the gate stays: %s",
-		reason, describeRetained(record(remaining)))
+		reason, describeRetained(e.kensaCommand("recover"), record(remaining)))
 }
 
 // RetainedDeadmanError is the refusal of work on a host with retained
@@ -291,12 +292,41 @@ func (e *Engine) cancelRecordedLegs(ctx context.Context, transport api.Transport
 type RetainedDeadmanError struct {
 	msg   string
 	cause error
+	// kind is api.HoldCheckFailed when the gate could not be read, and
+	// api.HoldRetainedDeadman otherwise.
+	kind    api.HoldKind
+	holders []api.HostHolder
 }
 
 func (e *RetainedDeadmanError) Error() string { return e.msg }
 
 // Unwrap returns the store error when the gate could not be read.
 func (e *RetainedDeadmanError) Unwrap() error { return e.cause }
+
+// Is reports that the refusal is a hold ([api.ErrHostHeld]).
+func (e *RetainedDeadmanError) Is(target error) bool { return target == api.ErrHostHeld }
+
+// As sets an *[api.HostHeldError] target to the refusal's kind, holders and
+// text.
+func (e *RetainedDeadmanError) As(target any) bool {
+	kind := e.kind
+	if kind == "" {
+		kind = api.HoldRetainedDeadman
+	}
+	return heldAs(kind, e.holders, e.msg, e.cause, target)
+}
+
+// heldAs sets target, when it is a **api.HostHeldError, to a new
+// [api.HostHeldError] with its own copy of holders and the store error
+// cause, and reports whether it did.
+func heldAs(kind api.HoldKind, holders []api.HostHolder, msg string, cause error, target any) bool {
+	p, ok := target.(**api.HostHeldError)
+	if !ok {
+		return false
+	}
+	*p = &api.HostHeldError{Kind: kind, Holders: append([]api.HostHolder(nil), holders...), Detail: msg, Cause: cause}
+	return true
+}
 
 // retainedDeadmanRefusal refuses new work while any transaction other than
 // exclude has retained deadman work recorded under any of the host keys.
@@ -406,7 +436,7 @@ func (e *Engine) manualRollbackRefusal(ctx context.Context, keys []string, targe
 	for _, key := range keys {
 		found, err := rs.RetainedDeadmen(ctx, key, uuid.Nil)
 		if err != nil {
-			return &RetainedDeadmanError{msg: fmt.Sprintf("could not check host %q for restoration gates, so transaction %s is not rolled back: %v%s", key, target, err, readFault(err)), cause: err}
+			return &RetainedDeadmanError{msg: fmt.Sprintf("could not check host %q for restoration gates, so transaction %s is not rolled back: %v%s", key, target, err, readFault(err)), cause: err, kind: api.HoldCheckFailed}
 		}
 		for _, r := range found {
 			if r.RestorationIdle && r.TransactionID == target {
@@ -414,7 +444,8 @@ func (e *Engine) manualRollbackRefusal(ctx context.Context, keys []string, targe
 				if host == "" {
 					host = "HOST (the host the transaction changed; its record names none)"
 				}
-				return &RetainedDeadmanError{msg: fmt.Sprintf("transaction %s waits on its own restoration gate, with steps still to restore and no restoration running: a plain kensa recover --host %s, with the connection flags you use to reach it, finishes its restoration, and a manual rollback of it is not needed", target, host)}
+				return &RetainedDeadmanError{msg: fmt.Sprintf("transaction %s waits on its own restoration gate, with steps still to restore and no restoration running: a plain %s --host %s, with the connection flags you use to reach it, finishes its restoration, and a manual rollback of it is not needed", target, e.kensaCommand("recover"), host),
+					kind: api.HoldRetainedDeadman, holders: []api.HostHolder{{TransactionID: target, Host: r.HostID}}}
 			}
 		}
 	}
@@ -426,12 +457,29 @@ func (e *Engine) manualRollbackRefusal(ctx context.Context, keys []string, targe
 type UnfinishedTransactionError struct {
 	msg   string
 	cause error
+	// kind is api.HoldCheckFailed when the check could not be read, and
+	// api.HoldUnfinished otherwise.
+	kind    api.HoldKind
+	holders []api.HostHolder
 }
 
 func (e *UnfinishedTransactionError) Error() string { return e.msg }
 
 // Unwrap returns the store error when the check could not be read.
 func (e *UnfinishedTransactionError) Unwrap() error { return e.cause }
+
+// Is reports that the refusal is a hold ([api.ErrHostHeld]).
+func (e *UnfinishedTransactionError) Is(target error) bool { return target == api.ErrHostHeld }
+
+// As sets an *[api.HostHeldError] target to the refusal's kind, holders and
+// text.
+func (e *UnfinishedTransactionError) As(target any) bool {
+	kind := e.kind
+	if kind == "" {
+		kind = api.HoldUnfinished
+	}
+	return heldAs(kind, e.holders, e.msg, e.cause, target)
+}
 
 type unfinishedStore interface {
 	UnfinishedOn(context.Context, []string, uuid.UUID) ([]store.Unfinished, error)
@@ -451,7 +499,7 @@ func (e *Engine) unfinishedRefusal(ctx context.Context, keys []string, exclude u
 		if ctx.Err() != nil {
 			return fmt.Errorf("check unfinished transactions: %w", err)
 		}
-		return &UnfinishedTransactionError{msg: fmt.Sprintf("could not check the host for unfinished transactions, so %s: %v%s", consequence, err, readFault(err)), cause: err}
+		return &UnfinishedTransactionError{msg: fmt.Sprintf("could not check the host for unfinished transactions, so %s: %v%s", consequence, err, readFault(err)), cause: err, kind: api.HoldCheckFailed}
 	}
 	return e.describeUnfinished(ctx, store.Blocking(found, observed), consequence, observed)
 }
@@ -465,10 +513,13 @@ func (e *Engine) describeUnfinished(ctx context.Context, found []store.Unfinishe
 		return nil
 	}
 	parts := make([]string, 0, len(found))
+	holders := make([]api.HostHolder, 0, len(found))
 	for _, u := range found {
 		parts = append(parts, e.finishRoute(ctx, u)+clearanceNote(u.Clearance, observed))
+		holders = append(holders, api.HostHolder{TransactionID: u.TransactionID, Host: u.HostID})
 	}
-	return &UnfinishedTransactionError{msg: fmt.Sprintf("the host has an unfinished transaction, and %s: %s", consequence, strings.Join(parts, "; "))}
+	return &UnfinishedTransactionError{msg: fmt.Sprintf("the host has an unfinished transaction, and %s: %s", consequence, strings.Join(parts, "; ")),
+		kind: api.HoldUnfinished, holders: holders}
 }
 
 // FinishRoute names an unfinished transaction, why it is unfinished, and
@@ -489,8 +540,8 @@ func (e *Engine) finishRoute(ctx context.Context, u store.Unfinished) string {
 		where = ", where HOST is the machine the transaction ran on"
 	}
 	flags := "with the --user, --key and --sudo flags you use to reach it"
-	ack := fmt.Sprintf("%s, then run kensa recover --host %s --txn %s --acknowledge-quiescence%s, %s", store.QuiescenceAcknowledgmentPrecondition, host, u.TransactionID, where, flags)
-	recover := fmt.Sprintf("run a plain kensa recover --host %s%s, %s", host, where, flags)
+	ack := fmt.Sprintf("%s, then run %s --host %s --txn %s --acknowledge-quiescence%s, %s", store.QuiescenceAcknowledgmentPrecondition, e.kensaCommand("recover"), host, u.TransactionID, where, flags)
+	recover := fmt.Sprintf("run a plain %s --host %s%s, %s", e.kensaCommand("recover"), host, where, flags)
 	var marker *store.Resolution
 	if rs, ok := e.store.(resolutionStore); ok {
 		m, err := rs.LoadResolution(ctx, u.TransactionID)
@@ -529,7 +580,7 @@ func (e *Engine) finishRoute(ctx context.Context, u store.Unfinished) string {
 				if problem, err := e.pendingProblem(ctx, record, marker); err == nil && problem != "" {
 					return fmt.Sprintf("transaction %s is a run whose own rollback left steps to restore, and %s", u.TransactionID, problem)
 				}
-				return fmt.Sprintf("transaction %s is a run whose own rollback left steps to restore, which recovery does not resume: run kensa rollback --host %s --txn %s%s, %s", u.TransactionID, host, u.TransactionID, where, flags)
+				return fmt.Sprintf("transaction %s is a run whose own rollback left steps to restore, which recovery does not resume: run %s --host %s --txn %s%s, %s", u.TransactionID, e.rollbackCommand(ctx), host, u.TransactionID, where, flags)
 			}
 		}
 		return fmt.Sprintf("transaction %s has steps still to restore: %s", u.TransactionID, recover)
@@ -604,7 +655,7 @@ func (e *Engine) retainedWorkRefusal(ctx context.Context, keys []string, exclude
 			}
 			// Fail closed, as a gate refusal: the host may have retained
 			// work that could not be read.
-			return &RetainedDeadmanError{msg: fmt.Sprintf("could not check host %q for retained deadman work, so no new work starts on it: %v%s", host, err, readFault(err)), cause: err}
+			return &RetainedDeadmanError{msg: fmt.Sprintf("could not check host %q for retained deadman work, so no new work starts on it: %v%s", host, err, readFault(err)), cause: err, kind: api.HoldCheckFailed}
 		}
 		for _, record := range found {
 			if pass != nil && pass(record) {
@@ -628,16 +679,18 @@ func (e *Engine) retainedWorkRefusal(ctx context.Context, keys []string, exclude
 			if ctx.Err() != nil {
 				return fmt.Errorf("check gate clearances: %w", err)
 			}
-			return &RetainedDeadmanError{msg: fmt.Sprintf("could not check host %q for gate clearances, so no new work starts on it: %v%s", host, err, readFault(err)), cause: err}
+			return &RetainedDeadmanError{msg: fmt.Sprintf("could not check host %q for gate clearances, so no new work starts on it: %v%s", host, err, readFault(err)), cause: err, kind: api.HoldCheckFailed}
 		}
 	}
 	var records []string
+	var holders []api.HostHolder
 	for _, record := range retained {
 		u, ok := cleared[record.TransactionID]
 		if ok && u.ClearedFor(observed) {
 			continue
 		}
-		records = append(records, describeRetained(record)+clearanceNote(u.Clearance, observed))
+		records = append(records, describeRetained(e.kensaCommand("recover"), record)+clearanceNote(u.Clearance, observed))
+		holders = append(holders, api.HostHolder{TransactionID: record.TransactionID, Host: record.HostID})
 	}
 	if len(records) > 0 {
 		label := fmt.Sprintf("host %q", host)
@@ -649,7 +702,8 @@ func (e *Engine) retainedWorkRefusal(ctx context.Context, keys []string, exclude
 			label += " (also reached as " + strings.Join(quoted, ", ") + ")"
 		}
 		return &RetainedDeadmanError{msg: fmt.Sprintf("%s has retained deadman work: %s; %s before starting new work",
-			label, strings.Join(records, "; "), store.QuiescenceAcknowledgmentPrecondition)}
+			label, strings.Join(records, "; "), store.QuiescenceAcknowledgmentPrecondition),
+			kind: api.HoldRetainedDeadman, holders: holders}
 	}
 	return nil
 }
@@ -1009,7 +1063,7 @@ func (e *Engine) newerRevertibleRefusal(ctx context.Context, keys []string, targ
 	if len(found) == 0 {
 		return nil
 	}
-	return &NewerTransactionError{msg: NewerRevertibleAdvice(target, found)}
+	return &NewerTransactionError{msg: NewerRevertibleAdvice(target, found, e.rollbackCommand(ctx))}
 }
 
 // NewerRevertibleAdvice states why target is not rolled back while found
@@ -1018,18 +1072,18 @@ func (e *Engine) newerRevertibleRefusal(ctx context.Context, keys []string, targ
 // first. Each is then the newest holder left when its turn comes, so the
 // newer-transaction check does not refuse it. A --start of a session is not
 // advised: the session may hold an older change under another newer one.
-func NewerRevertibleAdvice(target uuid.UUID, found []store.NewerRevertible) string {
-	return newerAdvice(fmt.Sprintf("transaction %s", target), "run this rollback again", found)
+func NewerRevertibleAdvice(target uuid.UUID, found []store.NewerRevertible, rollback string) string {
+	return newerAdvice(fmt.Sprintf("transaction %s", target), "run this rollback again", rollback, found)
 }
 
 // NewerRevertibleSessionAdvice is [NewerRevertibleAdvice] for a --start of
 // session sessID refused before connecting: it speaks of the session and
 // says to run its --start again.
-func NewerRevertibleSessionAdvice(sessID string, found []store.NewerRevertible) string {
-	return newerAdvice(fmt.Sprintf("session %s", sessID), fmt.Sprintf("run kensa rollback --start %s again", sessID), found)
+func NewerRevertibleSessionAdvice(sessID string, found []store.NewerRevertible, rollback string) string {
+	return newerAdvice(fmt.Sprintf("session %s", sessID), fmt.Sprintf("run %s --start %s again", rollback, sessID), rollback, found)
 }
 
-func newerAdvice(subject, rerun string, found []store.NewerRevertible) string {
+func newerAdvice(subject, rerun, rollback string, found []store.NewerRevertible) string {
 	var newer, unknown []string
 	var steps []string
 	for _, n := range found {
@@ -1039,7 +1093,7 @@ func newerAdvice(subject, rerun string, found []store.NewerRevertible) string {
 			continue
 		}
 		newer = append(newer, name)
-		steps = append(steps, fmt.Sprintf("kensa rollback --txn %s", n.TransactionID))
+		steps = append(steps, fmt.Sprintf("%s --txn %s", rollback, n.TransactionID))
 	}
 	var parts []string
 	if len(newer) > 0 {
@@ -1141,7 +1195,24 @@ func (e *Engine) newWorkRefusal(ctx context.Context, tr api.Transport, keys []st
 		if perr != nil {
 			why += ": " + perr.Error()
 		}
-		return fmt.Errorf("%w; the target's identity could not be read to check the clearance (%s)", refusal, why)
+		return withHeldSuffix(refusal, fmt.Sprintf("; the target's identity could not be read to check the clearance (%s)", why))
 	}
 	return check(observed)
+}
+
+// withHeldSuffix returns refusal with suffix added to its text. A hold
+// keeps its type, so the suffix is also in the [api.HostHeldError] Detail
+// errors.As reaches; any other error is wrapped.
+func withHeldSuffix(refusal error, suffix string) error {
+	switch r := refusal.(type) {
+	case *UnfinishedTransactionError:
+		c := *r
+		c.msg += suffix
+		return &c
+	case *RetainedDeadmanError:
+		c := *r
+		c.msg += suffix
+		return &c
+	}
+	return fmt.Errorf("%w%s", refusal, suffix)
 }

@@ -39,8 +39,11 @@ func (e *Engine) prepare(ctx context.Context, txn *api.Transaction, pre []api.Pr
 		if errors.As(err, &unfinished) {
 			return e.describeUnfinished(ctx, unfinished.Unfinished, admissionAfterProbe, identity)
 		}
-		if errors.Is(err, store.ErrUndecodable) {
-			return &UnfinishedTransactionError{msg: fmt.Sprintf("could not check the host for unfinished transactions, so %s: %v%s", admissionAfterProbe, err, readFault(err)), cause: err}
+		// The check's read failed: refused as at admission, as a hold whose
+		// check failed, unless the caller was canceled.
+		var check *store.AdmissionCheckError
+		if errors.As(err, &check) && ctx.Err() == nil {
+			return &UnfinishedTransactionError{msg: fmt.Sprintf("could not check the host for unfinished transactions, so %s: %v%s", admissionAfterProbe, check.Err, readFault(check.Err)), cause: check.Err, kind: api.HoldCheckFailed}
 		}
 		return afterProbeErr(err)
 	}
@@ -137,7 +140,23 @@ func (e *Engine) checkBoundTarget(seen *api.TargetIdentity) error {
 
 // errMissingArmHost refuses an arm with no host identity: its record could
 // not be matched to the host it guards.
-var errMissingArmHost = errors.New("control-channel transaction requires a non-empty host identity before deadman arm")
+var errMissingArmHost error = missingArmHostError{}
+
+// missingArmHostError is the type of errMissingArmHost: a hold refusal
+// ([api.HoldMissingArmHost]) the caller clears by setting the host.
+type missingArmHostError struct{}
+
+func (missingArmHostError) Error() string {
+	return "control-channel transaction requires a non-empty host identity before deadman arm"
+}
+
+// Is reports that the refusal is a hold ([api.ErrHostHeld]).
+func (missingArmHostError) Is(target error) bool { return target == api.ErrHostHeld }
+
+// As sets an *[api.HostHeldError] target to a missing-arm-host hold.
+func (e missingArmHostError) As(target any) bool {
+	return heldAs(api.HoldMissingArmHost, nil, e.Error(), nil, target)
+}
 
 // refusesEmptyHost reports whether a transaction with no host identity is
 // refused: when it arms, and also when the static mechanism set says it

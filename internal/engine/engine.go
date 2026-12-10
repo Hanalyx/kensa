@@ -57,6 +57,9 @@ type Engine struct {
 	// EXCLUSIVE) cannot compensate an in-flight transaction. Set via
 	// WithRecoverLock; empty on a bare engine (no fence).
 	recoverLockPath string
+	// storePath names the transaction log in printed commands; see
+	// WithStorePath.
+	storePath string
 
 	// postApplyRecheck enables the mandatory post-apply desired-state
 	// re-check in the VALIDATE phase: the rule's own check is re-run
@@ -181,6 +184,43 @@ func WithRegistry(r *handler.Registry) Option {
 
 // WithStore overrides the persistence backend.
 func WithStore(s Store) Option { return func(e *Engine) { e.store = s } }
+
+// WithStorePath names the transaction log the engine records to. A refusal
+// that tells the operator to run a kensa command against that log then
+// names it, as "kensa --db PATH recover ...", with a relative PATH made
+// absolute (see [store.KensaCommand]), so the command runs as printed from
+// any working directory. With an empty path, the default, it prints
+// "kensa recover ...". The Default* constructors set it.
+func WithStorePath(path string) Option { return func(e *Engine) { e.storePath = path } }
+
+// kensaCommand is the kensa command line for verb against the engine's
+// transaction log (see [WithStorePath]).
+func (e *Engine) kensaCommand(verb string) string {
+	if e == nil {
+		return store.KensaCommand("", verb)
+	}
+	return store.KensaCommand(e.storePath, verb)
+}
+
+// rollbackCommand is the command [WithRollbackCommand] set on ctx, or the
+// engine's kensa rollback command line. Advice to roll back another
+// transaction prints it.
+func (e *Engine) rollbackCommand(ctx context.Context) string {
+	if c, _ := ctx.Value(rollbackCommandKey{}).(string); c != "" {
+		return c
+	}
+	return e.kensaCommand("rollback")
+}
+
+// targetRollbackCommand is the command [WithTargetRollbackCommand] set on
+// ctx, or [Engine.rollbackCommand]. Only a refusal that says to run the
+// same rollback again prints it.
+func (e *Engine) targetRollbackCommand(ctx context.Context) string {
+	if c, _ := ctx.Value(targetRollbackCommandKey{}).(string); c != "" {
+		return c
+	}
+	return e.rollbackCommand(ctx)
+}
 
 // WithRecoverLock fences this engine's mutations against `kensa recover`. path
 // is the store's recover-lock file (store.RecoverLockPath(dbPath)); Run and

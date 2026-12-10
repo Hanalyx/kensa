@@ -18,6 +18,7 @@ import (
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/prestatecheck"
 	"github.com/Hanalyx/kensa/internal/redact"
+	"github.com/Hanalyx/kensa/internal/shellword"
 )
 
 // SQLite is the durable [Store] implementation backed by a SQLite
@@ -29,6 +30,9 @@ type SQLite struct {
 	// contention error can name the file it is contending for.
 	path string
 }
+
+// Path is the store's location as it was opened.
+func (s *SQLite) Path() string { return s.path }
 
 // storePragmas are carried in the DSN rather than issued after opening.
 //
@@ -65,6 +69,28 @@ func dsn(path string) string {
 		parts = append(parts, "_pragma="+url.QueryEscape(p))
 	}
 	return path + sep + strings.Join(parts, "&")
+}
+
+// DefaultPath is the transaction log's path when none is given: relative to
+// the working directory.
+const DefaultPath = ".kensa/results.db"
+
+// KensaCommand is the kensa command line for verb against the store at
+// path, as a refusal prints it: "kensa --db PATH verb". A relative path is
+// made absolute against the working directory, since the operator who runs
+// the printed command may be in another one. An empty path prints
+// "kensa verb", for a caller whose operator runs kensa where the store is
+// the default.
+func KensaCommand(path, verb string) string {
+	if path == "" {
+		return "kensa " + verb
+	}
+	if !filepath.IsAbs(path) {
+		if abs, err := filepath.Abs(path); err == nil {
+			path = abs
+		}
+	}
+	return "kensa --db " + shellword.Quote(path) + " " + verb
 }
 
 // OpenSQLite opens or creates a SQLite database at path and runs any
@@ -246,36 +272,57 @@ var ErrInterruptedLegacy = errors.New("store: holds interrupted transactions rec
 // open it. A failed run's terminal outcome is not refused: earlier releases
 // record no pending steps for it, so nothing shows it unfinished.
 func refuseInterruptedLegacy(ctx context.Context, conn *sql.Conn, path string) error {
-	rows, err := conn.QueryContext(ctx, `SELECT j.txn_id, j.host_id FROM recover_journal j
-	    WHERE NOT EXISTS (SELECT 1 FROM transactions t WHERE t.id = j.txn_id) ORDER BY j.rowid`)
+	found, err := interruptedLegacy(ctx, conn)
 	if err != nil {
 		return fmt.Errorf("store: check for interrupted transactions before migration 4: %w", err)
 	}
-	defer func() { _ = rows.Close() }()
-	var named []string
-	count := 0
-	for rows.Next() {
-		var id, host string
-		if err := markScan(rows.Scan(&id, &host)); err != nil {
-			return err
-		}
-		count++
-		if len(named) < 5 {
-			named = append(named, fmt.Sprintf("%s on host %q", id, host))
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	if count == 0 {
+	if len(found) == 0 {
 		return nil
 	}
+	named := make([]string, 0, 5)
+	for _, entry := range found {
+		if len(named) == 5 {
+			break
+		}
+		named = append(named, fmt.Sprintf("%s on host %q", entry.TransactionID, entry.Host))
+	}
 	more := ""
-	if count > len(named) {
-		more = fmt.Sprintf(" and %d more", count-len(named))
+	if len(found) > len(named) {
+		more = fmt.Sprintf(" and %d more", len(found)-len(named))
 	}
 	return fmt.Errorf("%w: %s holds %d interrupted transaction(s) (%s%s); run the earlier release's kensa recover against each host first, then open the store with this release; nothing was changed",
-		ErrInterruptedLegacy, path, count, strings.Join(named, ", "), more)
+		ErrInterruptedLegacy, path, len(found), strings.Join(named, ", "), more)
+}
+
+// LegacyEntry is a transaction an earlier release left interrupted: a
+// journal entry with no recorded outcome.
+type LegacyEntry struct {
+	// TransactionID is the entry's transaction id, as the journal holds it.
+	TransactionID string
+	// Host is the host the entry recorded.
+	Host string
+}
+
+// interruptedLegacy returns, in the order they were journaled, the entries
+// that make migration 4 refuse the store (see [refuseInterruptedLegacy]).
+// Migration 4 and [CheckReadOnly] both read them here, so the check cannot
+// disagree with the migration.
+func interruptedLegacy(ctx context.Context, q querier) ([]LegacyEntry, error) {
+	rows, err := q.QueryContext(ctx, `SELECT j.txn_id, j.host_id FROM recover_journal j
+	    WHERE NOT EXISTS (SELECT 1 FROM transactions t WHERE t.id = j.txn_id) ORDER BY j.rowid`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var found []LegacyEntry
+	for rows.Next() {
+		var entry LegacyEntry
+		if err := markScan(rows.Scan(&entry.TransactionID, &entry.Host)); err != nil {
+			return nil, err
+		}
+		found = append(found, entry)
+	}
+	return found, rows.Err()
 }
 
 // currentSchemaVersion returns the highest migration applied, or 0
@@ -566,7 +613,7 @@ func (s *SQLite) persistRollback(ctx context.Context, txnID uuid.UUID, results [
 		marker.QuiescenceUnknown, marker.WorkQuiescenceUnknown = false, false
 	}
 	if marker.QuiescenceUnknown {
-		return fmt.Errorf("manual rollback refused: quiescence unknown for %s; %s, then use kensa recover with --txn and --acknowledge-quiescence", txnID, QuiescenceAcknowledgmentPrecondition)
+		return s.quiescenceUnknown(ctx, tx, txnID)
 	}
 	if pending.Valid {
 		if err := json.Unmarshal([]byte(pending.String), &marker.Pending); err != nil {

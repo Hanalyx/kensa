@@ -438,7 +438,7 @@ func TestRollbackStart_RefusesUnderANewerSessionWithoutConnecting(t *testing.T) 
 		return hostRollback{}, nil, nil
 	}
 	err := runRollback(context.Background(), dbPath, []string{"--start", s1, "--host=" + host, "--quiet"})
-	if err == nil || !strings.Contains(err.Error(), "newer transactions on the same host") || !strings.Contains(err.Error(), "kensa rollback --txn "+txnsOf(t, dbPath, s2)[0].String()) {
+	if err == nil || !strings.Contains(err.Error(), "newer transactions on the same host") || !strings.Contains(err.Error(), "kensa --db "+shellWord(dbPath)+" rollback --txn "+txnsOf(t, dbPath, s2)[0].String()) {
 		t.Fatalf("not refused naming the newer transaction: %v", err)
 	}
 }
@@ -842,10 +842,10 @@ func TestRollbackStart_InterleavedSessionsAdviseCommandsThatRun(t *testing.T) {
 	if err == nil {
 		t.Fatal("--start A ran under B's newer changes")
 	}
-	if !strings.Contains(err.Error(), "session "+sa+" is not rolled back") || !strings.Contains(err.Error(), "then run kensa rollback --start "+sa+" again") {
+	if !strings.Contains(err.Error(), "session "+sa+" is not rolled back") || !strings.Contains(err.Error(), "then run kensa --db "+shellWord(dbPath)+" rollback --start "+sa+" again") {
 		t.Fatalf("the refusal does not speak of the session and its --start: %v", err)
 	}
-	re := regexp.MustCompile(`kensa rollback --txn ([0-9a-f-]{36})`)
+	re := regexp.MustCompile(`kensa --db ` + regexp.QuoteMeta(shellWord(dbPath)) + ` rollback --txn ([0-9a-f-]{36})`)
 	advised := re.FindAllStringSubmatch(err.Error(), -1)
 	if len(advised) == 0 {
 		t.Fatalf("no --txn advised: %v", err)
@@ -913,7 +913,7 @@ func TestRollbackStart_AnErroredMemberIsAdvisedAfterTheNewerOne(t *testing.T) {
 	if err == nil {
 		t.Fatal("--start ran over an errored member that holds a change")
 	}
-	re := regexp.MustCompile(`kensa rollback --txn ([0-9a-f-]{36})`)
+	re := regexp.MustCompile(`kensa --db ` + regexp.QuoteMeta(shellWord(dbPath)) + ` rollback --txn ([0-9a-f-]{36})`)
 	var advised []string
 	for _, m := range re.FindAllStringSubmatch(err.Error(), -1) {
 		advised = append(advised, m[1])
