@@ -164,7 +164,9 @@ spec:
               stranded work. An unqualified/unrestored failed Apply, unclean reversal or unknown
               mutating completion remains RollbackFailed and HostUnchanged=false. Clean
               capturable reversal with successful non-capturable stranded work is
-              PartiallyApplied.
+              PartiallyApplied. An Apply handler that returns no result and no error has
+              failed with a handler error, exactly as if it had returned an error; it is
+              not a successful step.
           type: security
           enforcement: error
         - id: C-14
@@ -1324,6 +1326,32 @@ spec:
                   TestCallsCountsWhatStartedAndWhatWasRefused.
           references_constraints: [C-25]
           priority: critical
+        - id: AC-59
+          description: |
+              An Apply handler that returns no result and no error fails its step, as a
+              returned error does.
+          inputs:
+              fixture: |
+                  A two-step transaction whose second step's Apply handler returns no result
+                  and no error, run over a transport that does not observe its calls, and
+                  over one that does: with the call acknowledged, by a handler that can
+                  restore a failed Apply (its restoration acknowledged, or not) and by one
+                  that cannot; and with no acknowledged call. Each run again with the handler returning
+                  an error instead.
+          expected_output:
+              assertions: |
+                  The run does not commit, and the second step reads Success=false with a
+                  detail saying its Apply handler returned no result and no error. Each run
+                  ends as the run with the returned error does, the cause's text aside: the
+                  same status, HostUnchanged, step results, rollback results, rollback calls
+                  of each handler and recorded resolution (its deadman time aside). The
+                  transaction's error names the cause in the same runs: those that do not end
+                  rolled back. The run whose restoration was acknowledged ends rolled back.
+                  The agent answers such an Apply with a handler error and no step result.
+                  Locked by TestAnApplyWithNoResultAndNoErrorFails and
+                  TestDispatchApply_NoResultAndNoErrorIsAHandlerError.
+          references_constraints: [C-11]
+          priority: high
 
     depends_on:
         - spec_id: handler-interface
