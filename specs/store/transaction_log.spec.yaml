@@ -157,8 +157,8 @@ spec:
           description: |
               A migration appends a nullable outcome column to rollback_events and moves
               the guarded version view to its format. No earlier migration is edited, so
-              a store at any earlier format upgrades through it. Existing rows stay NULL, and a
-              reader derives restored from success. Every new row of a step whose
+              a store at any earlier format upgrades through it. Existing rows stay NULL;
+              nothing reads the column yet. Every new row of a step whose
               inverse ran records restored, runtime_pending for a partial recorded as
               runtime residue, partial for any other partial (a residue step inside a
               kept-outputs or accepted row included), or failed for a row that is none of
@@ -167,8 +167,8 @@ spec:
               are written as before, so every reader of them decides as before.
               A row with no inverse behind it records no outcome: the agent-legs reason
               row and the accepted-unrestorable note (step -1), and the row of a step no
-              rollback restores. A build that supports only an earlier format reads the
-              newer history and refuses the store as newer.
+              rollback restores. A build that supports only an earlier format does not
+              open the store.
           type: technical
           enforcement: error
         - id: C-13
