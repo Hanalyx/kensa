@@ -1963,7 +1963,8 @@ func runRollback(ctx context.Context, dbPath string, args []string) error {
 	defer agentCleanup()
 
 	engineOpts = append(engineOpts, engine.WithStorePath(printedStorePath(dbPath)))
-	svc, err := kensa.DefaultWithEngineOptions(ctx, dbPath, append(engineOpts, rollbackTxnEngineOptions()...)...)
+	engineOpts = append(engineOpts, rollbackTxnEngineOptions()...)
+	svc, err := kensa.DefaultWithEngineOptions(ctx, dbPath, engineOpts...)
 	if err != nil {
 		return accepted.note(fmt.Errorf("open store: %w", err))
 	}
