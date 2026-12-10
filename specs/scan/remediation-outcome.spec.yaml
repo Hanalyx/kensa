@@ -271,8 +271,8 @@ spec:
       priority: critical
     - id: AC-11
       description: OSCAL for a live remediate follows the rule's outcome. A record the run's outcome does
-        not pass is never satisfied, though its signed re-check passed; a stored record exports from the
-        envelope alone.
+        not pass is never satisfied, though its signed re-check passed, from the CLI and from the library's
+        ExportOSCALForOutcome; a stored record exports from the envelope alone.
       inputs:
         envelopes:
           - a verified commit with no outcome, and with a pass outcome
@@ -280,12 +280,16 @@ spec:
           - an unverified commit with an error outcome
         runs:
           - two rules set one sysctl key to different values, written with the OSCAL remediation writer
+          - the same through Service.Remediate, exported with kensa.ExportOSCALForOutcome per rule, with
+            ExportOSCAL on the first envelope alone and with a nil outcome and a nil envelope
       expected_output:
         no_outcome_or_pass: satisfied
         revised: not-satisfied, reason fail for a fail and other for an error, with a remark naming the
           outcome and its revision detail
         unverified_commit: keeps its own reason and remark
         run: the revised first rule not-satisfied, the second satisfied
+        library: ExportOSCALForOutcome gives the run's statuses; the first envelope alone exports satisfied;
+          a nil outcome gives the envelope's own status; a nil envelope is an error
         schema: valid OSCAL 1.0.6 assessment results
       references_constraints:
         - C-03

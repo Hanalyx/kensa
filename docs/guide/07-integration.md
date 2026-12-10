@@ -164,8 +164,15 @@ shelling out to the CLI:
   `ScanResult`.
 - `kensa.ExportOSCAL(envelope)` / `kensa.WriteOSCAL(w, envelope)`: the
   remediation counterpart, rendering a signed `api.EvidenceEnvelope`
-  (the audit-truth-of-record a transaction produces) as OSCAL. This path
-  is anchored on the envelope's Ed25519 signature.
+  (the audit-truth-of-record a transaction produces) as OSCAL from the
+  envelope's fields alone. It does not verify the signature; verify the
+  envelope first when integrity matters.
+- `kensa.ExportOSCALForOutcome(envelope, outcome)`: for a live
+  remediation result, pass each transaction's envelope with the rule's
+  outcome from the same result (`RemediationResult.Outcomes`). A pass
+  the run revised after a later rule then exports `not-satisfied`, as
+  `kensa remediate -o oscal` does; `ExportOSCAL` on the envelope alone
+  would report it `satisfied`.
 
 ### Evidence migration for v0.13.0
 

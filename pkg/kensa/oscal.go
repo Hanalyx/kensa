@@ -1,6 +1,7 @@
 package kensa
 
 import (
+	"bytes"
 	"io"
 
 	"github.com/Hanalyx/kensa/api"
@@ -82,8 +83,8 @@ func singleOutcomeResult(scan *api.ScanResult, outcome api.RuleOutcome) *api.Sca
 // a remediation transaction produces) as an OSCAL 1.0.6 Assessment Results
 // document. This is the remediation counterpart to [ExportOSCALScan]: where the
 // scan document reports a read-only verdict, this one reports a transaction
-// outcome anchored on the envelope's Ed25519 signature (the signing-key-id and
-// transaction-id are carried as namespaced props).
+// outcome, with the envelope's signing-key-id and transaction-id carried as
+// namespaced props.
 //
 // The finding is satisfied only for a committed record whose signed
 // post-apply re-check ran and passed; any other committed record, including
@@ -91,11 +92,30 @@ func singleOutcomeResult(scan *api.ScanResult, outcome api.RuleOutcome) *api.Sca
 // comes from the envelope's fields alone: ExportOSCAL does not verify the
 // signature (verify the envelope first when integrity matters), and a stored
 // envelope holds no record of a pass the run that produced it revised after
-// a later rule, which only `kensa remediate -o oscal` reports.
+// a later rule. For a live result, use [ExportOSCALForOutcome] with the
+// rule's outcome, as `kensa remediate -o oscal` and `--oscal` do.
 //
 // A nil envelope returns an error.
 func ExportOSCAL(envelope *api.EvidenceEnvelope) ([]byte, error) {
 	return evidence.ExportOSCAL(envelope)
+}
+
+// ExportOSCALForOutcome is [ExportOSCAL] for a live remediation result: the
+// finding is also bounded by outcome, the rule's outcome from the same run
+// (the [api.RemediationResult] Outcomes entry beside the transaction). When
+// outcome is not a pass, such as a pass the run revised after a later rule,
+// the finding is not satisfied, with a remark naming the outcome and its
+// detail. The outcome can only lower the envelope's status, never raise it.
+// A nil outcome gives [ExportOSCAL]'s document. Like ExportOSCAL, it does not
+// verify the envelope's signature.
+//
+// A nil envelope returns an error.
+func ExportOSCALForOutcome(envelope *api.EvidenceEnvelope, outcome *api.RuleOutcome) ([]byte, error) {
+	var buf bytes.Buffer
+	if err := evidence.WriteOSCALForOutcome(&buf, envelope, outcome); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }
 
 // WriteOSCAL is [ExportOSCAL] streamed to w instead of returning the bytes.

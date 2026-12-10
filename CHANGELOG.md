@@ -138,16 +138,19 @@ any pair).
   report each transaction's status.
 
 - **OSCAL marks a remediated control `satisfied` only when the rule's
-  check verified the change.** A committed record whose signed post-apply
-  re-check did not verify it is now `not-satisfied`, with reason `other`
-  and a remark, where it was `satisfied`. This applies to `-o oscal` for
+  check verified the change.** Committed records without a verified
+  post-apply re-check, including records of rules with no check and
+  records written with the re-check off, are now `not-satisfied`, with
+  reason `other` and a remark, where they were `satisfied`. This applies to `-o oscal` for
   `remediate` and to `pkg/kensa.ExportOSCAL` and `WriteOSCAL` for any
   stored record, so committed records written before the re-check existed
   now export as `not-satisfied`. `-o oscal` for `remediate` also marks a
   pass revised after a later rule `not-satisfied`, with reason `fail` (or
   `other` when its check could not run again) and a remark naming the
   revision. `ExportOSCAL` reads only the stored record, which holds no
-  revision, and none of these verify the envelope's signature.
+  revision; the new `pkg/kensa.ExportOSCALForOutcome(envelope, outcome)`
+  exports a live result with the rule's outcome, as `-o oscal` does.
+  None of these verify the envelope's signature.
 
 - **Agent-mode `kensa remediate` now writes Kensa's instance marker before
   the agent starts, and refuses a target it cannot identify.** On a target
