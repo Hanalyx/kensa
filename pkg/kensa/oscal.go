@@ -85,6 +85,14 @@ func singleOutcomeResult(scan *api.ScanResult, outcome api.RuleOutcome) *api.Sca
 // outcome anchored on the envelope's Ed25519 signature (the signing-key-id and
 // transaction-id are carried as namespaced props).
 //
+// The finding is satisfied only for a committed record whose signed
+// post-apply re-check ran and passed; any other committed record, including
+// one written before that re-check existed, is not satisfied. The status
+// comes from the envelope's fields alone: ExportOSCAL does not verify the
+// signature (verify the envelope first when integrity matters), and a stored
+// envelope holds no record of a pass the run that produced it revised after
+// a later rule, which only `kensa remediate -o oscal` reports.
+//
 // A nil envelope returns an error.
 func ExportOSCAL(envelope *api.EvidenceEnvelope) ([]byte, error) {
 	return evidence.ExportOSCAL(envelope)

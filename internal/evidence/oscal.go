@@ -117,7 +117,9 @@ type oscalFindingTarget struct {
 }
 
 type oscalTargetStatus struct {
-	State string `json:"state"`
+	State   string `json:"state"`
+	Reason  string `json:"reason,omitempty"`
+	Remarks string `json:"remarks,omitempty"`
 }
 
 type oscalRelatedObservation struct {
@@ -236,22 +238,58 @@ func hostSubjectUUID(hostID string) string {
 	return uuid.NewSHA1(uuid.NameSpaceURL, []byte("kensa-host:"+hostID)).String()
 }
 
-// satisfiedState maps a [api.TransactionStatus] to the OSCAL finding
-// state: "satisfied" for [api.StatusCommitted], "not-satisfied"
-// otherwise.
-func satisfiedState(status api.TransactionStatus) string {
-	if status == api.StatusCommitted {
-		return "satisfied"
+// targetStatus maps an envelope to the OSCAL finding status. Only a
+// committed transaction whose post-apply re-check ran and passed is
+// "satisfied": that signed re-check result is what shows the control is
+// met. A commit the re-check did not verify is "not-satisfied" with reason
+// "other", because the change was applied but nothing showed it took
+// effect. Every other decision is "not-satisfied".
+func targetStatus(envelope *api.EvidenceEnvelope) oscalTargetStatus {
+	switch {
+	case RecheckVerified(envelope):
+		return oscalTargetStatus{State: "satisfied"}
+	case envelope.Decision == api.StatusCommitted:
+		return oscalTargetStatus{State: "not-satisfied", Reason: "other",
+			Remarks: "The change was applied, but the rule's check did not verify it after the apply."}
 	}
-	return "not-satisfied"
+	return oscalTargetStatus{State: "not-satisfied"}
+}
+
+// outcomeStatus is the finding status for an envelope written beside the
+// rule's outcome from the run that produced it. That run re-checks a pass
+// after a later rule may have changed the host, after the envelope was
+// signed, so the outcome can say the rule no longer passes while the signed
+// record shows a passing re-check. Such a record is never exported
+// satisfied. A record the envelope already shows not satisfied keeps its
+// own status.
+func outcomeStatus(envelope *api.EvidenceEnvelope, outcome *api.RuleOutcome) oscalTargetStatus {
+	status := targetStatus(envelope)
+	if outcome == nil || outcome.Status == api.CompliancePass || status.State != "satisfied" {
+		return status
+	}
+	reason := "other"
+	if outcome.Status == api.ComplianceFail {
+		reason = "fail"
+	}
+	remarks := "The signed record shows the rule's check passed after the apply, but this run reports the rule " + string(outcome.Status)
+	if outcome.Detail != "" {
+		remarks += ": " + outcome.Detail
+	}
+	return oscalTargetStatus{State: "not-satisfied", Reason: reason, Remarks: remarks}
 }
 
 // ExportOSCAL converts envelope to an OSCAL Assessment Results document.
-// The returned bytes are valid JSON.
+// The returned bytes are valid JSON. The finding status comes from the
+// envelope alone: a stored envelope carries no record of a revision the
+// run that produced it made after signing (see [WriteOSCALForOutcome]).
 func ExportOSCAL(envelope *api.EvidenceEnvelope) ([]byte, error) {
 	if envelope == nil {
 		return nil, fmt.Errorf("evidence: ExportOSCAL: nil envelope")
 	}
+	return exportOSCAL(envelope, targetStatus(envelope))
+}
+
+func exportOSCAL(envelope *api.EvidenceEnvelope, status oscalTargetStatus) ([]byte, error) {
 
 	docUUID := uuid.New().String()
 	findingUUID := uuid.New().String()
@@ -298,9 +336,7 @@ func ExportOSCAL(envelope *api.EvidenceEnvelope) ([]byte, error) {
 		Target: oscalFindingTarget{
 			Type:     "objective-id",
 			TargetID: envelope.RuleID,
-			Status: oscalTargetStatus{
-				State: satisfiedState(envelope.Decision),
-			},
+			Status:   status,
 		},
 		RelatedObservations: []oscalRelatedObservation{
 			{ObservationUUID: observationUUID},
@@ -347,6 +383,23 @@ func ExportOSCAL(envelope *api.EvidenceEnvelope) ([]byte, error) {
 // and writes it to w.
 func WriteOSCAL(w io.Writer, envelope *api.EvidenceEnvelope) error {
 	b, err := ExportOSCAL(envelope)
+	if err != nil {
+		return err
+	}
+	_, err = w.Write(b)
+	return err
+}
+
+// WriteOSCALForOutcome writes envelope as WriteOSCAL does, but with the
+// finding status also bounded by outcome, the rule's outcome from the run
+// that produced the envelope: when outcome is not a pass, the finding is
+// not satisfied, with a remark naming the outcome and its detail. A nil
+// outcome leaves the envelope's own status.
+func WriteOSCALForOutcome(w io.Writer, envelope *api.EvidenceEnvelope, outcome *api.RuleOutcome) error {
+	if envelope == nil {
+		return fmt.Errorf("evidence: WriteOSCALForOutcome: nil envelope")
+	}
+	b, err := exportOSCAL(envelope, outcomeStatus(envelope, outcome))
 	if err != nil {
 		return err
 	}

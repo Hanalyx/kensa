@@ -63,7 +63,11 @@ type oscalRemediationWriter struct{}
 func (oscalRemediationWriter) Format() string { return "oscal" }
 
 // WriteRemediationResult emits one OSCAL document per non-nil
-// envelope in result.Transactions.
+// envelope in result.Transactions. A finding is satisfied only when the
+// signed record shows a verified post-apply re-check and the rule's
+// outcome in result.Outcomes, when present, is a pass: a pass the run
+// revised after a later rule is not satisfied, with a remark naming the
+// revision.
 //
 // The hostID and rules parameters are interface-mandated but
 // INTENTIONALLY UNUSED: the EvidenceEnvelope is the signed
@@ -77,11 +81,15 @@ func (oscalRemediationWriter) Format() string { return "oscal" }
 // evidence.WriteOSCAL)
 // is the only correct identity source.
 func (oscalRemediationWriter) WriteRemediationResult(w io.Writer, _ string, _ []*api.Rule, result *api.RemediationResult) error {
-	for _, txr := range result.Transactions {
+	for i, txr := range result.Transactions {
 		if txr.Envelope == nil {
 			continue
 		}
-		if err := evidence.WriteOSCAL(w, txr.Envelope); err != nil {
+		var outcome *api.RuleOutcome
+		if i < len(result.Outcomes) {
+			outcome = &result.Outcomes[i]
+		}
+		if err := evidence.WriteOSCALForOutcome(w, txr.Envelope, outcome); err != nil {
 			return err
 		}
 	}

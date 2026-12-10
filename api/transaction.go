@@ -292,8 +292,9 @@ type TransactionResult struct {
 	// step was applied, and the rule's own check ran on the host after the
 	// apply and passed. It is false when that post-apply check could not
 	// read the host, read it but could not show the result, or did not run,
-	// and for every other status. The engine option that disables the
-	// post-apply check makes every commit unverified.
+	// and for every other status. Kensa's engine can be built with the
+	// post-apply check disabled, an option that is internal and not exposed
+	// by the CLI or the public packages; then every commit is unverified.
 	//
 	// The signed record is the authority: the "post-apply-recheck" entry in
 	// [EvidenceEnvelope.ValidatorResults] says what the check found, and

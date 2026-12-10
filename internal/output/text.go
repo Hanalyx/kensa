@@ -54,21 +54,24 @@ type textRemediationWriter struct{}
 
 func (textRemediationWriter) Format() string { return "text" }
 
-// WriteRemediationResult lists what Kensa did for each rule and tallies
-// the rules by their verdict in result.Outcomes, so the buckets add up to
-// the number of rules:
+// WriteRemediationResult lists each rule's verdict, from result.Outcomes,
+// followed by what Kensa did for it, and tallies the rules by the same
+// verdict, so every row is counted in the bucket it names and the buckets
+// add up to the number of rules:
 //
 //	pass     applied (a verified commit), already-compliant
-//	fail     staged (reboot required), rolled_back, not applied (the host
-//	         was left unchanged before any apply)
+//	fail     staged (reboot required), rolled_back, stopped (host unchanged),
+//	         failed after a later rule (a pass whose check failed when
+//	         re-run after a later rule in the run may have changed the host)
 //	error    errors, which include a commit the rule's check did not
-//	         verify and a rule with no outcome
+//	         verify, a pass whose check could not run again after a later
+//	         rule, and a rule with no outcome
 //	skipped  skipped
 //
-// The row keeps the transaction's own status, because that is what Kensa
-// did; a commit the check did not verify says so on its row.
+// A row revised after a later rule prints the outcome's Detail, which says
+// why.
 func (textRemediationWriter) WriteRemediationResult(w io.Writer, hostID string, rules []*api.Rule, result *api.RemediationResult) error {
-	applied, alreadyCompliant, staged, rolledBack, notApplied, errs, skipped := 0, 0, 0, 0, 0, 0, 0
+	applied, alreadyCompliant, staged, rolledBack, stopped, revisedFail, errs, skipped := 0, 0, 0, 0, 0, 0, 0, 0
 	if _, err := fmt.Fprintf(w, "Remediation results for %s:\n\n", hostID); err != nil {
 		return err
 	}
@@ -83,63 +86,89 @@ func (textRemediationWriter) WriteRemediationResult(w io.Writer, hostID string, 
 		if i < len(rules) {
 			ruleID = rules[i].ID
 		}
-		status := string(txr.Status)
-		switch txr.Status {
-		case api.StatusCommitted:
-			status = "applied"
-			if isAlreadyCompliantSkip(&txr) {
-				status = "already-compliant"
-			}
-		case api.StatusStaged:
-			status = "staged (reboot required)"
-		case api.StatusErrored:
-			if txr.Error != nil {
-				status = "errored: " + truncate(txr.Error.Error(), 30)
-			}
-		}
-		if txr.Error != nil && txr.Status != api.StatusErrored {
-			status += ": " + truncate(txr.Error.Error(), 80)
-		}
-
 		// A row with no outcome has no verdict, and is counted as an error
 		// rather than guessed from the transaction status.
-		verdict := api.ComplianceError
+		var o *api.RuleOutcome
 		if i < len(result.Outcomes) {
-			verdict = result.Outcomes[i].Status
-		} else {
-			status += " (no verdict)"
+			o = &result.Outcomes[i]
 		}
-		switch verdict {
-		case api.CompliancePass:
+		// A pass-shaped transaction (a verified commit or an already-compliant
+		// record) whose outcome is not a pass was revised by the re-check
+		// after a later rule: no other outcome comes from such a transaction.
+		revised := o != nil && o.Status != api.CompliancePass && o.Status != api.ComplianceSkipped &&
+			txr.Status == api.StatusCommitted && (txr.Verified || isAlreadyCompliantSkip(&txr))
+		var row string
+		switch {
+		case o == nil:
+			errs++
+			row = "no verdict: " + remediationAction(&txr)
+		case o.Status == api.CompliancePass:
 			if isAlreadyCompliantSkip(&txr) {
 				alreadyCompliant++
+				row = "pass: already-compliant"
 			} else {
 				applied++
+				row = "pass: applied"
 			}
-		case api.ComplianceFail:
-			switch txr.Status {
-			case api.StatusStaged:
+		case o.Status == api.ComplianceFail:
+			switch {
+			case revised:
+				revisedFail++
+			case txr.Status == api.StatusStaged:
 				staged++
-			case api.StatusRolledBack:
+			case txr.Status == api.StatusRolledBack:
 				rolledBack++
 			default:
-				notApplied++
+				stopped++
 			}
-		case api.ComplianceSkipped:
+			row = "fail: " + remediationAction(&txr)
+		case o.Status == api.ComplianceSkipped:
 			skipped++
+			row = "skipped"
+			if o.SkipReason != api.SkipUnspecified {
+				row += ": " + string(o.SkipReason)
+			}
 		default:
 			errs++
-			if txr.Status == api.StatusCommitted && !isAlreadyCompliantSkip(&txr) && i < len(result.Outcomes) {
-				status += " (unverified)"
-			}
+			row = "error: " + remediationAction(&txr)
 		}
-		if _, err := fmt.Fprintf(w, "  %-40s  %-20s\n", truncate(ruleID, 40), status); err != nil {
+		// A skip's transaction error is the legacy record of why it was
+		// skipped, not a failure; every other row shows its error.
+		if txr.Error != nil && (o == nil || o.Status != api.ComplianceSkipped) {
+			row += ": " + truncate(txr.Error.Error(), 80)
+		}
+		if revised && o.Detail != "" {
+			row += ": " + o.Detail
+		}
+		if _, err := fmt.Fprintf(w, "  %-40s  %-20s\n", truncate(ruleID, 40), row); err != nil {
 			return err
 		}
 	}
-	_, err := fmt.Fprintf(w, "\n  %d applied, %d already-compliant, %d staged (reboot required), %d rolled_back, %d not applied, %d errors, %d skipped\n",
-		applied, alreadyCompliant, staged, rolledBack, notApplied, errs, skipped)
+	_, err := fmt.Fprintf(w, "\n  %d applied, %d already-compliant, %d staged (reboot required), %d rolled_back, %d stopped (host unchanged), %d failed after a later rule, %d errors, %d skipped\n",
+		applied, alreadyCompliant, staged, rolledBack, stopped, revisedFail, errs, skipped)
 	return err
+}
+
+// remediationAction says what Kensa did for a rule, from its transaction.
+func remediationAction(txr *api.TransactionResult) string {
+	switch txr.Status {
+	case api.StatusCommitted:
+		switch {
+		case isAlreadyCompliantSkip(txr):
+			return "already-compliant"
+		case txr.Verified:
+			return "applied"
+		}
+		return "applied (unverified)"
+	case api.StatusStaged:
+		return "staged (reboot required)"
+	case api.StatusErrored:
+		if txr.HostUnchanged {
+			return "stopped (host unchanged)"
+		}
+		return "errored"
+	}
+	return string(txr.Status)
 }
 
 // isAlreadyCompliantSkip reports whether the given TransactionResult is the

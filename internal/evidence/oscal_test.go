@@ -24,6 +24,8 @@ func makeTestEnvelope(status api.TransactionStatus, refs []api.FrameworkRef) *ap
 		SigningKeyID:   "deadbeef",
 		FrameworkRefs:  refs,
 		PreStateBundle: []api.PreState{{StepIndex: 0, Mechanism: "file_permissions"}},
+		// The re-check the engine records after a successful apply.
+		ValidatorResults: []api.ValidatorResult{{Name: RecheckValidatorName, Passed: true, Detail: RecheckVerifiedDetail}},
 	}
 }
 

@@ -1,16 +1,22 @@
 package scan_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 
 	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/check"
 	"github.com/Hanalyx/kensa/internal/engine"
 	"github.com/Hanalyx/kensa/internal/handler"
+	"github.com/Hanalyx/kensa/internal/output"
+	"github.com/Hanalyx/kensa/internal/progress"
 	"github.com/Hanalyx/kensa/internal/scan"
 )
 
@@ -330,4 +336,367 @@ func (e *recoverOnEngine) Run(_ context.Context, _ api.Transport, txn *api.Trans
 		return nil, api.ErrRecoverActive
 	}
 	return &api.TransactionResult{TransactionID: txn.ID, Status: api.StatusCommitted, Verified: true}, nil
+}
+
+// sysctlHost is a fake host whose sysctl values the rules read and the
+// sysctlSetter handler writes. A value of "ERR" makes the read fail.
+type sysctlHost struct {
+	fakeTransport
+	values map[string]string
+}
+
+func (h *sysctlHost) Run(ctx context.Context, cmd string) (*api.CommandResult, error) {
+	for k, v := range h.values {
+		if cmd == "sysctl -n '"+k+"'" {
+			if v == "ERR" {
+				return nil, errors.New("induced read failure")
+			}
+			return &api.CommandResult{Stdout: v}, nil
+		}
+	}
+	return h.fakeTransport.Run(ctx, cmd)
+}
+
+// sysctlSetter writes params["value"] to params["key"] on the sysctlHost,
+// and when params["breaks"] names a key, makes that key unreadable.
+type sysctlSetter struct {
+	*engine.FakeHandler
+	host *sysctlHost
+}
+
+func (s sysctlSetter) Apply(ctx context.Context, tr api.Transport, p api.Params, pre *api.PreState) (*api.StepResult, error) {
+	s.host.values[p["key"].(string)] = p["value"].(string)
+	if b, ok := p["breaks"].(string); ok {
+		s.host.values[b] = "ERR"
+	}
+	return s.FakeHandler.Apply(ctx, tr, p, pre)
+}
+
+// setRule wants key at want, and its remediation sets it, plus extra params.
+func setRule(id, key, want string, extra api.Params) *api.Rule {
+	params := api.Params{"key": key, "value": want}
+	for k, v := range extra {
+		params[k] = v
+	}
+	return &api.Rule{ID: id, Severity: "medium", Transactional: true, Implementations: []api.Implementation{{
+		Default:     true,
+		Check:       api.Check{Method: "sysctl_value", Params: api.Params{"key": key, "expected": want}},
+		Remediation: api.Remediation{Mechanism: "sysctl_set", Params: params},
+	}}}
+}
+
+// A pass is re-checked after the last rule. Two rules that want the same
+// key at different values both commit verified, but the host ends at the
+// second value, so the first rule's pass becomes a fail, and its live row
+// is replaced. An already-compliant pass that a later rule breaks fails
+// too, and a pass whose check can no longer run becomes an error. A pass
+// no later rule could have touched is not re-checked.
+//
+// @spec remediation-outcome
+// @ac AC-09
+func TestRemediate_PassesAreRecheckedAfterTheLastRule(t *testing.T) {
+	t.Run("remediation-outcome/AC-09", func(t *testing.T) {
+		cases := []struct {
+			name  string
+			start map[string]string
+			rules []*api.Rule
+			want  []api.ComplianceStatus
+		}{
+			{"two rules fight over one key", map[string]string{"net.ipv4.ip_forward": "2"},
+				[]*api.Rule{setRule("r-a", "net.ipv4.ip_forward", "0", nil), setRule("r-b", "net.ipv4.ip_forward", "1", nil)},
+				[]api.ComplianceStatus{api.ComplianceFail, api.CompliancePass}},
+			{"a later rule breaks an already-compliant one", map[string]string{"net.ipv4.ip_forward": "0"},
+				[]*api.Rule{setRule("r-a", "net.ipv4.ip_forward", "0", nil), setRule("r-b", "net.ipv4.ip_forward", "1", nil)},
+				[]api.ComplianceStatus{api.ComplianceFail, api.CompliancePass}},
+			{"a later rule makes the check unreadable", map[string]string{"k.a": "2", "k.b": "2"},
+				[]*api.Rule{setRule("r-a", "k.a", "0", nil), setRule("r-b", "k.b", "1", api.Params{"breaks": "k.a"})},
+				[]api.ComplianceStatus{api.ComplianceError, api.CompliancePass}},
+			{"rules that do not overlap", map[string]string{"k.a": "2", "k.b": "2"},
+				[]*api.Rule{setRule("r-a", "k.a", "0", nil), setRule("r-b", "k.b", "1", nil)},
+				[]api.ComplianceStatus{api.CompliancePass, api.CompliancePass}},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				host := &sysctlHost{values: tc.start}
+				reg := handler.NewRegistry()
+				reg.Register(sysctlSetter{FakeHandler: &engine.FakeHandler{HandlerName: "sysctl_set", IsCapturable: true}, host: host})
+				eng := engine.New(engine.WithRegistry(reg))
+				sink := &recordingSink{}
+				res, err := scan.New(eng, scan.WithProgress(sink)).Remediate(context.Background(), host, tc.rules)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for i, w := range tc.want {
+					o := res.Outcomes[i]
+					if o.Status != w {
+						t.Errorf("%s: %s %q, want %s", o.RuleID, o.Status, o.Detail, w)
+					}
+					if (o.Err != nil) != (o.Status == api.ComplianceError) {
+						t.Errorf("%s: Err=%v on %s", o.RuleID, o.Err, o.Status)
+					}
+					if o.Status != api.CompliancePass && !strings.HasPrefix(o.Detail, "passed when its own rule was done, but a later rule in this run may have changed the host: ") {
+						t.Errorf("%s: detail %q does not say a later rule changed the host", o.RuleID, o.Detail)
+					}
+					// A revised fail carries the evidence of the check run
+					// after the last rule, which shows the final value.
+					if o.Status == api.ComplianceFail {
+						final := host.values[tc.rules[i].Implementations[0].Check.Params["key"].(string)]
+						if !evidenceShows(o.Evidence, final) {
+							t.Errorf("%s: evidence %+v does not show the final value %q", o.RuleID, o.Evidence, final)
+						}
+					}
+					// The last progress row for the rule matches its outcome.
+					var last progress.Update
+					for _, u := range sink.got {
+						if u.RuleID == o.RuleID {
+							last = u
+						}
+					}
+					if last.OK != (o.Status == api.CompliancePass) || last.Errored != (o.Status == api.ComplianceError) {
+						t.Errorf("%s: last progress ok=%v errored=%v for a %s outcome", o.RuleID, last.OK, last.Errored, o.Status)
+					}
+				}
+			})
+		}
+	})
+}
+
+// A multi check whose ambiguous part sits beside a part that failed to run
+// is an error on remediate, as on a scan, and still never reaches the
+// engine.
+//
+// @spec remediation-outcome
+// @ac AC-04
+func TestRemediate_AmbiguousBesideAnErrorIsAnError(t *testing.T) {
+	t.Run("remediation-outcome/AC-04", func(t *testing.T) {
+		rule := oneCheckRule("r-mixed", api.Check{Method: "multi", Checks: []api.Check{auditCheck, failingCheck}})
+		eng := &fakeEngine{}
+		res, err := scan.New(eng).Remediate(context.Background(), skipTransport("-w /etc/passwd -p wa -k audit_rules_usergroup_modification"), []*api.Rule{rule})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if eng.runs != 0 {
+			t.Fatalf("the engine ran %d times", eng.runs)
+		}
+		o := res.Outcomes[0]
+		if o.Status != api.ComplianceError || o.Err == nil || o.SkipReason != api.SkipUnspecified {
+			t.Errorf("outcome %s err=%v reason=%q; want an error", o.Status, o.Err, o.SkipReason)
+		}
+		if !errors.Is(o.Err, check.ErrAmbiguousEvidence) || !strings.Contains(o.Detail, "unknown method") {
+			t.Errorf("the error does not carry both parts: %q", o.Detail)
+		}
+	})
+}
+
+// The live rows and their tally follow the verdict for every transaction
+// status: FIXED only for a verified commit, and ERROR for every outcome
+// whose result is not known.
+//
+// @spec remediation-outcome
+// @ac AC-10
+func TestRemediate_StreamFollowsTheVerdict(t *testing.T) {
+	t.Run("remediation-outcome/AC-10", func(t *testing.T) {
+		boom := errors.New("induced engine error")
+		cases := []struct {
+			name      string
+			preErrors bool
+			txr       api.TransactionResult
+			word      string
+			tally     string
+		}{
+			{"verified commit", false, api.TransactionResult{Status: api.StatusCommitted, Verified: true}, "FIXED", "1 fixed"},
+			{"unverified commit", false, api.TransactionResult{Status: api.StatusCommitted}, "ERROR", "1 errored"},
+			{"staged", false, api.TransactionResult{Status: api.StatusStaged}, "STAGED", "1 staged"},
+			{"rolled back unchanged", false, api.TransactionResult{Status: api.StatusRolledBack, HostUnchanged: true}, "FAIL", "1 failed"},
+			{"errored unchanged", false, api.TransactionResult{Status: api.StatusErrored, HostUnchanged: true, Error: boom}, "FAIL", "1 failed"},
+			{"errored, host changed", false, api.TransactionResult{Status: api.StatusErrored, Error: boom}, "ERROR", "1 errored"},
+			{"rollback failed", false, api.TransactionResult{Status: api.StatusRollbackFailed}, "ERROR", "1 errored"},
+			{"partially applied", false, api.TransactionResult{Status: api.StatusPartiallyApplied}, "ERROR", "1 errored"},
+			{"recovered", false, api.TransactionResult{Status: api.StatusRecovered, HostUnchanged: true}, "ERROR", "1 errored"},
+			{"check errored, then rolled back", true, api.TransactionResult{Status: api.StatusRolledBack, HostUnchanged: true}, "ERROR", "1 errored"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				var tp api.Transport = failingPreCheck()
+				if tc.preErrors {
+					tp = &erroringPreCheckTransport{}
+				}
+				txr := tc.txr
+				txr.TransactionID = uuid.New()
+				rules := []*api.Rule{remediableRule("rule-x")}
+				var buf bytes.Buffer
+				sw := output.NewStreamScanWriter(&buf, false, rules)
+				if _, err := scan.New(&fakeEngine{result: &txr}, scan.WithProgress(sw)).Remediate(context.Background(), tp, rules); err != nil {
+					t.Fatal(err)
+				}
+				sw.Summary()
+				out := buf.String()
+				row := strings.Fields(strings.SplitN(out, "\n", 2)[0])
+				if len(row) == 0 || row[0] != tc.word {
+					t.Errorf("row %q, want %s", strings.SplitN(out, "\n", 2)[0], tc.word)
+				}
+				if !strings.Contains(out, tc.tally) || !strings.Contains(out, "(of 1)") {
+					t.Errorf("summary does not count the rule once as %q:\n%s", tc.tally, out)
+				}
+			})
+		}
+	})
+}
+
+// hostChangingErrEngine changes the sysctlHost and then fails, as an engine
+// that applied part of a change before an error would.
+type hostChangingErrEngine struct {
+	fakeEngine
+	host *sysctlHost
+}
+
+func (e *hostChangingErrEngine) Run(_ context.Context, _ api.Transport, txn *api.Transaction, _ bool) (*api.TransactionResult, error) {
+	e.runs++
+	e.host.values["k.a"] = "5"
+	return nil, errors.New("induced engine failure after a change")
+}
+
+// A rule whose engine run fails may have changed the host, so the passes
+// before it are checked again.
+//
+// @spec remediation-outcome
+// @ac AC-09
+func TestRemediate_PassesAreRecheckedAfterAnEngineError(t *testing.T) {
+	t.Run("remediation-outcome/AC-09", func(t *testing.T) {
+		host := &sysctlHost{values: map[string]string{"k.a": "0", "k.b": "2"}}
+		eng := &hostChangingErrEngine{host: host}
+		rules := []*api.Rule{setRule("r-a", "k.a", "0", nil), setRule("r-b", "k.b", "1", nil)}
+		res, err := scan.New(eng).Remediate(context.Background(), host, rules)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if eng.runs != 1 {
+			t.Fatalf("engine ran %d times, want 1 (r-a is already compliant)", eng.runs)
+		}
+		if o := res.Outcomes[0]; o.Status != api.ComplianceFail {
+			t.Errorf("r-a: %s %q, want fail after the later rule changed the host", o.Status, o.Detail)
+		}
+		if o := res.Outcomes[1]; o.Status != api.ComplianceError {
+			t.Errorf("r-b: %s, want error", o.Status)
+		}
+	})
+}
+
+// evidenceShows reports whether any evidence item observed value.
+func evidenceShows(ev []api.CheckEvidence, value string) bool {
+	for _, e := range ev {
+		if strings.TrimSpace(e.Actual) == value || strings.TrimSpace(e.Stdout) == value {
+			return true
+		}
+	}
+	return false
+}
+
+// scriptedEngine runs each rule's script: it may change the sysctlHost and
+// returns the script's result or error.
+type scriptedEngine struct {
+	fakeEngine
+	host   *sysctlHost
+	script map[string]func(txn *api.Transaction) (*api.TransactionResult, error)
+}
+
+func (e *scriptedEngine) Run(_ context.Context, _ api.Transport, txn *api.Transaction, _ bool) (*api.TransactionResult, error) {
+	e.runs++
+	return e.script[txn.RuleID](txn)
+}
+
+// The partial result returned when a recovery holds the store is checked
+// the same way: a pass that a rule before the hold broke is a fail.
+//
+// @spec remediation-outcome
+// @ac AC-09
+func TestRemediate_PassesAreRecheckedBeforeARecoveryHold(t *testing.T) {
+	t.Run("remediation-outcome/AC-09", func(t *testing.T) {
+		host := &sysctlHost{values: map[string]string{"k.a": "0", "k.b": "2", "k.c": "2"}}
+		hold := fmt.Errorf("third rule: %w", api.ErrRecoverActive)
+		eng := &scriptedEngine{host: host, script: map[string]func(*api.Transaction) (*api.TransactionResult, error){
+			"r-b": func(txn *api.Transaction) (*api.TransactionResult, error) {
+				host.values["k.a"] = "5"
+				host.values["k.b"] = "1"
+				return &api.TransactionResult{TransactionID: txn.ID, Status: api.StatusCommitted, Verified: true}, nil
+			},
+			"r-c": func(*api.Transaction) (*api.TransactionResult, error) { return nil, hold },
+		}}
+		rules := []*api.Rule{setRule("r-a", "k.a", "0", nil), setRule("r-b", "k.b", "1", nil), setRule("r-c", "k.c", "1", nil)}
+		res, err := scan.New(eng).Remediate(context.Background(), host, rules)
+		if !errors.Is(err, api.ErrRecoverActive) {
+			t.Fatalf("err = %v, want the recovery hold", err)
+		}
+		if len(res.Outcomes) != 2 {
+			t.Fatalf("%d outcomes, want 2 on the partial result", len(res.Outcomes))
+		}
+		if o := res.Outcomes[0]; o.Status != api.ComplianceFail {
+			t.Errorf("r-a: %s %q, want fail after r-b changed the host", o.Status, o.Detail)
+		}
+		if o := res.Outcomes[1]; o.Status != api.CompliancePass {
+			t.Errorf("r-b: %s, want pass", o.Status)
+		}
+	})
+}
+
+// A live remediate's OSCAL follows the run's own revision: a pass revised
+// after a later rule is not satisfied, with a remark naming the revision,
+// although its signed record shows a passing re-check. A pass that holds
+// stays satisfied.
+//
+// @spec remediation-outcome
+// @ac AC-11
+func TestRemediate_OSCALFollowsARevisedPass(t *testing.T) {
+	t.Run("remediation-outcome/AC-11", func(t *testing.T) {
+		host := &sysctlHost{values: map[string]string{"net.ipv4.ip_forward": "2"}}
+		reg := handler.NewRegistry()
+		reg.Register(sysctlSetter{FakeHandler: &engine.FakeHandler{HandlerName: "sysctl_set", IsCapturable: true}, host: host})
+		rules := []*api.Rule{setRule("r-a", "net.ipv4.ip_forward", "0", nil), setRule("r-b", "net.ipv4.ip_forward", "1", nil)}
+		res, err := scan.New(engine.New(engine.WithRegistry(reg))).Remediate(context.Background(), host, rules)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Outcomes[0].Status != api.ComplianceFail || !res.Transactions[0].Verified {
+			t.Fatalf("fixture: r-a is %s, Verified=%v; want a revised verified commit", res.Outcomes[0].Status, res.Transactions[0].Verified)
+		}
+		w, ok := output.RemediationWriterFor("oscal")
+		if !ok {
+			t.Fatal("no oscal remediation writer")
+		}
+		var buf bytes.Buffer
+		if err := w.WriteRemediationResult(&buf, "h", rules, res); err != nil {
+			t.Fatal(err)
+		}
+		type status struct{ State, Reason, Remarks string }
+		got := map[string]status{}
+		dec := json.NewDecoder(&buf)
+		for dec.More() {
+			var doc struct {
+				AssessmentResults struct {
+					Results []struct {
+						Findings []struct {
+							Target struct {
+								TargetID string `json:"target-id"`
+								Status   status
+							}
+						}
+					}
+				} `json:"assessment-results"`
+			}
+			if err := dec.Decode(&doc); err != nil {
+				t.Fatal(err)
+			}
+			for _, r := range doc.AssessmentResults.Results {
+				for _, f := range r.Findings {
+					got[f.Target.TargetID] = f.Target.Status
+				}
+			}
+		}
+		if a := got["r-a"]; a.State != "not-satisfied" || a.Reason != "fail" || !strings.Contains(a.Remarks, "a later rule in this run may have changed the host") {
+			t.Errorf("revised r-a exported %+v; want not-satisfied naming the revision", a)
+		}
+		if b := got["r-b"]; b.State != "satisfied" {
+			t.Errorf("r-b exported %+v; want satisfied", b)
+		}
+	})
 }

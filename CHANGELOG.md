@@ -48,12 +48,18 @@ any pair).
   signed nor persisted. An outcome is `pass` for a rule that already passed
   or a `Verified` commit, and `fail` when the check failed before the change
   and the host was left unchanged or the change is staged until a reboot.
-  Everything else is `error`: a commit that is not `Verified`, a host left
-  changed without that proof, and any result after a check that could not
-  run first. A program that turns off the post-apply check gets `error` for
-  every applied change. Skips carry their `SkipReason`. `-o json` for
+  Only a pass is checked again: when a later rule may have changed the
+  host, the check of each pass decided before that rule runs again after
+  the last rule; one that now fails becomes `fail`, and one whose check
+  cannot run becomes `error`. A `fail`, `error` or `skipped` outcome
+  reflects the host when its own rule ran. Everything else is `error`,
+  including a commit that is not `Verified`, a host left changed without
+  that proof, and any outcome other than a `Verified` commit after a check
+  that could not run before the change. A skip carries its `SkipReason`
+  when it has one reason. `-o json` for
   `remediate` carries `Outcomes`, and every transaction in `-o json` output
   for `check` and `remediate` now has a `Verified` key. This is additive.
+
 - **`api.Kensa.RollbackCheckedTarget`, `api.TargetIdentity` and
   `api.TargetIdentityError` roll a transaction back only on the machine it
   changed.** `RollbackCheckedTarget(ctx, host, txnID, RollbackTargetOptions)`
@@ -111,16 +117,38 @@ any pair).
 
 ### Changed
 
-- **The text remediation report counts each rule once, by its outcome.**
-  The tally now reads `N applied, N already-compliant, N staged (reboot
-  required), N rolled_back, N not applied, N errors, N skipped`, and its
-  counts add up to the number of rules. A partially applied or failed
-  rollback counts as an error; it used to count as skipped. A committed
-  change that the rule's check did not verify counts as an error, and its
-  row reads `applied (unverified)`. `not applied` counts a failing rule
-  whose transaction stopped before any change. The live progress row for a
-  rule with no implementation for the host now reads `SKIP`, as in `check`,
-  where it read `ERROR`.
+- **`kensa remediate` reports each rule by its outcome.** The live rows
+  follow the outcome: `FIXED` only for a commit the rule's check verified,
+  and `ERROR` for a commit it did not verify and for a rolled-back,
+  partially applied or recovered transaction whose result is not known. A
+  rule with no implementation for the host reads `SKIP`, as in `check`,
+  where it read `ERROR`. A rule whose pass no longer holds after the last
+  rule gets a second row, which replaces the first in the tally. In the
+  buffered text report, each row names its outcome before what Kensa did,
+  such as `error: applied (unverified)`, and the tally reads `N applied, N
+  already-compliant, N staged (reboot required), N rolled_back, N stopped
+  (host unchanged), N failed after a later rule, N errors, N skipped`,
+  counting each rule once so the counts add up to the number of rules. A
+  partially applied, failed-rollback or recovered transaction without a
+  recorded error used to count as skipped; it now counts as an error.
+  `stopped (host unchanged)` counts a failing rule whose transaction ended
+  in an error with the host unchanged. `failed after a later rule` counts a
+  pass whose check failed when run again after the last rule, and its row
+  gives the reason. `-o csv`, `-o pdf` and native evidence output still
+  report each transaction's status.
+
+- **OSCAL marks a remediated control `satisfied` only when the rule's
+  check verified the change.** A committed record whose signed post-apply
+  re-check did not verify it is now `not-satisfied`, with reason `other`
+  and a remark, where it was `satisfied`. This applies to `-o oscal` for
+  `remediate` and to `pkg/kensa.ExportOSCAL` and `WriteOSCAL` for any
+  stored record, so committed records written before the re-check existed
+  now export as `not-satisfied`. `-o oscal` for `remediate` also marks a
+  pass revised after a later rule `not-satisfied`, with reason `fail` (or
+  `other` when its check could not run again) and a remark naming the
+  revision. `ExportOSCAL` reads only the stored record, which holds no
+  revision, and none of these verify the envelope's signature.
+
 - **Agent-mode `kensa remediate` now writes Kensa's instance marker before
   the agent starts, and refuses a target it cannot identify.** On a target
   with no instance marker `/var/lib/kensa/instance-id`, it writes the marker,

@@ -54,7 +54,9 @@ var goldenFixtures = []goldenFixture{
 			FinishedAt:    fixtureTime.Add(2 * time.Second),
 			Decision:      api.StatusCommitted,
 			Severity:      "high",
-			SigningKeyID:  "test-key-1",
+			// A commit is satisfied only with a verified re-check.
+			ValidatorResults: []api.ValidatorResult{{Name: RecheckValidatorName, Passed: true, Detail: RecheckVerifiedDetail}},
+			SigningKeyID:     "test-key-1",
 			FrameworkRefs: []api.FrameworkRef{
 				{FrameworkID: "cis_rhel9", ControlID: "3.3.1"},
 			},
@@ -88,7 +90,9 @@ var goldenFixtures = []goldenFixture{
 			FinishedAt:    fixtureTime.Add(2 * time.Second),
 			Decision:      api.StatusCommitted,
 			Severity:      "high",
-			SigningKeyID:  "test-key-1",
+			// A commit is satisfied only with a verified re-check.
+			ValidatorResults: []api.ValidatorResult{{Name: RecheckValidatorName, Passed: true, Detail: RecheckVerifiedDetail}},
+			SigningKeyID:     "test-key-1",
 			FrameworkRefs: []api.FrameworkRef{
 				{FrameworkID: "cis_rhel8", ControlID: "3.3.2.1"},
 				{FrameworkID: "cis_rhel9", ControlID: "3.3.1"},

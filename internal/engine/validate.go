@@ -6,6 +6,7 @@ import (
 
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/check"
+	"github.com/Hanalyx/kensa/internal/evidence"
 )
 
 // validate runs the post-apply checks during the VALIDATE phase and
@@ -123,7 +124,7 @@ const (
 //   - check cleanly returned not-passing      → Passed:false, drives rollback.
 func (e *Engine) recheck(ctx context.Context, transport api.Transport, chk api.Check) (api.ValidatorResult, recheckOutcome) {
 	res, err := check.Run(ctx, transport, chk)
-	vr := api.ValidatorResult{Name: "post-apply-recheck", Evidence: res.Detail}
+	vr := api.ValidatorResult{Name: evidence.RecheckValidatorName, Evidence: res.Detail}
 	switch {
 	case errors.Is(err, check.ErrAmbiguousEvidence):
 		vr.Passed = true
@@ -135,7 +136,7 @@ func (e *Engine) recheck(ctx context.Context, transport api.Transport, chk api.C
 		return vr, recheckUnverified
 	case res.Passed:
 		vr.Passed = true
-		vr.Detail = "verified: rule check passes after apply"
+		vr.Detail = evidence.RecheckVerifiedDetail
 		return vr, recheckVerified
 	default:
 		vr.Passed = false

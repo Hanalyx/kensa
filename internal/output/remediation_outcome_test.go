@@ -9,11 +9,15 @@ import (
 	"testing"
 
 	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/progress"
 )
 
 // The tally counts each rule once, by its verdict, so the buckets add up to
-// the number of rules. A commit the check did not verify is an error and
-// says so on its row; a row with no outcome is an error, not a guess.
+// the number of rules, and each row names the verdict it is counted under
+// before what Kensa did. A commit the check did not verify is an error and
+// says so on its row; a row with no outcome is an error, not a guess. A
+// pass revised after a later rule is counted by its new verdict, under a
+// bucket that names it, and its row prints why.
 //
 // @spec remediation-outcome
 // @ac AC-06
@@ -25,24 +29,32 @@ func TestTextRemediationTallyCountsEachRuleOnceByVerdict(t *testing.T) {
 			id      string
 			txr     api.TransactionResult
 			verdict api.ComplianceStatus
+			reason  api.SkipReason
 			row     string
+			detail  string
 		}{
-			{"r-applied", api.TransactionResult{Status: api.StatusCommitted, Verified: true}, api.CompliancePass, "applied"},
-			{"r-already", already, api.CompliancePass, "already-compliant"},
-			{"r-staged", api.TransactionResult{Status: api.StatusStaged}, api.ComplianceFail, "staged (reboot required)"},
-			{"r-rolledback", api.TransactionResult{Status: api.StatusRolledBack, HostUnchanged: true}, api.ComplianceFail, "rolled_back"},
-			{"r-unchanged", api.TransactionResult{Status: api.StatusErrored, HostUnchanged: true, Error: errors.New("capture")}, api.ComplianceFail, "errored: capture"},
-			{"r-unverified", api.TransactionResult{Status: api.StatusCommitted}, api.ComplianceError, "applied (unverified)"},
-			{"r-rbfailed", api.TransactionResult{Status: api.StatusRollbackFailed}, api.ComplianceError, "rollback_failed"},
-			{"r-partial", api.TransactionResult{Status: api.StatusPartiallyApplied}, api.ComplianceError, "partially_applied"},
-			{"r-skipped", api.TransactionResult{Status: api.StatusErrored, HostUnchanged: true, Error: errors.New("platform")}, api.ComplianceSkipped, "errored: platform"},
+			{"r-applied", api.TransactionResult{Status: api.StatusCommitted, Verified: true}, api.CompliancePass, "", "pass: applied", ""},
+			{"r-already", already, api.CompliancePass, "", "pass: already-compliant", ""},
+			{"r-staged", api.TransactionResult{Status: api.StatusStaged}, api.ComplianceFail, "", "fail: staged (reboot required)", ""},
+			{"r-rolledback", api.TransactionResult{Status: api.StatusRolledBack, HostUnchanged: true}, api.ComplianceFail, "", "fail: rolled_back", ""},
+			{"r-unchanged", api.TransactionResult{Status: api.StatusErrored, HostUnchanged: true, Error: errors.New("capture")}, api.ComplianceFail, "", "fail: stopped (host unchanged): capture", ""},
+			{"r-unverified", api.TransactionResult{Status: api.StatusCommitted}, api.ComplianceError, "", "error: applied (unverified)", ""},
+			{"r-rbfailed", api.TransactionResult{Status: api.StatusRollbackFailed}, api.ComplianceError, "", "error: rollback_failed", ""},
+			{"r-partial", api.TransactionResult{Status: api.StatusPartiallyApplied}, api.ComplianceError, "", "error: partially_applied", ""},
+			{"r-rberror", api.TransactionResult{Status: api.StatusRolledBack, HostUnchanged: true}, api.ComplianceError, "", "error: rolled_back", ""},
+			{"r-skipped", api.TransactionResult{Status: api.StatusErrored, HostUnchanged: true, Error: errors.New("platform")}, api.ComplianceSkipped, api.SkipPlatformNotApplicable, "skipped: platform_not_applicable", ""},
+			{"r-rev-applied", api.TransactionResult{Status: api.StatusCommitted, Verified: true}, api.ComplianceFail, "",
+				"fail: applied: " + revisedDetail, revisedDetail},
+			{"r-rev-already", already, api.ComplianceFail, "", "fail: already-compliant: " + revisedDetail, revisedDetail},
+			{"r-rev-error", api.TransactionResult{Status: api.StatusCommitted, Verified: true}, api.ComplianceError, "",
+				"error: applied: " + revisedError, revisedError},
 		}
 		rules := make([]*api.Rule, 0, len(rows)+1)
 		result := &api.RemediationResult{}
 		for _, r := range rows {
 			rules = append(rules, &api.Rule{ID: r.id})
 			result.Transactions = append(result.Transactions, r.txr)
-			result.Outcomes = append(result.Outcomes, api.RuleOutcome{RuleID: r.id, Status: r.verdict})
+			result.Outcomes = append(result.Outcomes, api.RuleOutcome{RuleID: r.id, Status: r.verdict, SkipReason: r.reason, Detail: r.detail})
 		}
 		// One more transaction with no outcome.
 		rules = append(rules, &api.Rule{ID: "r-noverdict"})
@@ -53,7 +65,7 @@ func TestTextRemediationTallyCountsEachRuleOnceByVerdict(t *testing.T) {
 			t.Fatal(err)
 		}
 		out := buf.String()
-		const tally = "1 applied, 1 already-compliant, 1 staged (reboot required), 1 rolled_back, 1 not applied, 4 errors, 1 skipped"
+		const tally = "1 applied, 1 already-compliant, 1 staged (reboot required), 1 rolled_back, 1 stopped (host unchanged), 2 failed after a later rule, 6 errors, 1 skipped"
 		if !strings.Contains(out, tally) {
 			t.Fatalf("tally:\n%s\nwant %q", out, tally)
 		}
@@ -62,11 +74,16 @@ func TestTextRemediationTallyCountsEachRuleOnceByVerdict(t *testing.T) {
 				t.Errorf("row %s does not read %q:\n%s", r.id, r.row, out)
 			}
 		}
-		if !rowHas(out, "r-noverdict", "applied (no verdict)") {
+		if !rowHas(out, "r-noverdict", "no verdict: applied") {
 			t.Errorf("a row with no outcome is not marked:\n%s", out)
 		}
 	})
 }
+
+const (
+	revisedDetail = "passed when its own rule was done, but a later rule in this run may have changed the host: kernel.x is 2, want 1"
+	revisedError  = "passed when its own rule was done, but a later rule in this run may have changed the host: its check could not run again: connection lost"
+)
 
 // rowHas reports whether the line for ruleID shows status.
 func rowHas(out, ruleID, status string) bool {
@@ -140,6 +157,32 @@ func TestJSONRemediationWriterCarriesOutcomes(t *testing.T) {
 			if af.Name != "Outcomes" && af.Type != mf.Type {
 				t.Errorf("field %s: api type %s, mirror %s", af.Name, af.Type, mf.Type)
 			}
+		}
+	})
+}
+
+// A second row for a rule revises the first: the rule's count moves to the
+// new bucket, so the tally still counts each rule once.
+//
+// @spec remediation-outcome
+// @ac AC-10
+func TestStreamScanWriter_RevisionMovesTheCount(t *testing.T) {
+	t.Run("remediation-outcome/AC-10", func(t *testing.T) {
+		var buf bytes.Buffer
+		w := NewStreamScanWriter(&buf, false, []*api.Rule{{ID: "rule-a"}, {ID: "rule-b"}})
+		w.Update(progress.Update{Kind: progress.RuleChecked, RuleID: "rule-a", OK: true, Fixed: true})
+		w.Update(progress.Update{Kind: progress.RuleChecked, RuleID: "rule-b", OK: true})
+		w.Update(progress.Update{Kind: progress.RuleChecked, RuleID: "rule-a"})
+		buf.Reset()
+		w.Summary()
+		got := buf.String()
+		for _, want := range []string{"1 passed", "1 failed", "(of 2)"} {
+			if !strings.Contains(got, want) {
+				t.Errorf("summary %q missing %q", got, want)
+			}
+		}
+		if strings.Contains(got, "fixed") {
+			t.Errorf("summary %q still counts the revised rule as fixed", got)
 		}
 	})
 }

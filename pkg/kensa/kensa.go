@@ -51,7 +51,12 @@ type Service struct {
 // [api.Kensa.Remediate] — connect a transport for host, then drive the
 // scanner — but wires a per-rule [progress.Sink] into the scanner so a
 // renderer can stream one result row per rule as each completes (covering
-// every outcome: already-compliant, fixed, failed, errored). It lives in
+// every outcome: already-compliant, fixed, failed, errored, skipped). Each
+// row follows the rule's verdict in [api.RemediationResult.Outcomes]: a
+// rule is reported fixed only when its commit was verified. A rule whose
+// pass no longer holds after the last rule is reported again as a second
+// row, so a renderer that tallies rows counts the rule by its latest row.
+// It lives in
 // this assembly layer, building a sink-wired runner directly, so the frozen
 // api/ ScannerBackend contract stays untouched. A nil sink is a no-op
 // (byte-identical to Remediate).
