@@ -425,9 +425,11 @@ spec:
               no CommittedAt or RolledBackAt, and a signed envelope whose decision is refused;
               it is resolved and publishes Refused, never RolledBack. A refusal that cannot
               keep these reports rollback_failed, or errored, with HostUnchanged true and the
-              failure in Error, when its evidence cannot be signed or recorded or its journal
-              entry cannot be cleared. A journal entry that cannot be cleared leaves the stored
-              record refused while the call returns errored. A manual rollback of a refused transaction is refused before
+              failure in Error, when its evidence cannot be copied, signed or recorded. Once
+              the refused record is stored, the call returns it as stored. A journal entry that
+              then cannot be cleared is reported as a warning, not in Error; it holds nothing,
+              because the record is stored resolved with a transactions row, and admission,
+              recovery and the newer-transaction checks skip such an entry. A manual rollback of a refused transaction is refused before
               any change, with no command and no rollback record. Refusals decided before any
               step, through Engine.errored, stay errored. In agent mode a refusal crosses as
               the refused error code with the bare reason.
@@ -1530,16 +1532,23 @@ spec:
                   a refusal after an earlier step applied, reversible or not; the state read back differs or
                   cannot be read; completion unknown; a failure that is not a refusal; the
                   deadman cancel is not confirmed or its record cannot be cleared; the evidence
-                  cannot be copied; the signer fails; the result cannot be recorded; the journal
-                  entry cannot be cleared; a plan whose pre-states went through JSON.
+                  cannot be copied; the signer fails; the result cannot be recorded, with and
+                  without a failing re-sign; the journal entry cannot be cleared; a store with no
+                  resolution record or journal; a refusal over the agent wire, alone, with the
+                  journal entry not cleared and with the signer failing; a plan whose pre-states
+                  went through JSON.
           expected_output:
               assertions: |
                   rollback_failed for the refusal after an earlier step, the read-back cases,
                   completion unknown, the non-refusal and the deadman cases; errored with
-                  HostUnchanged and an error for the evidence, signer, record and journal
-                  cases; with the deadman cancel confirmed, and for the plan through JSON, the
-                  refusal stays refused; no Refused event on a fallback; across every terminal
-                  path, refused never appears with an error or a changed host.
+                  HostUnchanged and an error for the evidence, signer and record cases, with a
+                  verifying errored envelope where one is signed; refused for the confirmed
+                  deadman cancel, the journal case (the call returns the stored record, its
+                  signed envelope, no error, and a warning naming the failure; the entry left
+                  holds no unfinished or recoverable work), the plain store, the agent wire and
+                  the plan through JSON; where a record is stored, its status and envelope equal
+                  the returned ones; no Refused event on a fallback; across every terminal path,
+                  refused never appears with an error or a changed host.
           references_constraints: [C-25]
           priority: critical
         - id: AC-62

@@ -1,9 +1,12 @@
 package engine_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -33,6 +36,30 @@ type journalClearFailStore struct{ *store.SQLite }
 
 func (journalClearFailStore) ClearJournalEntry(context.Context, uuid.UUID) error {
 	return errors.New("induced: the journal entry could not be cleared")
+}
+
+// plainStore offers only the engine.Store methods: no resolution record,
+// no journal.
+type plainStore struct{ engine.Store }
+
+// failSecondSigner signs once, then fails: the result cannot be recorded,
+// and its errored evidence cannot be re-signed either.
+type failSecondSigner struct {
+	engine.Signer
+	calls int
+}
+
+func (s *failSecondSigner) Sign(env *api.EvidenceEnvelope) ([]byte, string, error) {
+	s.calls++
+	if s.calls > 1 {
+		return nil, "", errors.New("induced: the re-sign failed")
+	}
+	return s.Signer.Sign(env)
+}
+
+// recordReader reads a stored record back.
+type recordReader interface {
+	Get(context.Context, uuid.UUID, ...api.GetOption) (*api.TransactionRecord, error)
 }
 
 // deadmanClearFailStore cannot clear a deadman record after its cancel.
@@ -103,8 +130,30 @@ func TestRefused_K1HoldsOnEveryTerminalPath(t *testing.T) {
 			signer: func(*testing.T) engine.Signer { return signFailSigner{} }, want: api.StatusErrored},
 		{name: "result cannot be recorded", txn: one(true, "fixture_set"), handlers: refuser("fixture_set", true),
 			store: func(*testing.T) engine.Store { return persistFailStore{} }, want: api.StatusErrored},
+		{name: "result cannot be recorded, nor its errored evidence re-signed", txn: one(true, "fixture_set"), handlers: refuser("fixture_set", true),
+			store:  func(*testing.T) engine.Store { return persistFailStore{} },
+			signer: func(t *testing.T) engine.Signer { return &failSecondSigner{Signer: realSigner(t)} }, want: api.StatusErrored},
 		{name: "journal entry cannot be cleared", txn: one(true, "fixture_set"), handlers: refuser("fixture_set", true),
-			store: func(t *testing.T) engine.Store { return journalClearFailStore{openStore(t)} }, want: api.StatusErrored},
+			store: func(t *testing.T) engine.Store { return journalClearFailStore{openStore(t)} }, want: api.StatusRefused},
+		{name: "store with no resolution record or journal", txn: one(true, "fixture_set"), handlers: refuser("fixture_set", true),
+			store: func(t *testing.T) engine.Store { return plainStore{openStore(t)} }, want: api.StatusRefused},
+		{name: "refusal over the agent wire", txn: one(true, "fixture_set"),
+			handlers: func() []api.Handler {
+				return []api.Handler{&engine.FakeHandler{HandlerName: "fixture_set", IsCapturable: true}}
+			},
+			opts: []engine.Option{engine.WithAgentClient(&refusingAgent{})}, want: api.StatusRefused},
+		{name: "refusal over the agent wire, journal entry cannot be cleared", txn: one(true, "fixture_set"),
+			handlers: func() []api.Handler {
+				return []api.Handler{&engine.FakeHandler{HandlerName: "fixture_set", IsCapturable: true}}
+			},
+			store: func(t *testing.T) engine.Store { return journalClearFailStore{openStore(t)} },
+			opts:  []engine.Option{engine.WithAgentClient(&refusingAgent{})}, want: api.StatusRefused},
+		{name: "refusal over the agent wire, signer fails", txn: one(true, "fixture_set"),
+			handlers: func() []api.Handler {
+				return []api.Handler{&engine.FakeHandler{HandlerName: "fixture_set", IsCapturable: true}}
+			},
+			signer: func(*testing.T) engine.Signer { return signFailSigner{} },
+			opts:   []engine.Option{engine.WithAgentClient(&refusingAgent{})}, want: api.StatusErrored},
 	}
 	for _, p := range paths {
 		t.Run(p.name, func(t *testing.T) {
@@ -120,13 +169,31 @@ func TestRefused_K1HoldsOnEveryTerminalPath(t *testing.T) {
 			}
 			txn := p.txn()
 			txn.HostID = "h"
-			run := runRefusalWith(t, tr(), st(t), sg(t), txn, p.opts, p.handlers()...)
+			store, signer := st(t), sg(t)
+			run := runRefusalWith(t, tr(), store, signer, txn, p.opts, p.handlers()...)
 			res := run.res
 			refusedEvents := kinds(run.events)[api.Refused]
 			if res.Status != p.want {
 				t.Fatalf("status %s (error %v), want %s", res.Status, res.Error, p.want)
 			}
+			// The stored record says what the call returned, where one
+			// was stored and can be read back.
+			if r, ok := store.(recordReader); ok {
+				rec, err := r.Get(context.Background(), txn.ID)
+				if err != nil {
+					t.Fatalf("read the stored record: %v", err)
+				}
+				if rec.Status != res.Status {
+					t.Errorf("stored status %s, returned %s", rec.Status, res.Status)
+				}
+				if rec.Envelope != nil && res.Envelope != nil && (rec.Envelope.Decision != res.Envelope.Decision || string(rec.Envelope.Signature) != string(res.Envelope.Signature)) {
+					t.Errorf("stored envelope (%s) is not the returned one (%s)", rec.Envelope.Decision, res.Envelope.Decision)
+				}
+			}
 			if res.Status == api.StatusRefused {
+				if v, err := signer.Verify(res.Envelope); err != nil || !v.Valid {
+					t.Errorf("K2: the refused envelope does not verify: %+v, %v", v, err)
+				}
 				if !res.HostUnchanged || res.Error != nil || res.Envelope == nil || res.Envelope.Decision != api.StatusRefused || len(res.Envelope.Signature) == 0 || refusedEvents != 1 {
 					t.Errorf("K1/K2: HostUnchanged=%v Error=%v envelope=%+v refused events=%d", res.HostUnchanged, res.Error, res.Envelope, refusedEvents)
 				}
@@ -142,6 +209,11 @@ func TestRefused_K1HoldsOnEveryTerminalPath(t *testing.T) {
 			}
 			if res.Status == api.StatusErrored && !res.HostUnchanged {
 				t.Errorf("an errored refusal lost HostUnchanged")
+			}
+			if res.Status == api.StatusErrored && res.Envelope != nil && len(res.Envelope.Signature) != 0 {
+				if v, err := signer.Verify(res.Envelope); err != nil || !v.Valid {
+					t.Errorf("an errored refusal's envelope does not verify: %+v, %v", v, err)
+				}
 			}
 		})
 	}
@@ -203,5 +275,59 @@ func TestRefused_ReadBackWithInvalidUTF8IsNotMatchedThroughJSON(t *testing.T) {
 	res := runRefusalWith(t, engine.NewFakeTransport(), openStore(t), realSigner(t), txn, nil, h).res
 	if res.Status == api.StatusRefused {
 		t.Errorf("a read-back holding invalid UTF-8 confirmed a refusal over a pre-state holding U+FFFD")
+	}
+}
+
+// A refused transaction whose journal entry cannot be cleared after its
+// record is stored stays refused: the call returns the stored record, the
+// same status and the same signed envelope, with no error, and the failure
+// is reported as a warning. The entry left behind holds nothing: no
+// unfinished work on the host, nothing to recover.
+//
+// @spec engine-transaction
+// @ac AC-61
+func TestRefused_JournalClearFailureIsAWarning(t *testing.T) {
+	t.Log("// @spec engine-transaction\n// @ac AC-61")
+	var logged bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	st := journalClearFailStore{openStore(t)}
+	txn := applyFailTxn(true, "fixture_set")
+	txn.HostID = "h"
+	res := runRefusalWith(t, engine.NewFakeTransport(), st, realSigner(t), txn, nil, refusingHandler("fixture_set", true)).res
+	if res.Status != api.StatusRefused || res.Error != nil || !res.HostUnchanged {
+		t.Fatalf("status %s, error %v, HostUnchanged %v; want refused, no error, unchanged", res.Status, res.Error, res.HostUnchanged)
+	}
+	rec, err := st.Get(context.Background(), txn.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Status != api.StatusRefused || rec.Envelope == nil || rec.Envelope.Decision != api.StatusRefused ||
+		string(rec.Envelope.Signature) != string(res.Envelope.Signature) {
+		t.Errorf("stored %s with envelope %+v; want the returned refused record", rec.Status, rec.Envelope)
+	}
+	out := logged.String()
+	if !strings.Contains(out, "level=WARN") || !strings.Contains(out, txn.ID.String()) || !strings.Contains(out, "induced: the journal entry could not be cleared") {
+		t.Errorf("no warning naming the transaction and the failure: %q", out)
+	}
+	if _, err := st.LoadJournalEntry(context.Background(), txn.ID); err != nil {
+		t.Fatalf("fixture: no journal entry was left behind: %v", err)
+	}
+	open, err := st.LoadOpenJournalEntries(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	recoverable, err := st.LoadRecoverableJournalEntries(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	unfinished, err := st.UnfinishedOn(context.Background(), []string{"h"}, uuid.Nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(open) != 0 || len(recoverable) != 0 || len(unfinished) != 0 {
+		t.Errorf("the entry left behind holds the host: %d open, %d recoverable, %d unfinished", len(open), len(recoverable), len(unfinished))
 	}
 }

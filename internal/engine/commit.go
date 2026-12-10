@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/Hanalyx/kensa/api"
@@ -227,17 +228,20 @@ func (e *Engine) finalize(
 	} else if js, ok := e.store.(JournalStore); ok && resolution.Resolved {
 		cc, cleanupDone := ownedPhase(ctx, cleanupBudget)
 		if err := js.ClearJournalEntry(cc, txn.ID); err != nil {
-			result.Error = errors.Join(result.Error, fmt.Errorf("clear resolved journal: %w", err))
+			clearErr := fmt.Errorf("clear resolved journal: %w", err)
 			if result.Status == api.StatusRefused {
-				// A refused result never carries an error. The record is
-				// already stored as refused, but the stale journal entry
-				// may still hold the host, so the caller is told through
-				// an errored result, with the host still unchanged and
-				// evidence re-signed for the status it returns.
-				result.Status = api.StatusErrored
-				if err := e.resignAsErrored(result, txn, startedAt, now, steps, preStates, validators, rollbacks, postStates); err != nil {
-					result.Error = errors.Join(result.Error, err)
-				}
+				// A refused result never carries an error, and it stays the
+				// refused record just stored, with its signed envelope. The
+				// entry left behind is inert: the record is stored resolved
+				// with a transactions row, and every reader of journal
+				// entries (admission, recovery, the newer-transaction
+				// checks, prune) skips an entry whose transaction has a
+				// row or a resolved record. The failure is reported as a
+				// warning, the channel engine diagnostics use.
+				slog.Warn("refused transaction recorded, but its journal entry could not be cleared; the entry is inert",
+					"transaction", txn.ID.String(), "error", clearErr.Error())
+			} else {
+				result.Error = errors.Join(result.Error, clearErr)
 			}
 		}
 		cleanupDone()

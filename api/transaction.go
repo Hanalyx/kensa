@@ -96,9 +96,8 @@ const (
 	// Success false and the handler's reason as its Detail. A refusal that
 	// cannot keep all of these is reported as it was before this status
 	// existed: rollback_failed, or errored when the evidence could not be
-	// signed or recorded, or the record's journal entry could not be
-	// cleared (the stored record then still reads refused). A refusal at a later step, after earlier steps
-	// applied, stays rollback_failed. Refusals decided before any step runs
+	// copied, signed or recorded. A refusal at a later step, after earlier
+	// steps applied, stays rollback_failed. Refusals decided before any step runs
 	// (another transaction unfinished on the host, a retained deadman
 	// timer, a missing arm host) stay errored.
 	StatusRefused TransactionStatus = "refused"
@@ -297,16 +296,16 @@ type TransactionResult struct {
 	// shows what restoration was attempted and whether it succeeded. See
 	// that field for what the v1 signature does and does not cover.
 	RollbackResults []RollbackResult
-	// HostUnchanged is true if and only if the host is provably in its
-	// pre-transaction state at terminal time: a failure that reached no
-	// later than pre-apply (preflight, capture, or pre-state
+	// HostUnchanged is true if and only if Kensa holds the host to be in
+	// its pre-transaction state at terminal time: a failure that reached
+	// no later than pre-apply (preflight, capture, or pre-state
 	// persistence), a verified RolledBack outcome, a committed
 	// transaction in which nothing was applied because the rule was
 	// already satisfied (see [TransactionResult.AlreadyCompliant]), or a
-	// [StatusRefused] outcome. For a refused step Kensa cannot capture, it
-	// rests on the handler refusing before any change, not on a read-back,
-	// and so does the [StatusErrored] result a refusal is demoted to when
-	// its record cannot be signed, stored or cleared. It is
+	// [StatusRefused] outcome. Each case is proven by Kensa's own record
+	// or read-back, except a refusal of a step Kensa cannot capture, and
+	// the [StatusErrored] result such a refusal is demoted to, which rest
+	// on the handler refusing before any change. It is
 	// false whenever a mutation was applied and not verified-reversed —
 	// including a signer or persistence failure AFTER a successful apply,
 	// and any [StatusPartiallyApplied] outcome. Consumers use it to tell
