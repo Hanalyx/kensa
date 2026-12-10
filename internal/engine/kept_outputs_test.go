@@ -449,3 +449,60 @@ func TestAKeptPartialBesideAStepNoRollbackRestoresIsNotOffered(t *testing.T) {
 		t.Error("the refused acceptance reached the handler or wrote a row")
 	}
 }
+
+// The outcome of a rerun that ended with only the audit outputs kept is
+// recorded as accepted only when the acceptance on ctx names the
+// transaction being recorded. The pre-write checks refuse an acceptance
+// that names another transaction before any change; this holds the
+// outcome's own record to the same rule.
+//
+// @spec cli-rollback-session-aware
+// @ac AC-25
+func TestAKeptOutputsOutcomeIsAcceptedOnlyForTheTransactionNamed(t *testing.T) {
+	t.Run("cli-rollback-session-aware/AC-25", func(t *testing.T) {})
+	kept := []api.RollbackResult{{StepIndex: 0, Success: false, PartialRestore: true, Detail: "audit.rules.prev kept as they are now"}}
+	for _, tc := range []struct {
+		name     string
+		accept   func(a, b *api.TransactionRecord) uuid.UUID
+		accepted bool
+	}{
+		{"another transaction named", func(a, _ *api.TransactionRecord) uuid.UUID { return a.ID }, false},
+		{"this transaction named", func(_, b *api.TransactionRecord) uuid.UUID { return b.ID }, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newGateFixture(t, "audit_rule_set")
+			a := f.commit(t, "web1", "audit_rule_set")
+			b := f.commit(t, "web1", "audit_rule_set")
+			// An earlier rollback of b ended with only the outputs kept, as
+			// an acceptance requires.
+			if err := f.s.PersistKeptOutputs(f.ctx, b.ID, kept, time.Now().UTC()); err != nil {
+				t.Fatal(err)
+			}
+			keptRows := f.eventCount(t, b.ID, store.SourceKeptOutputs)
+			actx := WithKeptOutputsAccepted(f.ctx, tc.accept(a, b))
+			res := f.e.keptOutputsOutcome(actx, b, kept, kept)
+			if res == nil || res.Success || !res.PartialRestore {
+				t.Fatalf("outcome: %+v", res)
+			}
+			if got := strings.Contains(res.Detail, "accepted with --accept-kept-outputs"); got != tc.accepted {
+				t.Errorf("the result says accepted = %v, want %v: %q", got, tc.accepted, res.Detail)
+			}
+			if r := KeptOutputsAcceptanceOutcome(actx); r.KeptOnly != tc.accepted {
+				t.Errorf("the acceptance reports kept only = %v, want %v", r.KeptOnly, tc.accepted)
+			}
+			want := 0
+			if tc.accepted {
+				want = len(kept)
+			}
+			if n := f.eventCount(t, b.ID, store.SourceAcceptedPartial); n != want {
+				t.Errorf("accepted_partial rows = %d, want %d", n, want)
+			}
+			if !tc.accepted && f.eventCount(t, b.ID, store.SourceKeptOutputs) != keptRows+len(kept) {
+				t.Errorf("the partial was not recorded for the operator to accept")
+			}
+			if n := f.eventCount(t, a.ID, ""); n != 0 {
+				t.Errorf("the transaction named wrote %d rows", n)
+			}
+		})
+	}
+}

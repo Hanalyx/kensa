@@ -556,3 +556,33 @@ func TestRollbackStart_AnAcceptedMemberAloneExitsZero(t *testing.T) {
 		t.Errorf("--start wrote rollback rows: %d, want the 2 recorded", got)
 	}
 }
+
+// The command a kept-outputs partial prints to accept it runs on the
+// store in use and keeps an --accept-target token the rollback was given:
+// on a store other than the default it names that store, and with a token
+// it repeats it.
+//
+// @spec cli-rollback-session-aware
+// @ac AC-25
+func TestTheKeptOutputsAcceptCommandKeepsTheStoreAndToken(t *testing.T) {
+	t.Run("cli-rollback-session-aware/AC-25", func(t *testing.T) {})
+	t.Run("another store", func(t *testing.T) {
+		dbPath, txn := keptOutputsCLIFixture(t, cliProbeCase(), false)
+		id := txn.ID.String()
+		code, out, errOut := runCLICapture(t, "--db", dbPath, "rollback", "--txn", id, "--host=fixture.invalid")
+		want := "KENSA_NO_AGENT=1 " + rollbackCommandFor(dbPath) + " --txn " + id + " --host fixture.invalid --accept-kept-outputs=" + id
+		if code == 0 || !strings.Contains(out+errOut, want) {
+			t.Errorf("exit %d; the kept partial does not name %q:\n%s\n%s", code, want, out, errOut)
+		}
+	})
+	t.Run("with a target token", func(t *testing.T) {
+		dbPath, txn := keptOutputsCLIFixture(t, cliProbeCaseAs(unmarkedFixture()), true)
+		id := txn.ID.String()
+		token := tokenFor(txn.ID, unmarkedFixture())
+		code, out, errOut := runCLICapture(t, "--db", dbPath, "rollback", "--txn", id, "--host=fixture.invalid", "--accept-target", token)
+		want := "KENSA_NO_AGENT=1 " + rollbackCommandFor(dbPath) + " --accept-target " + shellWord(token) + " --txn " + id + " --host fixture.invalid --accept-kept-outputs=" + id
+		if code == 0 || !strings.Contains(out+errOut, want) {
+			t.Errorf("exit %d; the kept partial does not name %q:\n%s\n%s", code, want, out, errOut)
+		}
+	})
+}

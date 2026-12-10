@@ -21,7 +21,11 @@ import (
 // so and names both outputs as they are, which an operator may accept;
 // that outranks the first, so it is never runtime residue. A rollback
 // that stopped before it finished, or could not read the outputs back,
-// says the disk is not restored. A clean restore says nothing.
+// says the disk is not restored, even where the restore of the drop-in
+// said only running state was left (an immutable config, a listing that
+// cannot be read). A pre-state that predates the outputs record may be
+// accepted only when the outputs are read back and named. A clean restore
+// says nothing.
 //
 // @spec cli-rollback-session-aware
 // @ac AC-21
@@ -108,6 +112,30 @@ func TestEveryAuditPartialSaysWhatItLeft(t *testing.T) {
 		{"shell: the outputs cannot be read back", func(ctx context.Context) (*api.RollbackResult, error) {
 			tp := rollbackHost(mark(d640, d640, prevNew.digest(), s1, s0, "absent", "yes", "prev-content"), &api.CommandResult{ExitCode: 1})
 			return auditruleset.New().Rollback(ctx, tp, shellRulePre(outputsRecord(compiled0, nil)))
+		}, true, false, false},
+		{"shell: immutable, the outputs cannot be read back", func(ctx context.Context) (*api.RollbackResult, error) {
+			tp := rollbackHost(mark(d640, d640, prevNew.digest(), s1, s0, "absent", "yes", "prev-content"), &api.CommandResult{ExitCode: 1})
+			tp.Results["auditctl -s 2>/dev/null"] = &api.CommandResult{Stdout: "enabled 2\n"}
+			return auditruleset.New().Rollback(ctx, tp, shellRulePre(outputsRecord(compiled0, nil)))
+		}, true, false, false},
+		{"shell: immutable, the rollback stopped before it finished with the outputs", func(ctx context.Context) (*api.RollbackResult, error) {
+			m := strings.TrimSuffix(mark(d640, d640, prevNew.digest(), s1, s0, "absent", "yes", "prev-content"), "KENSA_DONE")
+			tp := rollbackHost(m, &api.CommandResult{Stdout: outputsStdout(compiled0, prevNew)})
+			tp.Results["auditctl -s 2>/dev/null"] = &api.CommandResult{Stdout: "enabled 2\n"}
+			return auditruleset.New().Rollback(ctx, tp, shellRulePre(outputsRecord(compiled0, nil)))
+		}, true, false, false},
+		{"shell: the listing cannot be read, the outputs cannot be read back", func(ctx context.Context) (*api.RollbackResult, error) {
+			tp := rollbackHost(mark(d640, d640, prevNew.digest(), s1, s0, "absent", "yes", "prev-content"), &api.CommandResult{ExitCode: 1})
+			tp.Results["auditctl -l"] = &api.CommandResult{ExitCode: 1}
+			return auditruleset.New().Rollback(ctx, tp, shellRulePre(outputsRecord(compiled0, nil)))
+		}, true, false, false},
+		{"shell: no outputs record, the outputs named as they are", func(ctx context.Context) (*api.RollbackResult, error) {
+			tp := rollbackHost("", &api.CommandResult{Stdout: outputsStdout(compiled0, prevNew)})
+			return auditruleset.New().Rollback(ctx, tp, shellRulePre(nil))
+		}, true, false, true},
+		{"shell: no outputs record, the outputs cannot be read back", func(ctx context.Context) (*api.RollbackResult, error) {
+			tp := rollbackHost("", &api.CommandResult{ExitCode: 1})
+			return auditruleset.New().Rollback(ctx, tp, shellRulePre(nil))
 		}, true, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

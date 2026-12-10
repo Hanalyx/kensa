@@ -1125,7 +1125,9 @@ spec:
               TestSessionRollbackPlan_LeavesOutAcceptedKeptOutputs,
               TestAKeptPartialBesideAStepNoRollbackRestoresIsNotOffered,
               TestAnAcceptedMemberIsNotNamedAsNotRestored,
-              TestRollbackStart_AnAcceptedMemberAloneExitsZero
+              TestRollbackStart_AnAcceptedMemberAloneExitsZero,
+              TestAKeptOutputsOutcomeIsAcceptedOnlyForTheTransactionNamed,
+              TestTheKeptOutputsAcceptCommandKeepsTheStoreAndToken
               and TestALibraryCallerCannotAcceptKeptOutputs.
           references_constraints: [C-15]
           priority: critical
