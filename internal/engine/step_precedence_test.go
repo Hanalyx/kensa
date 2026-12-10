@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/completion"
@@ -203,4 +204,41 @@ func TestEachCombinationIsClassedByTheFirstRuleThatHolds(t *testing.T) {
 		}
 	}
 	t.Logf("%d combinations; by class: %v", n, seen)
+}
+
+// A handler still running when the owned completion limit runs out is
+// completion unknown by rule (1), with the detail "owned operation ended
+// before completion: " and the reason, whatever its calls were.
+//
+// @spec engine-transaction
+// @ac AC-58
+func TestAnExpiredOwnedLimitIsUnknownWithItsDetail(t *testing.T) {
+	t.Run("engine-transaction/AC-58", func(t *testing.T) {})
+	for _, classified := range []bool{false, true} {
+		t.Run(fmt.Sprintf("observed=%v", classified), func(t *testing.T) {
+			owned, cancel := context.WithTimeout(completion.ForRestoration(context.Background()), 20*time.Millisecond)
+			defer cancel()
+			var source completionSource
+			if classified {
+				source = observing{NewFakeTransport()}
+			}
+			release := make(chan struct{})
+			defer close(release)
+			obs := &observedCall{}
+			rr, ack, unknown, err := invoke(owned, source, nil, func(call context.Context) (*api.RollbackResult, error) {
+				obs.set(call)
+				completion.Acknowledge(call)
+				<-release
+				return &api.RollbackResult{Success: true}, nil
+			})
+			if rr != nil || ack || !unknown {
+				t.Fatalf("invoke: result %+v, ack %v, unknown %v; want no result, no ack, unknown", rr, ack, unknown)
+			}
+			got, class := classifyStep(rr, err, unknown, false, classified, obs)
+			want := "owned operation ended before completion: " + context.DeadlineExceeded.Error()
+			if class != rollbackoutcome.Unknown || got.Success || got.PartialRestore || got.Detail != want {
+				t.Errorf("got %s success=%v partial=%v detail=%q, want %s with detail %q", class, got.Success, got.PartialRestore, got.Detail, rollbackoutcome.Unknown, want)
+			}
+		})
+	}
 }
