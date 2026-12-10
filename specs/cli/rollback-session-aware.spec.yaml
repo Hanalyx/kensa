@@ -616,7 +616,9 @@ spec:
               captured pre-state is listed as not sent. --start prints them under
               "what became of each step" for every transaction whose rollback did not
               complete, --txn on stderr before its error, and kensa recover in its line
-              for each step not restored. The JSON of --start, --txn, --info and --list
+              for each step not restored whose rollback completed; recover names a step
+              whose completion was lost with the acknowledgment that resumes it, not in
+              these words. The JSON of --start, --txn, --info and --list
               keeps its shape; when several steps fail, the error --start and --txn
               report names the worst of the steps that were neither restored nor
               partial, rather than the first.
@@ -1157,7 +1159,10 @@ spec:
                   middle step's inverse fails, rolled back by --start's loop; a recovery
                   report with a step not sent and a step that ran and failed; and a real
                   recovery of an interrupted two-step transaction whose second restore
-                  command answers with a failure.
+                  command answers with a failure; and kensa rollback --start, through the
+                  rollbacker it opens on the host, over a session whose newer sysctl_set
+                  step's rollback returns a running-state-only partial after its only call,
+                  or its second call after one acknowledged, was refused before sending.
           expected_output:
               assertions: |
                   The --start text names step 2 restored, step 1 ran and did not restore
@@ -1172,13 +1177,18 @@ spec:
                   entry carries the error with no partial or runtime_pending mark. The
                   recover text for such a step suggests no going on. The real recovery
                   restores the first file, leaves the second, and reports the first step
-                  restored and the second failed. Locked by
+                  restored and the second failed. The --start over the refused partial
+                  exits non-zero, names the step not sent, or ran and did not restore when
+                  a call ran first, does not roll back the older transaction and records no
+                  runtime residue; a retry of the newer transaction with --txn runs and
+                  exits 0. Locked by
                   TestARollbackNamesWhatBecameOfEachStep,
                   TestRollbackTxnNamesWhatBecameOfEachStep,
                   TestRecoverNamesWhatBecameOfEachStep,
                   TestAStepWithOnlyRunningStateLeftBesideAFailedStepStopsStart,
-                  TestRecoverDoesNotSuggestGoingOnAfterARuntimePendingStep and
-                  TestRecoverReportsWhatBecameOfEachStepItRan.
+                  TestRecoverDoesNotSuggestGoingOnAfterARuntimePendingStep,
+                  TestRecoverReportsWhatBecameOfEachStepItRan and
+                  TestRollbackStart_APartialAfterARefusedCallStops.
           references_constraints: [C-16]
           priority: high
     tags: [cli, rollback, session, store, phase-4, c-049]

@@ -334,14 +334,18 @@ spec:
               because Kensa's agent client was already closed or that could not be
               encoded, no call started on a transport that observes its calls with the
               handler returning an error or a result that is neither a success nor a
-              partial, a compensation after a failed Apply that started no call and had
+              partial, a rollback none of whose calls started and one of whose calls was
+              refused, whatever its handler then returned (a success or a partial
+              included), a compensation after a failed Apply that started no call and had
               no acknowledgment, no rollback handler, or no pre-state. A request the agent refuses
               before its handler runs reads failed, since its frame was sent and
               answered. Unknown: a call was sent and its answer was lost, or a transport
               that does not observe its calls returned an error; a lost connection reads
               unknown. Failed: the rollback ran, answered and did not restore, returned no
-              result and no error, or had a call refused after an earlier one started.
-              Partial: it left state on disk unrestored. Runtime pending: a partial whose
+              result and no error, or had a call refused after an earlier one started,
+              whatever its handler then returned (a success or a partial included).
+              Partial: it left state on disk unrestored and had no call refused. Runtime
+              pending: a partial whose
               handler said only running state is left, on a mechanism that can say so;
               the store records runtime_pending only for a transaction recorded as
               runtime residue (transaction-log C-12). Restored: none of these. A refusal
@@ -1287,7 +1291,10 @@ spec:
                   rollback after a failed Apply whose compensation is refused, or loses its
                   answer; a step with no rollback handler, and one with no pre-state; a
                   partial from sysctl_set that says only running state is left, one that
-                  does not say so, and one from another mechanism that says so.
+                  does not say so, and one from another mechanism that says so; and a
+                  sysctl_set rollback that says only running state is left and returns a
+                  partial after its only call, or its second call after one acknowledged,
+                  was refused.
           expected_output:
               assertions: |
                   Each step reads the class C-25 gives it, and a success with a refused call
@@ -1309,7 +1316,11 @@ spec:
                   or no pre-state is not sent. Only the sysctl_set partial that says only
                   running state is left reads runtime_pending; the others read partial. Calls
                   counts acknowledged and unknown calls as started and refused calls as
-                  refused; outside a rollback a refusal counts as started. Locked by
+                  refused; outside a rollback a refusal counts as started. The partial
+                  after a refused call reads not sent, or failed when a call ran first, and
+                  is neither a success nor a partial: no runtime residue is recorded, a
+                  rollback of an older transaction on the host still waits for it, and a
+                  retry of it runs. Locked by
                   TestEachRollbackStepIsClassedByWhatReachedTheHost,
                   TestAManualRollbackReturnsItsWorstStep,
                   TestARefusedCompensationRecordsNoUnknownQuiescence,
@@ -1322,8 +1333,9 @@ spec:
                   TestWorstRanksTheClassesAndPutsAnUnknownOneFirst,
                   TestEachClassHasItsOwnWords, TestAReportKeepsItsStepsInOrder,
                   TestARollbackStepThatCannotStartIsNotSent,
-                  TestOnlyAMechanismThatCanSayItReadsRunningStatePending and
-                  TestCallsCountsWhatStartedAndWhatWasRefused.
+                  TestOnlyAMechanismThatCanSayItReadsRunningStatePending,
+                  TestCallsCountsWhatStartedAndWhatWasRefused and
+                  TestAPartialAfterARefusedCallIsNotRuntimeResidue.
           references_constraints: [C-25]
           priority: critical
         - id: AC-59

@@ -221,8 +221,8 @@ CREATE VIEW schema_version AS SELECT 'kensa-store:5' AS version;
 	// restored, runtime_pending when only running state is left, partial
 	// or failed. The
 	// row's success and source stay as they are, so every reader of them
-	// decides as before. Rows from before this migration stay NULL; a
-	// reader derives restored from success. Nullable ADD COLUMN cannot
+	// decides as before. Rows from before this migration stay NULL;
+	// nothing reads the column yet. Nullable ADD COLUMN cannot
 	// fail on any earlier format.
 	// Migration 5 is not edited, so stores already at format 5 upgrade here.
 	`

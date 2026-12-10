@@ -210,9 +210,10 @@ any pair).
   give. With `KENSA_NO_AGENT=1` set, the token commands and the commands to
   run again begin with it.
 
-  **Migration:** the store moves to format 5. It adds nullable columns for
-  the recorded identity (journal entries and transactions) and for a gate
-  clearance (transaction resolution), and rewrites no existing row. As
+  **Migration:** the store moves to format 6. It adds nullable columns for
+  the recorded identity (journal entries and transactions), for a gate
+  clearance (transaction resolution) and for the outcome of each rollback
+  record, and rewrites no existing row. As
   before, stop all Kensa processes and take a consistent backup before you
   upgrade.
 
@@ -709,12 +710,17 @@ any pair).
   its rollback reached the host`; `ran and did not restore`; or `completion
   unknown; whether it was restored is not known`. A step with no rollback
   handler or no captured pre-state is listed as not sent. `kensa recover`
-  names each step it did not restore in the same words. Before, `--start` and
+  names in the same words each step it did not restore whose rollback
+  completed; a step whose completion was lost is named with the acknowledgment
+  that resumes it. Before, `--start` and
   `--txn` named only the first failed step, though the other steps' rollbacks
   had run. A rollback command refused because Kensa's own SSH transport or
   agent client had already been closed is now reported as not sent, when no
   other command of that step's rollback had started; one that ran and was then
-  refused reads as ran and did not restore. A not-sent command no longer
+  refused reads as ran and did not restore. Either way the step is neither
+  restored nor partly restored, whatever its handler then reported, so no
+  runtime residue is recorded for it and a later rollback may retry it. A
+  not-sent command no longer
   records the host's completion as unknown, and a refused compensation after a
   failed remediation leaves its step pending, so a later rollback runs it. A
   lost connection still reads completion unknown. A rollback handler that
@@ -726,8 +732,8 @@ any pair).
   The JSON output keeps its shape; when several steps fail, the error it
   reports names the worst of the steps that were neither restored nor partly
   restored, rather than the first. The transaction log gains an outcome column
-  in its rollback records; a store is upgraded when it is opened, and an
-  earlier release then refuses it as newer.
+  in its rollback records (see the migration note above); a build that
+  supports only an earlier store format does not open the upgraded store.
 
 - **A remediation whose captured pre-state holds text that is not valid
   UTF-8 is refused before any change.** The transaction log cannot store such

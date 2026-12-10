@@ -187,16 +187,19 @@ func classifyStep(rr *api.RollbackResult, err error, unknown, unacknowledged, cl
 		return res, rollbackoutcome.Unknown
 	case rr == nil:
 		return &api.RollbackResult{Success: false, Detail: "the rollback handler returned no result and no error"}, rollbackoutcome.Failed
-	case rr.PartialRestore:
-		return rr, rollbackoutcome.Partial
-	case rr.Success && refused > 0:
+	case refused > 0:
+		// What the handler says it restored, wholly or in part, may never
+		// have reached the host: the result is neither a success nor a
+		// partial, so no runtime residue is recorded and a retry is allowed.
 		out := *rr
-		out.Success = false
+		out.Success, out.PartialRestore = false, false
 		out.Detail = strings.TrimSpace(out.Detail + "; a command of this rollback was refused before it was sent")
 		if started == 0 {
 			return &out, rollbackoutcome.NotSent
 		}
 		return &out, rollbackoutcome.Failed
+	case rr.PartialRestore:
+		return rr, rollbackoutcome.Partial
 	case rr.Success:
 		return rr, rollbackoutcome.Restored
 	case noneSent:
