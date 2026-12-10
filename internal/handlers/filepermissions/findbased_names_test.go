@@ -19,6 +19,16 @@ import (
 	"github.com/Hanalyx/kensa/internal/store"
 )
 
+// refusedReason reports whether Apply refused before any change (a nil
+// StepResult and an error wrapping api.ErrRefused) and returns the refusal
+// reason with the sentinel's suffix removed.
+func refusedReason(res *api.StepResult, err error) (bool, string) {
+	if res != nil || !errors.Is(err, api.ErrRefused) {
+		return false, ""
+	}
+	return true, strings.TrimSuffix(err.Error(), ": "+api.ErrRefused.Error())
+}
+
 func members(t *testing.T, pre *api.PreState) []string {
 	t.Helper()
 	raw, _ := pre.Data["files"].([]interface{})
@@ -267,7 +277,7 @@ func TestFindRollback_UntrustedMembersRefuseBeforeAnyChange(t *testing.T) {
 			}
 			res, err := filepermissions.New().Apply(context.Background(), local.New(),
 				api.Params{"find_paths": []interface{}{root}, "find_type": "f", "mode": "0777"}, pre)
-			if err != nil || res.Success || !strings.Contains(res.Detail, "refused before any change") {
+			if refused, reason := refusedReason(res, err); !refused || !strings.Contains(reason, "refused before any change") {
 				t.Errorf("apply: want a refusal before any change: %v %+v", err, res)
 			}
 			for _, p := range []string{good, outside} {
@@ -297,7 +307,7 @@ func TestFindApply_RootsMustBeTheRules(t *testing.T) {
 		"files": []interface{}{map[string]interface{}{"path": good, "mode": "0600"}}}}
 	res, err := filepermissions.New().Apply(context.Background(), local.New(),
 		api.Params{"find_paths": []interface{}{root + "/"}, "find_type": "f", "mode": "0777"}, pre)
-	if err != nil || res.Success || !strings.Contains(res.Detail, "refused before any change") {
+	if refused, reason := refusedReason(res, err); !refused || !strings.Contains(reason, "refused before any change") {
 		t.Errorf("apply: want a refusal before any change: %v %+v", err, res)
 	}
 	if fi, _ := os.Stat(good); fi.Mode().Perm() != 0o600 {

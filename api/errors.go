@@ -39,6 +39,14 @@ var ErrSchedulerUnavailable = errors.New("kensa: no scheduler available for dead
 // the transaction before any apply step runs.
 var ErrCaptureIncomplete = errors.New("kensa: capture handler could not record complete pre-state")
 
+// ErrRefused marks a handler's decision not to change the host. A handler
+// returns an error wrapping it from Apply only on a path that has made no
+// change on the host in that call, written as
+// fmt.Errorf("<reason>: %w", ErrRefused). The engine records <reason> as
+// the step's Detail, and when the step is the transaction's first, ends the
+// transaction [StatusRefused] (see there for the conditions).
+var ErrRefused = errors.New("refused before any change")
+
 // ErrNoActiveDeadman signals that [DeadmanControl.CancelDeadman] was
 // invoked for a transaction with no armed timer.
 var ErrNoActiveDeadman = errors.New("kensa: no active deadman timer for transaction")

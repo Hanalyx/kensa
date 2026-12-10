@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/Hanalyx/kensa/api"
 )
@@ -47,9 +48,14 @@ func (e *Engine) apply(ctx context.Context, transport api.Transport, txn *api.Tr
 			// it is a handler error, as the agent reports it, not a success.
 			err = fmt.Errorf("%s: the Apply handler returned no result and no error", step.Mechanism)
 		}
+		refused := err != nil && errors.Is(err, api.ErrRefused) && !unknown
 		if err != nil {
 			sr = &api.StepResult{Success: false, Detail: err.Error()}
-			if x != nil {
+			if refused {
+				// A refusal is the handler's decision, not a failure: its
+				// reason is the step's Detail and it is not an apply error.
+				sr.Detail = refusalReason(err)
+			} else if x != nil {
 				x.mu.Lock()
 				x.applyErrors = errors.Join(x.applyErrors, err)
 				x.mu.Unlock()
@@ -67,6 +73,7 @@ func (e *Engine) apply(ctx context.Context, transport api.Transport, txn *api.Tr
 			state.result = *sr
 			state.ack = ack
 			state.unknown = state.unknown || unknown
+			state.refused = refused
 			x.mu.Unlock()
 		}
 		if !sr.Success || unknown || ctx.Err() != nil {
@@ -74,4 +81,15 @@ func (e *Engine) apply(ctx context.Context, transport api.Transport, txn *api.Tr
 		}
 	}
 	return results, true
+}
+
+// refusalReason is the handler's reason for a refusal: the error's text
+// without the ": refused before any change" that wrapping api.ErrRefused
+// as documented appends.
+func refusalReason(err error) string {
+	text := err.Error()
+	if reason := strings.TrimSuffix(text, ": "+api.ErrRefused.Error()); reason != "" {
+		return reason
+	}
+	return text
 }

@@ -135,7 +135,7 @@ func (h *Handler) captureFindBased(ctx context.Context, transport api.Transport,
 func (h *Handler) applyFindBased(ctx context.Context, transport api.Transport, p *Params, pre *api.PreState) (*api.StepResult, error) {
 	files, err := checkPreStateMembers(pre, cleanRoots(p.FindPaths))
 	if err != nil {
-		return &api.StepResult{Success: false, Detail: fmt.Sprintf("file_permissions: apply (find) refused before any change: %v", err)}, nil
+		return nil, fmt.Errorf("file_permissions: apply (find) refused before any change: %v: %w", err, api.ErrRefused)
 	}
 	if len(files) == 0 {
 		return &api.StepResult{Success: true, Detail: "file_permissions: find matched no files; nothing to apply"}, nil

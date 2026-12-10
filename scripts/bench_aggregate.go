@@ -47,7 +47,7 @@ var rules = []string{
 }
 
 var statuses = []api.TransactionStatus{
-	api.StatusCommitted, api.StatusRolledBack, api.StatusErrored,
+	api.StatusCommitted, api.StatusRolledBack, api.StatusErrored, api.StatusRefused,
 }
 
 func main() {

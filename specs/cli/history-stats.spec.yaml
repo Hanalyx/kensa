@@ -1,6 +1,6 @@
 spec:
     id: cli-history-stats
-    version: 0.1.0
+    version: 0.1.1
     status: draft
     tier: 3
 
@@ -19,7 +19,7 @@ spec:
             Output is text by default and structured under
             `--format json`. The text format groups counts by
             axis with canonical ordering (status: committed
-            → rolled_back → partially_applied → errored;
+            → rolled_back → refused → partially_applied → errored;
             severity: critical → high → medium → low →
             (unset)). Hosts beyond a top-N (default 10) roll
             into an "(other)" key so the output stays

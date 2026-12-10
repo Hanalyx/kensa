@@ -172,8 +172,8 @@ func (h *Handler) applyKernel(_ context.Context, k kernelio.SysctlTransport, p *
 	// The persist write publishes a new inode. Refuse first, before even the
 	// runtime write, if the existing drop-in would lose hard links or extended
 	// attributes that rollback cannot put back.
-	if step := refuseIdentityLoss(p.PersistFile); step != nil {
-		return step, nil
+	if err := refuseIdentityLoss(p.PersistFile); err != nil {
+		return nil, err
 	}
 	if err := k.WriteSysctl(p.Key, p.Value); err != nil {
 		// A rejected value (kernel EINVAL) is a non-compliant outcome,
@@ -549,15 +549,16 @@ func shellEscape(s string) string {
 // path replaces it with a new inode. Tests substitute it.
 var identityLoss = fsatomic.IdentityLoss
 
-// refuseIdentityLoss returns a failed step when path exists and replacing it
-// would lose part of its identity, or when that cannot be determined.
-func refuseIdentityLoss(path string) *api.StepResult {
+// refuseIdentityLoss returns a refusal, an error wrapping api.ErrRefused,
+// when path exists and replacing it would lose part of its identity, or
+// when that cannot be determined. It only reads.
+func refuseIdentityLoss(path string) error {
 	reason, err := identityLoss(path)
 	switch {
 	case err != nil:
-		return &api.StepResult{Success: false, Detail: fmt.Sprintf("sysctl_set: refusing: cannot read the hard links and extended attributes of %s, so rollback could not be sure to restore it: %v", path, err)}
+		return fmt.Errorf("sysctl_set: refusing: cannot read the hard links and extended attributes of %s, so rollback could not be sure to restore it: %v: %w", path, err, api.ErrRefused)
 	case reason != "":
-		return &api.StepResult{Success: false, Detail: fmt.Sprintf("sysctl_set: refusing: %s %s", path, reason)}
+		return fmt.Errorf("sysctl_set: refusing: %s %s: %w", path, reason, api.ErrRefused)
 	}
 	return nil
 }

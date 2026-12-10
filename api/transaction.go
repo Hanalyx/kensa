@@ -81,6 +81,25 @@ const (
 	// StatusCommitted (runtime converged) and StatusPartiallyApplied
 	// (stranded non-capturable steps after a FAILURE).
 	StatusStaged TransactionStatus = "staged"
+
+	// StatusRefused indicates the handler of the transaction's first step
+	// declined before changing anything (its Apply returned an error
+	// wrapping [ErrRefused]), and the engine confirmed the host is still in
+	// its pre-transaction state: for a step whose state Kensa captures, by
+	// reading the state back and comparing it with the captured pre-state.
+	// Nothing was applied, so there is nothing to roll back, and a manual
+	// rollback of this transaction is refused before any change.
+	//
+	// A refused result always has HostUnchanged true, Error nil, a signed
+	// envelope whose decision is refused, and exactly one step, with
+	// Success false and the handler's reason as its Detail. A refusal that
+	// cannot keep all of these is reported as it was before this status
+	// existed: rollback_failed, or errored when the evidence could not be
+	// signed or recorded. A refusal at a later step, after earlier steps
+	// applied, stays rollback_failed. Refusals decided before any step runs
+	// (another transaction unfinished on the host, a retained deadman
+	// timer, a missing arm host) stay errored.
+	StatusRefused TransactionStatus = "refused"
 )
 
 // Phase identifies one of the four transaction phases from the V1

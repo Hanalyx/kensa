@@ -18,6 +18,22 @@ any pair).
 
 ### Added
 
+- **A remediation a handler declined before changing anything is
+  reported `refused`.** `api.TransactionStatus` gains `StatusRefused`,
+  `api` gains `ErrRefused`, and the event stream gains a `Refused` event
+  with `api.RefusedData` (rule id and reason). A transaction is `refused`
+  when its first step's handler declined before any change and the engine
+  confirmed the host unchanged: for a step whose state Kensa captures, by
+  reading the state back and comparing it with the captured pre-state. A
+  refused result has `HostUnchanged` true, `Error` nil, one step whose
+  `Detail` is the handler's reason, and a signed envelope whose decision is
+  `refused`. It publishes `Refused`, not `RolledBack`. A handler refuses by
+  returning `fmt.Errorf("<reason>: %w", api.ErrRefused)` from Apply. A
+  manual rollback of a refused transaction is refused before any change,
+  because nothing was applied, and a session holding only refused
+  transactions is not offered for rollback. `kensa history --stats` lists
+  `refused`, and the PDF remediation summary counts it.
+
 - **A skipped outcome says why it was skipped.** `api.RuleOutcome` gains a
   `SkipReason` field of the new type `api.SkipReason`. It is set only when
   the status is `skipped`, and is empty on every other outcome. The values
@@ -173,6 +189,35 @@ any pair).
   revision; the new `pkg/kensa.ExportOSCALForOutcome(envelope, outcome)`
   exports a live result with the rule's outcome, as `-o oscal` does.
   None of these verify the envelope's signature.
+
+- **Compatibility: refusals before any change move from
+  `rollback_failed` to `refused`.** These cases reported `rollback_failed`,
+  with `HostUnchanged` false and a `RolledBack` event, although nothing was
+  applied or rolled back. When the refusal is the transaction's first step
+  and the host is confirmed unchanged, they now report `refused`:
+  - audit_rule_set: a line that would duplicate an audit rule already in
+    `/etc/audit/rules.d`, or that cannot be shown to differ from one, and
+    the refusals when the drop-in, the rules directory or the host facts
+    the comparison needs cannot be read;
+  - audit_rule_set in agent mode: the loaded audit rules cannot be listed,
+    or changed since capture;
+  - grub_parameter_set and grub_parameter_remove: a host the boot guard
+    cannot arm on;
+  - sysctl_set, mount_option_set and kernel_module_disable: a file whose
+    hard links or extended attributes a rewrite would lose, or cannot be
+    read;
+  - file_permissions with find: a pre-state whose members or find roots do
+    not match the rule;
+  - agent mode: the restorability gate before Apply.
+
+  A refusal at a later step, after earlier steps applied, still reports
+  `rollback_failed`, as does a refusal inside a shell command. A refusal at
+  capture, and a refusal before any step runs (another transaction
+  unfinished on the host, a retained deadman timer), still report
+  `errored`. A program
+  that switches on `TransactionStatus` or on the event kind adds a
+  `refused` branch: the host is unchanged and there is nothing to roll
+  back. Stored records are not rewritten. `kensa remediate` still exits 0.
 
 - **Agent-mode `kensa remediate` now writes Kensa's instance marker before
   the agent starts, and refuses a target it cannot identify.** On a target

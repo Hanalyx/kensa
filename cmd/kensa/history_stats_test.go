@@ -11,7 +11,7 @@ import (
 )
 
 // TestWriteHistoryStatsText_CanonicalOrdering locks the C-06
-// constraint: status renders as committed → rolled_back →
+// constraint: status renders as committed → rolled_back → refused →
 // partially_applied → errored, severity as critical → high
 // → medium → low → (unset). Drift would be silent without
 // this lock.
@@ -25,11 +25,12 @@ func TestWriteHistoryStatsText_CanonicalOrdering(t *testing.T) {
 	t.Run("cli-history-stats/AC-01", func(t *testing.T) {})
 	st := &store.Stats{
 		SessionsTotal:     1,
-		TransactionsTotal: 10,
+		TransactionsTotal: 12,
 		ByStatus: map[string]int{
 			"errored":           1,
 			"committed":         5,
 			"rolled_back":       3,
+			"refused":           2,
 			"partially_applied": 1,
 		},
 		BySeverity: map[string]int{
@@ -38,7 +39,7 @@ func TestWriteHistoryStatsText_CanonicalOrdering(t *testing.T) {
 			"critical": 2,
 			"medium":   3,
 		},
-		ByHost:            map[string]int{"host-a": 10},
+		ByHost:            map[string]int{"host-a": 12},
 		EarliestStartedAt: time.Date(2026, 5, 9, 0, 0, 0, 0, time.UTC),
 		LatestFinishedAt:  time.Date(2026, 5, 9, 1, 0, 0, 0, time.UTC),
 	}
@@ -50,11 +51,12 @@ func TestWriteHistoryStatsText_CanonicalOrdering(t *testing.T) {
 	// Status order: committed first, errored last.
 	committedAt := strings.Index(out, "committed")
 	rolledAt := strings.Index(out, "rolled_back")
+	refusedAt := strings.Index(out, "refused")
 	partialAt := strings.Index(out, "partially_applied")
 	erroredAt := strings.Index(out, "errored")
-	if !(committedAt < rolledAt && rolledAt < partialAt && partialAt < erroredAt) {
-		t.Errorf("status ordering wrong: committed=%d rolled_back=%d partially_applied=%d errored=%d",
-			committedAt, rolledAt, partialAt, erroredAt)
+	if !(committedAt < rolledAt && rolledAt < refusedAt && refusedAt < partialAt && partialAt < erroredAt) {
+		t.Errorf("status ordering wrong: committed=%d rolled_back=%d refused=%d partially_applied=%d errored=%d",
+			committedAt, rolledAt, refusedAt, partialAt, erroredAt)
 	}
 
 	// Severity order: critical first, low last.

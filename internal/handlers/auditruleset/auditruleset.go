@@ -271,8 +271,8 @@ func (h *Handler) Apply(ctx context.Context, transport api.Transport, params api
 	// reboot. Per the detect-the-conflict-don't-silently-apply contract,
 	// surface it and stop; reconciling the existing rule is the operator's
 	// decision, not Kensa's.
-	if res := h.guardConflict(ctx, transport, p); res != nil {
-		return res, nil
+	if err := h.guardConflict(ctx, transport, p); err != nil {
+		return nil, err
 	}
 	if at, ok := transport.(auditnl.AuditTransport); ok {
 		res, err := h.applyNetlink(ctx, at, p, pre)
@@ -284,8 +284,8 @@ func (h *Handler) Apply(ctx context.Context, transport api.Transport, params api
 	return h.applyShell(ctx, transport, p, pre)
 }
 
-// guardConflict returns a non-nil, Success=false StepResult when applying this
-// rule could introduce a duplicate audit rule: a line this apply adds builds,
+// guardConflict returns a refusal, an error wrapping api.ErrRefused, when
+// applying this rule could introduce a duplicate audit rule: a line this apply adds builds,
 // on this host, the same kernel rule as a line already in some rules.d file
 // (check.AuditRuleIdentity). At the next reboot augenrules would load both,
 // the kernel would answer "Rule exists", and the load would abort and drop
@@ -297,10 +297,11 @@ func (h *Handler) Apply(ctx context.Context, transport api.Transport, params api
 //
 // The guard fails closed. When the target drop-in, the rules.d scan or the
 // host facts the comparison depends on cannot be read, it refuses: an apply
-// that cannot show it is not writing a duplicate does not write.
-func (h *Handler) guardConflict(ctx context.Context, transport api.Transport, p *Params) *api.StepResult {
-	refuse := func(format string, a ...interface{}) *api.StepResult {
-		return &api.StepResult{Success: false, Detail: "audit_rule_set: not applied: " + fmt.Sprintf(format, a...)}
+// that cannot show it is not writing a duplicate does not write. The guard
+// only reads, so every refusal is made before any change.
+func (h *Handler) guardConflict(ctx context.Context, transport api.Transport, p *Params) error {
+	refuse := func(format string, a ...interface{}) error {
+		return refusal("audit_rule_set: not applied: " + fmt.Sprintf(format, a...))
 	}
 	existing, err := h.readFileShell(ctx, transport, p.RuleFile)
 	if err != nil {
@@ -398,8 +399,7 @@ func (h *Handler) applyNetlink(ctx context.Context, at auditnl.AuditTransport, p
 
 	loaded, gerr := c.GetRules()
 	if gerr != nil {
-		return &api.StepResult{Success: false, Detail: fmt.Sprintf(
-			"audit_rule_set: not applied: cannot list the loaded audit rules: %v", gerr)}, nil
+		return nil, refusal(fmt.Sprintf("audit_rule_set: not applied: cannot list the loaded audit rules: %v", gerr))
 	}
 	toLoad, berr := unloadedLines(auditnl.RuleLines(p.Rule), loaded)
 	if berr != nil {
@@ -410,10 +410,10 @@ func (h *Handler) applyNetlink(ctx context.Context, at auditnl.AuditTransport, p
 	if pre != nil && pre.Data != nil {
 		want := addedRules(pre.Data["added_rules"])
 		if got := lineTexts(toLoad); !sameLines(want, got) {
-			return &api.StepResult{Success: false, Detail: fmt.Sprintf(
+			return nil, refusal(fmt.Sprintf(
 				"audit_rule_set: not applied: the loaded audit rules changed since capture "+
 					"(capture found %d line(s) to load, %s; the kernel now gives %d, %s)",
-				len(want), quoteLines(want), len(got), quoteLines(got))}, nil
+				len(want), quoteLines(want), len(got), quoteLines(got)))
 		}
 	}
 
@@ -1486,4 +1486,11 @@ func capturedImmutable(data map[string]interface{}) bool {
 // shellEscape wraps s in single quotes for safe shell inclusion.
 func shellEscape(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// refusal is an Apply refusal made before any change: the engine records
+// reason as the step's Detail and, for a transaction's first step, ends it
+// refused.
+func refusal(reason string) error {
+	return fmt.Errorf("%s: %w", reason, api.ErrRefused)
 }

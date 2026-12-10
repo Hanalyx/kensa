@@ -1,6 +1,6 @@
 spec:
     id: engine-transaction
-    version: 0.12.0
+    version: 0.13.0
     status: draft
     tier: 1
 
@@ -405,6 +405,25 @@ spec:
               its partial steps are handled as before. It says the class of every step
               to a caller that asks through its context. No field of
               api.RollbackResult or the evidence envelope changes.
+          type: technical
+          enforcement: error
+
+        - id: C-25
+          description: |
+              A transaction ends refused only when its first step's Apply returned an error
+              wrapping api.ErrRefused, the step's completion is known, no other step ran, no
+              rollback ran, no deadman timer is in doubt, and, for a step whose state Kensa
+              captures, the step's state read back after the refusal equals its captured
+              pre-state. A refused result has HostUnchanged true, Error nil, exactly one step
+              (Success false, Staged and Stranded false, Detail the handler's bare reason), a
+              pre-state and a post-state per declared step, no rollback or validator results,
+              no CommittedAt or RolledBackAt, and a signed envelope whose decision is refused;
+              it is resolved and publishes Refused, never RolledBack. A refusal that cannot
+              keep these reports rollback_failed, or errored when its evidence cannot be
+              signed or recorded. A manual rollback of a refused transaction is refused before
+              any change, with no command and no rollback record. Refusals decided before any
+              step, through Engine.errored, stay errored. In agent mode a refusal crosses as
+              the refused error code with the bare reason.
           type: technical
           enforcement: error
 
@@ -1481,6 +1500,82 @@ spec:
                   method calls one of them through its receiver.
           references_constraints: [C-05]
           priority: critical
+        - id: AC-60
+          description: |
+              A first-step refusal, for a step whose state Kensa captures and one whose state
+              it cannot capture, ends refused with every field C-25 names.
+          inputs:
+              fixture: |
+                  Run with a real signer and SQLite store; a two-step transaction whose first
+                  handler refuses.
+          expected_output:
+              assertions: |
+                  refused, HostUnchanged, Error nil, a verifying signature, one step with the
+                  bare reason, one Refused event and no RolledBack, the later step not run,
+                  the record resolved, no recoverable journal entry and no admission hold.
+          references_constraints: [C-25]
+          priority: critical
+        - id: AC-61
+          description: |
+              A refusal that cannot keep refused's promises reports what it did before.
+          inputs:
+              cases: |
+                  a refusal after an earlier step applied, reversible or not; the state read back differs or
+                  cannot be read; completion unknown; a failure that is not a refusal; the
+                  deadman cancel is not confirmed; the evidence cannot be copied; the signer
+                  fails; the result cannot be recorded.
+          expected_output:
+              assertions: |
+                  rollback_failed for the first five kinds, errored with HostUnchanged for the
+                  last three; with the deadman cancel confirmed, the refusal stays refused; no Refused event; refused never appears with an error or a changed
+                  host.
+          references_constraints: [C-25]
+          priority: critical
+        - id: AC-62
+          description: |
+              A refused transaction is never rolled back, and sessions offer nothing of it.
+          inputs:
+              fixture: |
+                  A committed and a newer refused transaction on one host; sessions holding only
+                  a refused member, and a refused and a committed member.
+          expected_output:
+              assertions: |
+                  rollback and the pre-write check refuse with the same nothing-applied message,
+                  run no command or handler rollback and write no rollback_events row; the older
+                  committed rollback succeeds; the only-refused session is not rollbackable and
+                  the mixed session's rollback members are the committed one only.
+          references_constraints: [C-25]
+          priority: critical
+        - id: AC-63
+          description: |
+              Refusals decided before any step stay errored.
+          inputs:
+              cases: |
+                  another transaction unfinished on the host and an unreadable retained-deadman
+                  gate, through Run and ExecutePlan; a control-channel transaction with no host;
+                  Engine.errored given an error wrapping api.ErrRefused.
+          expected_output:
+              assertions: |
+                  errored, no step, HostUnchanged, an unsigned errored envelope, no handler Apply
+                  and no Refused event.
+          references_constraints: [C-25]
+          priority: high
+        - id: AC-64
+          description: |
+              In agent mode a handler's refusal crosses as the refused code with the bare
+              reason, and the controller's error gives the same step Detail as shell mode.
+          inputs:
+              fixture: |
+                  Handle with a registered handler whose Apply refuses; Run in agent mode with
+                  an agent client that returns the refused AgentError, beside the same
+                  refusal in shell mode.
+          expected_output:
+              assertions: |
+                  error code refused, detail the bare reason; the client error wraps
+                  api.ErrRefused and ErrAgent and has the shell-mode text; both runs end
+                  refused, signed, with HostUnchanged, no error and the same step Detail.
+          references_constraints: [C-25]
+          priority: high
 
     depends_on:
         - spec_id: handler-interface

@@ -18,10 +18,8 @@ func applyAgainstRulesD(t *testing.T, rule, onDisk string) (refused bool, detail
 	measuredHost(tp, rule, onDisk)
 	res, err := auditruleset.New().Apply(context.Background(), tp,
 		api.Params{"rule": rule, "persist_file": auditPath}, nil)
-	if err != nil {
-		t.Fatalf("Apply: %v", err)
-	}
-	return !res.Success && strings.Contains(res.Detail, "not applied"), res.Detail
+	refused, detail = applyOutcome(t, res, err)
+	return refused && strings.Contains(detail, "not applied"), detail
 }
 
 // The guard refuses a write when the rules.d files already hold the same

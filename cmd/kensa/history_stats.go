@@ -80,6 +80,10 @@ func writeHistoryStatsText(w io.Writer, st *store.Stats, host, since string) {
 		fmt.Fprintln(w, "          (command_exec, grub, crypto subpolicy) keeps the transaction committed with")
 		fmt.Fprintln(w, "          its other steps restored, and kensa history names the step left in place")
 	}
+	if st.ByStatus["refused"] > 0 {
+		fmt.Fprintln(w, "  refused: a handler declined before changing anything, and the host was confirmed unchanged;")
+		fmt.Fprintln(w, "           nothing was applied, so there is nothing to roll back")
+	}
 }
 
 // statusOrder is the canonical render order for transaction
@@ -88,6 +92,7 @@ func writeHistoryStatsText(w io.Writer, st *store.Stats, host, since string) {
 var statusOrder = []string{
 	"committed",
 	"rolled_back",
+	"refused",
 	"partially_applied",
 	"errored",
 }

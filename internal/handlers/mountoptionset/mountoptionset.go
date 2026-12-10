@@ -177,9 +177,9 @@ func (h *Handler) applyKernel(ctx context.Context, ft kernelio.FileTransport, tr
 	reason, err := identityLoss(fstabPath)
 	switch {
 	case err != nil:
-		return &api.StepResult{Success: false, Detail: fmt.Sprintf("mount_option_set: refusing: cannot read the hard links and extended attributes of %s, so rollback could not be sure to restore it: %v", fstabPath, err)}, nil
+		return nil, fmt.Errorf("mount_option_set: refusing: cannot read the hard links and extended attributes of %s, so rollback could not be sure to restore it: %v: %w", fstabPath, err, api.ErrRefused)
 	case reason != "":
-		return &api.StepResult{Success: false, Detail: fmt.Sprintf("mount_option_set: refusing: %s %s", fstabPath, reason)}, nil
+		return nil, fmt.Errorf("mount_option_set: refusing: %s %s: %w", fstabPath, reason, api.ErrRefused)
 	}
 	content, existed, err := ft.ReadFileIfExists(fstabPath)
 	if err != nil {

@@ -28,6 +28,11 @@ import (
 // → verify pipeline.
 func makeVerifyFixture(t *testing.T) (trustDir, evidencePath, keyID string) {
 	t.Helper()
+	return makeVerifyFixtureFor(t, api.StatusCommitted)
+}
+
+func makeVerifyFixtureFor(t *testing.T, decision api.TransactionStatus) (trustDir, evidencePath, keyID string) {
+	t.Helper()
 	trustDir = t.TempDir()
 
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
@@ -53,7 +58,7 @@ func makeVerifyFixture(t *testing.T) (trustDir, evidencePath, keyID string) {
 		HostID:        "test-host",
 		StartedAt:     time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC),
 		FinishedAt:    time.Date(2026, 5, 10, 12, 0, 5, 0, time.UTC),
-		Decision:      api.StatusCommitted,
+		Decision:      decision,
 		Severity:      "high",
 	}
 	sig, sigKeyID, err := signer.Sign(env)
@@ -328,5 +333,35 @@ func TestRunVerify_RejectsSymlinkInTrustDir(t *testing.T) {
 	exit := runCLI([]string{"verify", "--trust-dir", trustDir, evidencePath})
 	if exit != 1 {
 		t.Errorf("symlinked .pub in trust dir should exit 1; got %d", exit)
+	}
+}
+
+// A refused transaction's envelope is signed like any other and verifies;
+// an unsigned one is not excused as unsigned by design, which only errored
+// and recovered records are.
+//
+// @spec engine-transaction
+// @ac AC-60
+func TestRunVerify_RefusedEnvelope(t *testing.T) {
+	t.Log("// @spec engine-transaction\n// @ac AC-60")
+	trustDir, evidencePath, _ := makeVerifyFixtureFor(t, api.StatusRefused)
+	stdout, _ := captureRunCLI([]string{"verify", "--trust-dir", trustDir, evidencePath}, t)
+	if exit := runCLI([]string{"verify", "--trust-dir", trustDir, evidencePath}); exit != 0 || !strings.Contains(stdout, "VALID") {
+		t.Fatalf("a signed refused envelope did not verify: exit %d, output:\n%s", exit, stdout)
+	}
+
+	data, _ := os.ReadFile(evidencePath)
+	var env api.EvidenceEnvelope
+	if err := json.Unmarshal(data, &env); err != nil {
+		t.Fatal(err)
+	}
+	env.Signature = []byte{}
+	unsigned, _ := json.Marshal(&env)
+	if err := os.WriteFile(evidencePath, unsigned, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr := captureRunCLI([]string{"verify", "--trust-dir", trustDir, evidencePath}, t)
+	if exit := runCLI([]string{"verify", "--trust-dir", trustDir, evidencePath}); exit == 0 || strings.Contains(stdout+stderr, "by design") {
+		t.Errorf("an unsigned refused envelope was accepted or excused: exit %d, output:\n%s%s", exit, stdout, stderr)
 	}
 }

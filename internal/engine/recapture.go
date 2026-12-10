@@ -119,3 +119,17 @@ func findState(states []api.PreState, stepIndex int) *api.PreState {
 	}
 	return nil
 }
+
+// postStates returns the post-states a refusal's confirmation already read
+// back, or reads them now.
+func (e *Engine) postStates(ctx context.Context, transport api.Transport, txn *api.Transaction) []api.PreState {
+	if x := executionOf(ctx); x != nil {
+		x.mu.Lock()
+		post := x.refusalPost
+		x.mu.Unlock()
+		if post != nil {
+			return post
+		}
+	}
+	return e.recapture(ctx, transport, txn)
+}

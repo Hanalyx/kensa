@@ -2,10 +2,12 @@ package grubparameterremove_test
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
 	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/bootguard"
 	"github.com/Hanalyx/kensa/internal/engine"
 	"github.com/Hanalyx/kensa/internal/handlers/grubparameterremove"
 )
@@ -102,14 +104,27 @@ func TestApply_RefusesNonArmableHost(t *testing.T) {
 	tp := engine.NewFakeTransport()
 	h := grubparameterremove.New()
 	res, err := h.Apply(context.Background(), tp, api.Params{"key": "systemd.confirm_spawn"}, nil)
-	if err != nil {
-		t.Fatalf("Apply returned error (want StepResult Success=false): %v", err)
+	if res != nil {
+		t.Errorf("expected a refusal with no StepResult on a non-armable host; got %+v", res)
 	}
-	if res.Success {
-		t.Errorf("expected Success=false on a non-armable host; detail=%s", res.Detail)
+	if !errors.Is(err, api.ErrRefused) {
+		t.Fatalf("expected a refusal before any change on a non-armable host; err=%v", err)
+	}
+	if reason := strings.TrimSuffix(err.Error(), ": "+api.ErrRefused.Error()); !strings.Contains(reason, "refusing to arm") {
+		t.Errorf("refusal should say it will not arm; got %q", reason)
 	}
 	if anyRunContains(tp.Runs, "grubby --add-kernel") || anyRunContains(tp.Runs, "kensa-bootguard-confirm") {
 		t.Errorf("must not arm on a non-armable host; runs=%v", tp.Runs)
+	}
+	// The refusal rests on the handler: no pre-state is read back for a
+	// grub step. So the commands Apply ran before refusing must be exactly
+	// the read-only arm-ability probes CheckArmable runs on its own.
+	probe := engine.NewFakeTransport()
+	if _, err := bootguard.CheckArmable(context.Background(), probe); err != nil {
+		t.Fatalf("CheckArmable: %v", err)
+	}
+	if strings.Join(tp.Runs, "\n") != strings.Join(probe.Runs, "\n") {
+		t.Errorf("Apply ran more than the arm-ability probes before refusing:\n got  %q\n want %q", tp.Runs, probe.Runs)
 	}
 }
 

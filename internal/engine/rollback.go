@@ -520,6 +520,14 @@ func (e *Engine) rollbackStoreChecks(ctx context.Context, transport api.Transpor
 		return nil, nil, nil, nil, nil, &AlreadyRestoredError{TransactionID: record.ID, Status: record.Status}
 	}
 
+	// A refused transaction changed nothing: its handler declined before any
+	// change and the engine confirmed the host unchanged. There is nothing
+	// to roll back, and a rollback that restored nothing must not read as a
+	// success, so it is refused before any change.
+	if record.Status == api.StatusRefused {
+		return nil, nil, nil, nil, nil, &NothingAppliedError{TransactionID: record.ID}
+	}
+
 	// A runtime-residue outcome is final; see ResidueRecordedError.
 	if rs, ok := e.store.(runtimeResidueStore); ok {
 		standing, err := rs.RuntimeResidueStanding(ctx, record.ID)
@@ -939,6 +947,17 @@ func (e *AlreadyRestoredError) Error() string {
 		return fmt.Sprintf("manual rollback refused before any change: transaction %s (%s) has every restorable step it applied already restored, by its run's own rollback or an earlier manual rollback%s; rollbacks of older transactions may have run since, and restoring those steps again could put their changes back; nothing was changed; check the host with kensa check, and remediate it again if it needs this change", e.TransactionID, e.Status, remains)
 	}
 	return fmt.Sprintf("manual rollback refused before any change: transaction %s is already %s, so its pre-state was written back; rollbacks of older transactions may have run since, and writing it again could put their changes back; nothing was changed; check the host with kensa check, and remediate it again if it needs this change", e.TransactionID, e.Status)
+}
+
+// NothingAppliedError refuses a manual rollback of a refused transaction:
+// it was refused before it changed the host, so there is nothing to roll
+// back.
+type NothingAppliedError struct {
+	TransactionID uuid.UUID
+}
+
+func (e *NothingAppliedError) Error() string {
+	return fmt.Sprintf("manual rollback refused before any change: transaction %s was refused before it changed the host, so there is nothing to roll back; nothing was changed", e.TransactionID)
 }
 
 // ResidueRecordedError refuses, before any change, a manual rollback of a

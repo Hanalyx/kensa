@@ -45,6 +45,12 @@ const (
 	// the host is NOT yet in the target runtime state.
 	Staged EventKind = "staged"
 
+	// Refused fires when a transaction reaches [StatusRefused]: a handler
+	// declined before changing anything, so nothing was applied and no
+	// rollback ran. [Event.Data] is a [RefusedData]. A transaction that
+	// reaches StatusRefused publishes no [RolledBack] event.
+	Refused EventKind = "refused"
+
 	// DriftDetected is an OpenWatch-owned signal: Kensa has no scheduler
 	// and never emits it. OpenWatch computes drift over the transaction
 	// log. Defined here only as shared vocabulary; slated to move to
@@ -175,6 +181,15 @@ type StagedData struct {
 	RuleID string
 	// Detail is a human-readable summary of why the change was staged
 	// (e.g. "audit config immutable; reboot required to load").
+	Detail string
+}
+
+// RefusedData is the [Event.Data] payload for a [Refused] event.
+type RefusedData struct {
+	// RuleID is the canonical rule the transaction implements.
+	RuleID string
+	// Detail is the handler's reason, the same text as the refused step's
+	// Detail.
 	Detail string
 }
 

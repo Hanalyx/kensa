@@ -1,6 +1,6 @@
 spec:
     id: evidence-envelope
-    version: 0.3.0
+    version: 0.4.0
     status: draft
     tier: 1
 
@@ -112,7 +112,7 @@ spec:
               Decision, Severity, PostStateBundle, FrameworkRefs, SigningKeyID
               and Signature. The permitted Decision values are committed,
               rolled_back, partially_applied, errored, rollback_failed,
-              recovered and staged. This criterion adds no API fields or statuses; check the
+              recovered, staged and refused. This criterion adds no API fields or statuses; check the
               actual struct and wire tags, including optional field behavior.
           references_constraints: [C-01, C-03]
           priority: critical

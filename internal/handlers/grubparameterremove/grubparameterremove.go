@@ -72,10 +72,8 @@ func (h *Handler) Apply(ctx context.Context, transport api.Transport, params api
 		return nil, fmt.Errorf("grub_parameter_remove: arm-ability probe: %w", err)
 	}
 	if !dec.Armable {
-		return &api.StepResult{
-			Success: false,
-			Detail:  fmt.Sprintf("grub_parameter_remove: refusing to arm on this host: %v", dec.Refusals),
-		}, nil
+		// A refusal before any change: CheckArmable only reads the host.
+		return nil, fmt.Errorf("grub_parameter_remove: refusing to arm on this host: %v: %w", dec.Refusals, api.ErrRefused)
 	}
 
 	// Install the confirm unit FIRST, then arm the one-shot. Fail-safe ordering:
