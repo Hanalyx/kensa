@@ -141,6 +141,33 @@ func TestStreamScanWriter_SummaryTally(t *testing.T) {
 	})
 }
 
+// A refusal counts in its verdict's bucket and is named there, and a
+// second row for a refused rule moves it out of that count too.
+//
+// @spec remediation-outcome
+// @ac AC-10
+func TestStreamScanWriter_RefusalCountsInItsVerdict(t *testing.T) {
+	t.Run("remediation-outcome/AC-10", func(t *testing.T) {
+		var buf bytes.Buffer
+		w := NewStreamScanWriter(&buf, false, streamRules())
+		w.Update(progress.Update{Kind: progress.RuleChecked, RuleID: "rule-a", Refused: true})
+		w.Update(progress.Update{Kind: progress.RuleChecked, RuleID: "rule-b", Errored: true, Refused: true})
+		w.Update(progress.Update{Kind: progress.RuleChecked, RuleID: "rule-d"})
+		summary := func() string {
+			buf.Reset()
+			w.Summary()
+			return buf.String()
+		}
+		if got, want := summary(), "0 passed, 2 failed (1 refused, host unchanged), 1 errored (1 refused, host unchanged)  (of 3)"; !strings.Contains(got, want) {
+			t.Errorf("summary %q, want %q", got, want)
+		}
+		w.Update(progress.Update{Kind: progress.RuleChecked, RuleID: "rule-a", Errored: true})
+		if got, want := summary(), "0 passed, 1 failed, 2 errored (1 refused, host unchanged)  (of 3)"; !strings.Contains(got, want) {
+			t.Errorf("after a second row: summary %q, want %q", got, want)
+		}
+	})
+}
+
 // nonEmptyLines splits s into lines and drops blank ones (the writer emits a
 // leading blank line before Summary; row assertions ignore blanks).
 func nonEmptyLines(s string) []string {

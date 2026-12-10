@@ -208,11 +208,13 @@ channel; the rows *are* the text result, on stdout.
 - A full-width `Host:` banner, then a `Platform:` line, then one indented row
   per rule. There is no column-header row.
 - Columns are `STATUS  SEVERITY  RULE-ID  DESCRIPTION`, with a trailing detail
-  appended on `FAIL` / `ERROR` / `SKIP` rows.
+  appended on `FAIL` / `ERROR` / `SKIP` / `REFUSED` rows.
 - `STATUS` is `PASS` / `FAIL` / `ERROR` / `SKIP`. `remediate` adds `FIXED`
   (remediated this run and verified by the rule's check), `STAGED` and
   `REFUSED` (the handler refused before changing anything; the host is
-  unchanged, the rule still fails, and the row gives the reason);
+  unchanged, the rule still fails, and the row gives the reason; a refusal
+  after a check that could not run is an `ERROR` row that gives the reason
+  and says the verdict is not known);
   `PASS` there means already compliant. On `remediate` each row follows the
   rule's outcome (below). A rule whose pass no longer holds after the last
   rule gets a second row, and the tally counts the rule once, by its
@@ -221,7 +223,9 @@ channel; the rows *are* the text result, on stdout.
 - `STATUS` and `SEVERITY` are colored **only when stdout is a terminal**;
   redirected or piped output is plain text with no escape sequences.
 - The tally lists only the non-zero outcomes and ends with `(of N)`; it adds a
-  `skipped` (and `error`) count when any rule is skipped or errors.
+  `skipped` (and `error`) count when any rule is skipped or errors. A
+  refusal counts as failed or errored and is named there, as in
+  `2 failed (2 refused, host unchanged)`.
 - `-v, --verbose` (text only) expands the compacted PASSED list.
 - `-q, --quiet` suppresses the default output entirely; errors still go
   to stderr.

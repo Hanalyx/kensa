@@ -67,13 +67,15 @@ func (textRemediationWriter) Format() string { return "text" }
 //	         re-run after a later rule in the run may have changed the host)
 //	error    errors, which include a commit the rule's check did not
 //	         verify, a pass whose check could not run again after a later
-//	         rule, and a rule with no outcome
+//	         rule, a refusal after a check that could not run (named in
+//	         parentheses as refused, host unchanged), and a rule with no
+//	         outcome
 //	skipped  skipped
 //
 // A row revised after a later rule, and a refused row, prints the
 // outcome's Detail, which says why.
 func (textRemediationWriter) WriteRemediationResult(w io.Writer, hostID string, rules []*api.Rule, result *api.RemediationResult) error {
-	applied, alreadyCompliant, staged, rolledBack, refused, stopped, revisedFail, errs, skipped := 0, 0, 0, 0, 0, 0, 0, 0, 0
+	applied, alreadyCompliant, staged, rolledBack, refused, stopped, revisedFail, errs, refusedErrs, skipped := 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
 	if _, err := fmt.Fprintf(w, "Remediation results for %s:\n\n", hostID); err != nil {
 		return err
 	}
@@ -134,6 +136,9 @@ func (textRemediationWriter) WriteRemediationResult(w io.Writer, hostID string, 
 			}
 		default:
 			errs++
+			if txr.Status == api.StatusRefused {
+				refusedErrs++
+			}
 			row = "error: " + remediationAction(&txr)
 		}
 		// A skip's transaction error is the legacy record of why it was
@@ -148,8 +153,12 @@ func (textRemediationWriter) WriteRemediationResult(w io.Writer, hostID string, 
 			return err
 		}
 	}
-	_, err := fmt.Fprintf(w, "\n  %d applied, %d already-compliant, %d staged (reboot required), %d rolled_back, %d refused (host unchanged), %d stopped (host unchanged), %d failed after a later rule, %d errors, %d skipped\n",
-		applied, alreadyCompliant, staged, rolledBack, refused, stopped, revisedFail, errs, skipped)
+	errCell := fmt.Sprintf("%d errors", errs)
+	if refusedErrs > 0 {
+		errCell += fmt.Sprintf(" (%d refused, host unchanged)", refusedErrs)
+	}
+	_, err := fmt.Fprintf(w, "\n  %d applied, %d already-compliant, %d staged (reboot required), %d rolled_back, %d refused (host unchanged), %d stopped (host unchanged), %d failed after a later rule, %s, %d skipped\n",
+		applied, alreadyCompliant, staged, rolledBack, refused, stopped, revisedFail, errCell, skipped)
 	return err
 }
 

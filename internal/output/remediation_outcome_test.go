@@ -67,7 +67,7 @@ func TestTextRemediationTallyCountsEachRuleOnceByVerdict(t *testing.T) {
 			t.Fatal(err)
 		}
 		out := buf.String()
-		const tally = "1 applied, 1 already-compliant, 1 staged (reboot required), 1 rolled_back, 1 refused (host unchanged), 1 stopped (host unchanged), 2 failed after a later rule, 7 errors, 1 skipped"
+		const tally = "1 applied, 1 already-compliant, 1 staged (reboot required), 1 rolled_back, 1 refused (host unchanged), 1 stopped (host unchanged), 2 failed after a later rule, 7 errors (1 refused, host unchanged), 1 skipped"
 		if !strings.Contains(out, tally) {
 			t.Fatalf("tally:\n%s\nwant %q", out, tally)
 		}

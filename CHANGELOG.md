@@ -37,8 +37,11 @@ any pair).
   transactions is not offered for rollback. A refused rule's outcome is
   `fail` after a failing check (the host is unchanged and the rule still
   fails), with the refusal as its detail; `kensa remediate` shows it as a
-  `REFUSED` row with the reason and counts it as `refused (host
-  unchanged)`. `kensa history --stats` lists `refused`, and the PDF
+  `REFUSED` row with the reason and counts it among the failures, as
+  `2 failed (2 refused, host unchanged)`. After a check that could not
+  run, the outcome is `error`; its row gives the reason and says the
+  verdict is not known, and the tally counts it among the errors the same
+  way. `kensa history --stats` lists `refused`, and the PDF
   remediation summary counts it.
 
 - **A skipped outcome says why it was skipped.** `api.RuleOutcome` gains a

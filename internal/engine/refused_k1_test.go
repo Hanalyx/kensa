@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -38,9 +39,18 @@ func (journalClearFailStore) ClearJournalEntry(context.Context, uuid.UUID) error
 	return errors.New("induced: the journal entry could not be cleared")
 }
 
-// plainStore offers only the engine.Store methods: no resolution record,
-// no journal.
-type plainStore struct{ engine.Store }
+// plainStore offers the engine only the engine.Store methods: no
+// resolution record, no journal. db is the store underneath, which the test
+// reads the stored record back through.
+type plainStore struct {
+	engine.Store
+	db *store.SQLite
+}
+
+func newPlainStore(t *testing.T) engine.Store {
+	db := openStore(t)
+	return plainStore{Store: db, db: db}
+}
 
 // failSecondSigner signs once, then fails: the result cannot be recorded,
 // and its errored evidence cannot be re-signed either.
@@ -136,7 +146,7 @@ func TestRefused_K1HoldsOnEveryTerminalPath(t *testing.T) {
 		{name: "journal entry cannot be cleared", txn: one(true, "fixture_set"), handlers: refuser("fixture_set", true),
 			store: func(t *testing.T) engine.Store { return journalClearFailStore{openStore(t)} }, want: api.StatusRefused},
 		{name: "store with no resolution record or journal", txn: one(true, "fixture_set"), handlers: refuser("fixture_set", true),
-			store: func(t *testing.T) engine.Store { return plainStore{openStore(t)} }, want: api.StatusRefused},
+			store: newPlainStore, want: api.StatusRefused},
 		{name: "refusal over the agent wire", txn: one(true, "fixture_set"),
 			handlers: func() []api.Handler {
 				return []api.Handler{&engine.FakeHandler{HandlerName: "fixture_set", IsCapturable: true}}
@@ -176,9 +186,19 @@ func TestRefused_K1HoldsOnEveryTerminalPath(t *testing.T) {
 			if res.Status != p.want {
 				t.Fatalf("status %s (error %v), want %s", res.Status, res.Error, p.want)
 			}
-			// The stored record says what the call returned, where one
-			// was stored and can be read back.
-			if r, ok := store.(recordReader); ok {
+			// The stored record says what the call returned. Only a store
+			// that cannot record the result has none to read back.
+			var r recordReader
+			switch s := store.(type) {
+			case plainStore:
+				r = s.db
+			case recordReader:
+				r = s
+			case persistFailStore:
+			default:
+				t.Fatalf("no way to read back the record stored in %T", store)
+			}
+			if r != nil {
 				rec, err := r.Get(context.Background(), txn.ID)
 				if err != nil {
 					t.Fatalf("read the stored record: %v", err)
@@ -186,7 +206,10 @@ func TestRefused_K1HoldsOnEveryTerminalPath(t *testing.T) {
 				if rec.Status != res.Status {
 					t.Errorf("stored status %s, returned %s", rec.Status, res.Status)
 				}
-				if rec.Envelope != nil && res.Envelope != nil && (rec.Envelope.Decision != res.Envelope.Decision || string(rec.Envelope.Signature) != string(res.Envelope.Signature)) {
+				switch {
+				case rec.Envelope == nil || res.Envelope == nil:
+					t.Errorf("stored envelope %+v, returned %+v; want both", rec.Envelope, res.Envelope)
+				case rec.Envelope.Decision != res.Envelope.Decision || string(rec.Envelope.Signature) != string(res.Envelope.Signature):
 					t.Errorf("stored envelope (%s) is not the returned one (%s)", rec.Envelope.Decision, res.Envelope.Decision)
 				}
 			}
@@ -282,7 +305,8 @@ func TestRefused_ReadBackWithInvalidUTF8IsNotMatchedThroughJSON(t *testing.T) {
 // record is stored stays refused: the call returns the stored record, the
 // same status and the same signed envelope, with no error, and the failure
 // is reported as a warning. The entry left behind holds nothing: no
-// unfinished work on the host, nothing to recover.
+// unfinished work on the host, nothing to recover, no newer transaction to
+// restore, and nothing prune keeps.
 //
 // @spec engine-transaction
 // @ac AC-61
@@ -329,5 +353,36 @@ func TestRefused_JournalClearFailureIsAWarning(t *testing.T) {
 	}
 	if len(open) != 0 || len(recoverable) != 0 || len(unfinished) != 0 {
 		t.Errorf("the entry left behind holds the host: %d open, %d recoverable, %d unfinished", len(open), len(recoverable), len(unfinished))
+	}
+
+	// A later refusal on the same host leaves an entry too. Neither is a
+	// newer transaction with steps to restore for the other, and prune
+	// deletes both with their records instead of keeping them as held.
+	later := applyFailTxn(true, "fixture_set")
+	later.HostID = "h"
+	if r := runRefusalWith(t, engine.NewFakeTransport(), st, realSigner(t), later, nil, refusingHandler("fixture_set", true)).res; r.Status != api.StatusRefused {
+		t.Fatalf("later refusal: status %s, error %v", r.Status, r.Error)
+	}
+	if _, err := st.LoadJournalEntry(context.Background(), later.ID); err != nil {
+		t.Fatalf("fixture: the later refusal left no journal entry: %v", err)
+	}
+	newer, err := st.NewerJournalEntries(context.Background(), txn.ID, []string{"h"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(newer) != 0 {
+		t.Errorf("the later refusal's entry counts as a newer transaction to restore: %v", newer)
+	}
+	report, err := st.PruneSessions(context.Background(), time.Now().Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.TransactionsDeleted != 2 || report.UnresolvedTransactionsRetained != 0 || report.DeadmanTransactionsRetained != 0 || report.UnfinishedRestorationsRetained != 0 {
+		t.Errorf("prune: %+v; want both refusals deleted and none retained", report)
+	}
+	for _, id := range []uuid.UUID{txn.ID, later.ID} {
+		if _, err := st.LoadJournalEntry(context.Background(), id); err == nil {
+			t.Errorf("prune left the journal entry of %s", id)
+		}
 	}
 }

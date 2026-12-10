@@ -40,16 +40,23 @@ type StreamScanWriter struct {
 	pass    int
 	fixed   int
 	staged  int
-	refused int
 	fail    int
 	errored int
 	skipped int
+
+	// refusedFail and refusedErr count the refusals inside fail and
+	// errored, so the summary can name them.
+	refusedFail int
+	refusedErr  int
 
 	// counted holds the tally bucket each rule was last counted in. A
 	// second row for the same rule revises the first (remediate re-checks
 	// its passes after the last rule), so the rule moves bucket rather
 	// than being counted twice.
 	counted map[string]*int
+	// countedRefusal holds the refusal count a rule was last counted in,
+	// if any, so a revision moves it too.
+	countedRefusal map[string]*int
 }
 
 // NewStreamScanWriter builds a writer over w. color enables ANSI styling
@@ -124,7 +131,7 @@ func (s *StreamScanWriter) Update(u progress.Update) {
 	}
 
 	var statusCell string
-	var bucket *int
+	var bucket, refusal *int
 	switch {
 	case u.Skipped:
 		bucket = &s.skipped
@@ -132,6 +139,9 @@ func (s *StreamScanWriter) Update(u progress.Update) {
 	case u.Errored:
 		bucket = &s.errored
 		statusCell = s.status("ERROR", sgrRed)
+		if u.Refused {
+			refusal = &s.refusedErr
+		}
 	case u.Fixed:
 		bucket = &s.fixed
 		statusCell = s.status("FIXED", sgrGreen)
@@ -139,7 +149,9 @@ func (s *StreamScanWriter) Update(u progress.Update) {
 		bucket = &s.staged
 		statusCell = s.status("STAGED", sgrYellow)
 	case u.Refused:
-		bucket = &s.refused
+		// A fail: the rule still fails, and the host is unchanged.
+		bucket = &s.fail
+		refusal = &s.refusedFail
 		statusCell = s.status("REFUSED", sgrYellow)
 	case u.OK:
 		bucket = &s.pass
@@ -150,12 +162,20 @@ func (s *StreamScanWriter) Update(u progress.Update) {
 	}
 	if s.counted == nil {
 		s.counted = make(map[string]*int)
+		s.countedRefusal = make(map[string]*int)
 	}
 	if prev, ok := s.counted[u.RuleID]; ok && u.RuleID != "" {
 		*prev--
+		if r := s.countedRefusal[u.RuleID]; r != nil {
+			*r--
+		}
 	}
 	*bucket++
 	s.counted[u.RuleID] = bucket
+	if refusal != nil {
+		*refusal++
+	}
+	s.countedRefusal[u.RuleID] = refusal
 
 	detail := ""
 	if !u.OK && u.Detail != "" {
@@ -169,7 +189,7 @@ func (s *StreamScanWriter) Update(u progress.Update) {
 
 // Summary prints the trailing tally line after all rows.
 func (s *StreamScanWriter) Summary() {
-	total := s.pass + s.fixed + s.staged + s.refused + s.fail + s.errored + s.skipped
+	total := s.pass + s.fixed + s.staged + s.fail + s.errored + s.skipped
 	fmt.Fprintf(s.w, "\n  %s passed", s.paint(sgrGreen, fmt.Sprintf("%d", s.pass)))
 	if s.fixed > 0 {
 		fmt.Fprintf(s.w, ", %s fixed", s.paint(sgrGreen, fmt.Sprintf("%d", s.fixed)))
@@ -177,12 +197,15 @@ func (s *StreamScanWriter) Summary() {
 	if s.staged > 0 {
 		fmt.Fprintf(s.w, ", %s staged (reboot required)", s.paint(sgrYellow, fmt.Sprintf("%d", s.staged)))
 	}
-	if s.refused > 0 {
-		fmt.Fprintf(s.w, ", %s refused (host unchanged)", s.paint(sgrYellow, fmt.Sprintf("%d", s.refused)))
-	}
 	fmt.Fprintf(s.w, ", %s failed", s.failCount())
+	if s.refusedFail > 0 {
+		fmt.Fprintf(s.w, " (%d refused, host unchanged)", s.refusedFail)
+	}
 	if s.errored > 0 {
 		fmt.Fprintf(s.w, ", %s errored", s.paint(sgrRed, fmt.Sprintf("%d", s.errored)))
+		if s.refusedErr > 0 {
+			fmt.Fprintf(s.w, " (%d refused, host unchanged)", s.refusedErr)
+		}
 	}
 	if s.skipped > 0 {
 		fmt.Fprintf(s.w, ", %s skipped", s.paint(sgrDim, fmt.Sprintf("%d", s.skipped)))
