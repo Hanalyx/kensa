@@ -710,16 +710,17 @@ any pair).
   its rollback reached the host`; `ran and did not restore`; or `completion
   unknown; whether it was restored is not known`. A step with no rollback
   handler or no captured pre-state is listed as not sent. `kensa recover`
-  names in the same words each step it did not restore whose rollback
-  completed; a step whose completion was lost is named with the acknowledgment
-  that resumes it. Before, `--start` and
+  names in the same words each step it did not restore, except a step whose
+  completion was lost, which it names with the acknowledgment that resumes
+  it. Before, `--start` and
   `--txn` named only the first failed step, though the other steps' rollbacks
   had run. A rollback command refused because Kensa's own SSH transport or
   agent client had already been closed is now reported as not sent, when no
-  other command of that step's rollback had started; one that ran and was then
-  refused reads as ran and did not restore. Either way the step is neither
-  restored nor partly restored, whatever its handler then reported, so no
-  runtime residue is recorded for it and a later rollback may retry it. A
+  other command of that step's rollback had started, and as ran and did not
+  restore when one had, whatever error or result its handler then returned.
+  Neither is restored or partly restored, even when the handler reported a
+  success or a partial, so no runtime residue or kept outputs are recorded for
+  the step and a later rollback may retry it. A
   not-sent command no longer
   records the host's completion as unknown, and a refused compensation after a
   failed remediation leaves its step pending, so a later rollback runs it. A
