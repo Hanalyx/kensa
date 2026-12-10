@@ -190,7 +190,7 @@ func classifyStep(rr *api.RollbackResult, err error, unknown, unacknowledged, cl
 	case refused > 0:
 		// What the handler says it restored, wholly or in part, may never
 		// have reached the host: the result is neither a success nor a
-		// partial, so no runtime residue is recorded and a retry is allowed.
+		// partial, so no runtime residue is recorded.
 		// A restoration the handler reported is named as its report, not
 		// confirmed.
 		out := *rr

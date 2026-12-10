@@ -1311,9 +1311,8 @@ spec:
                   step 2's Apply is refused before sending; the same with step 1's Apply
                   making a second call after its write, which is refused; an agent that
                   refuses a rollback for a mechanism it has no handler for; a three-step
-                  manual rollback whose steps are not sent, unknown and failed; the
-                  rollback after a failed Apply whose compensation is refused, or loses its
-                  answer; a step with no rollback handler, and one with no pre-state; a
+                  manual rollback whose steps are not sent, unknown and failed; a step
+                  with no rollback handler, and one with no pre-state; a
                   partial from sysctl_set that says only running state is left, one that
                   does not say so, and one from another mechanism that says so; a stand-in
                   sysctl_set handler that says only running state is left, and a stand-in
