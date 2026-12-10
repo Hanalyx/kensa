@@ -25,9 +25,9 @@ func (h refusingWireHandler) Apply(context.Context, api.Transport, api.Params, *
 // the engine the same step Detail as in shell mode.
 //
 // @spec engine-transaction
-// @ac AC-64
+// @ac AC-66
 func TestDispatchApply_RefusalCrossesAsRefused(t *testing.T) {
-	t.Log("// @spec engine-transaction\n// @ac AC-64")
+	t.Log("// @spec engine-transaction\n// @ac AC-66")
 	const reason = "wire_refuser: refusing: /etc/wire.conf carries extended attributes (user.x)"
 	h := refusingWireHandler{name: "wire_refuser", reason: reason}
 	handler.Default().Register(h)

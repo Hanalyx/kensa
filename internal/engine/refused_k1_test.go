@@ -85,9 +85,9 @@ func (deadmanClearFailStore) ClearDeadman(context.Context, uuid.UUID) error {
 // the status it names and publishes no Refused event.
 //
 // @spec engine-transaction
-// @ac AC-61
+// @ac AC-63
 func TestRefused_K1HoldsOnEveryTerminalPath(t *testing.T) {
-	t.Log("// @spec engine-transaction\n// @ac AC-61")
+	t.Log("// @spec engine-transaction\n// @ac AC-63")
 	type path struct {
 		name      string
 		txn       func() *api.Transaction
@@ -248,9 +248,9 @@ func TestRefused_K1HoldsOnEveryTerminalPath(t *testing.T) {
 // so the refusal is confirmed and not reported as a read-back that differs.
 //
 // @spec engine-transaction
-// @ac AC-60
+// @ac AC-62
 func TestRefused_PlanThroughJSONIsConfirmed(t *testing.T) {
-	t.Log("// @spec engine-transaction\n// @ac AC-60")
+	t.Log("// @spec engine-transaction\n// @ac AC-62")
 	h := refusingHandler("fixture_set", true)
 	h.CapturePreState.Data["lines"] = []string{"a", "b"}
 	r := handler.NewRegistry()
@@ -287,9 +287,9 @@ func TestRefused_PlanThroughJSONIsConfirmed(t *testing.T) {
 // equal: the comparison is of the encodings, not of decoded values.
 //
 // @spec engine-transaction
-// @ac AC-61
+// @ac AC-63
 func TestRefused_ReadBackWithInvalidUTF8IsNotMatchedThroughJSON(t *testing.T) {
-	t.Log("// @spec engine-transaction\n// @ac AC-61")
+	t.Log("// @spec engine-transaction\n// @ac AC-63")
 	h := &driftingHandler{FakeHandler: refusingHandler("fixture_set", true), stable: 1}
 	h.CapturePreState.Data["prior"] = "�"
 	h.drifted = map[string]any{"prior": "\xff"}
@@ -309,9 +309,9 @@ func TestRefused_ReadBackWithInvalidUTF8IsNotMatchedThroughJSON(t *testing.T) {
 // restore, and nothing prune keeps.
 //
 // @spec engine-transaction
-// @ac AC-61
+// @ac AC-63
 func TestRefused_JournalClearFailureIsAWarning(t *testing.T) {
-	t.Log("// @spec engine-transaction\n// @ac AC-61")
+	t.Log("// @spec engine-transaction\n// @ac AC-63")
 	var logged bytes.Buffer
 	prev := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
@@ -347,7 +347,7 @@ func TestRefused_JournalClearFailureIsAWarning(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	unfinished, err := st.UnfinishedOn(context.Background(), []string{"h"}, uuid.Nil)
+	unfinished, err := st.UnfinishedOn(context.Background(), store.HostNames("h"), uuid.Nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -366,7 +366,7 @@ func TestRefused_JournalClearFailureIsAWarning(t *testing.T) {
 	if _, err := st.LoadJournalEntry(context.Background(), later.ID); err != nil {
 		t.Fatalf("fixture: the later refusal left no journal entry: %v", err)
 	}
-	newer, err := st.NewerJournalEntries(context.Background(), txn.ID, []string{"h"})
+	newer, err := st.NewerJournalEntries(context.Background(), txn.ID, store.HostNames("h"))
 	if err != nil {
 		t.Fatal(err)
 	}

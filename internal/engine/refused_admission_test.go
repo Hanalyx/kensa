@@ -63,7 +63,7 @@ func (f *admissionFixture) txn(host string) *api.Transaction {
 func (f *admissionFixture) unfinishedOn(t *testing.T, host string) {
 	t.Helper()
 	txn := f.txn(host)
-	if err := f.e.prepare(f.ctx, txn, []api.PreState{{StepIndex: 0, Mechanism: f.h.Name(), Capturable: true, Data: map[string]interface{}{"fake": true}}}, nil, FakeObservedIdentity(FakeTargetIdentity)); err != nil {
+	if err := f.e.prepare(f.ctx, txn, []api.PreState{{StepIndex: 0, Mechanism: f.h.Name(), Capturable: true, Data: map[string]interface{}{"fake": true}}}, store.HostKeys{}, FakeObservedIdentity(FakeTargetIdentity)); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -112,9 +112,9 @@ func (f *admissionFixture) plan(t *testing.T, host string) *api.Plan {
 // retained-deadman gates, through ExecutePlan.
 //
 // @spec engine-transaction
-// @ac AC-63
+// @ac AC-65
 func TestRefused_AdmissionRefusalsStayErrored(t *testing.T) {
-	t.Log("// @spec engine-transaction\n// @ac AC-63")
+	t.Log("// @spec engine-transaction\n// @ac AC-65")
 	t.Run("another transaction unfinished on the host", func(t *testing.T) {
 		f := newAdmissionFixture(t, "owned", nil)
 		f.unfinishedOn(t, "h")
@@ -180,9 +180,9 @@ func (unclearableStore) ClearDeadman(context.Context, uuid.UUID) error {
 // kept and the refusal is withdrawn: refused never reports a timer in doubt.
 //
 // @spec engine-transaction
-// @ac AC-61
+// @ac AC-63
 func TestRefused_TimerInDoubtWithdrawsTheRefusal(t *testing.T) {
-	t.Log("// @spec engine-transaction\n// @ac AC-61")
+	t.Log("// @spec engine-transaction\n// @ac AC-63")
 	for _, tc := range []struct {
 		name  string
 		timer DeadmanArmer

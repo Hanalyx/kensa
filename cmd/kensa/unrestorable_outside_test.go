@@ -142,7 +142,7 @@ func sessionWith(t *testing.T, dbPath, host string, older []*api.TransactionResu
 // @ac AC-24
 func TestRollback_AMemberOutsideThePlanWithAStepNoRollbackRestoresIsNamed(t *testing.T) {
 	t.Run("cli-rollback-session-aware/AC-24", func(t *testing.T) {})
-	t.Run("engine-transaction/AC-62", func(t *testing.T) {})
+	t.Run("engine-transaction/AC-64", func(t *testing.T) {})
 	const host = "fixture.invalid"
 	ctx := context.Background()
 	fail := func(name string) *engine.FakeHandler {

@@ -40,9 +40,9 @@ func (f *gateFixture) refuse(t *testing.T, host, mechanism string) *api.Transact
 // changed nothing, so it is no newer change the rollback could write over.
 //
 // @spec engine-transaction
-// @ac AC-62
+// @ac AC-64
 func TestRefused_ManualRollbackIsRefusedBeforeAnyChange(t *testing.T) {
-	t.Log("// @spec engine-transaction\n// @ac AC-62")
+	t.Log("// @spec engine-transaction\n// @ac AC-64")
 	f := newGateFixture(t, "fake_refuse")
 	older := f.commit(t, "web1", "fake_refuse")
 	refused := f.refuse(t, "web1", "fake_refuse")
@@ -86,9 +86,9 @@ func TestRefused_ManualRollbackIsRefusedBeforeAnyChange(t *testing.T) {
 // does. An older rollback on the same host is not held by it.
 //
 // @spec engine-transaction
-// @ac AC-62
+// @ac AC-64
 func TestRefused_UncapturableRefusalHoldsNoOlderRollback(t *testing.T) {
-	t.Log("// @spec engine-transaction\n// @ac AC-62")
+	t.Log("// @spec engine-transaction\n// @ac AC-64")
 	f := newUnrestorableFixture(t, map[string]map[string]interface{}{
 		"file_permissions": {"files": []interface{}{map[string]interface{}{"path": "/boot/grub2/grub.cfg", "mode": "0600"}}},
 	}, "grub_parameter_set")
@@ -103,9 +103,9 @@ func TestRefused_UncapturableRefusalHoldsNoOlderRollback(t *testing.T) {
 // rollback, and a session rollback lists only the committed member.
 //
 // @spec engine-transaction
-// @ac AC-62
+// @ac AC-64
 func TestRefused_SessionsOfferNothingToRollBack(t *testing.T) {
-	t.Log("// @spec engine-transaction\n// @ac AC-62")
+	t.Log("// @spec engine-transaction\n// @ac AC-64")
 	f := newGateFixture(t, "fake_cap", "fake_refuse")
 	session := func(members ...*api.TransactionRecord) uuid.UUID {
 		id := uuid.New()

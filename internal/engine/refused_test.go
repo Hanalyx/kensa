@@ -13,6 +13,7 @@ import (
 	"github.com/Hanalyx/kensa/internal/completion"
 	"github.com/Hanalyx/kensa/internal/engine"
 	"github.com/Hanalyx/kensa/internal/handler"
+	"github.com/Hanalyx/kensa/internal/store"
 )
 
 // fixtureReason is a refusal reason in the form the converted handlers use.
@@ -142,9 +143,9 @@ func requireK1(t *testing.T, res *api.TransactionResult) {
 // state Kensa captures and one whose state it cannot capture.
 //
 // @spec engine-transaction
-// @ac AC-60
+// @ac AC-62
 func TestRefused_FirstStepRefusalIsRefused(t *testing.T) {
-	t.Run("engine-transaction/AC-60", func(t *testing.T) {
+	t.Run("engine-transaction/AC-62", func(t *testing.T) {
 		for _, capturable := range []bool{true, false} {
 			t.Run(fmt.Sprintf("capturable=%v", capturable), func(t *testing.T) {
 				signer := realSigner(t)
@@ -207,7 +208,7 @@ func TestRefused_FirstStepRefusalIsRefused(t *testing.T) {
 				if entries, err := st.LoadRecoverableJournalEntries(ctx); err != nil || len(entries) != 0 {
 					t.Errorf("recoverable journal entries %d err %v, want none", len(entries), err)
 				}
-				if unfinished, err := st.UnfinishedOn(ctx, []string{txn.HostID}, [16]byte{}); err != nil || len(unfinished) != 0 {
+				if unfinished, err := st.UnfinishedOn(ctx, store.HostNames(txn.HostID), [16]byte{}); err != nil || len(unfinished) != 0 {
 					t.Errorf("unfinished %v err %v, want none", unfinished, err)
 				}
 			})
@@ -221,9 +222,9 @@ func TestRefused_FirstStepRefusalIsRefused(t *testing.T) {
 // refusal, and a refusal whose evidence cannot be signed or recorded.
 //
 // @spec engine-transaction
-// @ac AC-61
+// @ac AC-63
 func TestRefused_FallsBackWhenItCannotKeepItsPromises(t *testing.T) {
-	t.Run("engine-transaction/AC-61", func(t *testing.T) {
+	t.Run("engine-transaction/AC-63", func(t *testing.T) {
 		drift := func(unreadable bool) api.Handler {
 			return &driftingHandler{FakeHandler: refusingHandler("fixture_set", true), unreadable: unreadable}
 		}
@@ -303,9 +304,9 @@ func (a *refusingAgent) Apply(context.Context, string, api.Params, *api.PreState
 // mode: host unchanged, no error, signed, and the same step Detail.
 //
 // @spec engine-transaction
-// @ac AC-64
+// @ac AC-66
 func TestRefused_AgentModeMatchesShellMode(t *testing.T) {
-	t.Log("// @spec engine-transaction\n// @ac AC-64")
+	t.Log("// @spec engine-transaction\n// @ac AC-66")
 	signer := realSigner(t)
 	shell := runRefusal(t, openStore(t), signer, applyFailTxn(true, "fixture_set"), refusingHandler("fixture_set", true)).res
 	agent := &refusingAgent{}
@@ -335,9 +336,9 @@ func TestRefused_AgentModeMatchesShellMode(t *testing.T) {
 // cannot put a changed post-state into a record that says refused.
 //
 // @spec engine-transaction
-// @ac AC-60
+// @ac AC-62
 func TestRefused_EvidenceKeepsTheConfirmingReadBack(t *testing.T) {
-	t.Log("// @spec engine-transaction\n// @ac AC-60")
+	t.Log("// @spec engine-transaction\n// @ac AC-62")
 	h := &driftingHandler{FakeHandler: refusingHandler("fixture_set", true), stable: 2}
 	res := runRefusal(t, openStore(t), realSigner(t), applyFailTxn(true, "fixture_set"), h).res
 	if res.Status != api.StatusRefused {

@@ -408,7 +408,7 @@ spec:
           type: technical
           enforcement: error
 
-        - id: C-25
+        - id: C-26
           description: |
               A transaction ends refused only when its first step's Apply returned an error
               wrapping api.ErrRefused, the step's completion is known, no other step ran, no
@@ -1509,10 +1509,10 @@ spec:
                   method calls one of them through its receiver.
           references_constraints: [C-05]
           priority: critical
-        - id: AC-60
+        - id: AC-62
           description: |
               A first-step refusal, for a step whose state Kensa captures and one whose state
-              it cannot capture, ends refused with every field C-25 names.
+              it cannot capture, ends refused with every field C-26 names.
           inputs:
               fixture: |
                   Run with a real signer and SQLite store; a two-step transaction whose first
@@ -1522,9 +1522,9 @@ spec:
                   refused, HostUnchanged, Error nil, a verifying signature, one step with the
                   bare reason, one Refused event and no RolledBack, the later step not run,
                   the record resolved, no recoverable journal entry and no admission hold.
-          references_constraints: [C-25]
+          references_constraints: [C-26]
           priority: critical
-        - id: AC-61
+        - id: AC-63
           description: |
               A refusal that cannot keep refused's promises reports what it did before.
           inputs:
@@ -1549,9 +1549,9 @@ spec:
                   the plan through JSON; where a record is stored, its status and envelope equal
                   the returned ones; no Refused event on a fallback; across every terminal path,
                   refused never appears with an error or a changed host.
-          references_constraints: [C-25]
+          references_constraints: [C-26]
           priority: critical
-        - id: AC-62
+        - id: AC-64
           description: |
               A refused transaction is never rolled back, and sessions offer nothing of it.
           inputs:
@@ -1568,9 +1568,9 @@ spec:
                   committed rollback succeeds and is not partial; the only-refused session is not
                   rollbackable and the mixed session's rollback members are the committed one
                   only; rollback --start exits 0 and names no refused member.
-          references_constraints: [C-25]
+          references_constraints: [C-26]
           priority: critical
-        - id: AC-63
+        - id: AC-65
           description: |
               Refusals decided before any step stay errored.
           inputs:
@@ -1582,9 +1582,9 @@ spec:
               assertions: |
                   errored, no step, HostUnchanged, an unsigned errored envelope, no handler Apply
                   and no Refused event.
-          references_constraints: [C-25]
+          references_constraints: [C-26]
           priority: high
-        - id: AC-64
+        - id: AC-66
           description: |
               In agent mode a handler's refusal crosses as the refused code with the bare
               reason, and the controller's error gives the same step Detail as shell mode.
@@ -1598,7 +1598,7 @@ spec:
                   error code refused, detail the bare reason; the client error wraps
                   api.ErrRefused and ErrAgent and has the shell-mode text; both runs end
                   refused, signed, with HostUnchanged, no error and the same step Detail.
-          references_constraints: [C-25]
+          references_constraints: [C-26]
           priority: high
 
     depends_on:

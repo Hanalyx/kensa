@@ -341,9 +341,9 @@ func TestRunVerify_RejectsSymlinkInTrustDir(t *testing.T) {
 // and recovered records are.
 //
 // @spec engine-transaction
-// @ac AC-60
+// @ac AC-62
 func TestRunVerify_RefusedEnvelope(t *testing.T) {
-	t.Log("// @spec engine-transaction\n// @ac AC-60")
+	t.Log("// @spec engine-transaction\n// @ac AC-62")
 	trustDir, evidencePath, _ := makeVerifyFixtureFor(t, api.StatusRefused)
 	stdout, _ := captureRunCLI([]string{"verify", "--trust-dir", trustDir, evidencePath}, t)
 	if exit := runCLI([]string{"verify", "--trust-dir", trustDir, evidencePath}); exit != 0 || !strings.Contains(stdout, "VALID") {
