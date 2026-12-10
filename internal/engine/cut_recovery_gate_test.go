@@ -63,7 +63,7 @@ func TestACutRecoveryKeepsNewWorkOutUntilTheAcknowledgment(t *testing.T) {
 		if timer.calls != 1 || cut.Status != api.StatusRollbackFailed {
 			t.Fatalf("fixture: the legs were not canceled before the cut restoration: calls=%d %+v", timer.calls, cut)
 		}
-		retained, err := f.store.RetainedDeadmen(ctx, f.txn.HostID, uuid.Nil)
+		retained, err := f.store.RetainedDeadmen(ctx, store.HostNames(f.txn.HostID), uuid.Nil)
 		if err != nil || len(retained) != 1 || len(retained[0].Legs) != 1 ||
 			retained[0].Legs[0] != store.RestorationGate(f.txn.ID) {
 			t.Fatalf("the cut recovery left no gate: %+v %v", retained, err)
@@ -75,7 +75,7 @@ func TestACutRecoveryKeepsNewWorkOutUntilTheAcknowledgment(t *testing.T) {
 		if err != nil || len(report.Results) != 1 || report.Results[0].Status != api.StatusRolledBack || timer.calls != 1 {
 			t.Fatalf("the acknowledgment did not release the gate without the deadman and resume: calls=%d %+v %v", timer.calls, report, err)
 		}
-		if retained, err := f.store.RetainedDeadmen(ctx, f.txn.HostID, uuid.Nil); err != nil || len(retained) != 0 {
+		if retained, err := f.store.RetainedDeadmen(ctx, store.HostNames(f.txn.HostID), uuid.Nil); err != nil || len(retained) != 0 {
 			t.Fatalf("the gate stayed after the acknowledgment: %+v %v", retained, err)
 		}
 		if r := newWork(t, f); r.Status != api.StatusCommitted {
@@ -109,7 +109,7 @@ func TestACutRecoveryKeepsNewWorkOutUntilTheAcknowledgment(t *testing.T) {
 
 	t.Run("a cut recovery of an entry with no recorded legs is gated too", func(t *testing.T) {
 		f, _ := cutRecovery(t, engine.WithDeadman(&legsGone{}))
-		retained, err := f.store.RetainedDeadmen(ctx, f.txn.HostID, uuid.Nil)
+		retained, err := f.store.RetainedDeadmen(ctx, store.HostNames(f.txn.HostID), uuid.Nil)
 		if err != nil || len(retained) != 1 || len(retained[0].Legs) != 1 || retained[0].Legs[0] != store.RestorationGate(f.txn.ID) {
 			t.Fatalf("an entry with no legs was not gated: %+v %v", retained, err)
 		}

@@ -32,7 +32,7 @@ func TestAnAcknowledgmentReasonIsNotARestoration(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	found, err := s.NewerRevertibleOn(ctx, []string{"h"}, target)
+	found, err := s.NewerRevertibleOn(ctx, HostNames("h"), target)
 	if err != nil || len(found) != 1 || found[0].TransactionID != newer {
 		t.Fatalf("the transaction with a reason row no longer holds the older rollback back: %+v %v", found, err)
 	}

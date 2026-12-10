@@ -106,23 +106,23 @@ func TestUnfinishedTransactionsHoldTheirHost(t *testing.T) {
 		t.Run(arm.name, func(t *testing.T) {
 			s := admissionStore(t)
 			id := arm.setup(s)
-			found, err := s.UnfinishedOn(ctx, []string{"h"}, uuid.New())
+			found, err := s.UnfinishedOn(ctx, HostNames("h"), uuid.New())
 			if err != nil || len(found) != 1 || found[0].TransactionID != id || found[0].Kind != arm.kind || found[0].HostID != "h" {
 				t.Fatalf("%s is not unfinished as %s: %+v %v", id, arm.kind, found, err)
 			}
-			if all, err := s.UnfinishedOn(ctx, []string{""}, uuid.New()); err != nil || len(all) != 1 {
+			if all, err := s.UnfinishedOn(ctx, HostNames(""), uuid.New()); err != nil || len(all) != 1 {
 				t.Fatalf("an empty key does not match every host: %+v %v", all, err)
 			}
-			if self, err := s.UnfinishedOn(ctx, []string{"h"}, id); err != nil || len(self) != 0 {
+			if self, err := s.UnfinishedOn(ctx, HostNames("h"), id); err != nil || len(self) != 0 {
 				t.Fatalf("a transaction is its own obstacle: %+v %v", self, err)
 			}
-			if other, err := s.UnfinishedOn(ctx, []string{"elsewhere"}, uuid.New()); err != nil || len(other) != 0 {
+			if other, err := s.UnfinishedOn(ctx, HostNames("elsewhere"), uuid.New()); err != nil || len(other) != 0 {
 				t.Fatalf("another host's transaction holds this one: %+v %v", other, err)
 			}
 			before := journalCount(t, s)
 			second := admissionEntry("h")
 			var refused *UnfinishedError
-			if err := s.PrepareAdmitted(ctx, second, nil, []string{"h"}); !errors.As(err, &refused) || len(refused.Unfinished) != 1 || refused.Unfinished[0].TransactionID != id {
+			if err := s.PrepareAdmitted(ctx, second, nil, HostNames("h")); !errors.As(err, &refused) || len(refused.Unfinished) != 1 || refused.Unfinished[0].TransactionID != id {
 				t.Fatalf("a PREPARE beside %s was not refused: %v", id, err)
 			}
 			if journalCount(t, s) != before {
@@ -131,7 +131,7 @@ func TestUnfinishedTransactionsHoldTheirHost(t *testing.T) {
 			if m, err := s.LoadResolution(ctx, second.TxnID); err != nil || m != nil {
 				t.Fatalf("a refused PREPARE wrote its safety record: %+v %v", m, err)
 			}
-			if err := s.PrepareAdmitted(ctx, admissionEntry("elsewhere"), nil, []string{"elsewhere"}); err != nil {
+			if err := s.PrepareAdmitted(ctx, admissionEntry("elsewhere"), nil, HostNames("elsewhere")); err != nil {
 				t.Fatalf("another host's PREPARE was refused: %v", err)
 			}
 		})
@@ -162,10 +162,10 @@ func TestFinishedTransactionsHoldNoHost(t *testing.T) {
 		Envelope: &api.EvidenceEnvelope{SchemaVersion: "v2", TransactionID: scan, HostID: "h", RuleID: "scan", Decision: api.StatusCommitted, StartedAt: now, FinishedAt: now, Signature: []byte{}}}); err != nil {
 		t.Fatal(err)
 	}
-	if found, err := s.UnfinishedOn(ctx, []string{"h"}, uuid.Nil); err != nil || len(found) != 0 {
+	if found, err := s.UnfinishedOn(ctx, HostNames("h"), uuid.Nil); err != nil || len(found) != 0 {
 		t.Fatalf("a finished transaction holds the host: %+v %v", found, err)
 	}
-	if err := s.PrepareAdmitted(ctx, admissionEntry("h"), nil, []string{"h"}); err != nil {
+	if err := s.PrepareAdmitted(ctx, admissionEntry("h"), nil, HostNames("h")); err != nil {
 		t.Fatalf("a PREPARE beside finished transactions was refused: %v", err)
 	}
 }
@@ -195,7 +195,7 @@ func TestConcurrentProcessesAdmitOneTransactionPerHost(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer s.Close()
-		err = s.PrepareAdmitted(context.Background(), admissionEntry("h"), nil, []string{"h"})
+		err = s.PrepareAdmitted(context.Background(), admissionEntry("h"), nil, HostNames("h"))
 		var refused *UnfinishedError
 		switch {
 		case err == nil:
@@ -302,13 +302,13 @@ func TestPruneKeepsEveryTransactionThatHoldsItsHost(t *testing.T) {
 		t.Run(arm.name, func(t *testing.T) {
 			s := admissionStore(t)
 			id := outcome(t, s, arm.status, arm.marker)
-			if found, err := s.UnfinishedOn(ctx, []string{"h"}, uuid.Nil); err != nil || (len(found) == 1) != arm.held {
+			if found, err := s.UnfinishedOn(ctx, HostNames("h"), uuid.Nil); err != nil || (len(found) == 1) != arm.held {
 				t.Fatalf("before prune, held=%v: %+v %v", arm.held, found, err)
 			}
 			if _, err := s.PruneSessions(ctx, time.Now().UTC().Add(-7*24*time.Hour)); err != nil {
 				t.Fatal(err)
 			}
-			found, err := s.UnfinishedOn(ctx, []string{"h"}, uuid.Nil)
+			found, err := s.UnfinishedOn(ctx, HostNames("h"), uuid.Nil)
 			if err != nil {
 				t.Fatal(err)
 			}

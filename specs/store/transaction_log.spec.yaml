@@ -171,6 +171,21 @@ spec:
               newer history and refuses the store as newer.
           type: technical
           enforcement: error
+        - id: C-13
+          description: |
+              Migration 7 appends a nullable host_uuid column to recover_journal and to
+              transactions and moves the guarded version view to kensa-store:7. No earlier
+              migration is edited, so a store at format 6 upgrades here and a store at any
+              earlier format goes through every later migration in one open. Existing rows
+              stay NULL: no host id is inferred for history, and signed terminal bytes are
+              unchanged. PREPARE writes the transaction's HostUUID in the journal commit;
+              the terminal row copies it from the journal entry, or keeps it from the row
+              it replaces once the entry is deleted. A row stored without a PREPARE records
+              none. Every read takes NULL as none. A build that supports only format 6 reads
+              history 7 and refuses the store as newer. The hold checks that read the
+              column are specified in pkg-held-host-integration C-06.
+          type: technical
+          enforcement: error
 
     acceptance_criteria:
         - id: AC-01
@@ -584,6 +599,26 @@ spec:
                   TestRollbackOutcomeMigrationKeepsEarlierRows and
                   TestAnUpgradedStoreIsRefusedByABuildThatSupportsLess.
           references_constraints: [C-12]
+          priority: high
+        - id: AC-25
+          description: |
+              The host-id migration upgrades a store from before the outcome migration
+              through both in one open, without changing its rows.
+          inputs:
+              fixture: |
+                  A store at the format before the outcome migration, found by its DDL,
+                  with an interrupted journal entry, a committed transaction row carrying a
+                  FleetID, and a rollback_events row; opened once; then a PREPARE with a
+                  HostUUID.
+          expected_output:
+              assertions: |
+                  Every later version is recorded once and the view reads the current
+                  format. The rollback row keeps success 1 and a NULL outcome; the
+                  transaction row and the journal entry keep their host and FleetID with a
+                  NULL host_uuid and read back with an empty HostUUID; the new entry reads
+                  back with its HostUUID. Locked by
+                  TestAStoreBeforeBothNewMigrationsUpgradesInOneOpen.
+          references_constraints: [C-13]
           priority: high
 
     depends_on:

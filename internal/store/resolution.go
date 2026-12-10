@@ -53,8 +53,13 @@ type DeadmanLeg struct {
 type RetainedDeadman struct {
 	TransactionID uuid.UUID
 	HostID        string
-	FiresAt       time.Time
-	Legs          []DeadmanLeg
+	// UniqueID is the UniqueID the transaction recorded, or empty.
+	UniqueID string
+	// ByUniqueID reports that no host name of the keys matched it: it was
+	// found by its host id alone.
+	ByUniqueID bool
+	FiresAt    time.Time
+	Legs       []DeadmanLeg
 	// RestorationIdle: the only leg is the transaction's restoration gate
 	// and its completion is known, so no restoration of it is running. New
 	// work is still refused by it; another entry's recovery is not. Its
@@ -444,8 +449,10 @@ func (s *SQLite) ParkRestoration(ctx context.Context, id uuid.UUID) error {
 	return nil
 }
 
-// RetainedDeadmen returns every durable restorer record for host except the
-// caller's own transaction. Fire time is never used as an admission decision.
+// RetainedDeadmen returns every durable restorer record that matches keys
+// (see [HostKeys]) except the caller's own transaction. The record's
+// host id is its journal entry's, or none for an entry that recorded none.
+// Fire time is never used as an admission decision.
 //
 // A record is found through its journal row, so a leg, the restoration gate
 // included, refuses new work only while that row exists. Every leg therefore
@@ -459,25 +466,26 @@ func (s *SQLite) ParkRestoration(ctx context.Context, id uuid.UUID) error {
 // whose marker records legs keeps its journal entry until the legs are
 // cleared (ClearJournalEntry, clearTerminalJournal, persistRollback and
 // prune each keep it), so only an edited store has legs without one.
-func (s *SQLite) RetainedDeadmen(ctx context.Context, host string, exclude uuid.UUID) ([]RetainedDeadman, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT m.txn_id,j.host_id,m.deadman_fires_at,m.deadman_legs_json,m.quiescence_unknown,j.start_seq
+func (s *SQLite) RetainedDeadmen(ctx context.Context, keys HostKeys, exclude uuid.UUID) ([]RetainedDeadman, error) {
+	cond, args := keys.clause("j.host_id", journalUniqueID("j"))
+	rows, err := s.db.QueryContext(ctx, `SELECT m.txn_id,j.host_id,`+journalUniqueID("j")+`,m.deadman_fires_at,m.deadman_legs_json,m.quiescence_unknown,j.start_seq
 	        FROM transaction_resolution m
 	        JOIN recover_journal j ON j.txn_id=m.txn_id
 	        WHERE m.resolved=0 AND m.deadman_legs_json IS NOT NULL
-	          AND m.deadman_legs_json!='[]' AND (?='' OR j.host_id=?) AND m.txn_id!=?
-	        ORDER BY j.created_at,m.txn_id`, host, host, exclude.String())
+	          AND m.deadman_legs_json!='[]' AND `+cond+` AND m.txn_id!=?
+	        ORDER BY j.created_at,m.txn_id`, append(args, exclude.String())...)
 	if err != nil {
 		return nil, fmt.Errorf("store: query retained deadman: %w", err)
 	}
 	defer rows.Close()
 	var out []RetainedDeadman
 	for rows.Next() {
-		var idText, hostID string
+		var idText, hostID, hostUUID string
 		var firesAt sql.NullInt64
 		var raw sql.NullString
 		var unknown bool
 		var seq sql.NullInt64
-		if err := markScan(rows.Scan(&idText, &hostID, &firesAt, &raw, &unknown, &seq)); err != nil {
+		if err := markScan(rows.Scan(&idText, &hostID, &hostUUID, &firesAt, &raw, &unknown, &seq)); err != nil {
 			return nil, err
 		}
 		id, err := uuid.Parse(idText)
@@ -488,7 +496,7 @@ func (s *SQLite) RetainedDeadmen(ctx context.Context, host string, exclude uuid.
 		if err != nil {
 			return nil, err
 		}
-		r := RetainedDeadman{TransactionID: id, HostID: hostID, Legs: legs,
+		r := RetainedDeadman{TransactionID: id, HostID: hostID, UniqueID: hostUUID, ByUniqueID: keys.MatchedByUniqueIDOnly(hostID, hostUUID), Legs: legs,
 			RestorationIdle: !unknown && len(legs) == 1 && IsRestorationGate(legs[0]),
 			StartSeq:        seq.Int64, StartKnown: seq.Valid}
 		if firesAt.Valid {

@@ -69,7 +69,9 @@ func (s *SQLite) RecordGateClearance(ctx context.Context, id uuid.UUID, host str
 		return s.busy(err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	found, err := unfinishedOn(ctx, tx, []string{host}, uuid.Nil)
+	// The operator names the host the transaction recorded: this selects
+	// the transaction, so a host id match does not stand in for the name.
+	found, err := unfinishedOn(ctx, tx, HostNames(host), uuid.Nil)
 	if err != nil {
 		return err
 	}

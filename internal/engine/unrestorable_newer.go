@@ -469,7 +469,7 @@ func UnrestorableHolders(found []store.NewerUnrestorable, targets []RestoreTarge
 }
 
 type unrestorableNewerStore interface {
-	NewerUnrestorableOn(context.Context, []string, uuid.UUID) ([]store.NewerUnrestorable, error)
+	NewerUnrestorableOn(context.Context, store.HostKeys, uuid.UUID) ([]store.NewerUnrestorable, error)
 }
 
 // RestoreTargetsOf is the steps of applyResults a rollback restores, with
@@ -515,7 +515,7 @@ func RestoreTargetsForRecord(record *api.TransactionRecord, marker *store.Resolu
 // transaction back first does not help: no rollback undoes that change.
 // It returns the accepted transactions the rollback proceeds past, which
 // the result must name. A store that cannot report this admits.
-func (e *Engine) unrestorableNewerCheck(ctx context.Context, keys []string, target uuid.UUID, targets []RestoreTarget) ([]store.NewerUnrestorable, error) {
+func (e *Engine) unrestorableNewerCheck(ctx context.Context, keys store.HostKeys, target uuid.UUID, targets []RestoreTarget) ([]store.NewerUnrestorable, error) {
 	us, ok := e.store.(unrestorableNewerStore)
 	if !ok {
 		return nil, nil
@@ -575,7 +575,7 @@ func UnrestorableNewerAdvice(subject, command string, holders []store.NewerUnres
 		if h.OrderUnknown {
 			order = ", order against it unknown"
 		}
-		names = append(names, fmt.Sprintf("%s (%s, %s, %s%s)", h.TransactionID, h.RuleID, h.Status, holderSteps(h), order))
+		names = append(names, fmt.Sprintf("%s (%s, %s, %s%s)%s", h.TransactionID, h.RuleID, h.Status, holderSteps(h), order, uniqueIDNote(h.ByUniqueID, h.HostID, h.UniqueID)))
 		ids = append(ids, h.TransactionID.String())
 	}
 	sort.Strings(ids)

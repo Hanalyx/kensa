@@ -80,8 +80,8 @@ spec:
     - id: C-02
       description: |
         api.RemediationTarget MUST carry no credential or credential path. Its
-        fields are the host ID, the fleet ID and the capability overrides. A later
-        field is an explicit, reviewed addition.
+        fields are the host ID, the fleet ID, the host UUID and the capability
+        overrides. A later field is an explicit, reviewed addition.
       type: security
       enforcement: error
     - id: C-03
@@ -201,8 +201,8 @@ spec:
         - C-06
       priority: critical
     - id: AC-03
-      description: api.RemediationTarget has exactly the fields HostID, FleetID and Capabilities, and none
-        of them can hold a credential.
+      description: api.RemediationTarget has exactly the fields HostID, FleetID, HostUUID and
+        Capabilities, and none of them can hold a credential.
       inputs:
         type: api.RemediationTarget, by reflection
       expected_output:

@@ -39,7 +39,7 @@ func runOwned(t *testing.T, e *Engine, h *FakeHandler, host string) (*api.Transa
 	txn := &api.Transaction{ID: uuid.New(), HostID: host, RuleID: "clear", Transactional: true, StartedAt: time.Now().UTC(),
 		Steps: []api.Step{{Index: 0, Mechanism: h.Name()}}}
 	pre := []api.PreState{{StepIndex: 0, Mechanism: h.Name(), Capturable: true, Data: map[string]interface{}{"fake": true}}}
-	if err := e.prepare(ctx, txn, pre, nil, nil); err != nil {
+	if err := e.prepare(ctx, txn, pre, store.HostKeys{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	return txn, e.executePrepared(e.withExecution(ctx, txn), NewFakeTransport(), txn, txn.StartedAt, pre, true, nil)
@@ -82,7 +82,7 @@ func TestAConfirmedCancelWhoseRecordCannotBeClearedKeepsTheChange(t *testing.T) 
 		if m.Resolved || len(m.DeadmanLegs) == 0 || len(m.Pending) != 0 || m.QuiescenceUnknown {
 			t.Fatalf("the record is not kept fail-closed with nothing pending: %+v", m)
 		}
-		if refusal := e.retainedDeadmanRefusal(ctx, []string{"h"}, uuid.New(), nil); refusal == nil {
+		if refusal := e.retainedDeadmanRefusal(ctx, store.HostNames("h"), uuid.New(), nil); refusal == nil {
 			t.Fatal("later work on the host is admitted past the uncleared record")
 		}
 		if err := s.AcknowledgeQuiescence(ctx, txn.ID, "h"); err != nil {
@@ -164,7 +164,7 @@ func TestAFailedClearWithNoTimerResolvesTheRow(t *testing.T) {
 			if !m.Resolved || len(m.DeadmanLegs) != 0 {
 				t.Fatalf("a row with no timer that can fire was not resolved with no legs: %+v", m)
 			}
-			if got, err := s.RetainedDeadmen(ctx, "h", uuid.New()); err != nil || len(got) != 0 {
+			if got, err := s.RetainedDeadmen(ctx, store.HostNames("h"), uuid.New()); err != nil || len(got) != 0 {
 				t.Fatalf("the host is still gated: %+v, %v", got, err)
 			}
 		})
@@ -226,7 +226,7 @@ func TestAnUnconfirmedArmKeepsItsRowWithALeg(t *testing.T) {
 			if m.Resolved || len(m.DeadmanLegs) == 0 {
 				t.Fatalf("an unconfirmed arm's row is resolved or has no leg: %+v", m)
 			}
-			if got, err := s.RetainedDeadmen(ctx, "h", uuid.New()); err != nil || len(got) == 0 {
+			if got, err := s.RetainedDeadmen(ctx, store.HostNames("h"), uuid.New()); err != nil || len(got) == 0 {
 				t.Fatalf("the host is not gated after an unconfirmed arm: %+v, %v", got, err)
 			}
 		})

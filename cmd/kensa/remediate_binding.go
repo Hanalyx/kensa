@@ -61,7 +61,7 @@ func bindRemediateAgent(ctx context.Context, dbPath string, hostCfg api.HostConf
 	}
 	defer func() { _ = s.Close() }()
 	admit := func(observed *api.TargetIdentity, done string) error {
-		if err := engine.New(engine.WithStore(s), engine.WithStorePath(printedStorePath(dbPath))).NewWorkRefusal(ctx, bootstrap, host, observed); err != nil {
+		if err := engine.New(engine.WithStore(s), engine.WithStorePath(printedStorePath(dbPath))).NewWorkRefusal(ctx, bootstrap, host, hostCfg.HostUUID, observed); err != nil {
 			return fmt.Errorf("agent mode: %w. This refuses the whole remediation, rules that already pass included, because the agent is bound before any rule is checked; %s; kensa check runs the checks without the agent", err, done)
 		}
 		return nil

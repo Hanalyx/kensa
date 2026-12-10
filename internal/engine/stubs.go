@@ -38,7 +38,7 @@ func (s *inMemoryStore) RecordDeadman(_ context.Context, id uuid.UUID, legs []st
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	entry := s.journal[id]
-	s.deadmen[id] = store.RetainedDeadman{TransactionID: id, HostID: entry.HostID, FiresAt: firesAt, Legs: append([]store.DeadmanLeg(nil), legs...)}
+	s.deadmen[id] = store.RetainedDeadman{TransactionID: id, HostID: entry.HostID, UniqueID: entry.HostUUID, FiresAt: firesAt, Legs: append([]store.DeadmanLeg(nil), legs...)}
 	return nil
 }
 
@@ -49,12 +49,17 @@ func (s *inMemoryStore) ClearDeadman(_ context.Context, id uuid.UUID) error {
 	return nil
 }
 
-func (s *inMemoryStore) RetainedDeadmen(_ context.Context, host string, exclude uuid.UUID) ([]store.RetainedDeadman, error) {
+// The in-memory store keeps retained deadman records; a signature that
+// drifted from the interface would drop them from every hold check.
+var _ retainedDeadmanStore = (*inMemoryStore)(nil)
+
+func (s *inMemoryStore) RetainedDeadmen(_ context.Context, keys store.HostKeys, exclude uuid.UUID) ([]store.RetainedDeadman, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var out []store.RetainedDeadman
 	for id, record := range s.deadmen {
-		if id != exclude && (host == "" || record.HostID == host) {
+		if id != exclude && keys.Matches(record.HostID, record.UniqueID) {
+			record.ByUniqueID = keys.MatchedByUniqueIDOnly(record.HostID, record.UniqueID)
 			out = append(out, record)
 		}
 	}

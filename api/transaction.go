@@ -120,6 +120,11 @@ type Transaction struct {
 	// FleetID is the optional fleet membership; populated when the host
 	// belongs to a managed fleet.
 	FleetID string
+	// HostUUID is the optional id unique to the target host, from
+	// [HostConfig.HostUUID]. PREPARE records it, and the hold checks match a
+	// recorded transaction by it as well as by HostID; empty means by HostID
+	// alone.
+	HostUUID string
 	// Steps are the mechanism invocations that compose the rule's
 	// remediation, in execution order.
 	Steps []Step
@@ -189,6 +194,9 @@ type JournalEntry struct {
 	// TargetIdentity is the identity of the machine probed at PREPARE, or
 	// nil when the target could not hold one or the entry predates it.
 	TargetIdentity *TargetIdentity
+	// HostUUID mirrors [Transaction.HostUUID]. It is empty when the
+	// transaction set none or the entry predates entries recording one.
+	HostUUID string
 }
 
 // Step is one mechanism invocation within a [Transaction].

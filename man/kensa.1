@@ -223,10 +223,11 @@ Roll back transactions using captured pre\-state. Pick ONE mode:
                           them and is reported partial
 
 A rollback is refused before any step is undone when a newer transaction
-recorded under the same host name holds a change Kensa can restore, read
-once before the first step; the refusal names the \-\-txn rollbacks to run
-first. It is also refused when every restorable step the transaction
-applied is already restored, by its run's own rollback or an earlier one
+recorded under the same host name, or under any name with the same
+recorded HostUUID, holds a change Kensa can restore, read once before the
+first step; the refusal names the \-\-txn rollbacks to run first. It is
+also refused when every restorable step the transaction applied is
+already restored, by its run's own rollback or an earlier one
 (a rolled back or recovered transaction counts only when its safety
 record is clear), unless an earlier rollback recorded a step of it that
 no rollback restores: it is then partial again. With \-\-txn in agent

@@ -299,6 +299,26 @@ retained deadman record, the host stays held as `retained_deadman` until
 journal row, nothing is held: the row is not listed or restored by
 recovery, and recovery does not order other entries behind it.
 
+A hold on new work matches the host by the name the transaction recorded
+and, when you set `HostConfig.HostUUID`, by that host id too. A transaction
+that reaches PREPARE records the HostUUID on its recovery journal entry and
+its transaction record, so an interrupted transaction recorded with the same
+HostUUID refuses new work on the host whatever name it recorded: a host
+whose address changed stays held by work recorded under its old address. A
+run refused or failed before PREPARE is recorded without the HostUUID, and a
+custom `Scanner` that does not implement `ScannerWithTarget` does not
+receive it. Give each host its own HostUUID, such as the id your inventory
+gives it, or leave it empty to match by name alone. `FleetID` stays fleet
+membership and never holds a host.
+
+A holder matched by its HostUUID alone is named in `held.Holders` with its
+recorded host and `HostUUID`, and the refusal says it is held by host id.
+The recover command it prints names the recorded host, because recovery
+finds the holder only under that name. A manual rollback and recovery match
+on the HostUUID recorded on the transaction they act on, not on the one in
+your `HostConfig`. Work recorded before an upgrade to a store that records
+the HostUUID has none, and matches by name alone.
+
 ### Checking a store before opening it
 
 A store in an older format that still holds a transaction an earlier

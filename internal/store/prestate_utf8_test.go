@@ -12,13 +12,14 @@ import (
 
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/prestatecheck"
+	"github.com/Hanalyx/kensa/internal/store"
 )
 
 // preStateWriter is every store write that stores pre-state.
 type preStateWriter interface {
 	PersistPreStates(context.Context, uuid.UUID, []api.PreState) error
 	PrepareTransaction(context.Context, api.JournalEntry, []api.PreState) error
-	PrepareAdmitted(context.Context, api.JournalEntry, []api.PreState, []string) error
+	PrepareAdmitted(context.Context, api.JournalEntry, []api.PreState, store.HostKeys) error
 }
 
 func utf8Entry() api.JournalEntry {
@@ -49,7 +50,7 @@ func TestTheStoreRefusesPreStateTextThatIsNotUTF8(t *testing.T) {
 			return s.PrepareTransaction(ctx, e, bad)
 		},
 		"PrepareAdmitted": func(s preStateWriter, e api.JournalEntry) error {
-			return s.PrepareAdmitted(ctx, e, bad, []string{"h"})
+			return s.PrepareAdmitted(ctx, e, bad, store.HostNames("h"))
 		},
 	}
 	for name, write := range writes {
@@ -85,7 +86,7 @@ func TestTheStoreRefusesPreStateTextThatIsNotUTF8(t *testing.T) {
 			"files_content": map[string]interface{}{"/etc/pam.d/ü": "naïve\n"},
 			"files":         []interface{}{map[string]interface{}{"path": "/tmp/é"}},
 		}}}
-		if err := s.PrepareAdmitted(ctx, e, good, []string{"h"}); err != nil {
+		if err := s.PrepareAdmitted(ctx, e, good, store.HostNames("h")); err != nil {
 			t.Fatal(err)
 		}
 		got, err := s.LoadPreStates(ctx, e.TxnID)

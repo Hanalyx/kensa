@@ -28,10 +28,10 @@ type cancellationStore struct {
 }
 
 func (s *cancellationStore) PrepareTransaction(ctx context.Context, en api.JournalEntry, pre []api.PreState) error {
-	return s.PrepareAdmitted(ctx, en, pre, nil)
+	return s.PrepareAdmitted(ctx, en, pre, store.HostKeys{})
 }
 
-func (s *cancellationStore) PrepareAdmitted(ctx context.Context, en api.JournalEntry, pre []api.PreState, keys []string) error {
+func (s *cancellationStore) PrepareAdmitted(ctx context.Context, en api.JournalEntry, pre []api.PreState, keys store.HostKeys) error {
 	if s.prepareErr != nil {
 		return s.prepareErr
 	}

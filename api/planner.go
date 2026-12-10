@@ -63,6 +63,14 @@ type Plan struct {
 	// [HostConfig.FleetID] on its own copy of the plan, so the caller's plan
 	// is not changed. A value the caller set is kept.
 	FleetID string
+	// HostUUID is the id unique to the target host (see
+	// [HostConfig.HostUUID]).
+	//
+	// RESERVED: [Kensa.Plan] always returns it empty. [Kensa.Execute] stamps
+	// it on the transaction it runs. When it is empty, Execute fills it from
+	// [HostConfig.HostUUID] on its own copy of the plan, so the caller's plan
+	// is not changed. A value the caller set is kept.
+	HostUUID string
 	// SelectedImpl is the capability-gated [Implementation] chosen by
 	// the planner for this host.
 	SelectedImpl *Implementation

@@ -61,14 +61,20 @@ func TestEveryStoredValueThatCannotBeDecodedIsUndecodable(t *testing.T) {
 	get := reader{"Get", func(s *SQLite, id uuid.UUID) error { _, err := s.Get(ctx, id); return err }}
 	preStates := reader{"LoadPreStates", func(s *SQLite, id uuid.UUID) error { _, err := s.LoadPreStates(ctx, id); return err }}
 	resolution := reader{"LoadResolution", func(s *SQLite, id uuid.UUID) error { _, err := s.LoadResolution(ctx, id); return err }}
-	retained := reader{"RetainedDeadmen", func(s *SQLite, _ uuid.UUID) error { _, err := s.RetainedDeadmen(ctx, "h", uuid.Nil); return err }}
+	retained := reader{"RetainedDeadmen", func(s *SQLite, _ uuid.UUID) error {
+		_, err := s.RetainedDeadmen(ctx, HostNames("h"), uuid.Nil)
+		return err
+	}}
 	journal := reader{"LoadJournalEntry", func(s *SQLite, id uuid.UUID) error { _, err := s.LoadJournalEntry(ctx, id); return err }}
 	recoverable := reader{"LoadRecoverableJournalEntries", func(s *SQLite, _ uuid.UUID) error { _, err := s.LoadRecoverableJournalEntries(ctx); return err }}
 	newer := reader{"NewerJournalEntries", func(s *SQLite, id uuid.UUID) error {
-		_, err := s.NewerJournalEntries(ctx, id, []string{"h"})
+		_, err := s.NewerJournalEntries(ctx, id, HostNames("h"))
 		return err
 	}}
-	unfinished := reader{"UnfinishedOn", func(s *SQLite, _ uuid.UUID) error { _, err := s.UnfinishedOn(ctx, []string{"h"}, uuid.Nil); return err }}
+	unfinished := reader{"UnfinishedOn", func(s *SQLite, _ uuid.UUID) error {
+		_, err := s.UnfinishedOn(ctx, HostNames("h"), uuid.Nil)
+		return err
+	}}
 	for _, arm := range []struct {
 		column  string
 		outcome bool

@@ -3,7 +3,7 @@ package store
 // schemaVersion is the current schema number. Migrations (in
 // migrations) are appended; never edited or removed
 // (transaction-log spec C-06).
-const schemaVersion = 6
+const schemaVersion = 7
 
 // migrations is the ordered list of DDL statements. Each migration's
 // index corresponds to the schema version it produces. Migration 0 is
@@ -229,5 +229,20 @@ CREATE VIEW schema_version AS SELECT 'kensa-store:5' AS version;
 ALTER TABLE rollback_events ADD COLUMN outcome TEXT;
 DROP VIEW schema_version;
 CREATE VIEW schema_version AS SELECT 'kensa-store:6' AS version;
+`,
+	// Migration 7: the caller's host id for a transaction's host. The hold
+	// gate matches a transaction by its host id as well as by its host
+	// name, and an interrupted transaction has only its journal entry, so
+	// the entry records the host id at PREPARE and the terminal row copies
+	// it from the entry. Existing rows stay NULL: no host id is inferred for
+	// history.
+	// Nullable ADD COLUMN cannot fail on any earlier format, and a build of
+	// the format before reads this history and refuses the store as newer.
+	// Migration 6 is not edited, so stores already at format 6 upgrade here.
+	`
+ALTER TABLE recover_journal ADD COLUMN host_uuid TEXT;
+ALTER TABLE transactions ADD COLUMN host_uuid TEXT;
+DROP VIEW schema_version;
+CREATE VIEW schema_version AS SELECT 'kensa-store:7' AS version;
 `,
 }

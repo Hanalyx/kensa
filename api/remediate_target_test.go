@@ -39,7 +39,7 @@ func TestRemediatePrefersTarget(t *testing.T) {
 					t.Fatal(err)
 				}
 				host := HostConfig{
-					Hostname: "target", FleetID: "fleet-1", Capabilities: caps,
+					Hostname: "target", FleetID: "fleet-1", HostUUID: "uuid-1", Capabilities: caps,
 					User: "operator", Password: "not-for-the-scanner", SudoPassword: "not-for-the-scanner-either",
 				}
 				res, err := k.Remediate(context.Background(), host, nil)
@@ -49,7 +49,7 @@ func TestRemediatePrefersTarget(t *testing.T) {
 				if len(factory.seen) != 1 || !reflect.DeepEqual(factory.seen[0], host) {
 					t.Fatalf("connected %+v, want %+v", factory.seen, host)
 				}
-				want := []RemediationTarget{{HostID: "target", FleetID: "fleet-1", Capabilities: caps}}
+				want := []RemediationTarget{{HostID: "target", FleetID: "fleet-1", HostUUID: "uuid-1", Capabilities: caps}}
 				if !reflect.DeepEqual(backend.targets, want) {
 					t.Errorf("targets = %+v, want %+v", backend.targets, want)
 				}
@@ -77,6 +77,7 @@ func TestRemediationTargetCarriesNoCredential(t *testing.T) {
 		want := []field{
 			{"HostID", reflect.TypeOf("")},
 			{"FleetID", reflect.TypeOf("")},
+			{"HostUUID", reflect.TypeOf("")},
 			{"Capabilities", reflect.TypeOf(CapabilitySet(nil))},
 		}
 		rt := reflect.TypeOf(RemediationTarget{})

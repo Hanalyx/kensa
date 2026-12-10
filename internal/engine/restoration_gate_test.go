@@ -300,7 +300,7 @@ func TestTwoGatedEntriesOnOneHostBothRestore(t *testing.T) {
 			}
 		}
 		if len(restored) < 2 {
-			retained, err := f.store.RetainedDeadmen(ctx, f.txn.HostID, uuid.Nil)
+			retained, err := f.store.RetainedDeadmen(ctx, store.HostNames(f.txn.HostID), uuid.Nil)
 			if err != nil || len(retained) == 0 {
 				t.Fatalf("run %d: an entry is still unrestored but the host is not gated: %+v %v", run, retained, err)
 			}
@@ -314,7 +314,7 @@ func TestTwoGatedEntriesOnOneHostBothRestore(t *testing.T) {
 	if got, _ := os.ReadFile(f.files[2]); string(got) != f.before[2] {
 		t.Fatalf("the second entry's file was not restored: %q", got)
 	}
-	if retained, err := f.store.RetainedDeadmen(ctx, f.txn.HostID, uuid.Nil); err != nil || len(retained) != 0 {
+	if retained, err := f.store.RetainedDeadmen(ctx, store.HostNames(f.txn.HostID), uuid.Nil); err != nil || len(retained) != 0 {
 		t.Fatalf("a gate stayed after both restored: %+v %v", retained, err)
 	}
 }

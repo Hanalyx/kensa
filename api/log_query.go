@@ -88,10 +88,14 @@ type QueryResult struct {
 // [TransactionRecord.Envelope] fields are populated by default and may
 // be omitted via [WithoutPreStates] and [WithoutEnvelope].
 type TransactionRecord struct {
-	ID            uuid.UUID
-	RuleID        string
-	HostID        string
-	FleetID       string
+	ID      uuid.UUID
+	RuleID  string
+	HostID  string
+	FleetID string
+	// HostUUID is the [Transaction.HostUUID] the transaction recorded at
+	// PREPARE. It is empty when the transaction set none, was stored
+	// without reaching PREPARE, or predates records holding one.
+	HostUUID      string
 	Status        TransactionStatus
 	Transactional bool
 	// Severity is denormalized from the rule at write time so

@@ -80,7 +80,7 @@ func TestGateClearanceAdmitsOnlyTheClearedMachine(t *testing.T) {
 	if err != nil || m == nil || m.GateClearance == nil || *m.GateClearance.Observed != *clearOther || m.GateClearance.At.IsZero() || m.Resolved {
 		t.Fatalf("clearance record: %+v %v", m, err)
 	}
-	found, err := s.UnfinishedOn(ctx, []string{"h"}, uuid.Nil)
+	found, err := s.UnfinishedOn(ctx, HostNames("h"), uuid.Nil)
 	if err != nil || len(found) != 1 || found[0].Clearance == nil || found[0].Recorded == nil || *found[0].Recorded != *clearRecorded {
 		t.Fatalf("the cleared transaction is no longer unfinished, or lost its identities: %+v %v", found, err)
 	}
@@ -88,7 +88,7 @@ func TestGateClearanceAdmitsOnlyTheClearedMachine(t *testing.T) {
 	prepare := func(observed *api.TargetIdentity) error {
 		entry := admissionEntry("h")
 		entry.TargetIdentity = observed
-		return s.PrepareAdmitted(ctx, entry, nil, []string{"h"})
+		return s.PrepareAdmitted(ctx, entry, nil, HostNames("h"))
 	}
 	for name, observed := range map[string]*api.TargetIdentity{"the recorded machine": clearRecorded, "a third machine": clearThird, "no identity": nil} {
 		var ue *UnfinishedError
@@ -118,7 +118,7 @@ func TestGateClearanceAdmitsOnlyTheClearedMachine(t *testing.T) {
 	}
 	entry := admissionEntry("t")
 	entry.TargetIdentity = twinID
-	if err := s.PrepareAdmitted(ctx, entry, nil, []string{"t"}); err == nil {
+	if err := s.PrepareAdmitted(ctx, entry, nil, HostNames("t")); err == nil {
 		t.Fatal("a clearance admitted a machine that cannot be told apart from the recorded one")
 	}
 
@@ -155,7 +155,7 @@ func TestGateClearanceUndecodableFailsClosed(t *testing.T) {
 		if _, err := s.db.Exec(`UPDATE transaction_resolution SET identity_clearance_json=? WHERE txn_id=?`, raw, id.String()); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.UnfinishedOn(ctx, []string{"h"}, uuid.Nil); !errors.Is(err, ErrUndecodable) {
+		if _, err := s.UnfinishedOn(ctx, HostNames("h"), uuid.Nil); !errors.Is(err, ErrUndecodable) {
 			t.Fatalf("%s: unfinished read: %v", raw, err)
 		}
 		if _, err := s.LoadResolution(ctx, id); !errors.Is(err, ErrUndecodable) {
@@ -163,7 +163,7 @@ func TestGateClearanceUndecodableFailsClosed(t *testing.T) {
 		}
 		entry := admissionEntry("h")
 		entry.TargetIdentity = clearOther
-		if err := s.PrepareAdmitted(ctx, entry, nil, []string{"h"}); !errors.Is(err, ErrUndecodable) {
+		if err := s.PrepareAdmitted(ctx, entry, nil, HostNames("h")); !errors.Is(err, ErrUndecodable) {
 			t.Fatalf("%s: a PREPARE beside a damaged clearance: %v", raw, err)
 		}
 	}
@@ -182,7 +182,7 @@ func TestGateClearanceOnAnotherMachineReplacesTheEarlierOne(t *testing.T) {
 	prepare := func(observed *api.TargetIdentity) error {
 		entry := admissionEntry("h")
 		entry.TargetIdentity = observed
-		return s.PrepareAdmitted(ctx, entry, nil, []string{"h"})
+		return s.PrepareAdmitted(ctx, entry, nil, HostNames("h"))
 	}
 	for _, cleared := range []*api.TargetIdentity{clearOther, clearThird} {
 		if err := s.RecordGateClearance(ctx, id, "h", cleared); err != nil {

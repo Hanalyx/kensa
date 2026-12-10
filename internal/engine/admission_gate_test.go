@@ -517,7 +517,7 @@ func TestAManualRollbackChecksItsPendingStepsAgainstTheRecordedSteps(t *testing.
 // write lock.
 type readMissesStore struct{ *store.SQLite }
 
-func (readMissesStore) UnfinishedOn(context.Context, []string, uuid.UUID) ([]store.Unfinished, error) {
+func (readMissesStore) UnfinishedOn(context.Context, store.HostKeys, uuid.UUID) ([]store.Unfinished, error) {
 	return nil, nil
 }
 

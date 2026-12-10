@@ -176,7 +176,7 @@ func TestAStepARollbackLeftStillHoldsOlderRollbacks(t *testing.T) {
 	if res, err := f.e.RollbackTransaction(f.ctx, NewFakeTransport(), newer); err != nil || res == nil || res.Success || !res.PartialRestore {
 		t.Fatalf("the newer rollback is not partial: %+v, %v", res, err)
 	}
-	found, err := f.s.NewerUnrestorableOn(f.ctx, []string{"h"}, older.ID)
+	found, err := f.s.NewerUnrestorableOn(f.ctx, store.HostNames("h"), older.ID)
 	if err != nil || len(found) != 1 || found[0].TransactionID != newer.ID || len(found[0].Mechanisms) != 1 || found[0].Mechanisms[0] != "command_exec" {
 		t.Fatalf("the holder query does not still count the newer command_exec step: %+v, %v", found, err)
 	}
@@ -201,7 +201,7 @@ func TestANotRestoredRowLeavesAFailedStepCounted(t *testing.T) {
 	f.sc.ApplyErr = errors.New("apply failed")
 	newer := f.run(t, api.StatusRollbackFailed, "file_content", "sysctl_set")
 	f.sc.ApplyErr = nil
-	before, err := f.s.NewerUnrestorableOn(f.ctx, []string{"h"}, older.ID)
+	before, err := f.s.NewerUnrestorableOn(f.ctx, store.HostNames("h"), older.ID)
 	if err != nil || len(before) != 1 || len(before[0].Written) != 1 || before[0].Written[0].StepIndex != 1 {
 		t.Fatalf("fixture: the failed step is not counted: %+v, %v", before, err)
 	}
@@ -220,7 +220,7 @@ func TestANotRestoredRowLeavesAFailedStepCounted(t *testing.T) {
 	if rows := f.notRestoredRows(t, newer.ID); len(rows) != 1 || rows[0] != 1 {
 		t.Fatalf("the not-restored row is not recorded: %v", rows)
 	}
-	after, err := f.s.NewerUnrestorableOn(f.ctx, []string{"h"}, older.ID)
+	after, err := f.s.NewerUnrestorableOn(f.ctx, store.HostNames("h"), older.ID)
 	if err != nil || len(after) != 1 || len(after[0].Written) != 1 || after[0].Written[0].StepIndex != 1 {
 		t.Fatalf("the holder query no longer counts the failed step after its not-restored row: %+v, %v", after, err)
 	}
@@ -314,7 +314,7 @@ func TestARollbackFoundAlreadyPartialStillRefusesAStaleAcceptance(t *testing.T) 
 // rollback restores failing.
 type newerReadFails struct{ *store.SQLite }
 
-func (newerReadFails) NewerUnrestorableOn(context.Context, []string, uuid.UUID) ([]store.NewerUnrestorable, error) {
+func (newerReadFails) NewerUnrestorableOn(context.Context, store.HostKeys, uuid.UUID) ([]store.NewerUnrestorable, error) {
 	return nil, errors.New("injected: the read failed")
 }
 
