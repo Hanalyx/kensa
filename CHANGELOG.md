@@ -117,6 +117,10 @@ any pair).
 
 ### Changed
 
+- **Without the agent, a remediation step whose handler returns no result
+  and no error now fails, as it already did with the agent.** It was counted
+  as applied.
+
 - **`kensa remediate` reports each rule by its outcome.** The live rows
   follow the outcome: `FIXED` only for a commit the rule's check verified,
   and `ERROR` for a commit it did not verify and for a rolled-back,
