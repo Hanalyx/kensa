@@ -121,6 +121,9 @@ func sessionTxnMarks(t store.SessionTxn) string {
 	if t.NotRestored != "" {
 		marks = append(marks, t.NotRestored+" not restored; no rollback restores it")
 	}
+	if t.KeptOutputsAccepted {
+		marks = append(marks, keptOutputsLabel(t.KeptOutputs))
+	}
 	if len(marks) == 0 {
 		return ""
 	}
@@ -276,6 +279,10 @@ type rollbackStartResult struct {
 	// unfinishedOnly counts the members of outside named only because their
 	// run is unfinished on the host.
 	unfinishedOnly int
+	// KeptOutputsAccepted lists the session's transactions whose partial
+	// rollback, which kept the audit outputs, the operator accepted as
+	// final. They are not rolled back again. Text output only.
+	KeptOutputsAccepted []rollbackStartSkipped `json:"-"`
 }
 
 // rollbackStartSkipped is a transaction --start did not attempt.
@@ -615,6 +622,9 @@ func runRollbackStart(ctx context.Context, dbPath string, sessID uuid.UUID, host
 	for _, ref := range plan.FilesRestored {
 		result.FilesRestored = append(result.FilesRestored, rollbackStartSkipped{RuleID: ref.RuleID, TransactionID: ref.TxnID.String()})
 	}
+	for _, ref := range plan.KeptOutputsAccepted {
+		result.KeptOutputsAccepted = append(result.KeptOutputsAccepted, rollbackStartSkipped{RuleID: ref.RuleID, TransactionID: ref.TxnID.String()})
+	}
 	// A session with nothing committed has no host work to do. Reach out only
 	// when there is something to undo, so an empty session neither pays for an
 	// SSH round trip nor fails when the host is simply unreachable.
@@ -728,6 +738,12 @@ func writeRollbackStartText(w io.Writer, r *rollbackStartResult) {
 			fmt.Fprintf(w, "    %s (%s)\n", e.RuleID, e.TransactionID)
 		}
 	}
+	if len(r.KeptOutputsAccepted) > 0 {
+		fmt.Fprintln(w, "\n  rolled back except audit outputs kept, accepted with --accept-kept-outputs (not rolled back again; kensa rollback --info names the files kept):")
+		for _, e := range r.KeptOutputsAccepted {
+			fmt.Fprintf(w, "    %s (%s)\n", e.RuleID, e.TransactionID)
+		}
+	}
 	if len(r.NotAttempted) > 0 {
 		fmt.Fprintln(w, "\n  not attempted (a newer rollback did not complete, so these older changes were left in place):")
 		for _, e := range r.NotAttempted {
@@ -803,4 +819,16 @@ func classifyRollbackOutcome(ruleID string, res *api.RollbackResult, err error) 
 		entry.Warning = res.Detail
 	}
 	return rollbackSucceeded, entry
+}
+
+// keptOutputsLabel is the text label of a transaction whose partial
+// rollback, which kept the audit outputs, the operator accepted as final:
+// detail is what that rollback recorded, naming the files kept and their
+// sha256.
+func keptOutputsLabel(detail string) string {
+	label := "rolled back except audit outputs kept, accepted with --accept-kept-outputs"
+	if detail == "" {
+		return label
+	}
+	return label + ": " + detail
 }

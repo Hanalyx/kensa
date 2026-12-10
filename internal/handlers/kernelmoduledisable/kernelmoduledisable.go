@@ -29,6 +29,7 @@ import (
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/agent/kernelio"
 	"github.com/Hanalyx/kensa/internal/prestate"
+	"github.com/Hanalyx/kensa/internal/restoration"
 	"github.com/Hanalyx/kensa/internal/shellcapture"
 	"github.com/Hanalyx/kensa/internal/valueguard"
 )
@@ -409,6 +410,7 @@ func (h *Handler) reenable(ctx context.Context, transport api.Transport, path, m
 	if runErr == nil && res != nil && !res.OK() {
 		detail += fmt.Sprintf(" (modprobe exit %d)", res.ExitCode)
 	}
+	restoration.RunningStateOnly(ctx)
 	return &api.RollbackResult{
 		Success:        false,
 		PartialRestore: true,

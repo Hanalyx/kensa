@@ -33,6 +33,7 @@ import (
 	"github.com/Hanalyx/kensa/internal/check"
 	"github.com/Hanalyx/kensa/internal/pathguard"
 	"github.com/Hanalyx/kensa/internal/prestate"
+	"github.com/Hanalyx/kensa/internal/restoration"
 	"github.com/Hanalyx/kensa/internal/shellcapture"
 )
 
@@ -145,6 +146,7 @@ func stagedImmutableDirective(lines []string) bool {
 // reported clean unless the live state shows it.
 func stagedVerdict(ctx context.Context, transport api.Transport, path string, fileAdded, listed []string, listErr error, bootImmutable bool, bootErr error, via string) *api.RollbackResult {
 	partial := func(format string, a ...interface{}) *api.RollbackResult {
+		restoration.RunningStateOnly(ctx)
 		return &api.RollbackResult{
 			Success:        false,
 			PartialRestore: true,
@@ -1159,6 +1161,7 @@ func (h *Handler) rollbackNetlink(ctx context.Context, transport api.Transport, 
 		// it returns no kernel refusal (EPERM, ENOENT); an error here is a
 		// failed send or receive. The read-back below decides the verdict.
 		if derr := c.DeleteRule(wire); derr != nil {
+			restoration.RunningStateOnly(ctx)
 			return &api.RollbackResult{
 				Success:        false,
 				PartialRestore: true,
@@ -1176,6 +1179,7 @@ func (h *Handler) rollbackNetlink(ctx context.Context, transport api.Transport, 
 	// BuildRule wire may not match and a wire compare would not find.
 	if len(added) > 0 {
 		partial := func(format string, a ...interface{}) *api.RollbackResult {
+			restoration.RunningStateOnly(ctx)
 			return &api.RollbackResult{
 				Success:        false,
 				PartialRestore: true,
@@ -1247,12 +1251,21 @@ func (h *Handler) rollbackShell(ctx context.Context, transport api.Transport, pa
 		return nil, err
 	}
 	if want == nil {
-		return withOutputs(res, fmt.Sprintf("the pre-state records no state for %s (it predates that record): %s was compiled from the restored rules.d and %s was left as the reload wrote it",
-			strings.Join(augenrulesOutputs, " or "), compiledRules, previousRules), false), nil
+		// Without a captured state the outputs cannot be judged. They are
+		// named as they are, so an operator can accept them; when they
+		// cannot be read, nothing names them, and the partial is not one an
+		// operator can accept.
+		detail := fmt.Sprintf("the pre-state records no state for %s (it predates that record): %s was compiled from the restored rules.d and %s was left as the reload wrote it",
+			strings.Join(augenrulesOutputs, " or "), compiledRules, previousRules)
+		after, aerr := readOutputs(ctx, transport)
+		if aerr != nil {
+			return withOutputs(ctx, res, fmt.Sprintf("%s; they could not be read back: %v", detail, aerr), false, false), nil
+		}
+		return withOutputs(ctx, res, detail+"; "+keptNow(after), false, true), nil
 	}
 	after, aerr := readOutputs(ctx, transport)
-	detail, ok := judgeOutputs(out, want, after, aerr)
-	return withOutputs(res, detail, ok), nil
+	detail, ok, kept := judgeOutputs(out, want, after, aerr)
+	return withOutputs(ctx, res, detail, ok, kept), nil
 }
 
 // reloadShell is the shell rollback once the drop-in has been read: it
@@ -1340,6 +1353,7 @@ func (h *Handler) reloadVerdict(ctx context.Context, transport api.Transport, pa
 	// restored yet the running ruleset cannot be reconciled. Report honestly.
 	immutable, serr := auditStatusShell(ctx, transport)
 	if serr == nil && immutable {
+		restoration.RunningStateOnly(ctx)
 		return &api.RollbackResult{
 			Success:        false,
 			PartialRestore: true,
@@ -1369,6 +1383,7 @@ func verifyUnloadedShell(ctx context.Context, transport api.Transport, path stri
 		lead = fmt.Sprintf("audit_rule_set: restored %s, but the audit status could not be read (%v) and ", path, statusErr)
 	}
 	partial := func(format string, a ...interface{}) *api.RollbackResult {
+		restoration.RunningStateOnly(ctx)
 		return &api.RollbackResult{
 			Success:        false,
 			PartialRestore: true,

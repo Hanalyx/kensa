@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/restoration"
 	"github.com/Hanalyx/kensa/internal/targetid"
 )
 
@@ -127,6 +128,14 @@ type FakeHandler struct {
 	CapturePreState *api.PreState
 	RollbackErr     error
 	RollbackResult  *api.RollbackResult
+	// RollbackRunningStateOnly makes Rollback say, as a real handler does
+	// at such a partial, that the step's state on disk is restored and
+	// only running state is left (package restoration).
+	RollbackRunningStateOnly bool
+	// RollbackOutputsKept and RollbackDiskNotRestored make Rollback mark
+	// the other two records of package restoration.
+	RollbackOutputsKept     bool
+	RollbackDiskNotRestored bool
 
 	mu            sync.Mutex
 	ApplyCalls    int
@@ -171,10 +180,19 @@ func (f *FakeHandler) Capture(_ context.Context, _ api.Transport, _ api.Params) 
 
 // Rollback records the call and returns the configured outcome. Only
 // invoked when IsCapturable is true and Apply succeeded.
-func (f *FakeHandler) Rollback(_ context.Context, _ api.Transport, _ *api.PreState) (*api.RollbackResult, error) {
+func (f *FakeHandler) Rollback(ctx context.Context, _ api.Transport, _ *api.PreState) (*api.RollbackResult, error) {
 	f.mu.Lock()
 	f.RollbackCalls++
 	f.mu.Unlock()
+	if f.RollbackRunningStateOnly {
+		restoration.RunningStateOnly(ctx)
+	}
+	if f.RollbackOutputsKept {
+		restoration.OutputsKept(ctx)
+	}
+	if f.RollbackDiskNotRestored {
+		restoration.DiskNotRestored(ctx)
+	}
 	if f.RollbackErr != nil {
 		return nil, f.RollbackErr
 	}

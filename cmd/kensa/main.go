@@ -1792,6 +1792,7 @@ func runRollback(ctx context.Context, dbPath string, args []string) error {
 		txnIDStr           string
 		acceptTarget       string
 		acceptUnrestorable []string
+		acceptKept         []string
 		// Target/transport flags (used by --start and --txn):
 		host         string
 		user         string
@@ -1811,6 +1812,7 @@ func runRollback(ctx context.Context, dbPath string, args []string) error {
 	fs.StringVarP(&txnIDStr, "txn", ShortTransaction, "", "legacy: roll back a single transaction by UUID")
 	fs.StringVar(&acceptTarget, "accept-target", "", "with --txn: accept one target-identity refusal, by the token that refusal printed")
 	fs.StringSliceVar(&acceptUnrestorable, "accept-unrestorable", nil, "roll back past these newer transactions, named by the refusal, which hold changes no rollback restores; the rollback may write over them and is reported partial (with --start or --txn)")
+	fs.StringArrayVar(&acceptKept, "accept-kept-outputs", nil, "with --txn `ID`, the same id, and KENSA_NO_AGENT=1: roll ID back again and, if that ends with only the audit outputs kept, record it as final")
 	fs.StringVarP(&host, "host", ShortHost, "", "target hostname (required for --start and --txn)")
 	fs.StringVarP(&user, "user", ShortUser, "", "SSH user (default: current user)")
 	fs.IntVarP(&port, "port", ShortPort, 22, "SSH port")
@@ -1868,6 +1870,12 @@ func runRollback(ctx context.Context, dbPath string, args []string) error {
 	if detail && (startSpec != "" || txnIDStr != "") {
 		return NewUsageError("--detail is a render modifier; it doesn't compose with --start or --txn (the executing modes)")
 	}
+	if fs.Changed("accept-kept-outputs") && (txnIDStr == "" || startSpec != "") {
+		return NewUsageError("--accept-kept-outputs takes the id given to --txn, and applies to --txn only; --start accepts nothing")
+	}
+	if fs.Changed("accept-kept-outputs") && fs.Changed("accept-unrestorable") {
+		return NewUsageError("--accept-kept-outputs and --accept-unrestorable cannot be combined in one rollback; nothing was changed")
+	}
 	if fs.Changed("accept-target") && (txnIDStr == "" || acceptTarget == "") {
 		return NewUsageError("--accept-target takes the token a target-identity refusal printed, and applies to --txn only; --start checks every transaction and accepts no token")
 	}
@@ -1913,6 +1921,12 @@ func runRollback(ctx context.Context, dbPath string, args []string) error {
 	// A rollback command a refusal prints keeps the --accept-target token,
 	// so the two acceptances do not drop each other.
 	ctx = withAcceptTargetCommand(ctx, dbPath, acceptTarget)
+	if fs.Changed("accept-kept-outputs") {
+		if err := checkAcceptKeptOutputs(acceptKept, txnID, directSSH()); err != nil {
+			return err
+		}
+		ctx = engine.WithKeptOutputsAccepted(ctx, txnID)
+	}
 	hostCfg, err := buildRollbackHostCfg(fs, host, user, port, keyPath, sudo, sudoPassword)
 	if err != nil {
 		return err
@@ -1948,7 +1962,9 @@ func runRollback(ctx context.Context, dbPath string, args []string) error {
 	}
 	defer agentCleanup()
 
-	svc, err := kensa.DefaultWithEngineOptions(ctx, dbPath, append(engineOpts, engine.WithStorePath(printedStorePath(dbPath)))...)
+	engineOpts = append(engineOpts, engine.WithStorePath(printedStorePath(dbPath)))
+	engineOpts = append(engineOpts, rollbackTxnEngineOptions()...)
+	svc, err := kensa.DefaultWithEngineOptions(ctx, dbPath, engineOpts...)
 	if err != nil {
 		return accepted.note(fmt.Errorf("open store: %w", err))
 	}
@@ -1961,8 +1977,88 @@ func runRollback(ctx context.Context, dbPath string, args []string) error {
 	if err := jw.WriteJSONValue(bodyOut(quiet), result); err != nil {
 		return err
 	}
-	if result != nil && (!result.Success || result.PartialRestore) {
+	incomplete := result != nil && (!result.Success || result.PartialRestore)
+	if fs.Changed("accept-kept-outputs") {
+		a := keptOutputsAcceptanceRead{KeptOutputsAcceptanceReport: engine.KeptOutputsAcceptanceOutcome(ctx), restored: !incomplete}
+		_, a.accepted, a.readErr = svc.KeptOutputsAccepted(ctx, txnID)
+		note, ok := keptOutputsAcceptanceNote(txnID, a)
+		fmt.Fprintln(os.Stderr, note)
+		if ok {
+			return nil
+		}
+	}
+	if incomplete {
 		return accepted.note(fmt.Errorf("rollback incomplete: %s", result.Detail))
+	}
+	return nil
+}
+
+// rollbackTxnEngineOptions are engine options the --txn rollback adds after
+// the agent's. It is empty; tests replace it to drive a rollback through
+// stand-in handlers.
+var rollbackTxnEngineOptions = func() []engine.Option { return nil }
+
+// keptOutputsAcceptanceRead is what a rollback given --accept-kept-outputs
+// ended as, read after it: the outcomes the engine tried to record and
+// their errors (the embedded report); whether the store holds the
+// acceptance (accepted), and the error reading it back (readErr); and
+// whether the rollback restored everything (restored).
+type keptOutputsAcceptanceRead struct {
+	engine.KeptOutputsAcceptanceReport
+	accepted, restored bool
+	readErr            error
+}
+
+// keptOutputsAcceptanceNote is the line a rollback given
+// --accept-kept-outputs prints on stderr, and whether the command then
+// exits 0 because the acceptance is recorded. Each case says what was
+// recorded: the acceptance; nothing, because recording it failed; perhaps
+// nothing, because reading it back failed; a final runtime-residue
+// outcome, which needs no acceptance; a full rollback; or nothing, because
+// the rollback ended some other way.
+func keptOutputsAcceptanceNote(txnID uuid.UUID, a keptOutputsAcceptanceRead) (string, bool) {
+	p := fmt.Sprintf("kensa rollback --txn %s: ", txnID)
+	switch {
+	case a.accepted && a.KeptOnly && a.PersistErr == nil:
+		return p + "rolled back except audit outputs kept, accepted with --accept-kept-outputs; the record names the files as this rollback left them; rollbacks of older transactions on this host can go on", true
+	case a.KeptOnly && a.PersistErr != nil:
+		return p + fmt.Sprintf("this rollback ended with only the audit outputs kept, but recording the acceptance failed (%v), so nothing was accepted and rollbacks of older transactions on this host still wait for this one; run the same command again", a.PersistErr), false
+	case a.readErr != nil:
+		return p + fmt.Sprintf("reading back the outcome of this rollback failed (%v), so whether the acceptance was recorded is unknown; kensa history --txn %s shows what was recorded", a.readErr, txnID), false
+	case a.KeptOnly:
+		return p + "this rollback ended with only the audit outputs kept, but the acceptance is not in the store, so rollbacks of older transactions on this host still wait for this one; kensa history --txn " + txnID.String() + " shows what was recorded", false
+	case a.accepted:
+		return p + "the store holds an acceptance this rollback did not record; kensa history --txn " + txnID.String() + " shows what was recorded", false
+	case a.Residue && a.ResidueErr != nil:
+		return p + fmt.Sprintf("the acceptance was not needed and was not recorded: this rollback restored the files and left only running state, but recording that outcome failed (%v), so rollbacks of older transactions on this host still wait for this one; run the rollback again without --accept-kept-outputs", a.ResidueErr), false
+	case a.Residue:
+		return p + "the acceptance was not needed and was not recorded: this rollback restored the files and left only running state, and that outcome was recorded as final, so rollbacks of older transactions on this host go on", false
+	case a.restored:
+		return p + "the acceptance was not needed and was not recorded: this rollback restored every step", true
+	default:
+		return p + "the acceptance was not recorded: this rollback did not end with only the audit outputs kept, so rollbacks of older transactions on this host still wait for this one", false
+	}
+}
+
+// checkAcceptKeptOutputs refuses, before anything is read or run, an
+// --accept-kept-outputs that does not name exactly the transaction given to
+// --txn, or that is given in agent mode: a kept-outputs partial is recorded
+// only over direct SSH, and the agent's rollback over audit netlink does not
+// judge the audit outputs, so an acceptance there would be dropped while
+// the rollback records a full restore.
+func checkAcceptKeptOutputs(values []string, txnID uuid.UUID, directSSH bool) error {
+	if len(values) != 1 {
+		return NewUsageError(fmt.Sprintf("--accept-kept-outputs names one transaction, the one given to --txn; it was given %d times", len(values)))
+	}
+	id, err := uuid.Parse(strings.TrimSpace(values[0]))
+	if err != nil {
+		return WrapUsageError(fmt.Sprintf("--accept-kept-outputs %q: it takes one transaction id", values[0]), err)
+	}
+	if id != txnID {
+		return NewUsageError(fmt.Sprintf("--accept-kept-outputs=%s does not name the transaction given to --txn (%s); nothing was changed", id, txnID))
+	}
+	if !directSSH {
+		return NewUsageError("--accept-kept-outputs applies only over direct SSH: only there is a rollback that kept the audit outputs recorded so it can be accepted, and in agent mode the flag would have no effect; run the command again with KENSA_NO_AGENT=1; nothing was changed")
 	}
 	return nil
 }
@@ -1980,7 +2076,10 @@ func rollbackPreWriteRefusal(ctx context.Context, dbPath string, tr api.Transpor
 	if err != nil {
 		return err
 	}
-	return engine.New(engine.WithStore(s), engine.WithStorePath(printedStorePath(dbPath))).RollbackPreWriteRefusal(ctx, tr, record, wouldBe)
+	// Its only caller runs in agent mode; the engine must know that, or the
+	// agent-mode refusals of the store checks do not run before the marker
+	// write.
+	return engine.New(engine.WithStore(s), engine.WithStorePath(printedStorePath(dbPath)), engine.WithAgentRequired()).RollbackPreWriteRefusal(ctx, tr, record, wouldBe)
 }
 
 // buildRollbackHostCfg validates --host / strict-host-keys
@@ -2838,12 +2937,26 @@ func writeFilesRestoredNote(ctx context.Context, w io.Writer, svc *kensa.Service
 			ids = append(ids, t.ID.String())
 		}
 	}
-	if len(ids) == 0 {
-		return
+	if len(ids) > 0 {
+		fmt.Fprintln(w, "\nfiles restored by a rollback, running state not reconciled (status kept):")
+		for _, id := range ids {
+			fmt.Fprintf(w, "  %s\n", id)
+		}
 	}
-	fmt.Fprintln(w, "\nfiles restored by a rollback, running state not reconciled (status kept):")
-	for _, id := range ids {
-		fmt.Fprintf(w, "  %s\n", id)
+	var accepted []string
+	for _, t := range txns {
+		if t.Status != api.StatusCommitted && t.Status != api.StatusStaged {
+			continue
+		}
+		if detail, ok, err := svc.KeptOutputsAccepted(ctx, t.ID); err == nil && ok {
+			accepted = append(accepted, fmt.Sprintf("  %s: %s", t.ID, keptOutputsLabel(detail)))
+		}
+	}
+	if len(accepted) > 0 {
+		fmt.Fprintln(w, "\nrolled back except audit outputs kept, accepted as final (status kept):")
+		for _, line := range accepted {
+			fmt.Fprintln(w, line)
+		}
 	}
 }
 

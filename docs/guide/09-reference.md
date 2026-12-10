@@ -275,6 +275,7 @@ kensa rollback [MODE] [flags]
 | `-T` | `--txn` | `TXN_UUID` | Legacy: single-transaction rollback (needs `--host`) |
 | | `--accept-target` | `TOKEN` | With `--txn` only: accept one target-identity refusal, by the token it printed |
 | | `--accept-unrestorable` | `ID[,ID]` | With `--start` or `--txn`: roll back past the newer transactions the refusal names, which hold changes no rollback restores; the rollback may write over them and is reported partial |
+| | `--accept-kept-outputs` | `UUID` | With `--txn UUID` only, the same id, and `KENSA_NO_AGENT=1`: roll the transaction back again and, if that ends with only the audit outputs kept, record it as final; not with `--accept-unrestorable` |
 | | `--detail` | | Modifier: per-step breakdown that composes with `--list` and `--info` (not `--start` or `--txn`) |
 
 Find session UUIDs first with `kensa list sessions`.

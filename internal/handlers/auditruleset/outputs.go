@@ -12,6 +12,7 @@ import (
 
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/pathguard"
+	"github.com/Hanalyx/kensa/internal/restoration"
 	"github.com/Hanalyx/kensa/internal/shellcapture"
 )
 
@@ -183,6 +184,21 @@ func (s outputState) describe() string {
 		return absentState
 	}
 	return fmt.Sprintf("%d bytes sha256 %.12s, mode %s, owner %s:%s, label %s", len(s.Content), s.Sum, s.Mode, s.UID, s.GID, s.Label)
+}
+
+// keptNow names each augenrules output as a rollback left it, with its full
+// sha256: what an operator accepts with --accept-kept-outputs.
+func keptNow(after []outputState) string {
+	parts := make([]string, 0, len(augenrulesOutputs))
+	for i, name := range augenrulesOutputs {
+		if i >= len(after) || !after[i].Existed {
+			parts = append(parts, name+" "+absentState)
+			continue
+		}
+		s := after[i]
+		parts = append(parts, fmt.Sprintf("%s sha256 %s, mode %s, owner %s:%s, label %s", name, s.Sum, s.Mode, s.UID, s.GID, s.Label))
+	}
+	return "kept as they are now: " + strings.Join(parts, "; ")
 }
 
 func sum(content string) string {
@@ -537,13 +553,13 @@ func identityField(id string, i int) string {
 // got to its end and kept nothing, audit.rules has its captured sha256,
 // mode, owner and label, and audit.rules.prev its captured state; it is
 // false for anything this rollback could not put back or show it put back.
-func judgeOutputs(stdout string, want, after []outputState, afterErr error) (detail string, ok bool) {
+func judgeOutputs(stdout string, want, after []outputState, afterErr error) (detail string, ok, kept bool) {
 	m, marked := parseMarks(stdout)
 	if !marked {
-		return "the rollback stopped before it handled " + strings.Join(augenrulesOutputs, " and "), false
+		return "the rollback stopped before it handled " + strings.Join(augenrulesOutputs, " and "), false, false
 	}
 	if afterErr != nil {
-		return fmt.Sprintf("%s could not be read back after the reload: %v", strings.Join(augenrulesOutputs, " and "), afterErr), false
+		return fmt.Sprintf("%s could not be read back after the reload: %v", strings.Join(augenrulesOutputs, " and "), afterErr), false, false
 	}
 	var bad, good []string
 	if !m.done {
@@ -612,15 +628,27 @@ func judgeOutputs(stdout string, want, after []outputState, afterErr error) (det
 	}
 
 	if len(bad) > 0 {
-		return strings.Join(bad, "; "), false
+		// The script finished and both outputs were read back: the
+		// detail ends naming each as it is, so an operator can accept it.
+		if m.done {
+			return strings.Join(bad, "; ") + "; " + keptNow(after), false, true
+		}
+		return strings.Join(bad, "; "), false, false
 	}
-	return strings.Join(good, ", ") + " (verified)", true
+	return strings.Join(good, ", ") + " (verified)", true, false
 }
 
 // withOutputs folds the handling of the augenrules outputs into a rollback
 // result. A clean result whose outputs were not restored becomes a partial
 // restore; a partial or failed one keeps its verdict and gains the detail.
-func withOutputs(res *api.RollbackResult, detail string, ok bool) *api.RollbackResult {
+// Outputs not restored are state on disk, so it also records that (see
+// package restoration): such a partial is never runtime residue, even
+// after the restore of the drop-in said only running state was left. kept
+// says the detail names each output as it is (kept, or not given back, as
+// read back after a finished script, or not judged for a pre-state from
+// before the record): that is recorded as OutputsKept, which an operator
+// may accept. Anything else is recorded as DiskNotRestored.
+func withOutputs(ctx context.Context, res *api.RollbackResult, detail string, ok, kept bool) *api.RollbackResult {
 	if detail == "" || res == nil {
 		return res
 	}
@@ -628,6 +656,11 @@ func withOutputs(res *api.RollbackResult, detail string, ok bool) *api.RollbackR
 	if ok {
 		out.Detail = res.Detail + "; " + detail
 		return &out
+	}
+	if kept {
+		restoration.OutputsKept(ctx)
+	} else {
+		restoration.DiskNotRestored(ctx)
 	}
 	if out.Success {
 		out.Success = false

@@ -232,6 +232,17 @@ func (s *Service) RuntimeResidueStanding(ctx context.Context, txnID uuid.UUID) (
 	return s.store.RuntimeResidueStanding(ctx, txnID)
 }
 
+// KeptOutputsAccepted reports whether the operator accepted as final a
+// partial manual rollback of txnID that kept the audit outputs, and the
+// detail of each step it left partial, which names the files kept and their
+// sha256. A library caller cannot make that acceptance.
+func (s *Service) KeptOutputsAccepted(ctx context.Context, txnID uuid.UUID) (string, bool, error) {
+	if s.store == nil {
+		return "", false, fmt.Errorf("kensa: service has no store")
+	}
+	return s.store.AcceptedPartial(ctx, txnID)
+}
+
 // AgentLegReleaseNotes returns, oldest first, the reasons recorded when an
 // acknowledgment released txnID's deadman legs held by the kensa agent
 // process because the machine the identity check accepted reported a boot
@@ -345,8 +356,9 @@ type MemberNotRestored struct {
 // its run is finished on the host.
 //
 // A member whose runtime-residue outcome is recorded has its files restored,
-// so its capturable steps count as restored. A manual step runs nothing on
-// the host.
+// so its capturable steps count as restored; so do those of a member whose
+// kept-outputs partial the operator accepted as final, which --start lists
+// as accepted. A manual step runs nothing on the host.
 func (s *Service) MembersNotRestored(ctx context.Context, sessID uuid.UUID, plan []store.TxnRef) ([]MemberNotRestored, error) {
 	if s.store == nil {
 		return nil, fmt.Errorf("kensa: service has no store")
@@ -415,6 +427,13 @@ func (s *Service) recordLines(ctx context.Context, m store.MemberRecord) ([]stri
 	if err != nil {
 		return nil, err
 	}
+	// An accepted kept-outputs outcome is final as residue is; --start
+	// lists such a member as accepted.
+	_, accepted, err := s.store.AcceptedPartial(ctx, m.Ref.TxnID)
+	if err != nil {
+		return nil, err
+	}
+	residue = residue || accepted
 	var lines []string
 	for _, st := range m.Steps {
 		name := fmt.Sprintf("step %d (%s)", st.Index, st.Mechanism)

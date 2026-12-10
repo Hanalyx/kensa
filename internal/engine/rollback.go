@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/restoration"
 	"github.com/Hanalyx/kensa/internal/store"
 	"github.com/Hanalyx/kensa/internal/targetid"
 )
@@ -18,6 +19,17 @@ import (
 // rollback preserves base compensation for earlier successful steps. Only
 // a qualified failed step with classified acknowledgment gains compensation.
 func (e *Engine) rollback(ctx context.Context, transport api.Transport, applyResults []api.StepResult, preStates []api.PreState, sourceName string) []api.RollbackResult {
+	results, _, _ := e.rollbackSteps(ctx, transport, applyResults, preStates, sourceName)
+	return results
+}
+
+// rollbackSteps is rollback, and also reports, by step index, the steps
+// whose handler said only running state is left (see package
+// restoration). A step it does not name may have left state on disk
+// unrestored.
+func (e *Engine) rollbackSteps(ctx context.Context, transport api.Transport, applyResults []api.StepResult, preStates []api.PreState, sourceName string) ([]api.RollbackResult, map[int]bool, map[int]bool) {
+	runningOnly := map[int]bool{}
+	keptOnly := map[int]bool{}
 	x := executionOf(ctx)
 	source := e.completionSource(transport)
 	results := make([]api.RollbackResult, 0, len(applyResults))
@@ -72,7 +84,10 @@ func (e *Engine) rollback(ctx context.Context, transport api.Transport, applyRes
 			x.mu.Unlock()
 		}
 		owned, done := compensationContext(ctx)
+		owned, onlyRunning := restoration.Begin(owned)
 		rr, ack, unknown, err := invoke(owned, source, detect, func(call context.Context) (*api.RollbackResult, error) { return rh.Rollback(call, transport, pre) })
+		runningOnly[ar.StepIndex] = onlyRunning()
+		keptOnly[ar.StepIndex] = restoration.KeptOutputsOnly(owned)
 		done()
 		if err != nil || unknown || (!ar.Success && !ack) {
 			detail := "restoration completion was not acknowledged"
@@ -96,7 +111,7 @@ func (e *Engine) rollback(ctx context.Context, transport api.Transport, applyRes
 			x.mu.Unlock()
 		}
 	}
-	return results
+	return results, runningOnly, keptOnly
 }
 
 // RollbackTransaction implements manual rollback from a persisted
@@ -183,25 +198,34 @@ func (e *Engine) rollbackTransaction(ctx context.Context, transport api.Transpor
 		defer func() { res = unrestorableAcceptedOutcome(res, note) }()
 	}
 
-	rbResults := e.rollback(ctx, transport, applyResults, preStates, "manual")
+	rbResults, runningOnly, keptOnly := e.rollbackSteps(ctx, transport, applyResults, preStates, "manual")
 	unrestored := notRestorable(record)
 
 	// Aggregate. A failed step outranks any partial one and is returned
-	// first. A partial whose mechanism restores its state on disk before
-	// it can fail (see runtimeResidueMechanisms) is runtime residue; any
-	// other partial is returned as it is. Neither a failure nor such a
-	// partial is persisted: the host may hold a mix of states, and the
-	// transaction stays as it was for the operator to inspect and retry.
+	// first. A partial is runtime residue only when all three hold: its
+	// handler marked that only running state is left (runningOnly), its
+	// mechanism is in runtimeResidueMechanisms, the safety record is
+	// clear, and the transaction has no step that no rollback restores. When every partial is runtime residue, the outcome is persisted
+	// as final (runtimeResidueOutcome). An audit_rule_set partial whose
+	// handler marked only that it kept the augenrules outputs, with every
+	// other partial runtime residue, the record clear and no step that no
+	// rollback restores, is recorded so the operator can accept it, and with that acceptance it is persisted as
+	// final (keptOutputsOutcome). A failure, or any other partial, is
+	// returned as it is and not persisted: the host may hold a mix of
+	// states, and the transaction stays as it was for the operator to
+	// inspect and retry.
 	for i := range rbResults {
 		if !rbResults[i].Success && !rbResults[i].PartialRestore {
 			return &rbResults[i], nil
 		}
 	}
-	// A partial is runtime residue only when the rollback is otherwise
+	// A partial is runtime residue only when its handler said the step's
+	// state on disk is restored and only running state is left, its
+	// mechanism is one that can say so, and the rollback is otherwise
 	// complete: the transaction's safety record has nothing pending,
 	// unrestorable or unresolved. Otherwise it is returned as it is, and
 	// the transaction keeps holding older rollbacks back.
-	var residue []api.RollbackResult
+	var residue, kept []api.RollbackResult
 	for i := range rbResults {
 		if !rbResults[i].PartialRestore {
 			continue
@@ -209,7 +233,17 @@ func (e *Engine) rollbackTransaction(ctx context.Context, transport api.Transpor
 		if !runtimeResidueMechanisms[rbResults[i].Mechanism] || !resolutionClear(resolution) || len(unrestored) > 0 {
 			return &rbResults[i], nil
 		}
-		residue = append(residue, rbResults[i])
+		switch idx := rbResults[i].StepIndex; {
+		case runningOnly[idx]:
+			residue = append(residue, rbResults[i])
+		case keptOnly[idx] && keptOutputsMechanisms[rbResults[i].Mechanism]:
+			kept = append(kept, rbResults[i])
+		default:
+			return &rbResults[i], nil
+		}
+	}
+	if len(kept) > 0 {
+		return e.keptOutputsOutcome(ctx, record, rbResults, kept), nil
 	}
 	if len(residue) > 0 {
 		return e.runtimeResidueOutcome(ctx, record.ID, rbResults, residue), nil
@@ -369,6 +403,11 @@ func (e *Engine) rollbackStoreChecks(ctx context.Context, transport api.Transpor
 		if standing {
 			return nil, nil, nil, nil, nil, &ResidueRecordedError{TransactionID: record.ID}
 		}
+	}
+	// An accepted kept-outputs outcome is final too, and an acceptance is
+	// refused unless a rollback of this transaction recorded that partial.
+	if err := e.keptOutputsChecks(ctx, record); err != nil {
+		return nil, nil, nil, nil, nil, err
 	}
 
 	// Build a slice of StepResult from the record's step outcomes.
@@ -788,17 +827,20 @@ func (e *ResidueRecordedError) Error() string {
 	return fmt.Sprintf("manual rollback refused before any change: an earlier rollback of transaction %s restored the files it wrote and left its running state for a reboot or the remedy that rollback named; Kensa does not restore those files again, since older transactions may have been rolled back underneath it since, and nothing was changed", e.TransactionID)
 }
 
-// runtimeResidueMechanisms are the mechanisms whose rollback reports a
-// partial restore only after it restored the step's state on disk: the
-// audit rules file or staged drop-in (audit_rule_set), the persist file
-// (sysctl_set), the fstab line (mount_option_set), and the blacklist
-// drop-in (kernel_module_disable). What is left is runtime state, and
-// files the system rebuilds from the restored ones at boot (augenrules
-// regenerates /etc/audit/audit.rules when auditd starts), which the next
-// boot, or the remedy the detail names, reconciles. dconf_set is not one:
-// its partial leaves the compiled database stale, and nothing rebuilds it
-// at boot. A mechanism not listed here is treated as possibly
-// leaving its state on disk unrestored.
+// runtimeResidueMechanisms are the mechanisms whose handler may say, at a
+// partial restore, that it restored the step's state on disk (see package
+// restoration): the audit rules file or staged drop-in (audit_rule_set),
+// the persist file (sysctl_set), the fstab line (mount_option_set), and
+// the blacklist drop-in (kernel_module_disable). What is then left is
+// runtime state, and files the system rebuilds from the restored ones at
+// boot (augenrules regenerates /etc/audit/audit.rules when auditd starts),
+// which the next boot, or the remedy the detail names, reconciles. A
+// partial of one of them whose handler did not say so, such as an
+// audit_rule_set rollback that kept audit.rules.prev, is not runtime
+// residue. dconf_set is not one: its partial leaves the compiled database
+// stale, and nothing rebuilds it at boot. A partial of a mechanism not
+// listed here is treated as possibly leaving its state on disk unrestored,
+// whatever its handler says.
 var runtimeResidueMechanisms = map[string]bool{
 	"audit_rule_set":        true,
 	"sysctl_set":            true,
@@ -832,14 +874,20 @@ func (e *Engine) runtimeResidueOutcome(ctx context.Context, id uuid.UUID, all, r
 		details = append(details, r.Detail)
 	}
 	detail := "the files this change wrote are restored; running state, and files rebuilt from them at boot, are not reconciled until reboot or the named remedy: " + strings.Join(details, "; ")
+	var recordErr error
 	if rs, ok := e.store.(runtimeResidueStore); ok {
 		pc, done := ownedPhase(ctx, persistBudget)
 		defer done()
 		if err := rs.PersistRuntimeResidue(pc, id, all, at); err != nil {
+			recordErr = err
 			detail += fmt.Sprintf("; WARNING: recording this outcome failed (%v), so rollbacks of older transactions on this host wait until this one is rolled back again", err)
 		}
 	} else {
+		recordErr = errors.New("this store cannot record it")
 		detail += "; this outcome is not recorded, so rollbacks of older transactions on this host wait until this one is rolled back again"
+	}
+	if a, ok := keptOutputsAcceptedFor(ctx); ok && a.id == id {
+		a.report.Residue, a.report.ResidueErr = true, recordErr
 	}
 	return &api.RollbackResult{
 		StepIndex:      -1,

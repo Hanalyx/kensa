@@ -45,6 +45,7 @@ import (
 	"github.com/Hanalyx/kensa/internal/agent/wirev1"
 	"github.com/Hanalyx/kensa/internal/handler"
 	"github.com/Hanalyx/kensa/internal/prestatecheck"
+	"github.com/Hanalyx/kensa/internal/restoration"
 )
 
 // Handle is the agent's typed Request → Response dispatcher.
@@ -372,7 +373,9 @@ func dispatchRollback(ctx context.Context, req *wirev1.RollbackRequest, resp *wi
 	tr := local.NewAuto()
 	defer tr.Close()
 
-	rr, err := rh.Rollback(ctx, tr, &pre)
+	rctx, runningOnly := restoration.Begin(ctx)
+	rr, err := rh.Rollback(rctx, tr, &pre)
+	onlyRunning := runningOnly()
 	if err != nil {
 		setError(resp, "handler_error", fmt.Sprintf("Rollback(%s): %v", pre.Mechanism, err))
 		return
@@ -381,9 +384,11 @@ func dispatchRollback(ctx context.Context, req *wirev1.RollbackRequest, resp *wi
 		setError(resp, "handler_error", fmt.Sprintf("Rollback(%s) returned nil RollbackResult", pre.Mechanism))
 		return
 	}
+	result := wirev1.APIRollbackResultToWire(*rr)
+	result.RunningStateOnly = onlyRunning
 	resp.Payload = &wirev1.Response_RollbackResp{
 		RollbackResp: &wirev1.RollbackResponse{
-			RollbackResult: wirev1.APIRollbackResultToWire(*rr),
+			RollbackResult: result,
 		},
 	}
 }

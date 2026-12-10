@@ -663,6 +663,36 @@ any pair).
 
 ### Fixed
 
+- **On the direct SSH rollback path, an `audit_rule_set` rollback that kept
+  `/etc/audit/audit.rules` or `audit.rules.prev` no longer lets
+  `kensa rollback --start` continue.** On that path (no agent, as with
+  `KENSA_NO_AGENT=1`) such a rollback restores the rule's drop-in but leaves
+  a file other than as captured, for example after another reload of the
+  audit rules since the change. It was recorded as "files restored, running
+  state pending", and `--start` went on to roll back older transactions. It
+  is now a partial that stops `--start` and `--txn` of older transactions. A
+  partial of `audit_rule_set`, `sysctl_set`, `mount_option_set` or
+  `kernel_module_disable` counts as files restored only when the handler
+  reports it. An agent from an earlier release does not report it, so with an
+  older agent every such partial stops `--start`. The rollback counts the two
+  files as kept when, after it finished, they differ in any way from what was
+  captured: content, absence, mode, owner or SELinux label. For a transaction
+  remediated by a release that did not record them, it counts them as kept
+  whenever it can read them. When the two kept files are the only state on
+  disk such a rollback left, its partial names each with its full sha256 and
+  the command
+  `KENSA_NO_AGENT=1 kensa rollback --txn ID --host HOST --accept-kept-outputs=ID`.
+  That command rolls the transaction back again and, if the rerun again ends
+  with only those files kept, records its outcome as final, naming the files as
+  the rerun left them, which may differ from the ones named before. Rollbacks
+  of older transactions on the host then go on. The flag is refused in agent
+  mode, and until the partial is accepted, an agent-mode rollback of that
+  transaction (`--txn` or `--start`) is refused before any change, because the
+  agent's rollback does not check those files; it names the direct SSH
+  command. The text of `--info`, `--list --detail` and `kensa history` labels such
+  a transaction with the files and their sha256, and `--start` lists it; the
+  JSON output does not.
+
 - **A remediation whose captured pre-state holds text that is not valid
   UTF-8 is refused before any change.** The transaction log cannot store such
   text byte for byte, so a later `kensa rollback` wrote altered bytes and

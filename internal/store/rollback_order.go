@@ -37,6 +37,11 @@ type SessionRollbackPlan struct {
 	// the files they wrote and left running state not reconciled. They
 	// are not in Refs, since no rollback restores their files again.
 	FilesRestored []TxnRef
+	// KeptOutputsAccepted lists the session's committed or staged
+	// transactions whose partial rollback, which kept the audit outputs, the
+	// operator accepted as final (see [SourceAcceptedPartial]). They are
+	// not in Refs, since no rollback runs on them again.
+	KeptOutputsAccepted []TxnRef
 }
 
 // rollbackOrderRow is one revertible transaction as the order is decided
@@ -62,7 +67,7 @@ type rollbackOrderRow struct {
 // [planRollbackOrder].
 func (s *SQLite) SessionRollbackPlan(ctx context.Context, sessID uuid.UUID) (SessionRollbackPlan, error) {
 	rows, err := s.db.QueryContext(ctx, `
-        SELECT t.id, t.rule_id, t.start_seq, t.started_at, `+standingResidue+` FROM transactions t
+        SELECT t.id, t.rule_id, t.start_seq, t.started_at, `+standingResidue+`, `+standingAccepted+` FROM transactions t
         WHERE t.session_id = ? AND t.status IN ('committed', 'staged')`,
 		sessID.String(),
 	)
@@ -71,17 +76,21 @@ func (s *SQLite) SessionRollbackPlan(ctx context.Context, sessID uuid.UUID) (Ses
 	}
 	defer rows.Close()
 	var found []rollbackOrderRow
-	var restored []TxnRef
+	var restored, accepted []TxnRef
 	for rows.Next() {
 		var idStr, ruleID, startedAt string
 		var seq sql.NullInt64
-		var residue bool
-		if err := markScan(rows.Scan(&idStr, &ruleID, &seq, &startedAt, &residue)); err != nil {
+		var residue, acceptedPartial bool
+		if err := markScan(rows.Scan(&idStr, &ruleID, &seq, &startedAt, &residue, &acceptedPartial)); err != nil {
 			return SessionRollbackPlan{}, err
 		}
 		id, err := uuid.Parse(idStr)
 		if err != nil {
 			return SessionRollbackPlan{}, fmt.Errorf("store: parse txn id %q: %w: %w", idStr, ErrUndecodable, err)
+		}
+		if acceptedPartial {
+			accepted = append(accepted, TxnRef{TxnID: id, RuleID: ruleID})
+			continue
 		}
 		if residue {
 			restored = append(restored, TxnRef{TxnID: id, RuleID: ruleID})
@@ -99,6 +108,8 @@ func (s *SQLite) SessionRollbackPlan(ctx context.Context, sessID uuid.UUID) (Ses
 	plan, err := planRollbackOrder(sessID, found, legacyMax)
 	sort.Slice(restored, func(i, j int) bool { return restored[i].RuleID < restored[j].RuleID })
 	plan.FilesRestored = restored
+	sort.Slice(accepted, func(i, j int) bool { return accepted[i].RuleID < accepted[j].RuleID })
+	plan.KeptOutputsAccepted = accepted
 	return plan, err
 }
 

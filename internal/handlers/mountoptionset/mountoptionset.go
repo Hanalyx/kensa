@@ -27,6 +27,7 @@ import (
 	"github.com/Hanalyx/kensa/internal/agent/kernelio"
 	"github.com/Hanalyx/kensa/internal/pathguard"
 	"github.com/Hanalyx/kensa/internal/prestate"
+	"github.com/Hanalyx/kensa/internal/restoration"
 	"github.com/Hanalyx/kensa/internal/valueguard"
 )
 
@@ -431,6 +432,7 @@ func (h *Handler) rollbackKernel(ctx context.Context, ft kernelio.FileTransport,
 		// back: an fstab that already matches does not prove the runtime does,
 		// and a clean success must be verified, not assumed.
 		if ok, why := verifyRemount(ctx, transport, mountPoint, priorLine, appliedOpt); !ok {
+			restoration.RunningStateOnly(ctx)
 			return &api.RollbackResult{
 				Success:        false,
 				PartialRestore: true,
@@ -451,6 +453,7 @@ func (h *Handler) rollbackKernel(ctx context.Context, ft kernelio.FileTransport,
 		return &api.RollbackResult{Success: false, Detail: step.Detail, ExecutedAt: time.Now().UTC()}, nil
 	}
 	if ok, why := verifyRemount(ctx, transport, mountPoint, priorLine, appliedOpt); !ok {
+		restoration.RunningStateOnly(ctx)
 		return &api.RollbackResult{
 			Success:        false,
 			PartialRestore: true,
@@ -487,6 +490,7 @@ func (h *Handler) rollbackShell(ctx context.Context, transport api.Transport, mo
 		}, nil
 	}
 	if ok, why := verifyRemount(ctx, transport, mountPoint, priorLine, appliedOpt); !ok {
+		restoration.RunningStateOnly(ctx)
 		return &api.RollbackResult{
 			Success:        false,
 			PartialRestore: true,

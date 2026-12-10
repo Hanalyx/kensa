@@ -198,6 +198,10 @@ type commandContext struct {
 	// --txn being answered, which the rollback command printed to accept a
 	// token repeats, so the two acceptances do not drop each other.
 	AcceptUnrestorable []uuid.UUID
+	// AcceptKeptOutputs is the --accept-kept-outputs id of the rollback
+	// --txn being answered, which the rollback command printed to accept a
+	// token repeats, as it does AcceptUnrestorable.
+	AcceptKeptOutputs uuid.UUID
 }
 
 // directSSH reports whether this run is in direct SSH mode
@@ -252,6 +256,9 @@ func targetCommand(verb string, cc commandContext, id uuid.UUID, token string) s
 	cmd += " --accept-target " + token
 	if verb == "rollback" && len(cc.AcceptUnrestorable) > 0 {
 		cmd += " --accept-unrestorable=" + joinIDs(cc.AcceptUnrestorable)
+	}
+	if verb == "rollback" && cc.AcceptKeptOutputs != uuid.Nil {
+		cmd += " --accept-kept-outputs=" + cc.AcceptKeptOutputs.String()
 	}
 	return cmd
 }
@@ -372,6 +379,7 @@ func precheckRollbackConn(ctx context.Context, dbPath string, hostCfg api.HostCo
 		// --accept-unrestorable. A session's commands do not take the
 		// session's set: each transaction's own refusal names its own.
 		cc.AcceptUnrestorable = api.AcceptedUnrestorable(ctx)
+		cc.AcceptKeptOutputs, _ = engine.KeptOutputsAcceptedID(ctx)
 	}
 	refusals := make([]*api.TargetIdentityError, len(records))
 	refused, tokenless := 0, 0
