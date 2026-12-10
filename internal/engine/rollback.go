@@ -6,12 +6,15 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/completion"
 	"github.com/Hanalyx/kensa/internal/restoration"
+	"github.com/Hanalyx/kensa/internal/rollbackoutcome"
 	"github.com/Hanalyx/kensa/internal/store"
 	"github.com/Hanalyx/kensa/internal/targetid"
 )
@@ -19,17 +22,20 @@ import (
 // rollback preserves base compensation for earlier successful steps. Only
 // a qualified failed step with classified acknowledgment gains compensation.
 func (e *Engine) rollback(ctx context.Context, transport api.Transport, applyResults []api.StepResult, preStates []api.PreState, sourceName string) []api.RollbackResult {
-	results, _, _ := e.rollbackSteps(ctx, transport, applyResults, preStates, sourceName)
+	results, _, _, _ := e.rollbackSteps(ctx, transport, applyResults, preStates, sourceName)
 	return results
 }
 
 // rollbackSteps is rollback, and also reports, by step index, the steps
 // whose handler said only running state is left (see package
-// restoration). A step it does not name may have left state on disk
-// unrestored.
-func (e *Engine) rollbackSteps(ctx context.Context, transport api.Transport, applyResults []api.StepResult, preStates []api.PreState, sourceName string) ([]api.RollbackResult, map[int]bool, map[int]bool) {
+// restoration), and the steps whose handler said only the audit outputs
+// were kept; a step it does not name may have left state on disk
+// unrestored. It also reports what became of each step's inverse, in the
+// order of the results.
+func (e *Engine) rollbackSteps(ctx context.Context, transport api.Transport, applyResults []api.StepResult, preStates []api.PreState, sourceName string) ([]api.RollbackResult, map[int]bool, map[int]bool, []rollbackoutcome.Class) {
 	runningOnly := map[int]bool{}
 	keptOnly := map[int]bool{}
+	var classes []rollbackoutcome.Class
 	x := executionOf(ctx)
 	source := e.completionSource(transport)
 	results := make([]api.RollbackResult, 0, len(applyResults))
@@ -54,6 +60,7 @@ func (e *Engine) rollbackSteps(ctx context.Context, transport api.Transport, app
 		rh, ok := h.(api.RollbackHandler)
 		if !ok {
 			results = append(results, api.RollbackResult{StepIndex: ar.StepIndex, Mechanism: ar.Mechanism, Success: false, Detail: "handler does not implement RollbackHandler despite Capturable() returning true", Source: sourceName})
+			classes = append(classes, rollbackoutcome.NotSent)
 			continue
 		}
 		var pre *api.PreState
@@ -66,6 +73,7 @@ func (e *Engine) rollbackSteps(ctx context.Context, transport api.Transport, app
 		}
 		if pre == nil {
 			results = append(results, api.RollbackResult{StepIndex: ar.StepIndex, Mechanism: ar.Mechanism, Success: false, Detail: "no captured pre-state for this step", Source: sourceName})
+			classes = append(classes, rollbackoutcome.NotSent)
 			continue
 		}
 		var detect func(error)
@@ -85,20 +93,25 @@ func (e *Engine) rollbackSteps(ctx context.Context, transport api.Transport, app
 		}
 		owned, done := compensationContext(ctx)
 		owned, onlyRunning := restoration.Begin(owned)
-		rr, ack, unknown, err := invoke(owned, source, detect, func(call context.Context) (*api.RollbackResult, error) { return rh.Rollback(call, transport, pre) })
+		// Only a rollback or compensation call's refusal before sending
+		// is not sent; an Apply call's stays unknown.
+		owned = completion.ForRestoration(owned)
+		var obs observedCall
+		rr, ack, unknown, err := invoke(owned, source, detect, func(call context.Context) (*api.RollbackResult, error) {
+			obs.set(call)
+			return rh.Rollback(call, transport, pre)
+		})
 		runningOnly[ar.StepIndex] = onlyRunning()
 		keptOnly[ar.StepIndex] = restoration.KeptOutputsOnly(owned)
 		done()
-		if err != nil || unknown || (!ar.Success && !ack) {
-			detail := "restoration completion was not acknowledged"
-			if err != nil {
-				detail = err.Error()
-			}
-			rr = &api.RollbackResult{Success: false, Detail: detail}
+		var class rollbackoutcome.Class
+		rr, class = classifyStep(rr, err, unknown, !ar.Success && !ack, source != nil, &obs)
+		// A partial whose handler said only running state is left, of a
+		// mechanism that can say so, restored its files.
+		if class == rollbackoutcome.Partial && runningOnly[ar.StepIndex] && runtimeResidueMechanisms[ar.Mechanism] {
+			class = rollbackoutcome.RuntimePending
 		}
-		if rr == nil {
-			rr = &api.RollbackResult{Success: true}
-		}
+		classes = append(classes, class)
 		rr.StepIndex = ar.StepIndex
 		rr.Mechanism = ar.Mechanism
 		if rr.Source == "" {
@@ -111,7 +124,85 @@ func (e *Engine) rollbackSteps(ctx context.Context, transport api.Transport, app
 			x.mu.Unlock()
 		}
 	}
-	return results, runningOnly, keptOnly
+	return results, runningOnly, keptOnly, classes
+}
+
+// observedCall keeps the ctx a rollback handler was called with, which
+// carries the transport's observation of its calls.
+type observedCall struct {
+	mu  sync.Mutex
+	ctx context.Context
+}
+
+func (o *observedCall) set(ctx context.Context) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.ctx = ctx
+}
+
+// calls reports how many of the handler's calls started and how many the
+// transport refused before sending; observed is false when the transport
+// does not observe its calls, or the handler was never called.
+func (o *observedCall) calls() (started, refused int, observed bool) {
+	o.mu.Lock()
+	ctx := o.ctx
+	o.mu.Unlock()
+	if ctx == nil {
+		return 0, 0, false
+	}
+	return completion.Calls(ctx)
+}
+
+// classifyStep decides what became of one step's inverse, and the result
+// to report for it. unacknowledged is a failed Apply's compensation that
+// the transport did not acknowledge; classified is a transport that
+// observes its calls. A call counts as not sent only when no byte of it
+// left the controller.
+func classifyStep(rr *api.RollbackResult, err error, unknown, unacknowledged, classified bool, obs *observedCall) (*api.RollbackResult, rollbackoutcome.Class) {
+	started, refused, observed := obs.calls()
+	noneSent := classified && observed && started == 0
+	switch {
+	case unknown:
+		detail := "restoration completion was not acknowledged"
+		if err != nil {
+			detail = err.Error()
+		}
+		return &api.RollbackResult{Success: false, Detail: detail}, rollbackoutcome.Unknown
+	case err != nil:
+		res := &api.RollbackResult{Success: false, Detail: err.Error()}
+		switch {
+		case noneSent:
+			return res, rollbackoutcome.NotSent
+		case !classified:
+			// An embedder transport's error means the call did not run or
+			// its answer was lost; which one cannot be told.
+			return res, rollbackoutcome.Unknown
+		}
+		return res, rollbackoutcome.Failed
+	case unacknowledged:
+		res := &api.RollbackResult{Success: false, Detail: "restoration completion was not acknowledged"}
+		if noneSent {
+			return res, rollbackoutcome.NotSent
+		}
+		return res, rollbackoutcome.Unknown
+	case rr == nil:
+		return &api.RollbackResult{Success: false, Detail: "the rollback handler returned no result and no error"}, rollbackoutcome.Failed
+	case rr.PartialRestore:
+		return rr, rollbackoutcome.Partial
+	case rr.Success && refused > 0:
+		out := *rr
+		out.Success = false
+		out.Detail = strings.TrimSpace(out.Detail + "; a command of this rollback was refused before it was sent")
+		if started == 0 {
+			return &out, rollbackoutcome.NotSent
+		}
+		return &out, rollbackoutcome.Failed
+	case rr.Success:
+		return rr, rollbackoutcome.Restored
+	case noneSent:
+		return rr, rollbackoutcome.NotSent
+	}
+	return rr, rollbackoutcome.Failed
 }
 
 // RollbackTransaction implements manual rollback from a persisted
@@ -198,11 +289,22 @@ func (e *Engine) rollbackTransaction(ctx context.Context, transport api.Transpor
 		defer func() { res = unrestorableAcceptedOutcome(res, note) }()
 	}
 
-	rbResults, runningOnly, keptOnly := e.rollbackSteps(ctx, transport, applyResults, preStates, "manual")
+	rbResults, runningOnly, keptOnly, classes := e.rollbackSteps(ctx, transport, applyResults, preStates, "manual")
 	unrestored := notRestorable(record)
+	// The caller's report, if any, learns what became of every step,
+	// whichever result is returned.
+	defer func() {
+		steps := make([]rollbackoutcome.Step, len(rbResults))
+		for i, r := range rbResults {
+			steps[i] = rollbackoutcome.Step{Index: r.StepIndex, Mechanism: r.Mechanism, Class: classes[i], Detail: r.Detail}
+		}
+		rollbackoutcome.Record(ctx, steps...)
+	}()
 
-	// Aggregate. A failed step outranks any partial one and is returned
-	// first. A partial is runtime residue only when all three hold: its
+	// Aggregate. A step that is not restored and not partial outranks any
+	// partial one; among them the worst class is returned (unknown, then
+	// failed, then not sent), the first of it in the order the steps ran.
+	// A partial is runtime residue only when all three hold: its
 	// handler marked that only running state is left (runningOnly), its
 	// mechanism is in runtimeResidueMechanisms, the safety record is
 	// clear, and the transaction has no step that no rollback restores. When every partial is runtime residue, the outcome is persisted
@@ -214,10 +316,17 @@ func (e *Engine) rollbackTransaction(ctx context.Context, transport api.Transpor
 	// returned as it is and not persisted: the host may hold a mix of
 	// states, and the transaction stays as it was for the operator to
 	// inspect and retry.
+	worst := -1
 	for i := range rbResults {
-		if !rbResults[i].Success && !rbResults[i].PartialRestore {
-			return &rbResults[i], nil
+		if rbResults[i].Success || rbResults[i].PartialRestore {
+			continue
 		}
+		if worst < 0 || rollbackoutcome.Worst(classes[worst], classes[i]) != classes[worst] {
+			worst = i
+		}
+	}
+	if worst >= 0 {
+		return &rbResults[worst], nil
 	}
 	// A partial is runtime residue only when its handler said the step's
 	// state on disk is restored and only running state is left, its

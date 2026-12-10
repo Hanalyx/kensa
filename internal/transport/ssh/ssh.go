@@ -365,10 +365,18 @@ func (t *Transport) reuseArgs() []string {
 // `sudo -S -p ” sh -c '...'` with the password fed over stdin when one
 // is. The password is never placed in argv; see [sudoWrap].
 func (t *Transport) Run(ctx context.Context, command string) (result *api.CommandResult, runErr error) {
-	defer func() { classifyRemoteCompletion(ctx, result, runErr) }()
+	notSent := false
+	defer func() {
+		if notSent {
+			completion.NotSent(ctx, runErr)
+			return
+		}
+		classifyRemoteCompletion(ctx, result, runErr)
+	}()
 	t.mu.Lock()
 	if t.closed {
 		t.mu.Unlock()
+		notSent = true // no ssh process starts for this call
 		return nil, errors.New("ssh: transport is closed")
 	}
 	t.mu.Unlock()
@@ -427,16 +435,21 @@ func classifyRemoteCompletion(ctx context.Context, result *api.CommandResult, ru
 // Implementation uses scp(1) over the existing ControlMaster socket so
 // the upload reuses the multiplexed connection.
 func (t *Transport) Put(ctx context.Context, localPath, remotePath string, mode fs.FileMode) (putErr error) {
+	notSent := false
 	defer func() {
-		if putErr != nil {
+		switch {
+		case notSent:
+			completion.NotSent(ctx, putErr)
+		case putErr != nil:
 			completion.Unknown(ctx, putErr)
-		} else {
+		default:
 			completion.Acknowledge(ctx)
 		}
 	}()
 	t.mu.Lock()
 	if t.closed {
 		t.mu.Unlock()
+		notSent = true // no scp process starts for this call
 		return errors.New("ssh: transport is closed")
 	}
 	t.mu.Unlock()
@@ -469,16 +482,21 @@ func (t *Transport) Put(ctx context.Context, localPath, remotePath string, mode 
 // Get downloads remotePath to localPath via scp over the existing
 // ControlMaster socket.
 func (t *Transport) Get(ctx context.Context, remotePath, localPath string) (getErr error) {
+	notSent := false
 	defer func() {
-		if getErr != nil {
+		switch {
+		case notSent:
+			completion.NotSent(ctx, getErr)
+		case getErr != nil:
 			completion.Unknown(ctx, getErr)
-		} else {
+		default:
 			completion.Acknowledge(ctx)
 		}
 	}()
 	t.mu.Lock()
 	if t.closed {
 		t.mu.Unlock()
+		notSent = true // no scp process starts for this call
 		return errors.New("ssh: transport is closed")
 	}
 	t.mu.Unlock()

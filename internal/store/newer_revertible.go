@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/rollbackoutcome"
 )
 
 // NewerRevertible is a transaction that a rollback of an older one on the
@@ -373,11 +374,11 @@ func (s *SQLite) PersistRuntimeResidue(ctx context.Context, txnID uuid.UUID, res
 	for _, r := range results {
 		if _, err := tx.ExecContext(ctx, `
             INSERT INTO rollback_events
-                (transaction_id, step_index, source, executed_at, success, detail)
-            VALUES (?, ?, ?, ?, ?, ?)`,
+                (transaction_id, step_index, source, executed_at, success, detail, outcome)
+            VALUES (?, ?, ?, ?, ?, ?, ?)`,
 			txnID.String(), r.StepIndex, SourceRuntimeResidue,
 			r.ExecutedAt.UTC().Format(time.RFC3339Nano),
-			boolToInt(r.Success), r.Detail,
+			boolToInt(r.Success), r.Detail, recordedOutcome(r, true),
 		); err != nil {
 			return s.busy(fmt.Errorf("store: insert rollback event (step %d): %w", r.StepIndex, err))
 		}
@@ -386,6 +387,22 @@ func (s *SQLite) PersistRuntimeResidue(ctx context.Context, txnID uuid.UUID, res
 		return s.busy(err)
 	}
 	return s.busy(tx.Commit())
+}
+
+// recordedOutcome is the outcome a rollback_events row records for r:
+// restored for a step restored; for a partial step, runtime_pending when
+// the row is a runtime-residue outcome, else partial; failed otherwise.
+// Its names are the classes of internal/rollbackoutcome.
+func recordedOutcome(r api.RollbackResult, residue bool) string {
+	switch {
+	case r.PartialRestore && residue:
+		return string(rollbackoutcome.RuntimePending)
+	case r.PartialRestore:
+		return string(rollbackoutcome.Partial)
+	case r.Success:
+		return string(rollbackoutcome.Restored)
+	}
+	return string(rollbackoutcome.Failed)
 }
 
 // nonEmptyJSONList reports whether a stored JSON list holds anything: a

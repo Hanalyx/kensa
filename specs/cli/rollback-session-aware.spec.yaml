@@ -605,6 +605,23 @@ spec:
               no accept command.
           type: business
           enforcement: error
+        - id: C-16
+          description: |
+              When a rollback does not complete, the text says what became of each
+              step the rollback tried to restore, in the words of its class
+              (engine-transaction C-25): "restored"; "files restored, running state
+              pending"; "partly restored"; "not sent; nothing of its rollback reached
+              the host"; "ran and did not restore"; or "completion unknown; whether it
+              was restored is not known". A step with no rollback handler or no
+              captured pre-state is listed as not sent. --start prints them under
+              "what became of each step" for every transaction whose rollback did not
+              complete, --txn on stderr before its error, and kensa recover in its line
+              for each step not restored. The JSON of --start, --txn, --info and --list
+              keeps its shape; when several steps fail, the error --start and --txn
+              report names the worst of the steps that were neither restored nor
+              partial, rather than the first.
+          type: technical
+          enforcement: error
     acceptance_criteria:
         - id: AC-01
           description: |
@@ -1131,4 +1148,37 @@ spec:
               and TestALibraryCallerCannotAcceptKeptOutputs.
           references_constraints: [C-15]
           priority: critical
+        - id: AC-26
+          description: |
+              A rollback that does not complete names every step and what became of it.
+          inputs:
+              fixture: |
+                  A real engine and store with a committed three-step transaction whose
+                  middle step's inverse fails, rolled back by --start's loop; a recovery
+                  report with a step not sent and a step that ran and failed; and a real
+                  recovery of an interrupted two-step transaction whose second restore
+                  command answers with a failure.
+          expected_output:
+              assertions: |
+                  The --start text names step 2 restored, step 1 ran and did not restore
+                  with its detail, and step 0 restored, and each inverse ran once. --txn
+                  of a two-step transaction whose newer step fails names both steps on
+                  stderr and exits non-zero. The
+                  recover text names the step not sent and the step that failed in those
+                  words. A step whose handler said only running state is left, beside a
+                  step that fails, reads "files restored, running state pending"; the
+                  transaction is failed, is not recorded as runtime residue and keeps its
+                  status, --start does not roll back the older transaction, and the JSON
+                  entry carries the error with no partial or runtime_pending mark. The
+                  recover text for such a step suggests no going on. The real recovery
+                  restores the first file, leaves the second, and reports the first step
+                  restored and the second failed. Locked by
+                  TestARollbackNamesWhatBecameOfEachStep,
+                  TestRollbackTxnNamesWhatBecameOfEachStep,
+                  TestRecoverNamesWhatBecameOfEachStep,
+                  TestAStepWithOnlyRunningStateLeftBesideAFailedStepStopsStart,
+                  TestRecoverDoesNotSuggestGoingOnAfterARuntimePendingStep and
+                  TestRecoverReportsWhatBecameOfEachStepItRan.
+          references_constraints: [C-16]
+          priority: high
     tags: [cli, rollback, session, store, phase-4, c-049]

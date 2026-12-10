@@ -16,6 +16,7 @@ import (
 	"github.com/Hanalyx/kensa/internal/agent/dispatcher"
 	"github.com/Hanalyx/kensa/internal/engine"
 	"github.com/Hanalyx/kensa/internal/engine/deadman"
+	"github.com/Hanalyx/kensa/internal/rollbackoutcome"
 	"github.com/Hanalyx/kensa/internal/store"
 	"github.com/Hanalyx/kensa/internal/targetid"
 	"github.com/Hanalyx/kensa/internal/transport/ssh"
@@ -427,9 +428,17 @@ func renderRecoverBody(out, errOut io.Writer, report *engine.RecoveryReport, cc 
 		for _, index := range report.Unconfirmed[r.TransactionID] {
 			unconfirmed[index] = true
 		}
+		classes := map[int]rollbackoutcome.Class{}
+		for _, st := range report.StepOutcomes[r.TransactionID] {
+			classes[st.Index] = st.Class
+		}
 		for _, rr := range r.RollbackResults {
 			if (!rr.Success || rr.PartialRestore) && !unconfirmed[rr.StepIndex] {
-				fmt.Fprintf(errOut, "  transaction %s: step %d (%s) was not restored: %s\n", r.TransactionID, rr.StepIndex, rr.Mechanism, rr.Detail)
+				what := "was not restored"
+				if c, ok := classes[rr.StepIndex]; ok {
+					what = c.Words()
+				}
+				fmt.Fprintf(errOut, "  transaction %s: step %d (%s) %s: %s\n", r.TransactionID, rr.StepIndex, rr.Mechanism, what, rr.Detail)
 			}
 		}
 		if r.Error != nil {

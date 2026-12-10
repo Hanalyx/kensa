@@ -153,6 +153,24 @@ spec:
               identity's instance marker or its time, cannot be decoded (C-10).
           type: security
           enforcement: error
+        - id: C-12
+          description: |
+              A migration appends a nullable outcome column to rollback_events and moves
+              the guarded version view to its format. No earlier migration is edited, so
+              a store at any earlier format upgrades through it. Existing rows stay NULL, and a
+              reader derives restored from success. Every new row of a step whose
+              inverse ran records restored, runtime_pending for a partial recorded as
+              runtime residue, partial for any other partial (a residue step inside a
+              kept-outputs or accepted row included), or failed for a row that is none of
+              these. Today only restored, runtime_pending and partial are written: a
+              rollback that does not complete persists no step rows. Success and source
+              are written as before, so every reader of them decides as before.
+              A row with no inverse behind it records no outcome: the agent-legs reason
+              row and the accepted-unrestorable note (step -1), and the row of a step no
+              rollback restores. A build that supports only an earlier format reads the
+              newer history and refuses the store as newer.
+          type: technical
+          enforcement: error
 
     acceptance_criteria:
         - id: AC-01
@@ -357,9 +375,10 @@ spec:
                   Interrupted state remains schema 3 without half-installed flags; committed
                   state has marker and deadman-identity schema plus the guarded version view;
                   history rows 1..3 are preserved and every later version is recorded once,
-                  up to 5. Each upgraded store's view reads kensa-store:5, an
-                  integer-reading opener cannot parse it, and a new journal entry and its
-                  terminal row return the same target identity.
+                  up to the current format. Each upgraded store's view reads kensa-store:
+                  followed by the current format, an integer-reading opener cannot parse it,
+                  and a new journal entry and its terminal row return the same target
+                  identity.
           references_constraints: [C-06, C-08, C-11]
           priority: critical
         - id: AC-16
@@ -396,8 +415,9 @@ spec:
                   stopped clients and a backup; returning to v0.12.0 requires restoring that
                   pre-upgrade backup. The CHANGELOG discloses bootstrap's inherited cache
                   footprint; already-open old handles are not protected. That matrix was
-                  recorded against format-4 stores. This version upgrades a store to format
-                  5, whose view reads kensa-store:5; the unit check shows that an
+                  recorded against format-4 stores. This version upgrades a store to the
+                  current format, whose view reads kensa-store: followed by that format; the
+                  unit check shows that an
                   integer-reading opener cannot parse it either, and that this version
                   reads the current format.
           references_constraints: [C-08, C-11]
@@ -539,6 +559,31 @@ spec:
                   PrepareAdmitted, never read as no identity or no clearance. The failed
                   reads are not ErrUndecodable.
           references_constraints: [C-10, C-11]
+          priority: high
+        - id: AC-24
+          description: |
+              The outcome migration upgrades a store at the format before it without
+              changing its rows, and new rollback rows record their outcome.
+          inputs:
+              fixture: |
+                  A store at the format before the outcome migration, found by its DDL,
+                  with a rollback_events row, upgraded on open; then a
+                  manual rollback recorded, a runtime-residue outcome of a restored step and
+                  a partial one, and a kept-outputs record and its acceptance of the same two
+                  steps; and a second store upgraded on open whose history is then given a
+                  format one past this build's.
+          expected_output:
+              assertions: |
+                  The view reads the current format. The earlier row keeps success 1 and a NULL
+                  outcome. The manual rollback's row records restored; the residue
+                  outcome's rows record restored and runtime_pending, with success 1 and
+                  0. The kept-outputs record and its acceptance record restored and partial.
+                  A store upgraded past the format before the migration is refused at open,
+                  before any write, by a build whose format is lower than its history
+                  (shown with a store one format ahead of this build). Locked by
+                  TestRollbackOutcomeMigrationKeepsEarlierRows and
+                  TestAnUpgradedStoreIsRefusedByABuildThatSupportsLess.
+          references_constraints: [C-12]
           priority: high
 
     depends_on:

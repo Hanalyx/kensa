@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/rollbackoutcome"
 )
 
 // RecoveryFindingCode names why recovery could not establish which handler
@@ -124,6 +125,9 @@ type RecoveryReport struct {
 	// completion was lost: whether they restored is not known, so they are
 	// not reported as unrestored. The cut text names them.
 	Unconfirmed map[uuid.UUID][]int
+	// StepOutcomes says, per transaction, what became of each step whose
+	// restoration ran, in the order the steps ran. It is text only.
+	StepOutcomes map[uuid.UUID][]rollbackoutcome.Step `json:"-"`
 	// ClearedWithoutRestore are transactions whose explicit acknowledgment
 	// on a machine their identity check told apart recorded a gate
 	// clearance for that machine: work there is admitted beside them, and
@@ -283,6 +287,19 @@ func sortFindings(f []RecoveryFinding) {
 		}
 		return f[i].Mechanism < f[j].Mechanism
 	})
+}
+
+// stepOutcomes records what became of each step of id whose restoration ran.
+func (r *RecoveryReport) stepOutcomes(id uuid.UUID, results []api.RollbackResult, classes []rollbackoutcome.Class) {
+	if len(results) == 0 {
+		return
+	}
+	if r.StepOutcomes == nil {
+		r.StepOutcomes = map[uuid.UUID][]rollbackoutcome.Step{}
+	}
+	for i, res := range results {
+		r.StepOutcomes[id] = append(r.StepOutcomes[id], rollbackoutcome.Step{Index: res.StepIndex, Mechanism: res.Mechanism, Class: classes[i], Detail: res.Detail})
+	}
 }
 
 // unconfirmed records steps of id whose restoration completion was lost.

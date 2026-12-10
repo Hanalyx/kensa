@@ -10,6 +10,7 @@ import (
 
 type scopeKey struct{}
 type callbackKey struct{}
+type restorationKey struct{}
 
 type scope struct {
 	mu        sync.Mutex
@@ -17,6 +18,11 @@ type scope struct {
 	problem   error
 	closed    bool
 	onUnknown func(error)
+	started   int
+	refused   int
+	// restoring is an observation begun for a rollback or compensation
+	// call, the only kind in which a refusal before sending is not sent.
+	restoring bool
 }
 
 // WithUnknownHandler installs the transaction's detection-time recording hook.
@@ -24,11 +30,20 @@ func WithUnknownHandler(ctx context.Context, f func(error)) context.Context {
 	return context.WithValue(ctx, callbackKey{}, f)
 }
 
+// ForRestoration marks ctx so that an observation begun in it is a
+// rollback or compensation call's. Only there does NotSent record a call
+// as not sent; elsewhere, such as in Apply, a refused call stays unknown,
+// as it always was.
+func ForRestoration(ctx context.Context) context.Context {
+	return context.WithValue(ctx, restorationKey{}, true)
+}
+
 // Begin starts one observation. Finish freezes its latched result; a late
 // transport return cannot change a verdict already handed to the caller.
 func Begin(ctx context.Context) (context.Context, func() (bool, error)) {
 	f, _ := ctx.Value(callbackKey{}).(func(error))
-	s := &scope{onUnknown: f}
+	restoring, _ := ctx.Value(restorationKey{}).(bool)
+	s := &scope{onUnknown: f, restoring: restoring}
 	return context.WithValue(ctx, scopeKey{}, s), func() (bool, error) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -45,6 +60,7 @@ func Acknowledge(ctx context.Context) {
 		defer s.mu.Unlock()
 		if !s.closed {
 			s.ack = true
+			s.started++
 		}
 	}
 }
@@ -65,9 +81,47 @@ func Unknown(ctx context.Context, err error) {
 	}
 	first := s.problem == nil
 	s.problem = errors.Join(s.problem, err)
+	s.started++
 	f := s.onUnknown
 	s.mu.Unlock()
 	if first && f != nil {
 		f(err)
 	}
+}
+
+// NotSent records a call the transport refused before any byte of it left
+// the controller: no process started and no frame was written. In a
+// rollback or compensation observation (ForRestoration) it latches nothing
+// unknown and does not run the detection hook, since the refused call adds
+// no uncertainty about the host. In any other observation it is Unknown
+// with err, so a step whose Apply was refused partway stays pending.
+func NotSent(ctx context.Context, err error) {
+	s, ok := ctx.Value(scopeKey{}).(*scope)
+	if !ok {
+		return
+	}
+	s.mu.Lock()
+	if !s.restoring {
+		s.mu.Unlock()
+		Unknown(ctx, err)
+		return
+	}
+	defer s.mu.Unlock()
+	if !s.closed {
+		s.refused++
+	}
+}
+
+// Calls reports how many calls of the observation in ctx started (each
+// acknowledged or unknown) and how many were refused before they were
+// sent. observed is false when ctx carries no observation. Read it after
+// the observation's finish, when the counts no longer change.
+func Calls(ctx context.Context) (started, refused int, observed bool) {
+	s, ok := ctx.Value(scopeKey{}).(*scope)
+	if !ok {
+		return 0, 0, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.started, s.refused, true
 }

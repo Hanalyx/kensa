@@ -3,7 +3,7 @@ package store
 // schemaVersion is the current schema number. Migrations (in
 // migrations) are appended; never edited or removed
 // (transaction-log spec C-06).
-const schemaVersion = 5
+const schemaVersion = 6
 
 // migrations is the ordered list of DDL statements. Each migration's
 // index corresponds to the schema version it produces. Migration 0 is
@@ -216,5 +216,18 @@ ALTER TABLE transactions ADD COLUMN target_identity_json TEXT;
 ALTER TABLE transaction_resolution ADD COLUMN identity_clearance_json TEXT;
 DROP VIEW schema_version;
 CREATE VIEW schema_version AS SELECT 'kensa-store:5' AS version;
+`,
+	// Migration 6: what became of each step a rollback recorded:
+	// restored, runtime_pending when only running state is left, partial
+	// or failed. The
+	// row's success and source stay as they are, so every reader of them
+	// decides as before. Rows from before this migration stay NULL; a
+	// reader derives restored from success. Nullable ADD COLUMN cannot
+	// fail on any earlier format.
+	// Migration 5 is not edited, so stores already at format 5 upgrade here.
+	`
+ALTER TABLE rollback_events ADD COLUMN outcome TEXT;
+DROP VIEW schema_version;
+CREATE VIEW schema_version AS SELECT 'kensa-store:6' AS version;
 `,
 }

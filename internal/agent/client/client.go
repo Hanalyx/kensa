@@ -269,15 +269,20 @@ func (c *Client) routeResponse(resp *wirev1.Response) {
 // sendRequest is the core RPC primitive: assign id, register
 // pending, write frame, wait for response or ctx.
 func (c *Client) sendRequest(ctx context.Context, payload isRequestPayload) (response *wirev1.Response, requestErr error) {
+	notSent := false
 	defer func() {
-		if requestErr != nil {
+		switch {
+		case notSent:
+			completion.NotSent(ctx, requestErr)
+		case requestErr != nil:
 			completion.Unknown(ctx, requestErr)
-		} else {
+		default:
 			completion.Acknowledge(ctx)
 		}
 	}()
 	select {
 	case <-c.closed:
+		notSent = true // refused before the frame is written
 		return nil, ErrClientClosed
 	default:
 	}
@@ -304,6 +309,7 @@ func (c *Client) sendRequest(ctx context.Context, payload isRequestPayload) (res
 	reqBytes, err := proto.Marshal(req)
 	if err != nil {
 		cleanup()
+		notSent = true // no byte of the request was written
 		return nil, fmt.Errorf("client: marshal Request: %w", err)
 	}
 

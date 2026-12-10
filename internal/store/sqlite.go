@@ -687,11 +687,11 @@ func (s *SQLite) persistRollback(ctx context.Context, txnID uuid.UUID, results [
 	for _, r := range results {
 		if _, err := tx.ExecContext(ctx, `
             INSERT INTO rollback_events
-                (transaction_id, step_index, source, executed_at, success, detail)
-            VALUES (?, ?, ?, ?, ?, ?)`,
+                (transaction_id, step_index, source, executed_at, success, detail, outcome)
+            VALUES (?, ?, ?, ?, ?, ?, ?)`,
 			txnID.String(), r.StepIndex, r.Source,
 			r.ExecutedAt.UTC().Format(time.RFC3339Nano),
-			boolToInt(r.Success), r.Detail,
+			boolToInt(r.Success), r.Detail, recordedOutcome(r, false),
 		); err != nil {
 			return fmt.Errorf("store: insert rollback event (step %d): %w", r.StepIndex, err)
 		}
