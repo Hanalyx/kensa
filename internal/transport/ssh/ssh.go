@@ -23,6 +23,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -190,11 +191,23 @@ func Connect(ctx context.Context, cfg Config) (*Transport, error) {
 	if cfg.Password != "" {
 		cmd.Env = append(os.Environ(), "SSHPASS="+cfg.Password)
 	}
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
+	// ssh's stderr goes to a file, never a pipe. The master that -f
+	// leaves behind keeps the stderr it started with (an OpenSSH 8.0
+	// client does), and Run waits for every holder of a pipe to close it:
+	// with a pipe, Run would return only when the master exits. A file
+	// holds no one up.
+	stderrFile, err := connectStderrFile(cfg.SocketDir)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = stderrFile.Close() }()
+	cmd.Stderr = stderrFile
 
 	if err := cmd.Run(); err != nil {
-		stderrText := stderr.String()
+		stderrText, rerr := readConnectStderr(stderrFile, cfg.Password)
+		if rerr != nil {
+			stderrText = "ssh's error output could not be read: " + rerr.Error()
+		}
 		// Defense-in-depth: scrub the password from any stderr we
 		// echo back to the operator. sshpass v1.06+ doesn't echo
 		// SSHPASS itself, but verbose ssh debug output or future
@@ -306,6 +319,67 @@ func computeSocketPath(cfg Config) string {
 		name += "-" + cfg.SocketTag
 	}
 	return filepath.Join(cfg.SocketDir, name)
+}
+
+// connectStderrMax bounds how much of ssh's stderr a failed connect
+// reads back into its error.
+const connectStderrMax = 64 << 10
+
+// connectStderrFile creates the file the ssh that starts the master
+// writes its stderr to: created mode 0600 in dir, and unlinked at once,
+// so only the open descriptors reach it. Connect refuses when the file
+// cannot be created or unlinked; it never falls back to a pipe.
+func connectStderrFile(dir string) (*os.File, error) {
+	f, err := os.CreateTemp(dir, "kensa-ssh-stderr-*")
+	if err != nil {
+		return nil, fmt.Errorf("ssh: cannot create a file for ssh's error output in %s: %w", dir, err)
+	}
+	if err := os.Remove(f.Name()); err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("ssh: cannot unlink the file for ssh's error output: %w", err)
+	}
+	return f, nil
+}
+
+// readConnectStderr reads back what ssh wrote to f, scrubs password from
+// it, and returns at most connectStderrMax bytes of the output. It reads
+// len(password)-1 bytes past the bound, so a password that starts before
+// the bound is scrubbed whole rather than cut.
+func readConnectStderr(f *os.File, password string) (string, error) {
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return "", err
+	}
+	limit := int64(connectStderrMax)
+	if password != "" {
+		limit += int64(len(password)) - 1
+	}
+	b, err := io.ReadAll(io.LimitReader(f, limit))
+	if err != nil {
+		return "", err
+	}
+	return scrubWithin(string(b), password, connectStderrMax), nil
+}
+
+// scrubWithin replaces each password in s that starts within the first
+// n bytes with "***", and drops everything from byte n of s on.
+func scrubWithin(s, password string, n int) string {
+	if password == "" {
+		if len(s) > n {
+			return s[:n]
+		}
+		return s
+	}
+	var out strings.Builder
+	for i := 0; i < len(s) && i < n; {
+		if strings.HasPrefix(s[i:], password) {
+			out.WriteString("***")
+			i += len(password)
+			continue
+		}
+		out.WriteByte(s[i])
+		i++
+	}
+	return out.String()
 }
 
 // masterArgs assembles the `ssh -fN` argument list for establishing
