@@ -703,38 +703,18 @@ any pair).
   a transaction with the files and their sha256, and `--start` lists it; the
   JSON output does not.
 
-- **A rollback that does not complete now says what became of its steps.**
-  `kensa rollback --start` and `kensa rollback --txn` (on stderr) name each
-  step the rollback tried to restore, with one of: `restored`; `files
-  restored, running state pending`; `partly restored`; `not sent; nothing of
-  its rollback reached the host`; `ran and did not restore`; or `completion
-  unknown; whether it was restored is not known`. A step with no rollback
-  handler or no captured pre-state is listed as not sent. `kensa recover`
-  names in the same words each step it did not restore, except a step whose
-  completion was lost, which it names with the acknowledgment that resumes
-  it. Before, `--start` and
-  `--txn` named only the first failed step, though the other steps' rollbacks
-  had run. A rollback command refused because Kensa's own SSH transport or
-  agent client had already been closed is now reported as not sent, when no
-  other command of that step's rollback had started, and as ran and did not
-  restore when one had, whatever error or result its handler then returned.
-  Neither is restored or partly restored, even when the handler reported a
-  success or a partial, so no runtime residue or kept outputs are recorded for
-  the step and a later rollback may retry it. A
-  not-sent command no longer
-  records the host's completion as unknown, and a refused compensation after a
-  failed remediation leaves its step pending, so a later rollback runs it. A
-  lost connection still reads completion unknown. A rollback handler that
-  returns no result and no error (no stock handler does) is now failed, not
-  restored, and the transaction is not recorded as rolled back. A rollback
-  that reported success after one of its commands was refused is not reported
-  as restored. For those two cases `--start` now stops where it used to go on
-  to older transactions; otherwise whether it goes on is decided as before.
-  The JSON output keeps its shape; when several steps fail, the error it
-  reports names the worst of the steps that were neither restored nor partly
-  restored, rather than the first. The transaction log gains an outcome column
-  in its rollback records (see the migration note above); a build that
-  supports only an earlier store format does not open the upgraded store.
+- **A rollback that does not complete now says what became of each step.**
+  `kensa rollback --start` and `kensa rollback --txn` name each step the
+  rollback tried to restore as `restored`, `partly restored`, `files
+  restored, running state pending`, `not sent; nothing of its rollback
+  reached the host`, `ran and did not restore`, or `completion unknown;
+  whether it was restored is not known`. A step any of whose commands Kensa
+  refused before sending it is never reported as restored or partly
+  restored, records no runtime residue or kept outputs, and can be retried.
+  A rollback handler that returns no result and no error is not reported as
+  restored, so `kensa rollback --start` stops there. When several steps fail,
+  the error that `--start` and `--txn` report names the worst of the steps
+  that were neither restored nor partly restored, rather than the first.
 
 - **A remediation whose captured pre-state holds text that is not valid
   UTF-8 is refused before any change.** The transaction log cannot store such

@@ -342,9 +342,13 @@ spec:
               answered. Unknown: a call was sent and its answer was lost, or a transport
               that does not observe its calls returned an error; a lost connection reads
               unknown. Failed: the rollback ran, answered and did not restore, returned no
-              result and no error, or had a call refused after an earlier one started
-              and then returned an error or a result of any kind (a success or a partial
-              included).
+              result and no error, or had a call refused and another of its calls
+              started and then returned an error or a result of any kind (a success or a
+              partial included). A handler returning no result and no error reads failed,
+              unless one of its calls lost its answer (unknown) or it is an
+              unacknowledged compensation. A step with a call refused whose handler reported
+              a restoration, whole or partial, gives the handler's detail as its report
+              and says that report is not confirmed.
               Partial: it left state on disk unrestored and had no call refused. Runtime
               pending: a partial whose
               handler said only running state is left, on a mechanism that can say so;
@@ -1298,7 +1302,9 @@ spec:
                   a partial after its only call, or its second call after one acknowledged,
                   was refused; and the real mount_option_set rollback whose fstab restore is
                   acknowledged and whose read back of the live options is refused by a
-                  closed ssh transport.
+                  closed ssh transport; and a rollback with a call refused after one
+                  acknowledged whose handler reports a success, a partial or a failure,
+                  with and without a detail.
           expected_output:
               assertions: |
                   Each step reads the class C-25 gives it, and a success with a refused call
@@ -1321,11 +1327,14 @@ spec:
                   running state is left reads runtime_pending; the others read partial. Calls
                   counts acknowledged and unknown calls as started and refused calls as
                   refused; outside a rollback a refusal counts as started. The partial
-                  after a refused call reads not sent, or failed when a call ran first, and
+                  after a refused call reads not sent, or failed when another of its calls
+                  started, and
                   is neither a success nor a partial: no runtime residue and no kept outputs
                   are recorded and no acceptance is offered, a
                   rollback of an older transaction on the host still waits for it, and a
-                  retry of it runs. Locked by
+                  retry of it runs. Its detail gives what the handler reported as the
+                  handler's report and says it is not confirmed; a failure the handler
+                  reported keeps its detail, followed by the refusal. Locked by
                   TestEachRollbackStepIsClassedByWhatReachedTheHost,
                   TestAManualRollbackReturnsItsWorstStep,
                   TestARefusedCompensationRecordsNoUnknownQuiescence,
@@ -1340,8 +1349,9 @@ spec:
                   TestARollbackStepThatCannotStartIsNotSent,
                   TestOnlyAMechanismThatCanSayItReadsRunningStatePending,
                   TestCallsCountsWhatStartedAndWhatWasRefused,
-                  TestAPartialAfterARefusedCallIsNotRuntimeResidue and
-                  TestARealRollbackWhoseReadBackIsRefusedIsNotRuntimeResidue.
+                  TestAPartialAfterARefusedCallIsNotRuntimeResidue,
+                  TestARealRollbackWhoseReadBackIsRefusedIsNotRuntimeResidue and
+                  TestARefusedRollbackNamesItsHandlersReportAsNotConfirmed.
           references_constraints: [C-25]
           priority: critical
         - id: AC-59

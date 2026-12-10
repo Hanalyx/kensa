@@ -1179,7 +1179,8 @@ spec:
                   restores the first file, leaves the second, and reports the first step
                   restored and the second failed. The --start over the refused partial
                   exits non-zero, names the step not sent, or ran and did not restore when
-                  a call ran first, does not roll back the older transaction and records no
+                  another of its calls started, followed by the handler's report and that
+                  it is not confirmed, does not roll back the older transaction and records no
                   runtime residue; a retry of the newer transaction with --txn runs and
                   exits 0. Locked by
                   TestARollbackNamesWhatBecameOfEachStep,
