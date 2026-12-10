@@ -712,7 +712,7 @@ any pair).
   did not restore in the same words, except a step whose completion was lost.
   A step any of whose commands Kensa
   refused before sending it is never reported as restored or partly
-  restored, records no runtime residue or kept outputs, and can be retried.
+  restored, and records no runtime residue or kept outputs.
   A rollback handler that returns no result and no error is not reported as
   restored, so `kensa rollback --start` stops there. When several steps fail,
   the error that `--start` and `--txn` report names the worst of the steps
