@@ -205,7 +205,7 @@ func (s *SQLite) NewerRevertibleForTxn(ctx context.Context, txnID uuid.UUID) ([]
 		}
 		return nil, fmt.Errorf("store: read the host of %s: %w", txnID, err)
 	}
-	return s.NewerRevertibleOn(ctx, HostKeys{Names: []string{host}, UniqueID: hostUUID}, txnID)
+	return s.NewerRevertibleOn(ctx, HostKeys{Names: []string{host}, UniqueIDs: UniqueIDs(hostUUID)}, txnID)
 }
 
 // holdsChange reports whether txnID has a capturable step that applied

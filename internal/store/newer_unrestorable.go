@@ -246,7 +246,7 @@ func (s *SQLite) NewerUnrestorableForTxn(ctx context.Context, txnID uuid.UUID) (
 		}
 		return nil, fmt.Errorf("store: read the host of %s: %w", txnID, err)
 	}
-	return s.NewerUnrestorableOn(ctx, HostKeys{Names: []string{host}, UniqueID: hostUUID}, txnID)
+	return s.NewerUnrestorableOn(ctx, HostKeys{Names: []string{host}, UniqueIDs: UniqueIDs(hostUUID)}, txnID)
 }
 
 // SourceUnrestorableAccepted is the rollback_events source of the note a

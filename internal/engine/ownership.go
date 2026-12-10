@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/completion"
+	"github.com/Hanalyx/kensa/internal/hostident"
 	"github.com/Hanalyx/kensa/internal/store"
 	"github.com/Hanalyx/kensa/internal/targetid"
 )
@@ -174,13 +176,44 @@ func describeRetained(recover string, record store.RetainedDeadman) string {
 // which, when set, also matches every transaction that recorded it. A name that none of these gives, such as
 // another alias or an address, is not matched.
 func gateKeys(tr api.Transport, primary, uniqueID string) store.HostKeys {
-	keys := store.HostKeys{Names: []string{primary}, UniqueID: uniqueID}
+	keys := store.HostKeys{Names: []string{primary}, UniqueIDs: store.UniqueIDs(uniqueID)}
 	if identified, ok := tr.(interface{ HostID() string }); ok {
 		if id := identified.HostID(); id != "" && id != primary {
 			keys.Names = append(keys.Names, id)
 		}
 	}
 	return keys
+}
+
+// rollbackKeys returns the keys a manual rollback of record holds and is
+// held by: [gateKeys] for the record's host and host id, and also the host
+// name and host id a library caller gave the host it connects to
+// (hostident.From). The caller's name and id only add matches, so a
+// rollback is refused, and waits, wherever the record's keys alone refuse
+// or wait, and also where the caller's identity names other work on the
+// machine it reaches.
+func rollbackKeys(ctx context.Context, tr api.Transport, record *api.TransactionRecord) store.HostKeys {
+	keys := gateKeys(tr, record.HostID, record.HostUUID)
+	caller := hostident.From(ctx)
+	if caller.Hostname != "" && !slices.Contains(keys.Names, caller.Hostname) {
+		keys.Names = append(keys.Names, caller.Hostname)
+	}
+	keys.UniqueIDs = store.UniqueIDs(append(keys.UniqueIDs, caller.HostUUID)...)
+	return keys
+}
+
+// lockKeys returns the in-process lock keys for keys: one per host name and
+// one per non-empty host id, so work under two names with one host id
+// shares a lock. [hostLocks] takes them in sorted order.
+func lockKeys(keys store.HostKeys) []string {
+	out := make([]string, 0, len(keys.Names)+len(keys.UniqueIDs))
+	for _, n := range keys.Names {
+		out = append(out, "name:"+n)
+	}
+	for _, id := range store.UniqueIDs(keys.UniqueIDs...) {
+		out = append(out, "id:"+id)
+	}
+	return out
 }
 
 // uniqueIDNote says that a holder recorded under a host name the keys do

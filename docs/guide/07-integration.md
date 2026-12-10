@@ -305,19 +305,24 @@ that reaches PREPARE records the HostUUID on its recovery journal entry and
 its transaction record, so an interrupted transaction recorded with the same
 HostUUID refuses new work on the host whatever name it recorded: a host
 whose address changed stays held by work recorded under its old address. A
-run refused or failed before PREPARE is recorded without the HostUUID, and a
-custom `Scanner` that does not implement `ScannerWithTarget` does not
-receive it. Give each host its own HostUUID, such as the id your inventory
+run refused or failed before PREPARE is recorded without the HostUUID. A
+custom `Scanner` that does not implement `ScannerWithTarget` cannot receive
+it, so `Remediate` refuses before connecting when the HostUUID is set and
+the `Scanner` lacks that surface. Give each host its own HostUUID, such as the id your inventory
 gives it, or leave it empty to match by name alone. `FleetID` stays fleet
 membership and never holds a host.
 
 A holder matched by its HostUUID alone is named in `held.Holders` with its
 recorded host and `HostUUID`, and the refusal says it is held by host id.
 The recover command it prints names the recorded host, because recovery
-finds the holder only under that name. A manual rollback and recovery match
-on the HostUUID recorded on the transaction they act on, not on the one in
-your `HostConfig`. Work recorded before an upgrade to a store that records
-the HostUUID has none, and matches by name alone.
+finds the holder only under that name. With Kensa's own engine, the one
+`pkg/kensa` wires, `Rollback` and `RollbackCheckedTarget` match on the host
+name and HostUUID recorded on the transaction they roll back and also on the
+`Hostname` and `HostUUID` in your `HostConfig`; a custom `Config.Engine`
+receives only the record. Recovery matches on the HostUUID recorded on the
+entry it acts on. Work
+recorded before an upgrade to a store that records the HostUUID has none,
+and matches by name alone.
 
 ### Checking a store before opening it
 

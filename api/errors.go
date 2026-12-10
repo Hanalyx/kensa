@@ -13,10 +13,9 @@ import (
 // as transient and retry once the feature ships.
 var ErrNotYetImplemented = errors.New("kensa: not yet implemented")
 
-// ErrHostBusy signals that a non-blocking operation found the target
-// host's per-host mutex held by an in-flight transaction. Returned only
-// when the caller passed [WithNonBlocking]; otherwise the engine waits
-// for the mutex.
+// ErrHostBusy signals that a non-blocking operation found a key of the
+// target host's per-host lock held. Returned only when the caller passed
+// [WithNonBlocking]; otherwise the engine waits for the lock.
 var ErrHostBusy = errors.New("kensa: host has an in-flight transaction")
 
 // ErrRecoverActive signals that a live mutation could not proceed because a

@@ -214,7 +214,9 @@ func (s *Service) SessionRollbackPlan(ctx context.Context, sessID uuid.UUID) (st
 // NewerRevertible returns the transactions on txnID's recorded host that a
 // rollback of txnID waits for: each may still hold a change and started
 // after txnID, or cannot be ordered against it. See
-// [store.SQLite.NewerRevertibleOn].
+// [store.SQLite.NewerRevertibleOn]. It matches only txnID's recorded host
+// name and HostUUID; a library rollback also matches the Hostname and
+// HostUUID in its HostConfig.
 func (s *Service) NewerRevertible(ctx context.Context, txnID uuid.UUID) ([]store.NewerRevertible, error) {
 	if s.store == nil {
 		return nil, fmt.Errorf("kensa: service has no store")
@@ -266,7 +268,9 @@ func (s *Service) AgentLegReleaseNotes(ctx context.Context, txnID uuid.UUID) ([]
 // status is not committed or staged, or whose files an earlier rollback
 // restored), which may over-refuse for a ref newer than it. A member not in
 // refs that is older than every ref is not returned; see
-// [Service.MembersNotRestored].
+// [Service.MembersNotRestored]. It matches only the host name and HostUUID
+// recorded on the oldest of refs; a library rollback also matches the
+// Hostname and HostUUID in its HostConfig.
 func (s *Service) UnrestorableHoldersForSession(ctx context.Context, sessID uuid.UUID, refs []store.TxnRef) ([]store.NewerUnrestorable, error) {
 	if s.store == nil {
 		return nil, fmt.Errorf("kensa: service has no store")

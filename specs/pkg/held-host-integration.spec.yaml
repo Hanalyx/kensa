@@ -124,9 +124,30 @@ spec:
               journal entry and the terminal row copies it from the entry
               (a schema migration adds both columns). A row stored before
               PREPARE, and an entry or row from before the migration,
-              records none, and a Scanner without ScannerWithTarget does not
-              receive it. A rollback and recovery match on the HostUUID
-              recorded on their own record or entry, not on the caller's. A
+              records none. The keys of each check, by its caller:
+                1. new work: the work's host name, the name the transport
+                   reports, and the work's HostUUID;
+                2. a manual rollback: the record's host name and HostUUID,
+                   the name the transport reports, and, through
+                   Kensa.Rollback and Kensa.RollbackCheckedTarget, the
+                   caller's HostConfig.Hostname and HostConfig.HostUUID;
+                3. recovery: the entry's host name and HostUUID, and the
+                   name the transport reports.
+              The caller's name and HostUUID only add matches. Kensa.Remediate
+              decides, in this order:
+                1. no Scanner or TransportFactory: ErrNotYetImplemented;
+                2. HostConfig.HostUUID set and the Scanner does not
+                   implement ScannerWithTarget: a refusal before connecting
+                   that says the Scanner cannot carry the HostUUID, and
+                   nothing runs;
+                3. TransportFactory.Connect fails: its error, and nothing
+                   runs;
+                4. the Scanner implements ScannerWithTarget:
+                   RemediateForTarget with the HostUUID;
+                5. otherwise the dispatch it had before. The caller's
+                   Hostname and HostUUID reach a manual rollback through
+                   Kensa's own engine (the one pkg/kensa wires); a custom
+                   Config.Engine receives only the record. A
               refusal by a holder matched by HostUUID alone names the
               holder, the host and HostUUID it recorded, says it was held by
               host id, and prints a recover command for the recorded host;
@@ -330,8 +351,9 @@ spec:
               A manual rollback is refused, writing nothing, while a
               transaction recorded under another name with the record's
               HostUUID is unfinished, or holds a newer change; each refusal
-              says it was held by host id. A change under another HostUUID
-              does not refuse it. Locked by
+              says it was held by host id. A change under a HostUUID that is
+              neither the record's nor the caller's does not refuse it.
+              Locked by
               TestAManualRollbackWaitsForAHolderWithItsHostUUID.
           references_constraints: [C-06]
           priority: critical
@@ -397,6 +419,35 @@ spec:
               share only the FleetID is admitted to PREPARE. The refusal's
               recover command names the recorded host. Locked by
               TestAHostUUIDHoldsItsHostUnderAnotherName.
+          references_constraints: [C-06]
+          priority: critical
+        - id: AC-27
+          description: |
+              Through the library, a rollback is refused before any host
+              work, naming the holder, by an unfinished transaction recorded
+              with the caller's HostUUID while the target recorded none or
+              another, or recorded under the caller's Hostname while the
+              target recorded another name; the target's record is
+              unchanged. A caller whose name and HostUUID match nothing
+              unfinished rolls back. Both rollback entry points give the
+              engine the caller's Hostname and HostUUID, and the engine's
+              checked rollback is refused by a holder recorded with the
+              caller's HostUUID or under its Hostname. Locked by
+              TestALibraryRollbackIsHeldByTheCallersHostUUIDAndName,
+              TestBothRollbackEntryPointsGiveTheEngineTheCaller,
+              TestACheckedRollbackIsHeldByTheCallersKeys and
+              TestHostKeysMatchEveryListedHostID.
+          references_constraints: [C-06]
+          priority: critical
+        - id: AC-28
+          description: |
+              Remediate with a HostUUID and a Scanner without
+              ScannerWithTarget, with or without ScannerWithOverrides,
+              refuses before connecting with text that says nothing was run,
+              that the Scanner does not implement ScannerWithTarget and that
+              holds would match by host name alone; the Scanner is not
+              called. Without a HostUUID it is dispatched as before. Locked
+              by TestRemediateRefusesAHostUUIDTheScannerCannotCarry.
           references_constraints: [C-06]
           priority: critical
 
