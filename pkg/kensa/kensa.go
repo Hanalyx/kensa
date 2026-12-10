@@ -356,8 +356,9 @@ type MemberNotRestored struct {
 // its run is finished on the host.
 //
 // A member whose runtime-residue outcome is recorded has its files restored,
-// so its capturable steps count as restored. A manual step runs nothing on
-// the host.
+// so its capturable steps count as restored; so do those of a member whose
+// kept-outputs partial the operator accepted as final, which --start lists
+// as accepted. A manual step runs nothing on the host.
 func (s *Service) MembersNotRestored(ctx context.Context, sessID uuid.UUID, plan []store.TxnRef) ([]MemberNotRestored, error) {
 	if s.store == nil {
 		return nil, fmt.Errorf("kensa: service has no store")
@@ -426,6 +427,13 @@ func (s *Service) recordLines(ctx context.Context, m store.MemberRecord) ([]stri
 	if err != nil {
 		return nil, err
 	}
+	// An accepted kept-outputs outcome is final as residue is; --start
+	// lists such a member as accepted.
+	_, accepted, err := s.store.AcceptedPartial(ctx, m.Ref.TxnID)
+	if err != nil {
+		return nil, err
+	}
+	residue = residue || accepted
 	var lines []string
 	for _, st := range m.Steps {
 		name := fmt.Sprintf("step %d (%s)", st.Index, st.Mechanism)

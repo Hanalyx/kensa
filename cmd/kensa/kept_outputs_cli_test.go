@@ -517,3 +517,42 @@ func TestAnAgentModeAcceptTargetOverAKeptPartialWritesNoMarker(t *testing.T) {
 		t.Errorf("the refused transaction's status changed: %v", st)
 	}
 }
+
+// --start over a session whose only member's kept-outputs partial was
+// accepted rolls back nothing and reaches no host: it lists the member as
+// accepted, does not name it on a "not restored:" line, counts it neither
+// partial nor attempted, and exits 0. Before the acceptance the same
+// --start stops at the member.
+//
+// @spec cli-rollback-session-aware
+// @ac AC-25
+func TestRollbackStart_AnAcceptedMemberAloneExitsZero(t *testing.T) {
+	t.Run("cli-rollback-session-aware/AC-25", func(t *testing.T) {})
+	ctx := context.Background()
+	dbPath, _, ids, sess := committedFixture(t, []*api.TargetIdentity{cliFixtureIdentity()}, true)
+	results := []api.RollbackResult{{StepIndex: 0, Mechanism: "audit_rule_set", PartialRestore: true, Detail: "drop-in restored; but kept as they are now: /etc/audit/audit.rules sha256 " + strings.Repeat("ab", 32)}}
+	s, err := store.OpenSQLite(ctx, dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PersistKeptOutputs(ctx, ids[0], results, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PersistAcceptedPartial(ctx, ids[0], results, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut := runCLICapture(t, "--db", dbPath, "rollback", "--start", sess.String(), "--host=fixture.invalid")
+	t.Logf("exit %d\nstdout:\n%s\nstderr:\n%s", code, out, errOut)
+	if !strings.Contains(out, "accepted with --accept-kept-outputs") || !strings.Contains(out, ids[0].String()) {
+		t.Errorf("--start does not list the accepted member:\n%s", out)
+	}
+	if code != 0 || strings.Contains(out, "not restored:") || strings.Contains(out, "not rolled back by --start") || strings.Contains(out, "partial:") || !strings.Contains(out, "  attempted:  0\n") {
+		t.Errorf("--start names the accepted member as not known to be restored, or counts it partial: exit %d\n%s", code, out)
+	}
+	if got := eventRows(t, dbPath); got != 2 {
+		t.Errorf("--start wrote rollback rows: %d, want the 2 recorded", got)
+	}
+}
