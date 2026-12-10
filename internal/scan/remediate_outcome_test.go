@@ -30,6 +30,17 @@ func remediableRule(id string) *api.Rule {
 }
 
 // failingPreCheck answers the rule's check with a value that fails it.
+const (
+	refusedReason    = "audit_rule_set: refusing: the rule duplicates one in /etc/audit/rules.d/10-base.rules"
+	refusedUnchecked = "the remediation was refused before any change, but the rule's check could not run before it, so the verdict is not known"
+)
+
+// refusedTxn is a transaction whose one step was refused before any change.
+func refusedTxn() api.TransactionResult {
+	return api.TransactionResult{Status: api.StatusRefused, HostUnchanged: true,
+		Steps: []api.StepResult{{StepIndex: 0, Mechanism: "audit_rule_set", Success: false, Detail: refusedReason}}}
+}
+
 func failingPreCheck() *fakeTransport {
 	return &fakeTransport{results: map[string]api.CommandResult{
 		"sysctl -n 'net.ipv4.ip_forward'": {Stdout: "1"},
@@ -89,6 +100,8 @@ func TestRemediate_OutcomeOfEachTransactionStatus(t *testing.T) {
 				want: api.ComplianceFail, detail: "rolled_back", evidence: true},
 			{name: "errored before apply, host unchanged", txr: api.TransactionResult{Status: api.StatusErrored, HostUnchanged: true, Error: boom},
 				want: api.ComplianceFail, detail: "induced engine error", evidence: true},
+			{name: "refused before any change", txr: refusedTxn(),
+				want: api.ComplianceFail, detail: refusedReason, evidence: true},
 			{name: "rolled back, host not shown unchanged", txr: api.TransactionResult{Status: api.StatusRolledBack},
 				want: api.ComplianceError, detail: "rolled_back", err: "remediation ended rolled_back without proof of the host's state"},
 			{name: "errored, host changed", txr: api.TransactionResult{Status: api.StatusErrored, Error: boom},
@@ -109,6 +122,8 @@ func TestRemediate_OutcomeOfEachTransactionStatus(t *testing.T) {
 			{name: "check errored, then errored unchanged", preErrors: true,
 				txr:  api.TransactionResult{Status: api.StatusErrored, HostUnchanged: true, Error: boom},
 				want: api.ComplianceError, detail: "induced engine error", err: "induced engine error"},
+			{name: "check errored, then refused", preErrors: true, txr: refusedTxn(),
+				want: api.ComplianceError, detail: refusedReason, err: refusedUnchecked},
 			{name: "check errored, then a verified commit", preErrors: true,
 				txr:  api.TransactionResult{Status: api.StatusCommitted, Verified: true},
 				want: api.CompliancePass, detail: "remediated; the rule's check passes after apply"},
@@ -201,6 +216,41 @@ func TestRemediate_OutcomeThroughTheEngine(t *testing.T) {
 				o.Detail != "the rule's check did not run after apply" {
 				t.Errorf("re-check off: verified=%v outcome=%s %q err=%v; want an unverified error", txr.Verified, o.Status, o.Detail, o.Err)
 			}
+		}
+	})
+}
+
+// Through the real engine: a handler that refuses before any change gives a
+// refused transaction, and the rule's outcome is fail with the refusal as
+// its detail, the live row REFUSED, and no later re-check of earlier passes
+// (the host is unchanged).
+//
+// @spec remediation-outcome
+// @ac AC-03
+func TestRemediate_RefusalThroughTheEngine(t *testing.T) {
+	t.Run("remediation-outcome/AC-03", func(t *testing.T) {
+		reg := handler.NewRegistry()
+		reg.Register(&engine.FakeHandler{HandlerName: "sysctl_set", IsCapturable: true,
+			CapturePreState: &api.PreState{Mechanism: "sysctl_set", Capturable: true, Data: map[string]interface{}{"value": "1"}},
+			ApplyErr:        fmt.Errorf("%s: %w", refusedReason, api.ErrRefused)})
+		rules := []*api.Rule{remediableRule("rule-refused")}
+		var buf bytes.Buffer
+		sw := output.NewStreamScanWriter(&buf, false, rules)
+		res, err := scan.New(engine.New(engine.WithRegistry(reg)), scan.WithProgress(sw)).Remediate(context.Background(), failingPreCheck(), rules)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sw.Summary()
+		txr, o := res.Transactions[0], res.Outcomes[0]
+		if txr.Status != api.StatusRefused || !txr.HostUnchanged {
+			t.Fatalf("transaction %s, HostUnchanged=%v (error %v); want refused", txr.Status, txr.HostUnchanged, txr.Error)
+		}
+		if o.Status != api.ComplianceFail || o.Detail != refusedReason || o.Err != nil || len(o.Evidence) == 0 {
+			t.Errorf("outcome %s %q err=%v evidence=%d; want fail with the refusal and the pre-check evidence", o.Status, o.Detail, o.Err, len(o.Evidence))
+		}
+		out := buf.String()
+		if f := strings.Fields(out); len(f) == 0 || f[0] != "REFUSED" || !strings.Contains(out, refusedReason) || !strings.Contains(out, "1 refused (host unchanged)") {
+			t.Errorf("live rows:\n%s\nwant a REFUSED row with the reason, counted once", out)
 		}
 	})
 }
@@ -514,6 +564,8 @@ func TestRemediate_StreamFollowsTheVerdict(t *testing.T) {
 			{"partially applied", false, api.TransactionResult{Status: api.StatusPartiallyApplied}, "ERROR", "1 errored"},
 			{"recovered", false, api.TransactionResult{Status: api.StatusRecovered, HostUnchanged: true}, "ERROR", "1 errored"},
 			{"check errored, then rolled back", true, api.TransactionResult{Status: api.StatusRolledBack, HostUnchanged: true}, "ERROR", "1 errored"},
+			{"refused", false, refusedTxn(), "REFUSED", "1 refused"},
+			{"check errored, then refused", true, refusedTxn(), "ERROR", "1 errored"},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
@@ -537,6 +589,9 @@ func TestRemediate_StreamFollowsTheVerdict(t *testing.T) {
 				}
 				if !strings.Contains(out, tc.tally) || !strings.Contains(out, "(of 1)") {
 					t.Errorf("summary does not count the rule once as %q:\n%s", tc.tally, out)
+				}
+				if tc.txr.Status == api.StatusRefused && !strings.Contains(strings.SplitN(out, "\n", 2)[0], refusedReason) {
+					t.Errorf("the refused row does not give the reason: %q", strings.SplitN(out, "\n", 2)[0])
 				}
 			})
 		}

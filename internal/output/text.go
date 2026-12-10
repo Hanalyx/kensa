@@ -60,7 +60,9 @@ func (textRemediationWriter) Format() string { return "text" }
 // add up to the number of rules:
 //
 //	pass     applied (a verified commit), already-compliant
-//	fail     staged (reboot required), rolled_back, stopped (host unchanged),
+//	fail     staged (reboot required), rolled_back, refused (host
+//	         unchanged: the handler refused before any change),
+//	         stopped (host unchanged),
 //	         failed after a later rule (a pass whose check failed when
 //	         re-run after a later rule in the run may have changed the host)
 //	error    errors, which include a commit the rule's check did not
@@ -68,10 +70,10 @@ func (textRemediationWriter) Format() string { return "text" }
 //	         rule, and a rule with no outcome
 //	skipped  skipped
 //
-// A row revised after a later rule prints the outcome's Detail, which says
-// why.
+// A row revised after a later rule, and a refused row, prints the
+// outcome's Detail, which says why.
 func (textRemediationWriter) WriteRemediationResult(w io.Writer, hostID string, rules []*api.Rule, result *api.RemediationResult) error {
-	applied, alreadyCompliant, staged, rolledBack, stopped, revisedFail, errs, skipped := 0, 0, 0, 0, 0, 0, 0, 0
+	applied, alreadyCompliant, staged, rolledBack, refused, stopped, revisedFail, errs, skipped := 0, 0, 0, 0, 0, 0, 0, 0, 0
 	if _, err := fmt.Fprintf(w, "Remediation results for %s:\n\n", hostID); err != nil {
 		return err
 	}
@@ -118,6 +120,8 @@ func (textRemediationWriter) WriteRemediationResult(w io.Writer, hostID string, 
 				staged++
 			case txr.Status == api.StatusRolledBack:
 				rolledBack++
+			case txr.Status == api.StatusRefused:
+				refused++
 			default:
 				stopped++
 			}
@@ -137,15 +141,15 @@ func (textRemediationWriter) WriteRemediationResult(w io.Writer, hostID string, 
 		if txr.Error != nil && (o == nil || o.Status != api.ComplianceSkipped) {
 			row += ": " + truncate(txr.Error.Error(), 80)
 		}
-		if revised && o.Detail != "" {
+		if (revised || txr.Status == api.StatusRefused) && o != nil && o.Detail != "" {
 			row += ": " + o.Detail
 		}
 		if _, err := fmt.Fprintf(w, "  %-40s  %-20s\n", truncate(ruleID, 40), row); err != nil {
 			return err
 		}
 	}
-	_, err := fmt.Fprintf(w, "\n  %d applied, %d already-compliant, %d staged (reboot required), %d rolled_back, %d stopped (host unchanged), %d failed after a later rule, %d errors, %d skipped\n",
-		applied, alreadyCompliant, staged, rolledBack, stopped, revisedFail, errs, skipped)
+	_, err := fmt.Fprintf(w, "\n  %d applied, %d already-compliant, %d staged (reboot required), %d rolled_back, %d refused (host unchanged), %d stopped (host unchanged), %d failed after a later rule, %d errors, %d skipped\n",
+		applied, alreadyCompliant, staged, rolledBack, refused, stopped, revisedFail, errs, skipped)
 	return err
 }
 

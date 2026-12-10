@@ -38,6 +38,8 @@ func TestTextRemediationTallyCountsEachRuleOnceByVerdict(t *testing.T) {
 			{"r-staged", api.TransactionResult{Status: api.StatusStaged}, api.ComplianceFail, "", "fail: staged (reboot required)", ""},
 			{"r-rolledback", api.TransactionResult{Status: api.StatusRolledBack, HostUnchanged: true}, api.ComplianceFail, "", "fail: rolled_back", ""},
 			{"r-unchanged", api.TransactionResult{Status: api.StatusErrored, HostUnchanged: true, Error: errors.New("capture")}, api.ComplianceFail, "", "fail: stopped (host unchanged): capture", ""},
+			{"r-refused", api.TransactionResult{Status: api.StatusRefused, HostUnchanged: true}, api.ComplianceFail, "", "fail: refused: " + refusedReason, refusedReason},
+			{"r-refused-unchecked", api.TransactionResult{Status: api.StatusRefused, HostUnchanged: true}, api.ComplianceError, "", "error: refused: " + refusedReason, refusedReason},
 			{"r-unverified", api.TransactionResult{Status: api.StatusCommitted}, api.ComplianceError, "", "error: applied (unverified)", ""},
 			{"r-rbfailed", api.TransactionResult{Status: api.StatusRollbackFailed}, api.ComplianceError, "", "error: rollback_failed", ""},
 			{"r-partial", api.TransactionResult{Status: api.StatusPartiallyApplied}, api.ComplianceError, "", "error: partially_applied", ""},
@@ -65,7 +67,7 @@ func TestTextRemediationTallyCountsEachRuleOnceByVerdict(t *testing.T) {
 			t.Fatal(err)
 		}
 		out := buf.String()
-		const tally = "1 applied, 1 already-compliant, 1 staged (reboot required), 1 rolled_back, 1 stopped (host unchanged), 2 failed after a later rule, 6 errors, 1 skipped"
+		const tally = "1 applied, 1 already-compliant, 1 staged (reboot required), 1 rolled_back, 1 refused (host unchanged), 1 stopped (host unchanged), 2 failed after a later rule, 7 errors, 1 skipped"
 		if !strings.Contains(out, tally) {
 			t.Fatalf("tally:\n%s\nwant %q", out, tally)
 		}
@@ -81,6 +83,7 @@ func TestTextRemediationTallyCountsEachRuleOnceByVerdict(t *testing.T) {
 }
 
 const (
+	refusedReason = "audit_rule_set: refusing: the rule duplicates one in /etc/audit/rules.d/10-base.rules"
 	revisedDetail = "passed when its own rule was done, but a later rule in this run may have changed the host: kernel.x is 2, want 1"
 	revisedError  = "passed when its own rule was done, but a later rule in this run may have changed the host: its check could not run again: connection lost"
 )

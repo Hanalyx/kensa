@@ -210,7 +210,9 @@ channel; the rows *are* the text result, on stdout.
 - Columns are `STATUS  SEVERITY  RULE-ID  DESCRIPTION`, with a trailing detail
   appended on `FAIL` / `ERROR` / `SKIP` rows.
 - `STATUS` is `PASS` / `FAIL` / `ERROR` / `SKIP`. `remediate` adds `FIXED`
-  (remediated this run and verified by the rule's check) and `STAGED`;
+  (remediated this run and verified by the rule's check), `STAGED` and
+  `REFUSED` (the handler refused before changing anything; the host is
+  unchanged, the rule still fails, and the row gives the reason);
   `PASS` there means already compliant. On `remediate` each row follows the
   rule's outcome (below). A rule whose pass no longer holds after the last
   rule gets a second row, and the tally counts the rule once, by its
@@ -292,7 +294,7 @@ own rule ran.
 | Outcome | When |
 |---|---|
 | `pass` | The rule already passed, or the change committed and the rule's own check ran after the apply and passed (`TransactionResult.Verified`); and the check still passes after the last rule. |
-| `fail` | The rule's check failed before any change, and the host was left unchanged (the transaction rolled back or stopped before any apply, including a rollback recorded as `errored` because its evidence could not be signed or stored) or the change is staged until a reboot; or a pass whose check, run again after the last rule, now fails. |
+| `fail` | The rule's check failed before any change, and the host was left unchanged (the transaction rolled back, was refused before any change, or stopped before any apply, including a rollback recorded as `errored` because its evidence could not be signed or stored) or the change is staged until a reboot; or a pass whose check, run again after the last rule, now fails. |
 | `skipped` | The rule was not run: not this host's platform, no implementation of it could be selected, or ambiguous evidence. The skip reason says which when there is one reason. |
 | `error` | Anything else. This includes a change that committed but that the check could not verify after the apply, a host left changed without that proof, any outcome other than a verified commit after a check that could not run before the change, and a pass whose check cannot run again. |
 

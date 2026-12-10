@@ -364,8 +364,8 @@ type RemediationResult struct {
 	//     [TransactionResult.Verified] is true; and, when a later rule may
 	//     have changed the host, the check passed again after the last rule.
 	//   - fail: the rule's check failed before any change, and the host was
-	//     left unchanged (the transaction rolled back or stopped before any
-	//     apply, including a rollback recorded as errored because its
+	//     left unchanged (the transaction rolled back, was refused before any
+	//     change, or stopped before any apply, including a rollback recorded as errored because its
 	//     evidence could not be signed or stored) or the change is staged
 	//     until a reboot; or a pass whose check, run again after the last
 	//     rule, now fails.

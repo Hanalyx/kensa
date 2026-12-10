@@ -716,7 +716,7 @@ func TestTextRemediationWriter(t *testing.T) {
 	out := buf.String()
 	// A partially applied host is an error, not a skip: something was
 	// changed and not reversed.
-	if !strings.Contains(out, "1 applied, 1 already-compliant, 0 staged (reboot required), 1 rolled_back, 0 stopped (host unchanged), 0 failed after a later rule, 2 errors, 0 skipped") {
+	if !strings.Contains(out, "1 applied, 1 already-compliant, 0 staged (reboot required), 1 rolled_back, 0 refused (host unchanged), 0 stopped (host unchanged), 0 failed after a later rule, 2 errors, 0 skipped") {
 		t.Errorf("expected each rule counted once by verdict, split applied/already-compliant:\n%s", out)
 	}
 	if !strings.Contains(out, "errored: boom") {

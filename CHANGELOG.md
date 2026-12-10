@@ -34,8 +34,12 @@ any pair).
   returning `fmt.Errorf("<reason>: %w", api.ErrRefused)` from Apply. A
   manual rollback of a refused transaction is refused before any change,
   because nothing was applied, and a session holding only refused
-  transactions is not offered for rollback. `kensa history --stats` lists
-  `refused`, and the PDF remediation summary counts it.
+  transactions is not offered for rollback. A refused rule's outcome is
+  `fail` after a failing check (the host is unchanged and the rule still
+  fails), with the refusal as its detail; `kensa remediate` shows it as a
+  `REFUSED` row with the reason and counts it as `refused (host
+  unchanged)`. `kensa history --stats` lists `refused`, and the PDF
+  remediation summary counts it.
 
 - **A skipped outcome says why it was skipped.** `api.RuleOutcome` gains a
   `SkipReason` field of the new type `api.SkipReason`. It is set only when
@@ -167,8 +171,9 @@ any pair).
   rule gets a second row, which replaces the first in the tally. In the
   buffered text report, each row names its outcome before what Kensa did,
   such as `error: applied (unverified)`, and the tally reads `N applied, N
-  already-compliant, N staged (reboot required), N rolled_back, N stopped
-  (host unchanged), N failed after a later rule, N errors, N skipped`,
+  already-compliant, N staged (reboot required), N rolled_back, N refused
+  (host unchanged), N stopped (host unchanged), N failed after a later
+  rule, N errors, N skipped`,
   counting each rule once so the counts add up to the number of rules. A
   partially applied, failed-rollback or recovered transaction without a
   recorded error used to count as skipped; it now counts as an error.
