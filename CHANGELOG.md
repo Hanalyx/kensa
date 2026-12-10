@@ -708,7 +708,9 @@ any pair).
   rollback tried to restore as `restored`, `partly restored`, `files
   restored, running state pending`, `not sent; nothing of its rollback
   reached the host`, `ran and did not restore`, or `completion unknown;
-  whether it was restored is not known`. A step any of whose commands Kensa
+  whether it was restored is not known`. `kensa recover` names each step it
+  did not restore in the same words, except a step whose completion was lost.
+  A step any of whose commands Kensa
   refused before sending it is never reported as restored or partly
   restored, records no runtime residue or kept outputs, and can be retried.
   A rollback handler that returns no result and no error is not reported as
