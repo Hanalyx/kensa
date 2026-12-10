@@ -210,10 +210,10 @@ any pair).
   give. With `KENSA_NO_AGENT=1` set, the token commands and the commands to
   run again begin with it.
 
-  **Migration:** the store moves to format 6. It adds nullable columns for
-  the recorded identity (journal entries and transactions), for a gate
-  clearance (transaction resolution) and for the outcome of each rollback
-  record, and rewrites no existing row. As
+  **Migration:** the store moves to format 7. It adds nullable columns for
+  the recorded identity and a host id (journal entries and transactions),
+  for a gate clearance (transaction resolution) and for the outcome of each
+  rollback record. Migrations 5 to 7 rewrite no existing row. As
   before, stop all Kensa processes and take a consistent backup before you
   upgrade.
 
