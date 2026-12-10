@@ -191,9 +191,21 @@ func classifyStep(rr *api.RollbackResult, err error, unknown, unacknowledged, cl
 		// What the handler says it restored, wholly or in part, may never
 		// have reached the host: the result is neither a success nor a
 		// partial, so no runtime residue is recorded and a retry is allowed.
+		// A restoration the handler reported is named as its report, not
+		// confirmed.
 		out := *rr
 		out.Success, out.PartialRestore = false, false
-		out.Detail = strings.TrimSpace(out.Detail + "; a command of this rollback was refused before it was sent")
+		const refusedNote = "a command of this rollback was refused before it was sent"
+		switch {
+		case (rr.Success || rr.PartialRestore) && rr.Detail != "":
+			out.Detail = "the handler reported: " + rr.Detail + "; " + refusedNote + ", so that report is not confirmed"
+		case rr.Success || rr.PartialRestore:
+			out.Detail = refusedNote + ", so the handler's report of a restoration is not confirmed"
+		case rr.Detail != "":
+			out.Detail = rr.Detail + "; " + refusedNote
+		default:
+			out.Detail = refusedNote
+		}
 		if started == 0 {
 			return &out, rollbackoutcome.NotSent
 		}
