@@ -51,7 +51,7 @@ func (h *refusedPartial) Rollback(ctx context.Context, _ api.Transport, _ *api.P
 // A partial returned after a rollback call was refused before it was sent
 // is not a partial: what the handler says it restored may never have
 // reached the host. With every call refused the step is not sent; with a
-// call that ran first it is failed. Either way the rollback is not
+// call that ran, before or after the refused one, it is failed. Either way the rollback is not
 // reported partial, no runtime-residue or kept-outputs outcome is recorded
 // and no acceptance is offered, a rollback of an older transaction still
 // waits for it, and a retry of it is not refused.
@@ -69,6 +69,7 @@ func TestAPartialAfterARefusedCallIsNotRuntimeResidue(t *testing.T) {
 	}{
 		{"running state only, every call refused", "sysctl_set", false, []string{"refused"}, rollbackoutcome.NotSent},
 		{"running state only, a call ran, a later one refused", "sysctl_set", false, []string{"ack", "refused"}, rollbackoutcome.Failed},
+		{"running state only, a call refused, a later one ran", "sysctl_set", false, []string{"refused", "ack"}, rollbackoutcome.Failed},
 		{"outputs kept, every call refused", "audit_rule_set", true, []string{"refused"}, rollbackoutcome.NotSent},
 		{"outputs kept, a call ran, a later one refused", "audit_rule_set", true, []string{"ack", "refused"}, rollbackoutcome.Failed},
 	} {
