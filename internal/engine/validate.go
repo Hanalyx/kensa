@@ -44,21 +44,27 @@ import (
 // to its pre-apply state, never damaged), but it is a real correctness/
 // convergence concern handled by the corpus check/remediation audit and the
 // WithPostApplyRecheck kill-switch, not by ERROR != FAIL.
-func (e *Engine) validate(ctx context.Context, transport api.Transport, txn *api.Transaction) ([]api.ValidatorResult, bool) {
+//
+// The third result says what the re-check established. It is decided in
+// recheck, beside the signed ValidatorResult it describes, and is
+// recheckNotRun whenever the re-check did not run.
+func (e *Engine) validate(ctx context.Context, transport api.Transport, txn *api.Transaction) ([]api.ValidatorResult, bool, recheckOutcome) {
 	if e.forceValidateFail {
 		return []api.ValidatorResult{{
 			Name:   "kensa-fuzz-injected",
 			Passed: false,
 			Detail: "kensa-fuzz: injected validate failure",
-		}}, false
+		}}, false, recheckNotRun
 	}
 
 	results := make([]api.ValidatorResult, 0, len(e.validators)+2)
 	allPassed := true
+	rechecked := recheckNotRun
 
 	// 1. Mandatory post-apply desired-state re-check.
 	if e.postApplyRecheck && hasCheck(txn.Check) {
-		vr := e.recheck(ctx, transport, txn.Check)
+		var vr api.ValidatorResult
+		vr, rechecked = e.recheck(ctx, transport, txn.Check)
 		results = append(results, vr)
 		if !vr.Passed {
 			allPassed = false
@@ -82,10 +88,30 @@ func (e *Engine) validate(ctx context.Context, transport api.Transport, txn *api
 	if len(results) == 0 {
 		// Nothing to verify (no check, no validators, not CC-sensitive):
 		// treat a successful apply as a successful validate.
-		return nil, true
+		return nil, true, rechecked
 	}
-	return results, allPassed
+	return results, allPassed, rechecked
 }
+
+// recheckOutcome is what the post-apply re-check established about the
+// rule's desired state. It is kept beside the signed ValidatorResult so
+// that the engine can report [api.TransactionResult.Verified] without
+// reading that result's Detail text.
+type recheckOutcome int
+
+const (
+	// recheckNotRun: the re-check is disabled, the transaction has no
+	// check, or VALIDATE did not run.
+	recheckNotRun recheckOutcome = iota
+	// recheckVerified: the rule's check ran after apply and passed.
+	recheckVerified
+	// recheckUnverified: the check could not read the host, or read it
+	// and could not show the result. The change is left applied.
+	recheckUnverified
+	// recheckFailed: the check ran and the rule still fails. This drives
+	// a rollback.
+	recheckFailed
+)
 
 // recheck re-runs the rule's own check against the live host and maps the
 // outcome onto a ValidatorResult under the ERROR != FAIL rule:
@@ -95,24 +121,27 @@ func (e *Engine) validate(ctx context.Context, transport api.Transport, txn *api
 //     failed; never roll back a correct change over an unreadable re-check.
 //   - check Passed                            → Passed:true, verified.
 //   - check cleanly returned not-passing      → Passed:false, drives rollback.
-func (e *Engine) recheck(ctx context.Context, transport api.Transport, chk api.Check) api.ValidatorResult {
+func (e *Engine) recheck(ctx context.Context, transport api.Transport, chk api.Check) (api.ValidatorResult, recheckOutcome) {
 	res, err := check.Run(ctx, transport, chk)
 	vr := api.ValidatorResult{Name: "post-apply-recheck", Evidence: res.Detail}
 	switch {
 	case errors.Is(err, check.ErrAmbiguousEvidence):
 		vr.Passed = true
 		vr.Detail = "unverified: post-apply re-check read the host but cannot show the result (change left applied): " + err.Error()
+		return vr, recheckUnverified
 	case err != nil:
 		vr.Passed = true
 		vr.Detail = "unverified: post-apply re-check could not read host state (ERROR != FAIL, change left applied): " + err.Error()
+		return vr, recheckUnverified
 	case res.Passed:
 		vr.Passed = true
 		vr.Detail = "verified: rule check passes after apply"
+		return vr, recheckVerified
 	default:
 		vr.Passed = false
 		vr.Detail = "rule check still fails after apply: " + res.Detail
+		return vr, recheckFailed
 	}
-	return vr
 }
 
 // hasCheck reports whether a check is actually specified (a method or at

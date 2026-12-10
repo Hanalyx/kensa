@@ -38,6 +38,22 @@ any pair).
   otherwise. The status, detail and error of every outcome are unchanged.
   This is additive.
 
+- **A remediation reports a compliance verdict per rule, and says whether
+  a committed change was verified.** `api.RemediationResult` gains
+  `Outcomes`, one `api.RuleOutcome` per rule, index-aligned with
+  `Transactions`, as a scan already has. `api.TransactionResult` gains
+  `Verified`, true only when the change committed and the rule's own check
+  ran after the apply and passed; the signed post-apply re-check result in
+  the evidence envelope is the authority for it, and `Verified` is neither
+  signed nor persisted. An outcome is `pass` for a rule that already passed
+  or a `Verified` commit, and `fail` when the check failed before the change
+  and the host was left unchanged or the change is staged until a reboot.
+  Everything else is `error`: a commit that is not `Verified`, a host left
+  changed without that proof, and any result after a check that could not
+  run first. A program that turns off the post-apply check gets `error` for
+  every applied change. Skips carry their `SkipReason`. `-o json` for
+  `remediate` carries `Outcomes`, and every transaction in `-o json` output
+  for `check` and `remediate` now has a `Verified` key. This is additive.
 - **`api.Kensa.RollbackCheckedTarget`, `api.TargetIdentity` and
   `api.TargetIdentityError` roll a transaction back only on the machine it
   changed.** `RollbackCheckedTarget(ctx, host, txnID, RollbackTargetOptions)`
@@ -95,6 +111,16 @@ any pair).
 
 ### Changed
 
+- **The text remediation report counts each rule once, by its outcome.**
+  The tally now reads `N applied, N already-compliant, N staged (reboot
+  required), N rolled_back, N not applied, N errors, N skipped`, and its
+  counts add up to the number of rules. A partially applied or failed
+  rollback counts as an error; it used to count as skipped. A committed
+  change that the rule's check did not verify counts as an error, and its
+  row reads `applied (unverified)`. `not applied` counts a failing rule
+  whose transaction stopped before any change. The live progress row for a
+  rule with no implementation for the host now reads `SKIP`, as in `check`,
+  where it read `ERROR`.
 - **Agent-mode `kensa remediate` now writes Kensa's instance marker before
   the agent starts, and refuses a target it cannot identify.** On a target
   with no instance marker `/var/lib/kensa/instance-id`, it writes the marker,

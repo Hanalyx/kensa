@@ -279,9 +279,10 @@ type DetectedPlatform struct {
 	Version string
 }
 
-// RemediationResult is the outcome of [Kensa.Remediate]. Each entry
-// in [RemediationResult.Transactions] is a full transaction for a
-// rule whose check failed during the scan phase.
+// RemediationResult is the outcome of [Kensa.Remediate]. Each entry in
+// [RemediationResult.Transactions] records what Kensa did for one rule: a
+// full transaction for a rule whose check failed, or a record that the
+// rule was already compliant, skipped, or could not be run.
 //
 // Every non-nil result returned by [Kensa.Remediate] carries the requested
 // HostID, including a partial result returned with an error. The error is
@@ -300,15 +301,38 @@ type DetectedPlatform struct {
 // transaction's Status, HostUnchanged, and Error. Cancellation or deadline
 // expiry during the rule loop can still return a result with a nil call error.
 //
-// Unlike [ScanResult], this type does NOT yet expose a [RuleOutcome] surface,
-// and its already-compliant entries reuse StatusCommitted with a synthetic
-// "check" step — the same transaction-status overload that [ScanResult.Outcomes]
-// was introduced to replace. Giving Remediate a compliance-verdict surface is
-// tracked as a follow-up; for now read [TransactionResult.Status] with that
-// caveat in mind.
+// Transactions says what Kensa did for each rule; Outcomes says whether the
+// host is correct for it. Read Outcomes for the verdict. A transaction's
+// Status is not one: an already-compliant entry reuses StatusCommitted with
+// a synthetic "check" step, and a commit whose post-apply check could not
+// verify it is also StatusCommitted.
 type RemediationResult struct {
 	HostID       string
 	Transactions []TransactionResult
+	// Outcomes is the compliance verdict for each rule processed, in input
+	// order and index-aligned with Transactions, also on a partial result
+	// returned with an error. The shipped runner sets one for every
+	// transaction; a backend that does not set it leaves it nil.
+	//
+	//   - pass: the rule's check passed before any change (the transaction
+	//     is AlreadyCompliant), or the remediation committed and
+	//     [TransactionResult.Verified] is true.
+	//   - fail: the rule's check failed before any change, and the host is
+	//     unchanged (the transaction rolled back, or errored before any
+	//     apply) or the change is staged until a reboot.
+	//   - error: the result is not known. This includes a commit that is
+	//     not Verified, so when the post-apply check is disabled every
+	//     applied remediation is an error; a host left changed without that
+	//     proof; any outcome after a check that could not run before the
+	//     change; and a rule whose implementation could not be selected.
+	//   - skipped: the rule was not run. [RuleOutcome.SkipReason] says why:
+	//     the rule does not apply to the host, has no implementation for it,
+	//     or its evidence is ambiguous.
+	//
+	// Evidence is the check's evidence from before any change, and is set
+	// only where that evidence supports the verdict: an already-compliant
+	// pass, a fail, and an ambiguous skip. Outcomes is not persisted.
+	Outcomes []RuleOutcome
 }
 
 // New returns a [Kensa] configured by cfg.

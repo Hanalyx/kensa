@@ -33,6 +33,15 @@ their `committed`/`rolled_back` statuses are a legacy encoding of
 compliant/non-compliant; prefer `Outcomes` for an unambiguous verdict.
 The doc comments in `api/scan.go` are the authoritative reference.
 
+A remediation has the same verdict surface: `RemediationResult.Outcomes`
+holds one `RuleOutcome` per rule, index-aligned with `Transactions`. Each
+`TransactionResult` also carries `Verified`, true only when the change
+committed and the rule's own check passed after the apply; the signed
+post-apply re-check result in the evidence envelope is the authority for
+it. A committed change that is not `Verified` has the outcome `error`, so
+a program that turns off the post-apply check gets `error` for every
+applied change.
+
 Loading the rule corpus from a consuming program is public surface too
 (package `github.com/Hanalyx/kensa/pkg/kensa`, since v0.3.1):
 

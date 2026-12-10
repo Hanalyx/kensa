@@ -336,9 +336,10 @@ func (e *Engine) executePrepared(ctx context.Context, tr api.Transport, txn *api
 	e.publishPhaseCompleted(ctx, txn, api.PhaseApply, ok, time.Since(start))
 	e.emitter.EmitPhase(txn.ID.String(), "apply", ok)
 	var validators []api.ValidatorResult
+	rechecked := recheckNotRun
 	staged := ok && anyStaged(steps)
 	if ok && !staged {
-		validators, ok = e.validate(ctx, tr, txn)
+		validators, ok, rechecked = e.validate(ctx, tr, txn)
 		e.publishPhaseCompleted(ctx, txn, api.PhaseValidate, ok, time.Since(start))
 		e.emitter.EmitPhase(txn.ID.String(), "validate", ok)
 	}
@@ -353,10 +354,10 @@ func (e *Engine) executePrepared(ctx context.Context, tr api.Transport, txn *api
 			if staged {
 				status = api.StatusStaged
 			}
-			return e.finalize(ctx, tr, txn, start, status, steps, pre, validators, nil)
+			return e.finalize(ctx, tr, txn, start, status, steps, pre, validators, rechecked, nil)
 		}
 		rb := e.rollback(ctx, tr, steps, pre, "deadman")
-		return e.finalize(ctx, tr, txn, start, rollbackStatus(rb, txn, steps), steps, pre, validators, rb)
+		return e.finalize(ctx, tr, txn, start, rollbackStatus(rb, txn, steps), steps, pre, validators, rechecked, rb)
 	}
 	rb := e.rollback(ctx, tr, steps, pre, "inline")
 	remaining := x.resolution()
@@ -370,5 +371,5 @@ func (e *Engine) executePrepared(ctx context.Context, tr api.Transport, txn *api
 		status = api.StatusErrored
 		x.issue(ctx.Err())
 	}
-	return e.finalize(ctx, tr, txn, start, status, steps, pre, validators, rb)
+	return e.finalize(ctx, tr, txn, start, status, steps, pre, validators, rechecked, rb)
 }

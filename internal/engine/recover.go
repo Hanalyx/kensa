@@ -413,7 +413,7 @@ func (e *Engine) recoverReport(ctx context.Context, transport api.Transport, hos
 		if !rollbackClean(rb) {
 			status = api.StatusRollbackFailed
 		}
-		result := e.finalize(rc, transport, txn, entry.CreatedAt, status, nil, preStates, nil, rb)
+		result := e.finalize(rc, transport, txn, entry.CreatedAt, status, nil, preStates, nil, recheckNotRun, rb)
 		if x.unknown() {
 			result.Error = errors.Join(result.Error, errors.New(x.cutText(entry)))
 		}

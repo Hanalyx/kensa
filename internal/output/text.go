@@ -49,22 +49,26 @@ func (textScanWriter) WriteScanResult(w io.Writer, hostID string, rules []*api.R
 }
 
 // textRemediationWriter renders a RemediationResult as a tabular listing
-// with a committed/rolled-back/error/skipped tally footer.
+// with a tally footer that counts each rule once, by its verdict.
 type textRemediationWriter struct{}
 
 func (textRemediationWriter) Format() string { return "text" }
 
+// WriteRemediationResult lists what Kensa did for each rule and tallies
+// the rules by their verdict in result.Outcomes, so the buckets add up to
+// the number of rules:
+//
+//	pass     applied (a verified commit), already-compliant
+//	fail     staged (reboot required), rolled_back, not applied (the host
+//	         was left unchanged before any apply)
+//	error    errors, which include a commit the rule's check did not
+//	         verify and a rule with no outcome
+//	skipped  skipped
+//
+// The row keeps the transaction's own status, because that is what Kensa
+// did; a commit the check did not verify says so on its row.
 func (textRemediationWriter) WriteRemediationResult(w io.Writer, hostID string, rules []*api.Rule, result *api.RemediationResult) error {
-	// B6 (2026-05-13): split the "committed" count into
-	// (a) already-compliant skips (scanner's pre-check
-	// returned passed → no engine.Run, no store record)
-	// and (b) actually-applied commits (engine.Run wrote a
-	// transaction record). Pre-fix both were tallied under
-	// "committed" — operators couldn't tell whether kensa
-	// did real work or just verified state. The 2026-05-13
-	// live test on 192.168.1.211 surfaced this: a 433-rule
-	// "committed" summary against a 36-row history table.
-	applied, alreadyCompliant, rolledBack, skipped, errs, staged := 0, 0, 0, 0, 0, 0
+	applied, alreadyCompliant, staged, rolledBack, notApplied, errs, skipped := 0, 0, 0, 0, 0, 0, 0
 	if _, err := fmt.Fprintf(w, "Remediation results for %s:\n\n", hostID); err != nil {
 		return err
 	}
@@ -82,46 +86,59 @@ func (textRemediationWriter) WriteRemediationResult(w io.Writer, hostID string, 
 		status := string(txr.Status)
 		switch txr.Status {
 		case api.StatusCommitted:
+			status = "applied"
 			if isAlreadyCompliantSkip(&txr) {
-				if txr.Error == nil {
-					alreadyCompliant++
-				}
 				status = "already-compliant"
-			} else {
-				if txr.Error == nil {
-					applied++
-				}
-				status = "applied"
-			}
-		case api.StatusRolledBack:
-			if txr.Error == nil {
-				rolledBack++
 			}
 		case api.StatusStaged:
-			if txr.Error == nil {
-				staged++
-			}
 			status = "staged (reboot required)"
 		case api.StatusErrored:
-			errs++
 			if txr.Error != nil {
 				status = "errored: " + truncate(txr.Error.Error(), 30)
 			}
-		default:
-			if txr.Error == nil {
-				skipped++
-			}
 		}
 		if txr.Error != nil && txr.Status != api.StatusErrored {
-			errs++
 			status += ": " + truncate(txr.Error.Error(), 80)
+		}
+
+		// A row with no outcome has no verdict, and is counted as an error
+		// rather than guessed from the transaction status.
+		verdict := api.ComplianceError
+		if i < len(result.Outcomes) {
+			verdict = result.Outcomes[i].Status
+		} else {
+			status += " (no verdict)"
+		}
+		switch verdict {
+		case api.CompliancePass:
+			if isAlreadyCompliantSkip(&txr) {
+				alreadyCompliant++
+			} else {
+				applied++
+			}
+		case api.ComplianceFail:
+			switch txr.Status {
+			case api.StatusStaged:
+				staged++
+			case api.StatusRolledBack:
+				rolledBack++
+			default:
+				notApplied++
+			}
+		case api.ComplianceSkipped:
+			skipped++
+		default:
+			errs++
+			if txr.Status == api.StatusCommitted && !isAlreadyCompliantSkip(&txr) && i < len(result.Outcomes) {
+				status += " (unverified)"
+			}
 		}
 		if _, err := fmt.Fprintf(w, "  %-40s  %-20s\n", truncate(ruleID, 40), status); err != nil {
 			return err
 		}
 	}
-	_, err := fmt.Fprintf(w, "\n  %d applied, %d already-compliant, %d staged (reboot required), %d rolled_back, %d errors, %d skipped\n",
-		applied, alreadyCompliant, staged, rolledBack, errs, skipped)
+	_, err := fmt.Fprintf(w, "\n  %d applied, %d already-compliant, %d staged (reboot required), %d rolled_back, %d not applied, %d errors, %d skipped\n",
+		applied, alreadyCompliant, staged, rolledBack, notApplied, errs, skipped)
 	return err
 }
 

@@ -316,6 +316,8 @@ func (r *Runner) remediate(ctx context.Context, transport api.Transport, rules [
 
 	total := len(rules)
 	for i, rl := range rules {
+		base := api.RuleOutcome{RuleID: rl.ID, Severity: rl.Severity, FrameworkRefs: mappings.RefsFromReferences(rl.References)}
+
 		// A rule whose platforms don't cover this host is skipped BEFORE any
 		// check or apply — the engine must never run a non-applicable rule's
 		// remediation. Transactions records StatusErrored (the legacy seam,
@@ -323,6 +325,7 @@ func (r *Runner) remediate(ctx context.Context, transport api.Transport, rules [
 		if !detect.AppliesTo(rl.Platforms, osInfo) {
 			detail := platformSkipDetail(rl, osInfo)
 			result.Transactions = append(result.Transactions, erroredResult(rl, errors.New(detail), true))
+			result.Outcomes = append(result.Outcomes, skippedOutcome(base, detail, api.SkipPlatformNotApplicable, nil))
 			r.emit(progress.Update{
 				Kind: progress.RuleChecked, RuleID: rl.ID,
 				Index: i + 1, Total: total, OK: false, Skipped: true, Detail: detail,
@@ -333,9 +336,17 @@ func (r *Runner) remediate(ctx context.Context, transport api.Transport, rules [
 		impl, err := rule.Select(rl, caps)
 		if err != nil {
 			result.Transactions = append(result.Transactions, erroredResult(rl, err, true))
+			// As in Scan: no implementation for this host is a skip, and an
+			// invalid `when` is an error. Progress says the same.
+			skipped := errors.Is(err, rule.ErrNoImplementation)
+			outcome := errorOutcome(base, err.Error(), err)
+			if skipped {
+				outcome = skippedOutcome(base, "no applicable implementation for this host", api.SkipImplementationUnavailable, nil)
+			}
+			result.Outcomes = append(result.Outcomes, outcome)
 			r.emit(progress.Update{
 				Kind: progress.RuleChecked, RuleID: rl.ID,
-				Index: i + 1, Total: total, OK: false, Errored: true, Detail: err.Error(),
+				Index: i + 1, Total: total, OK: false, Skipped: skipped, Errored: !skipped, Detail: err.Error(),
 			})
 			continue
 		}
@@ -351,6 +362,7 @@ func (r *Runner) remediate(ctx context.Context, transport api.Transport, rules [
 			// gate does: StatusErrored, HostUnchanged, nothing committed, and
 			// the engine is never run.
 			result.Transactions = append(result.Transactions, erroredResult(rl, checkErr, true))
+			result.Outcomes = append(result.Outcomes, skippedOutcome(base, checkErr.Error(), check.SkipReasonOf(checkErr), checkRes.Evidence))
 			r.emit(progress.Update{
 				Kind: progress.RuleChecked, RuleID: rl.ID,
 				Index: i + 1, Total: total, OK: false, Skipped: true, Detail: checkErr.Error(),
@@ -393,6 +405,11 @@ func (r *Runner) remediate(ctx context.Context, transport api.Transport, rules [
 					Detail: "already in desired state — skipped",
 				}},
 			})
+			pass := base
+			pass.Status = api.CompliancePass
+			pass.Detail = "already in desired state"
+			pass.Evidence = checkRes.Evidence
+			result.Outcomes = append(result.Outcomes, pass)
 			r.emit(progress.Update{
 				Kind: progress.RuleChecked, RuleID: rl.ID,
 				Index: i + 1, Total: total, OK: true, Detail: "already in desired state",
@@ -413,6 +430,7 @@ func (r *Runner) remediate(ctx context.Context, transport api.Transport, rules [
 				return result, runErr
 			}
 			result.Transactions = append(result.Transactions, erroredResult(rl, runErr, false))
+			result.Outcomes = append(result.Outcomes, errorOutcome(base, runErr.Error(), runErr))
 			r.emit(progress.Update{
 				Kind: progress.RuleChecked, RuleID: rl.ID,
 				Index: i + 1, Total: total, OK: false, Errored: true, Detail: runErr.Error(),
@@ -440,6 +458,10 @@ func (r *Runner) remediate(ctx context.Context, transport api.Transport, rules [
 				}
 			}
 		}
+		// Only a pre-check that ran and found the rule failing can stand
+		// behind a fail verdict for a host the transaction left unchanged.
+		preFailed := checkErr == nil && !passed
+		result.Outcomes = append(result.Outcomes, transactionOutcome(base, txr, preFailed, detail, checkRes.Evidence))
 		r.emit(progress.Update{
 			Kind: progress.RuleChecked, RuleID: rl.ID,
 			Index: i + 1, Total: total, OK: fixed, Fixed: fixed, Staged: staged, Detail: detail,

@@ -235,7 +235,8 @@ are the same data rendered for a human as it arrives.
 ## Outcomes: pass, fail, skipped, error
 
 Every rule resolves to exactly one of four outcomes, the canonical
-compliance verdict carried on `ScanResult.Outcomes`:
+compliance verdict carried on `ScanResult.Outcomes` and
+`RemediationResult.Outcomes`:
 
 | Outcome | Meaning |
 |---|---|
@@ -269,6 +270,30 @@ one of its skipped checks gives the same reason.
 These outcomes are what an embedder (OpenWatch) consumes; the legacy
 `Transactions` surface, where `committed`/`rolled_back` double as
 compliant/non-compliant, is kept only for backward compatibility.
+
+### Outcomes after `remediate`
+
+On `remediate`, each rule's outcome says whether the host is correct for
+it after the run, and is `pass` or `fail` only where the evidence proves
+it:
+
+| Outcome | When |
+|---|---|
+| `pass` | The rule already passed, or the change committed and the rule's own check ran after the apply and passed (`TransactionResult.Verified`). |
+| `fail` | The rule's check failed before any change, and the host was left unchanged (the transaction rolled back, or stopped before any apply) or the change is staged until a reboot. |
+| `skipped` | The rule was not run: not this host's platform, no implementation for it, or ambiguous evidence. The skip reason says which. |
+| `error` | Anything else. This includes a change that committed but that the check could not verify after the apply, a host left changed without that proof, and any result after a check that could not run before the change. |
+
+The signed evidence record is the authority for what the check found
+after the apply; `Verified` reports it. When the check after the apply is
+turned off in an embedding program, every applied change is `error`,
+because nothing verified it.
+
+The live `FIXED` row means the change committed. It does not by itself
+mean the check verified it: read the outcome for that. In the buffered
+text report, the tally counts each rule once by its outcome, and a
+committed change the check did not verify reads `applied (unverified)`
+and counts as an error.
 
 ---
 

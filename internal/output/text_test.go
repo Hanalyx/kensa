@@ -681,9 +681,20 @@ func TestTextRemediationWriter(t *testing.T) {
 		{ID: "rule-partial"},
 	}
 	result := &api.RemediationResult{
+		// The verdicts the runner gives these transactions: a verified
+		// commit and an already-compliant rule pass, a clean rollback after
+		// a failing check fails, and an errored or partially applied host
+		// has no known verdict.
+		Outcomes: []api.RuleOutcome{
+			{RuleID: "rule-applied", Status: api.CompliancePass},
+			{RuleID: "rule-compliant", Status: api.CompliancePass},
+			{RuleID: "rule-rolledback", Status: api.ComplianceFail},
+			{RuleID: "rule-errored", Status: api.ComplianceError},
+			{RuleID: "rule-partial", Status: api.ComplianceError},
+		},
 		Transactions: []api.TransactionResult{
 			// Status=committed, real apply (no skip marker)
-			{Status: api.StatusCommitted, Steps: []api.StepResult{
+			{Status: api.StatusCommitted, Verified: true, Steps: []api.StepResult{
 				{Mechanism: "file_permissions", Success: true, Detail: "applied"},
 			}},
 			// Status=committed, the scanner's already-compliant
@@ -693,7 +704,7 @@ func TestTextRemediationWriter(t *testing.T) {
 			{Status: api.StatusCommitted, Steps: []api.StepResult{
 				{Mechanism: "check", Success: true, Detail: "already in desired state — skipped"},
 			}},
-			{Status: api.StatusRolledBack},
+			{Status: api.StatusRolledBack, HostUnchanged: true},
 			{Status: api.StatusErrored, Error: errors.New("boom")},
 			{Status: api.StatusPartiallyApplied},
 		},
@@ -703,8 +714,10 @@ func TestTextRemediationWriter(t *testing.T) {
 		t.Fatalf("WriteRemediationResult: %v", err)
 	}
 	out := buf.String()
-	if !strings.Contains(out, "1 applied, 1 already-compliant, 0 staged (reboot required), 1 rolled_back, 1 errors, 1 skipped") {
-		t.Errorf("expected 1/1/1/1/1 tally with split applied/already-compliant:\n%s", out)
+	// A partially applied host is an error, not a skip: something was
+	// changed and not reversed.
+	if !strings.Contains(out, "1 applied, 1 already-compliant, 0 staged (reboot required), 1 rolled_back, 0 not applied, 2 errors, 0 skipped") {
+		t.Errorf("expected each rule counted once by verdict, split applied/already-compliant:\n%s", out)
 	}
 	if !strings.Contains(out, "errored: boom") {
 		t.Errorf("expected errored prefix in status:\n%s", out)

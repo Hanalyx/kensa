@@ -1,0 +1,198 @@
+spec:
+  id: remediation-outcome
+  version: 0.1.0
+  status: draft
+  tier: 1
+  context:
+    system: kensa
+    feature: remediation compliance verdict
+    description: Give a remediation run the same per-rule compliance verdict a scan has, and say whether
+      a committed change was verified by the rule's own check.
+  objective:
+    summary: RemediationResult.Outcomes holds one RuleOutcome per processed rule, index-aligned with
+      Transactions. TransactionResult.Verified reports the signed post-apply re-check. A verdict is pass
+      or fail only where the evidence proves it; everything else is error or a skip with its reason.
+    scope:
+      includes:
+        - api.RemediationResult.Outcomes
+        - api.TransactionResult.Verified
+        - the engine's post-apply re-check outcome
+        - the scan runner's remediate verdict mapping and progress for a rule with no implementation
+        - the text remediation tally
+        - the -o json remediation encoding
+      excludes:
+        - signed envelope content and the evidence schema
+        - persisted transaction records
+        - CSV, PDF, OSCAL and evidence remediation writers
+        - native evidence for remediate
+        - the refused transaction status
+        - release version changes
+  constraints:
+    - id: C-01
+      description: Outcomes has one entry per Transactions entry, in input order, also on the partial
+        result returned with ErrRecoverActive. Each outcome carries the rule's RuleID, Severity and FrameworkRefs.
+      type: technical
+      enforcement: error
+    - id: C-02
+      description: A pass needs proof the host is correct now, which is an already-compliant check or a
+        committed transaction with Verified true. A fail needs a check that ran before the transaction and
+        failed, and a host the transaction left unchanged (rolled back, or errored before any apply) or
+        staged until a reboot. Every other result is an error, with Err non-nil exactly then. A skip
+        carries its SkipReason.
+      type: technical
+      enforcement: error
+    - id: C-03
+      description: Verified is true only when the final status is committed, at least one step applied,
+        and the rule's check ran after apply and passed. It equals what the signed post-apply-recheck
+        validator result records, is decided after every signing or persistence demotion, and is false
+        when the re-check is disabled, so such a commit's outcome is error. It is neither signed nor
+        persisted.
+      type: technical
+      enforcement: error
+    - id: C-04
+      description: The text tally counts each rule once by its verdict. Partially applied and rollback
+        failed are errors, not skips. A commit the check did not verify is an error and says so on its
+        row. A row with no outcome counts as an error.
+      type: technical
+      enforcement: error
+    - id: C-05
+      description: -o json carries Outcomes, with SkipReason only on a skipped outcome, and Verified on
+        each transaction. The encoder mirrors api.RemediationResult field for field.
+      type: technical
+      enforcement: error
+  acceptance_criteria:
+    - id: AC-01
+      description: Engine. Verified equals the signed post-apply-recheck record for every terminal status.
+      inputs:
+        statuses:
+          - committed with a passing re-check
+          - committed with an unreadable re-check
+          - committed with an ambiguous re-check
+          - committed with the re-check disabled
+          - committed with no check
+          - rolled_back
+          - rollback_failed
+          - partially_applied
+          - staged
+          - errored before apply
+          - a verified commit demoted by a signing failure
+          - a verified commit demoted by a persistence failure
+          - recovered
+        oracle: status committed, an applied step in the envelope, a validly signed post-apply-recheck
+          result whose detail says verified
+      expected_output:
+        verified: true only for the committed transaction whose re-check passed
+        equals_oracle: true for every status
+      references_constraints:
+        - C-03
+      priority: critical
+    - id: AC-02
+      description: Runner. Each transaction status maps to the verdict its evidence supports.
+      inputs:
+        pre_check: failing, or unable to run
+        transactions:
+          - committed and verified
+          - committed and not verified, with and without a re-check result
+          - committed and verified with a cleanup error
+          - staged
+          - rolled_back with and without HostUnchanged
+          - errored with and without HostUnchanged
+          - rollback_failed
+          - partially_applied
+          - recovered
+      expected_output:
+        pass: verified commits
+        fail: staged, unchanged rolled_back and unchanged errored, only after a failing pre-check, with
+          the pre-check evidence
+        error: everything else, with Err naming an unverified commit or carrying the transaction error
+      references_constraints:
+        - C-01
+        - C-02
+      priority: critical
+    - id: AC-03
+      description: Runner with the real engine. A verified commit is a pass; with the re-check disabled
+        the same commit is an error.
+      inputs:
+        engine: real engine, fake handler
+        post_apply_recheck:
+          - enabled
+          - disabled
+      expected_output:
+        enabled: Verified true, outcome pass
+        disabled: Verified false, outcome error, detail says the check did not run after apply
+      references_constraints:
+        - C-02
+        - C-03
+      priority: critical
+    - id: AC-04
+      description: Runner. The skips remediate decides carry their reason and never reach the engine; an
+        invalid when and an engine Run error are errors.
+      inputs:
+        rules:
+          - platform not covered
+          - no implementation
+          - ambiguous audit evidence
+          - invalid when
+          - engine Run returns an error
+      expected_output:
+        reasons:
+          - platform_not_applicable
+          - implementation_unavailable
+          - ambiguous_evidence
+        invalid_when: error
+        run_error: error carrying the engine error
+        progress: a rule with no implementation is a skip, not an error
+      references_constraints:
+        - C-01
+        - C-02
+      priority: high
+    - id: AC-05
+      description: Runner. Outcomes stay index-aligned with Transactions on a partial result.
+      inputs:
+        rules:
+          - platform skip
+          - already compliant
+          - remediated
+          - recovery holds the store
+          - never reached
+      expected_output:
+        error: ErrRecoverActive
+        outcomes: three, aligned with three transactions
+      references_constraints:
+        - C-01
+      priority: high
+    - id: AC-06
+      description: Text writer. The tally counts each rule once by verdict.
+      inputs:
+        rows:
+          - verified commit
+          - already compliant
+          - staged
+          - rolled back
+          - errored, host unchanged, fail verdict
+          - unverified commit
+          - rollback_failed
+          - partially_applied
+          - skipped
+          - a transaction with no outcome
+      expected_output:
+        tally: 1 applied, 1 already-compliant, 1 staged (reboot required), 1 rolled_back, 1 not applied,
+          4 errors, 1 skipped
+        rows: an unverified commit reads applied (unverified); a row with no outcome reads (no verdict)
+      references_constraints:
+        - C-04
+      priority: high
+    - id: AC-07
+      description: JSON writer. Outcomes and Verified are carried; SkipReason only on a skip.
+      inputs:
+        outcomes:
+          - pass with a stray SkipReason
+          - skipped with platform_not_applicable
+      expected_output:
+        pass: no SkipReason key
+        skipped: SkipReason platform_not_applicable
+        transactions: Verified on each
+        mirror: field for field with api.RemediationResult
+      references_constraints:
+        - C-05
+      priority: high

@@ -25,6 +25,7 @@ func (e *Engine) finalize(
 	steps []api.StepResult,
 	preStates []api.PreState,
 	validators []api.ValidatorResult,
+	rechecked recheckOutcome,
 	rollbacks []api.RollbackResult,
 ) *api.TransactionResult {
 	// Post-state recapture: re-read the host's end state so the signed
@@ -275,6 +276,11 @@ func (e *Engine) finalize(
 		})
 	}
 
+	// Verified is decided from the FINAL status, after every demotion
+	// above, so a commit that could not be signed or recorded is never
+	// reported as verified. The signed post-apply-recheck result is the
+	// authority; rechecked is the engine's own reading of it.
+	result.Verified = result.Status == api.StatusCommitted && len(steps) > 0 && rechecked == recheckVerified
 	return result
 }
 
