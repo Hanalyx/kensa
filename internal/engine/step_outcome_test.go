@@ -48,7 +48,9 @@ func (h *scripted) Rollback(ctx context.Context, _ api.Transport, _ *api.PreStat
 // none of whose calls left the controller is not sent, one whose answer was
 // lost is unknown, and one that ran and did not restore is failed. A
 // success from an inverse that had a call refused is not restored. An
-// error from a transport that does not observe its calls is unknown.
+// error from a transport that does not observe its calls is unknown. An
+// error after a refused call keeps the error as its detail, and reads
+// failed when another call ran.
 //
 // @spec engine-transaction
 // @ac AC-58
@@ -65,19 +67,21 @@ func TestEachRollbackStepIsClassedByWhatReachedTheHost(t *testing.T) {
 		unobserved bool
 		want       rollbackoutcome.Class
 		success    bool
+		detail     string // the result's detail, when set
 	}{
-		{"every call refused, then an error", []string{"refused"}, nil, boom, false, rollbackoutcome.NotSent, false},
-		{"every call refused, then success", []string{"refused"}, ok, nil, false, rollbackoutcome.NotSent, false},
-		{"a call ran, a later one refused, then success", []string{"ack", "refused"}, ok, nil, false, rollbackoutcome.Failed, false},
-		{"a call ran, then an error", []string{"ack"}, nil, boom, false, rollbackoutcome.Failed, false},
-		{"no call, then an error", nil, nil, boom, false, rollbackoutcome.NotSent, false},
-		{"no call, then not restored", nil, no, nil, false, rollbackoutcome.NotSent, false},
-		{"a call ran, then not restored", []string{"ack"}, no, nil, false, rollbackoutcome.Failed, false},
-		{"an answer lost", []string{"ack", "unknown"}, ok, nil, false, rollbackoutcome.Unknown, false},
-		{"an error from a transport that does not observe its calls", nil, nil, boom, true, rollbackoutcome.Unknown, false},
-		{"no result and no error", []string{"ack"}, nil, nil, false, rollbackoutcome.Failed, false},
-		{"restored", []string{"ack"}, ok, nil, false, rollbackoutcome.Restored, true},
-		{"partial", []string{"ack"}, &api.RollbackResult{PartialRestore: true, Detail: "left"}, nil, false, rollbackoutcome.Partial, false},
+		{"every call refused, then an error", []string{"refused"}, nil, boom, false, rollbackoutcome.NotSent, false, boom.Error()},
+		{"a call ran, a later one refused, then an error", []string{"ack", "refused"}, nil, boom, false, rollbackoutcome.Failed, false, boom.Error()},
+		{"every call refused, then success", []string{"refused"}, ok, nil, false, rollbackoutcome.NotSent, false, ""},
+		{"a call ran, a later one refused, then success", []string{"ack", "refused"}, ok, nil, false, rollbackoutcome.Failed, false, ""},
+		{"a call ran, then an error", []string{"ack"}, nil, boom, false, rollbackoutcome.Failed, false, ""},
+		{"no call, then an error", nil, nil, boom, false, rollbackoutcome.NotSent, false, ""},
+		{"no call, then not restored", nil, no, nil, false, rollbackoutcome.NotSent, false, ""},
+		{"a call ran, then not restored", []string{"ack"}, no, nil, false, rollbackoutcome.Failed, false, ""},
+		{"an answer lost", []string{"ack", "unknown"}, ok, nil, false, rollbackoutcome.Unknown, false, ""},
+		{"an error from a transport that does not observe its calls", nil, nil, boom, true, rollbackoutcome.Unknown, false, ""},
+		{"no result and no error", []string{"ack"}, nil, nil, false, rollbackoutcome.Failed, false, ""},
+		{"restored", []string{"ack"}, ok, nil, false, rollbackoutcome.Restored, true, ""},
+		{"partial", []string{"ack"}, &api.RollbackResult{PartialRestore: true, Detail: "left"}, nil, false, rollbackoutcome.Partial, false, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newGateFixture(t)
@@ -100,6 +104,9 @@ func TestEachRollbackStepIsClassedByWhatReachedTheHost(t *testing.T) {
 			}
 			if res.Success != tc.success {
 				t.Errorf("result %+v, want success %v", res, tc.success)
+			}
+			if tc.detail != "" && res.Detail != tc.detail {
+				t.Errorf("detail %q, want %q", res.Detail, tc.detail)
 			}
 		})
 	}
