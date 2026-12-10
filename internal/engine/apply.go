@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/Hanalyx/kensa/api"
 )
@@ -41,6 +42,11 @@ func (e *Engine) apply(ctx context.Context, transport api.Transport, txn *api.Tr
 		}
 		sr, ack, unknown, err := invoke(owned, source, detect, func(call context.Context) (*api.StepResult, error) { return h.Apply(call, transport, step.Params, pre) })
 		done()
+		if err == nil && sr == nil {
+			// No result and no error says nothing about what the step did:
+			// it is a handler error, as the agent reports it, not a success.
+			err = fmt.Errorf("%s: the Apply handler returned no result and no error", step.Mechanism)
+		}
 		if err != nil {
 			sr = &api.StepResult{Success: false, Detail: err.Error()}
 			if x != nil {
@@ -48,9 +54,6 @@ func (e *Engine) apply(ctx context.Context, transport api.Transport, txn *api.Tr
 				x.applyErrors = errors.Join(x.applyErrors, err)
 				x.mu.Unlock()
 			}
-		}
-		if sr == nil {
-			sr = &api.StepResult{Success: true}
 		}
 		sr.StepIndex = step.Index
 		sr.Mechanism = step.Mechanism
