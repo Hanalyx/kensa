@@ -147,7 +147,7 @@ func (s *SQLite) LoadRecoverableJournalEntries(ctx context.Context) ([]api.Journ
 }
 
 // NewerJournalEntries returns, newest first, the entries recorded under any
-// of hosts.Names, or with hosts.UniqueID when it is set, that were prepared
+// of hosts.Names, or with one of hosts.UniqueIDs, that were prepared
 // after id and that still have steps to
 // restore: an entry with no terminal record, or a rollback_failed or errored
 // one whose safety record is unresolved with steps pending, whoever wrote

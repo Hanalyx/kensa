@@ -106,8 +106,10 @@ change recorded under the same host name holds a change Kensa can restore
 (see the `--txn` refusals below). This covers two sessions, and `--start`
 and `--txn`, recorded under the same host name. The same host reached under
 another name is matched only when both transactions recorded the same
-HostUUID, which a library caller sets (`HostConfig.HostUUID`); then a newer
-transaction refuses whatever host name it recorded. The check reads the
+HostUUID, which a library caller sets (`HostConfig.HostUUID`), or when a
+library rollback's own `HostConfig` gives the HostUUID or host name the newer
+transaction recorded; then a newer transaction refuses whatever host name it
+recorded. The check reads the
 store once, before the first step: a remediation started on the same host
 while the rollback runs is not seen.
 

@@ -378,9 +378,10 @@ func New(opts ...Option) *Engine {
 // Committed, RolledBack, PartiallyApplied, or Errored
 // (engine-transaction spec C-01).
 //
-// The nonBlocking flag controls per-host mutex acquisition. When true,
-// Run returns [api.ErrHostBusy] if another transaction is in flight
-// against the same host (engine-transaction spec AC-08).
+// The nonBlocking flag controls per-host lock acquisition. When true,
+// Run returns [api.ErrHostBusy] if a transaction or manual rollback that
+// shares a host name or HostUUID with it is in flight (engine-transaction
+// spec AC-08).
 func (e *Engine) Run(ctx context.Context, transport api.Transport, txn *api.Transaction, nonBlocking bool) (*api.TransactionResult, error) {
 	if txn == nil {
 		return nil, errors.New("engine: nil transaction")
@@ -394,7 +395,7 @@ func (e *Engine) Run(ctx context.Context, transport api.Transport, txn *api.Tran
 	}
 
 	// Per-host serialization (engine-transaction spec AC-07, C-05).
-	release, err := e.locks.acquire(txn.HostID, nonBlocking)
+	release, err := e.locks.acquire(lockKeys(gateKeys(transport, txn.HostID, txn.HostUUID)), nonBlocking)
 	if err != nil {
 		return nil, err
 	}

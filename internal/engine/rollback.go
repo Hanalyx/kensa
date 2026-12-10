@@ -229,13 +229,15 @@ func classifyStep(rr *api.RollbackResult, err error, unknown, unacknowledged, cl
 // pre-state bundle. Both are available from [api.LogQuery.Get] with
 // the default options.
 //
-// It waits for the record host's lock, as Run takes it, so a manual
-// rollback never interleaves with a same-process Run on that host
-// (ExecutePlan takes no host lock).
+// It waits for the locks of every host name and host id its hold checks
+// use (the record's, the transport's and a library caller's; see
+// rollbackKeys), as Run takes them, so a manual rollback never interleaves
+// with a same-process Run that shares one of them (ExecutePlan takes no
+// host lock).
 // The wait ends with ctx's error, before any host work, when ctx ends.
 // It does not check target identity; see [Engine.RollbackTransactionChecked].
 func (e *Engine) RollbackTransaction(ctx context.Context, transport api.Transport, record *api.TransactionRecord) (*api.RollbackResult, error) {
-	release, err := e.locks.acquireContext(ctx, record.HostID)
+	release, err := e.locks.acquireContext(ctx, lockKeys(rollbackKeys(ctx, transport, record)))
 	if err != nil {
 		return nil, err
 	}
@@ -255,7 +257,7 @@ func (e *Engine) RollbackTransactionChecked(ctx context.Context, transport api.T
 	if record == nil {
 		return nil, fmt.Errorf("manual rollback: nil record")
 	}
-	release, err := e.locks.acquireContext(ctx, record.HostID)
+	release, err := e.locks.acquireContext(ctx, lockKeys(rollbackKeys(ctx, transport, record)))
 	if err != nil {
 		return nil, err
 	}
@@ -485,7 +487,7 @@ func (e *Engine) rollbackStoreChecks(ctx context.Context, transport api.Transpor
 	// check comes later, after the refusals about this transaction's own
 	// state, so a transaction already restored is told so rather than sent
 	// to undo a newer change.
-	keys := gateKeys(transport, record.HostID, record.HostUUID)
+	keys := rollbackKeys(ctx, transport, record)
 	if err := e.manualRollbackRefusal(ctx, keys, record.ID, observed); err != nil {
 		return nil, nil, nil, nil, nil, fmt.Errorf("manual rollback refused: %w", err)
 	}

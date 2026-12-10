@@ -13,14 +13,14 @@ type RunOption func(*runOptions)
 
 // runOptions is the internal struct populated by [RunOption] callbacks.
 // Every field has a zero-value default matching the most common
-// invocation: blocking on the per-host mutex, no caller-imposed
+// invocation: blocking on the per-host lock, no caller-imposed
 // deadline.
 type runOptions struct {
 	nonBlocking bool
 }
 
 // WithNonBlocking causes the engine to return [ErrHostBusy]
-// immediately if the per-host mutex is held instead of blocking until
+// immediately if the per-host lock is held instead of blocking until
 // release. Useful for OpenWatch's job-queue workers, which prefer to
 // detect contention and requeue rather than stall a worker thread.
 func WithNonBlocking() RunOption {

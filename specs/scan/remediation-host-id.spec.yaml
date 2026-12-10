@@ -92,7 +92,8 @@ spec:
         crash-recovery journal entry (AC-06) and the engine's per-host lock key
         (AC-07, AC-08). The fleet reaches the transaction record and the signed
         envelope only (AC-04, AC-05, AC-09): api.JournalEntry and api.Event have no
-        fleet field, and the lock is keyed on the host alone. The stamped host is
+        fleet field, and the lock is keyed on the host names and HostUUID, never on
+        the fleet. The stamped host is
         target.HostID when the runner's construction host is empty or equal to it,
         and the construction host when target.HostID is empty. When both are empty
         the HostID stays empty, as before; that is a stated limit, not a refusal.

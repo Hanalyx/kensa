@@ -44,8 +44,8 @@ func TestEveryHoldQueryMatchesByHostUUID(t *testing.T) {
 		t.Cleanup(func() { s.Close() })
 		return s
 	}
-	byNew := HostKeys{Names: []string{"10.0.0.2"}, UniqueID: "F"}
-	other := HostKeys{Names: []string{"10.0.0.2"}, UniqueID: "G"}
+	byNew := HostKeys{Names: []string{"10.0.0.2"}, UniqueIDs: []string{"F"}}
+	other := HostKeys{Names: []string{"10.0.0.2"}, UniqueIDs: []string{"G"}}
 	t.Run("unfinished, PREPARE and retained work", func(t *testing.T) {
 		s := open(t)
 		held := idEntry("10.0.0.1", "F")
@@ -56,7 +56,7 @@ func TestEveryHoldQueryMatchesByHostUUID(t *testing.T) {
 		if err != nil || len(found) != 1 || found[0].TransactionID != held.TxnID || !found[0].ByUniqueID || found[0].UniqueID != "F" || found[0].HostID != "10.0.0.1" {
 			t.Fatalf("the unfinished check by host id: %+v, %v", found, err)
 		}
-		if found, err := s.UnfinishedOn(ctx, HostKeys{Names: []string{"10.0.0.1"}, UniqueID: "F"}, uuid.Nil); err != nil || len(found) != 1 || found[0].ByUniqueID {
+		if found, err := s.UnfinishedOn(ctx, HostKeys{Names: []string{"10.0.0.1"}, UniqueIDs: []string{"F"}}, uuid.Nil); err != nil || len(found) != 1 || found[0].ByUniqueID {
 			t.Fatalf("a name match is marked as a host id match: %+v, %v", found, err)
 		}
 		for _, k := range []HostKeys{other, HostNames("10.0.0.2")} {
@@ -171,7 +171,7 @@ func TestEveryHoldQueryMatchesByHostUUID(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		got, err := s.NewerJournalEntries(ctx, older.TxnID, HostKeys{Names: []string{"10.0.0.1"}, UniqueID: "F"})
+		got, err := s.NewerJournalEntries(ctx, older.TxnID, HostKeys{Names: []string{"10.0.0.1"}, UniqueIDs: []string{"F"}})
 		if err != nil || len(got) != 1 || got[0] != newer.TxnID {
 			t.Fatalf("newer entries by host id: %v, %v", got, err)
 		}
@@ -190,7 +190,7 @@ func TestEveryHoldQueryMatchesByHostUUID(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		keys := HostKeys{Names: []string{"10.0.0.1"}, UniqueID: "F"}
+		keys := HostKeys{Names: []string{"10.0.0.1"}, UniqueIDs: []string{"F"}}
 		rev, err := s.NewerRevertibleOn(ctx, keys, target)
 		if err != nil || fmt.Sprint(idsOfRevertible(rev)) != fmt.Sprint([]uuid.UUID{revertible}) || !rev[0].ByUniqueID || rev[0].UniqueID != "F" {
 			t.Fatalf("newer revertible by host id: %+v, %v", rev, err)
@@ -223,13 +223,13 @@ func TestEveryHoldQueryMatchesByHostUUID(t *testing.T) {
 		if rev, err := s.NewerRevertibleForTxn(ctx, target); err != nil || len(rev) != 1 || rev[0].TransactionID != revertible || rev[0].ByUniqueID || rev[0].UniqueID != "" {
 			t.Fatalf("newer revertible for a record with no host id: %+v, %v", rev, err)
 		}
-		if rev, err := s.NewerRevertibleOn(ctx, HostKeys{Names: []string{"10.0.0.1"}, UniqueID: "U"}, target); err != nil || len(rev) != 1 || rev[0].ByUniqueID {
+		if rev, err := s.NewerRevertibleOn(ctx, HostKeys{Names: []string{"10.0.0.1"}, UniqueIDs: []string{"U"}}, target); err != nil || len(rev) != 1 || rev[0].ByUniqueID {
 			t.Fatalf("newer revertible beside rows with no host id: %+v, %v", rev, err)
 		}
 		if un, err := s.NewerUnrestorableForTxn(ctx, target); err != nil || len(un) != 1 || un[0].TransactionID != written {
 			t.Fatalf("newer unrestorable for a record with no host id: %+v, %v", un, err)
 		}
-		if un, err := s.NewerUnrestorableOn(ctx, HostKeys{Names: []string{"10.0.0.1"}, UniqueID: "U"}, target); err != nil || len(un) != 1 {
+		if un, err := s.NewerUnrestorableOn(ctx, HostKeys{Names: []string{"10.0.0.1"}, UniqueIDs: []string{"U"}}, target); err != nil || len(un) != 1 {
 			t.Fatalf("newer unrestorable beside rows with no host id: %+v, %v", un, err)
 		}
 	})

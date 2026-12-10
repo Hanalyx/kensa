@@ -306,7 +306,8 @@ func TestRecoveryOrdersEntriesAcrossANameChange(t *testing.T) {
 }
 
 // No hold check is left on host names alone: hostKeys is gone, every
-// gateKeys call, and every NewWorkRefusal call, passes a HostUUID, never a
+// gateKeys call (the hold checks' and Run's lock's), and every
+// NewWorkRefusal call, passes a HostUUID, never a
 // FleetID or an empty literal, and the only names-only key outside the
 // store is the selection that looks up one named transaction. Inside the
 // store, keys are built only by HostNames and by the two record-keyed
@@ -389,18 +390,24 @@ func TestNoHoldCheckIsLeftOnHostNamesAlone(t *testing.T) {
 			}
 		}
 	}
-	if gateCalls != 8 || refusalCalls != 1 || storeKeys != 2 {
-		t.Fatalf("found %d gateKeys calls, %d NewWorkRefusal calls and %d store-built keys, want every hold check's (8), the agent binding's (1) and the two record-keyed wrappers' (2)", gateCalls, refusalCalls, storeKeys)
+	if gateCalls != 9 || refusalCalls != 1 || storeKeys != 2 {
+		t.Fatalf("found %d gateKeys calls, %d NewWorkRefusal calls and %d store-built keys, want every hold check's (8) and Run's lock's (1), the agent binding's (1) and the two record-keyed wrappers' (2)", gateCalls, refusalCalls, storeKeys)
 	}
 }
 
-// setsUniqueIDFrom reports whether lit sets UniqueID to the variable name.
+// setsUniqueIDFrom reports whether lit sets UniqueIDs to UniqueIDs(name):
+// the one host id in the variable name.
 func setsUniqueIDFrom(lit *ast.CompositeLit, name string) bool {
 	for _, elt := range lit.Elts {
 		if kv, ok := elt.(*ast.KeyValueExpr); ok {
-			if k, ok := kv.Key.(*ast.Ident); ok && k.Name == "UniqueID" {
-				v, ok := kv.Value.(*ast.Ident)
-				return ok && v.Name == name
+			if k, ok := kv.Key.(*ast.Ident); ok && k.Name == "UniqueIDs" {
+				call, ok := kv.Value.(*ast.CallExpr)
+				if !ok || len(call.Args) != 1 {
+					return false
+				}
+				fn, fok := call.Fun.(*ast.Ident)
+				arg, aok := call.Args[0].(*ast.Ident)
+				return fok && aok && fn.Name == "UniqueIDs" && arg.Name == name
 			}
 		}
 	}

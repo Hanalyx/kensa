@@ -2,9 +2,12 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/google/uuid"
+
+	"github.com/Hanalyx/kensa/internal/hostident"
 )
 
 // Kensa is the top-level entry point for programmatic consumers. The
@@ -133,7 +136,8 @@ type RemediationTarget struct {
 // overrides, and calls neither [ScannerBackend.Remediate] nor
 // [ScannerWithOverrides.RemediateWithOverrides]. A Scanner that does not
 // implement it is dispatched exactly as before this surface existed, and its
-// transactions carry whatever host and fleet the Scanner sets itself.
+// transactions carry whatever host and fleet the Scanner sets itself, unless
+// [HostConfig.HostUUID] is set: then Remediate refuses before connecting.
 //
 // Provided as an optional extension rather than amending [ScannerBackend],
 // so existing in-tree and out-of-tree backends continue to satisfy the
@@ -147,7 +151,8 @@ type ScannerWithTarget interface {
 	// events and the per-host lock. The fleet reaches the transaction record
 	// and the signed envelope, the only surfaces with a fleet field. The
 	// HostUUID reaches the crash-recovery journal entry and the transaction
-	// record of a transaction that reaches PREPARE. Apart from that it
+	// record of a transaction that reaches PREPARE, and, as a key, the
+	// per-host lock and the hold checks. Apart from that it
 	// behaves like [ScannerBackend.Remediate] when target.Capabilities is empty, and
 	// like [ScannerWithOverrides.RemediateWithOverrides] with
 	// target.Capabilities otherwise.
@@ -171,7 +176,7 @@ type ScannerWithTarget interface {
 type Engine interface {
 	// Run executes txn against transport and returns the result. The
 	// nonBlocking flag selects [ErrHostBusy]-vs-wait behavior on
-	// per-host mutex contention.
+	// per-host lock contention.
 	Run(ctx context.Context, transport Transport, txn *Transaction, nonBlocking bool) (*TransactionResult, error)
 
 	// RollbackTransaction performs a manual rollback of a past
@@ -218,16 +223,22 @@ type HostConfig struct {
 	// that carries none; one that carries its own keeps it. A transaction
 	// that reaches PREPARE records it on its crash-recovery
 	// journal entry and its transaction record; a run refused or failed
-	// before PREPARE is recorded without it. [Kensa.Remediate] passes it
-	// only to a Scanner that implements [ScannerWithTarget]; another Scanner
-	// does not receive it.
+	// before PREPARE is recorded without it. [Kensa.Remediate] passes it to
+	// a Scanner that implements [ScannerWithTarget]. When it is set and the
+	// Scanner does not implement that surface, Remediate refuses before
+	// connecting and runs nothing, because that Scanner's transactions
+	// could not carry it.
 	//
 	// The hold checks for new work treat names with one HostUUID as one
 	// host: an unfinished transaction, or retained deadman work, recorded
 	// with the same HostUUID refuses new work on this host whatever host
-	// name it recorded, so a host reached under a new address stays held. A
-	// manual rollback and recovery match on the HostUUID recorded on the
-	// transaction or entry they act on, not on this one. Unlike FleetID, it
+	// name it recorded, so a host reached under a new address stays held.
+	// With Kensa's own engine (the one pkg/kensa wires), [Kensa.Rollback]
+	// and [Kensa.RollbackCheckedTarget] match on the HostUUID recorded on
+	// the transaction they roll back and on this one, and on Hostname as
+	// well as the host name the transaction recorded; a custom
+	// [Config.Engine] receives only the record. Recovery matches on the
+	// HostUUID recorded on the entry it acts on. Unlike FleetID, it
 	// names one host: a value shared by several hosts makes work on any one
 	// of them refuse new work on all of them.
 	HostUUID string
@@ -467,7 +478,8 @@ func scanWithOptionalOverrides(ctx context.Context, scanner ScannerBackend, tran
 // no fleet field, so a transaction that recovery restores is recorded
 // without its fleet, and a transaction stored before PREPARE is recorded
 // without its HostUUID. A Scanner that does not implement it is dispatched
-// as before, and receives neither the host nor the HostUUID.
+// as before, and receives neither the host nor the HostUUID; when
+// host.HostUUID is set, Remediate refuses instead (see below).
 //
 // An error may accompany a partial result. The error is authoritative;
 // the result records progress, not success, and gives no permission to replay
@@ -500,10 +512,17 @@ func scanWithOptionalOverrides(ctx context.Context, scanner ScannerBackend, tran
 // kensa --db STORE recover --host H --txn UUID --acknowledge-quiescence
 // against the same store.
 //
-// Returns [ErrNotYetImplemented] when [Config.Scanner] is nil.
+// Returns [ErrNotYetImplemented] when [Config.Scanner] is nil. When
+// host.HostUUID is set and the Scanner does not implement
+// [ScannerWithTarget], it returns an error saying so before connecting,
+// and runs nothing: such a Scanner's transactions could not record the
+// HostUUID, so their holds would match by host name alone.
 func (k *Kensa) Remediate(ctx context.Context, host HostConfig, rules []*Rule, opts ...RunOption) (*RemediationResult, error) {
 	if k.config.Scanner == nil || k.config.TransportFactory == nil {
 		return nil, ErrNotYetImplemented
+	}
+	if _, ok := k.config.Scanner.(ScannerWithTarget); !ok && host.HostUUID != "" {
+		return nil, errHostUUIDNeedsTarget
 	}
 	transport, err := k.config.TransportFactory.Connect(ctx, host)
 	if err != nil {
@@ -543,6 +562,10 @@ func planForHost(plan *Plan, host HostConfig) *Plan {
 	}
 	return &stamped
 }
+
+// errHostUUIDNeedsTarget refuses a remediation that names a HostUUID the
+// configured Scanner cannot carry.
+var errHostUUIDNeedsTarget = errors.New("remediate refused before connecting, nothing was run: HostConfig.HostUUID is set, but the configured Scanner does not implement ScannerWithTarget, so its transactions could not record this HostUUID and their holds would match by host name alone; implement ScannerWithTarget, or leave HostUUID empty")
 
 // remediateDispatch prefers [ScannerWithTarget], giving it only the
 // non-secret identity in a [RemediationTarget]. Any other scanner goes
@@ -645,8 +668,14 @@ func remediateWithOptionalOverrides(ctx context.Context, scanner ScannerBackend,
 // changed: a hostname or IP reused by another machine receives this
 // transaction's pre-state. Use [Kensa.RollbackCheckedTarget], which refuses
 // before any inverse when the connected target is not shown to be that
-// machine. Rollback waits for the per-host lock that a remediation run by
-// the same engine holds; the wait ends with ctx.
+// machine. Rollback waits for the per-host locks that a remediation run by
+// the same engine holds when the run shares a host name or HostUUID with
+// the transaction's record or with host; the wait ends with ctx. With
+// Kensa's own engine (the one pkg/kensa wires), its hold checks match the
+// host name and HostUUID the transaction recorded and also host.Hostname
+// and host.HostUUID, so other work recorded on the machine that host names
+// refuses the rollback as work on the recorded host does. A custom
+// [Config.Engine] receives only the record.
 //
 // Returns [ErrNotYetImplemented] when [Config.Log] is nil or
 // [Config.Engine] is nil.
@@ -666,7 +695,7 @@ func (k *Kensa) Rollback(ctx context.Context, host HostConfig, txnID uuid.UUID) 
 	}
 	defer func() { _ = transport.Close() }()
 
-	return k.config.Engine.RollbackTransaction(ctx, transport, record)
+	return k.config.Engine.RollbackTransaction(hostident.WithCaller(ctx, hostident.Caller{Hostname: host.Hostname, HostUUID: host.HostUUID}), transport, record)
 }
 
 // RollbackCheckedTarget is [Kensa.Rollback] with a target-identity check.
@@ -704,7 +733,7 @@ func (k *Kensa) RollbackCheckedTarget(ctx context.Context, host HostConfig, txnI
 	}
 	defer func() { _ = transport.Close() }()
 
-	return checked.RollbackTransactionChecked(ctx, transport, record, opts)
+	return checked.RollbackTransactionChecked(hostident.WithCaller(ctx, hostident.Caller{Hostname: host.Hostname, HostUUID: host.HostUUID}), transport, record, opts)
 }
 
 // optsToNonBlocking inspects opts for [WithNonBlocking].

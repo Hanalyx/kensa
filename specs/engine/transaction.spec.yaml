@@ -74,9 +74,31 @@ spec:
         # surface lands.
         - id: C-05
           description: |
-              Concurrent Run invocations against the same hostID MUST
-              serialize on a per-host mutex. Concurrent invocations against
-              different hostIDs MUST proceed in parallel.
+              Concurrent Run invocations against the same host MUST
+              serialize on a per-host lock. Concurrent invocations against
+              different hosts MUST proceed in parallel. The lock is a set of
+              keys, one per host name and one per non-empty HostUUID of the
+              call: for Run, the transaction's HostID, the name the
+              transport reports, and the transaction's HostUUID; for a
+              manual rollback, the record's HostID and HostUUID, the name
+              the transport reports, and a library caller's Hostname and
+              HostUUID. Calls that share any key serialize. Acquiring the
+              lock, in this order:
+                1. sort the keys and drop repeats;
+                2. take each key in that order, waiting only for the next
+                   key while holding the ones before it;
+                3. a non-blocking acquire that finds a key held releases
+                   the keys it took, in reverse order, and returns
+                   ErrHostBusy;
+                4. a context-bound acquire whose context ends releases the
+                   keys it took, in reverse order, and returns the
+                   context's error;
+                5. release takes the keys back in reverse order.
+              Only Run and the two manual rollbacks acquire it, at their
+              start, and no engine method calls one of them while it holds
+              it. A handler that calls back into Kensa on the same engine
+              for a host it holds waits on itself.
+              ExecutePlan and recovery take no per-host lock.
           type: technical
           enforcement: error
         - id: C-06
@@ -463,7 +485,7 @@ spec:
         - id: AC-07
           description: |
               Concurrent Run calls against the same host block on the
-              per-host mutex until the in-flight transaction completes.
+              per-host lock until the in-flight transaction completes.
               Concurrent calls against different hosts proceed in parallel.
           inputs:
               fixture: |
@@ -1150,7 +1172,8 @@ spec:
                   refusal, at admission and in recovery, names every leg by kind and the
                   host-check precondition, and offers an acknowledgment that names a host and
                   the connection flags. The gate is checked under every host key in play: the
-                  caller's or record's host and the host the transport reports; a record from
+                  caller's or record's host, the host the transport reports, and any HostUUID of
+                  the work; a record from
                   host A rolled back over a transport for host B is refused, and so is an
                   alias the transport reports. An alias neither reports is not matched. A
                   gate that cannot read its records refuses the same way, except when the
@@ -1406,6 +1429,59 @@ spec:
           references_constraints: [C-11]
           priority: high
 
+        - id: AC-60
+          description: |
+              Work under two host names with one HostUUID does not
+              interleave in one engine: Runs, a Run and a manual rollback,
+              and a library rollback whose caller names the HostUUID.
+          inputs:
+              fixture: |
+                  A Run on 10.0.0.1 with HostUUID U held inside Apply, and a
+                  non-blocking Run on 10.0.0.2 with U, with V, and on
+                  10.0.0.3 with none. Through the library, a remediation on
+                  10.0.0.1 with U held inside Apply while a rollback of a
+                  transaction recorded on 10.0.0.2 with no HostUUID is asked
+                  for by a caller with Hostname 10.0.0.2 and HostUUID U under
+                  a 100ms context; and a rollback of a transaction on
+                  10.0.0.2 with U held inside the handler's Rollback while a
+                  non-blocking Transact runs on 10.0.0.1 with U.
+          expected_output:
+              assertions: |
+                  The Run with U is busy; the others commit in parallel. The
+                  rollback returns the context's error after waiting, then,
+                  once the remediation finishes, runs after the newer
+                  remediation is rolled back. The Transact is busy.
+          references_constraints: [C-05]
+          priority: critical
+        - id: AC-61
+          description: |
+              The per-host lock takes every key of the call, sorting them
+              itself, all or nothing, and no engine method takes it while
+              holding it.
+          inputs:
+              fixture: |
+                  lockKeys and rollbackKeys over names, repeated and empty
+                  host ids, a transport that reports a name and a caller
+                  identity; each key of a Run whose transport reports a name,
+                  and each of a record's and a caller's name and HostUUID,
+                  held while Run, RollbackTransaction and
+                  RollbackTransactionChecked ask for it under a 20ms context;
+                  a key held while a non-blocking and a
+                  context-bound acquire ask for it and another; three callers
+                  acquiring overlapping key sets given in opposite orders
+                  2000 times each; two Runs whose own and transport-reported
+                  names cross, 50 times each; the engine's non-test source.
+          expected_output:
+              assertions: |
+                  lockKeys gives every name and every non-empty host id, and
+                  the lock takes each distinct key. Run is busy and both rollbacks wait on each such key. The
+                  busy and ended acquires leave the other key free. No
+                  caller deadlocks. Only Run, RollbackTransaction and
+                  RollbackTransactionChecked acquire the lock, and no engine
+                  method calls one of them through its receiver.
+          references_constraints: [C-05]
+          priority: critical
+
     depends_on:
         - spec_id: handler-interface
           relationship: requires
@@ -1415,6 +1491,5 @@ spec:
           relationship: requires
         - spec_id: evidence-envelope
           relationship: requires
-
 
     tags: [engine, atomicity, tier-1, load-bearing]

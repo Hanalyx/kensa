@@ -59,7 +59,7 @@ spec:
                 - The blocking, context-honoring per-host lock in manual rollback, which api.Kensa.Rollback now also waits for
             excludes:
                 - A target-identity check in api.Kensa.Rollback; it performs none, and no gate clearance applies to it
-                - Admission, locks and gates keyed by target identity; they stay keyed by host name
+                - Admission, locks and gates keyed by target identity; they stay keyed by host name and HostUUID
                 - Resolving an unfinished transaction without restoring it; a gate clearance admits other work beside it and leaves it unfinished
                 - Recording identity over a transport that answers the probe without one (the transaction proceeds and records none, C-02)
 
@@ -234,8 +234,10 @@ spec:
           enforcement: error
         - id: C-09
           description: |
-              Manual rollback, checked or not, takes the same per-host lock as Run,
-              keyed by the record's host. It waits for the lock, and the wait ends
+              Manual rollback, checked or not, takes the per-host lock as Run does,
+              keyed by every host name and HostUUID of the rollback: the record's
+              host and HostUUID, the name the transport reports, and a library
+              caller's Hostname and HostUUID (engine-transaction C-05). It waits for the lock, and the wait ends
               with the context's error, before any host work, when the context
               ends. No path calls manual rollback while already holding that
               host's lock.
