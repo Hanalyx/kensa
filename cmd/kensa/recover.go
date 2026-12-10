@@ -136,7 +136,7 @@ func runRecover(ctx context.Context, dbPath string, args []string) error {
 		case readErr == nil && !needsHost:
 			// A finished transaction with nothing to cancel or resume needs
 			// no connection: only its flag is acknowledged.
-			report, clearErr := engine.New(engine.WithStore(s)).RecoverAcknowledged(ctx, nil, host, selected)
+			report, clearErr := engine.New(engine.WithStore(s), engine.WithStorePath(printedStorePath(dbPath))).RecoverAcknowledged(ctx, nil, host, selected)
 			if clearErr != nil {
 				return clearErr
 			}
@@ -189,7 +189,7 @@ func runRecover(ctx context.Context, dbPath string, args []string) error {
 		}
 		return renderRecoverReportFor(bodyOut(quiet), os.Stderr, report, cc)
 	}
-	engineOpts := []engine.Option{engine.WithStore(s), engine.WithDeadman(deadman.New(0, nil))}
+	engineOpts := []engine.Option{engine.WithStore(s), engine.WithStorePath(printedStorePath(dbPath)), engine.WithDeadman(deadman.New(0, nil))}
 	var accepted acceptedTarget
 	if os.Getenv("KENSA_NO_AGENT") != "1" {
 		// Agent mode: whether or not the agent starts below, the engine
@@ -210,7 +210,7 @@ func runRecover(ctx context.Context, dbPath string, args []string) error {
 				// gives it one, over the restoration connection the engine
 				// checks, before the agent binds to it.
 				accepted, err = markAcceptedTarget(ctx, transport, selected, recorded, outcome, observed, acceptTarget, func(wouldBe *api.TargetIdentity) error {
-					report, err := engine.New(engine.WithStore(s)).RecoverPreWriteCheck(ctx, transport, host, selected, opts, wouldBe)
+					report, err := engine.New(engine.WithStore(s), engine.WithStorePath(printedStorePath(dbPath))).RecoverPreWriteCheck(ctx, transport, host, selected, opts, wouldBe)
 					if err != nil || report == nil {
 						return err
 					}

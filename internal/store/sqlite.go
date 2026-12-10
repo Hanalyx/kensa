@@ -18,6 +18,7 @@ import (
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/prestatecheck"
 	"github.com/Hanalyx/kensa/internal/redact"
+	"github.com/Hanalyx/kensa/internal/shellword"
 )
 
 // SQLite is the durable [Store] implementation backed by a SQLite
@@ -29,6 +30,9 @@ type SQLite struct {
 	// contention error can name the file it is contending for.
 	path string
 }
+
+// Path is the store's location as it was opened.
+func (s *SQLite) Path() string { return s.path }
 
 // storePragmas are carried in the DSN rather than issued after opening.
 //
@@ -70,6 +74,24 @@ func dsn(path string) string {
 // DefaultPath is the transaction log's path when none is given: relative to
 // the working directory.
 const DefaultPath = ".kensa/results.db"
+
+// KensaCommand is the kensa command line for verb against the store at
+// path, as a refusal prints it: "kensa --db PATH verb". A relative path is
+// made absolute against the working directory, since the operator who runs
+// the printed command may be in another one. An empty path prints
+// "kensa verb", for a caller whose operator runs kensa where the store is
+// the default.
+func KensaCommand(path, verb string) string {
+	if path == "" {
+		return "kensa " + verb
+	}
+	if !filepath.IsAbs(path) {
+		if abs, err := filepath.Abs(path); err == nil {
+			path = abs
+		}
+	}
+	return "kensa --db " + shellword.Quote(path) + " " + verb
+}
 
 // OpenSQLite opens or creates a SQLite database at path and runs any
 // pending schema migrations. The connection is configured with
@@ -591,7 +613,7 @@ func (s *SQLite) persistRollback(ctx context.Context, txnID uuid.UUID, results [
 		marker.QuiescenceUnknown, marker.WorkQuiescenceUnknown = false, false
 	}
 	if marker.QuiescenceUnknown {
-		return fmt.Errorf("manual rollback refused: quiescence unknown for %s; %s, then use kensa recover with --txn and --acknowledge-quiescence", txnID, QuiescenceAcknowledgmentPrecondition)
+		return s.quiescenceUnknown(ctx, tx, txnID)
 	}
 	if pending.Valid {
 		if err := json.Unmarshal([]byte(pending.String), &marker.Pending); err != nil {

@@ -279,14 +279,19 @@ if errors.As(res.Error, &held) {
 ```
 
 The result's status stays `errored`, and the text is the same as before.
-A `check_failed` hold still unwraps to the store's error, so `errors.Is`
-tells a held host apart from a store you could not read. A rollback refused
+A `check_failed` hold still unwraps to the store's error, and so does the
+`*api.HostHeldError` itself, so `errors.Is` tells a held host apart from a
+store you could not read. A rollback of a transaction whose remote
+quiescence is unknown is refused as an `unfinished` hold that names that
+transaction, until `kensa recover` acknowledges it. A rollback refused
 because a newer transaction on the host must be undone first is about
 order, not a hold, and does not match `api.ErrHostHeld`.
 
-A command in a refusal names the store when the service was opened on one
-other than `.kensa/results.db`, as `kensa --db '/path/to/store.db' recover
-...`, quoted for a POSIX shell. An operator can run it as printed.
+A command in a refusal names the service's store by its absolute path, as
+`kensa --db '/path/to/store.db' recover ...`, quoted for a POSIX shell. A
+relative store path, the default `.kensa/results.db` included, is resolved
+against the service's working directory, so an operator can run the
+command as printed from any directory.
 
 A run can commit and still fail its cleanup. If it cannot clear its
 retained deadman record, the host stays held as `retained_deadman` until
@@ -304,14 +309,23 @@ store, call `kensa.CheckStore(ctx, path)`. It returns the store's
 version, whether opening it would migrate, and the interrupted
 transactions the migration would refuse, each with its recorded host.
 
-`CheckStore` changes nothing. It does not create a missing store, reports
-it as absent, and leaves every file byte for byte as it was, including
-when the store's directory is not writable. Beside another process
-writing the store, it reads the committed state under SQLite's normal read
-lock. It returns an error rather than an answer when another process opens
-or writes the store during its read (`kensa.ErrStoreChangedDuringCheck`),
-or when it finds a write-ahead log with no shared-memory file
-(`kensa.ErrStoreNotClosedCleanly`).
+`CheckStore` does not migrate the store. It reports a missing store as
+absent and creates nothing for it. A store closed cleanly keeps every file
+byte for byte, including when the store's directory is not writable. Beside
+its write-ahead log and shared-memory file, with another process writing
+the store or not, it opens both read-only. It reads the committed state,
+the log included, and the store, the log and the shared-memory file keep
+their bytes.
+
+It returns an error rather than an answer in two cases:
+
+- Another process opens, writes or closes the store during its read
+  (`kensa.ErrStoreChangedDuringCheck`). A writer that closes the store
+  removes the log. The check's read-only open may then create an empty log
+  in its place, owned by the caller. The error names that file, and the
+  check leaves it in place.
+- It finds a write-ahead log with no shared-memory file
+  (`kensa.ErrStoreNotClosedCleanly`).
 
 End-to-end, the whole consumer chain is public:
 `kensa.LoadRules(…, operatorVars)` → construct (either form above) →

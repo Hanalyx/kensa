@@ -15,8 +15,11 @@ import (
 var ErrInterruptedLegacy = store.ErrInterruptedLegacy
 
 // ErrStoreChangedDuringCheck is returned by [CheckStore] when another
-// process opened or wrote the store while it was read. Nothing was changed;
-// check again with every process that uses the store stopped.
+// process opened, wrote or closed the store while it was read. The store
+// file was not changed. When a writer closed the store during the read,
+// the check's read-only open may have created a -wal file in its place,
+// owned by the caller; the error then names it, and it is left in place.
+// Check again with every process that uses the store stopped.
 var ErrStoreChangedDuringCheck = store.ErrStoreChangedDuringCheck
 
 // ErrStoreNotClosedCleanly is returned by [CheckStore] for a store with a
@@ -54,19 +57,23 @@ type InterruptedTransaction struct {
 	Host string
 }
 
-// CheckStore reports, without migrating, creating or writing anything,
-// whether opening the store at storePath with this release would migrate
-// it, and whether that open would fail with [ErrInterruptedLegacy]. A
-// missing file is reported with Exists false and is not created. A store
-// newer than this release is an error, as opening it is.
+// CheckStore reports, without migrating the store, whether opening the
+// store at storePath with this release would migrate it, and whether that
+// open would fail with [ErrInterruptedLegacy]. A missing file is reported
+// with Exists false, and nothing is created for it. A store newer than this
+// release is an error, as opening it is.
 //
 // Run it with every process that uses the store stopped, as before an
 // upgrade. A store closed cleanly is read as an immutable file, taking no
 // lock and creating no side file, and the answer is refused with
 // [ErrStoreChangedDuringCheck] if another process opened or wrote the store
-// meanwhile. A store another process has open is read under SQLite's normal
-// read lock. A store left with a write-ahead log and no shared-memory file
-// is refused with [ErrStoreNotClosedCleanly].
+// meanwhile. A store left with its write-ahead log and shared-memory file,
+// open in another process or not, is read with both opened read-only, so
+// the store, the log and the shared-memory file keep their bytes. If a
+// writer closes that store during the read, removing them, the answer is
+// refused with [ErrStoreChangedDuringCheck], naming any side file the read
+// may have created. A store left with a write-ahead log and no
+// shared-memory file is refused with [ErrStoreNotClosedCleanly].
 //
 // An empty storePath is ".kensa/results.db", as for [Default].
 func CheckStore(ctx context.Context, storePath string) (*StoreCheck, error) {

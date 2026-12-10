@@ -149,6 +149,17 @@ func RollbackCommand(ctx context.Context) string {
 	return none.rollbackCommand(ctx)
 }
 
+type targetRollbackCommandKey struct{}
+
+// WithTargetRollbackCommand returns ctx carrying the command that runs the
+// rollback in progress again, such as one that keeps its --accept-target
+// token. A refusal that says to run that rollback again prints it. Advice
+// to roll back another transaction prints the [WithRollbackCommand]
+// command instead, since such a token is bound to one transaction.
+func WithTargetRollbackCommand(ctx context.Context, command string) context.Context {
+	return context.WithValue(ctx, targetRollbackCommandKey{}, command)
+}
+
 type rollbackSessionKey struct{}
 
 // WithRollbackSession marks ctx as the rollback of session sessID by
@@ -520,7 +531,7 @@ func (e *Engine) unrestorableNewerCheck(ctx context.Context, keys []string, targ
 		return nil, nil
 	}
 	if !AcceptanceCovers(accepted, holders, !inSession) {
-		return nil, &NewerTransactionError{msg: UnrestorableNewerAdvice(fmt.Sprintf("transaction %s", target), fmt.Sprintf("%s --txn %s", e.rollbackCommand(ctx), target), holders, accepted)}
+		return nil, &NewerTransactionError{msg: UnrestorableNewerAdvice(fmt.Sprintf("transaction %s", target), fmt.Sprintf("%s --txn %s", e.targetRollbackCommand(ctx), target), holders, accepted)}
 	}
 	return holders, nil
 }

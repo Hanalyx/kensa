@@ -76,14 +76,14 @@ func TestAnUnclearedDeadmanRecordHoldsTheHostUntilRecovered(t *testing.T) {
 	ctx := context.Background()
 	_, s, h, reg := cleanupFixture(t)
 	txn, result := runIdentified(t, New(WithStore(clearFailingStore{s}), WithRegistry(reg), WithDeadman(&retainedFailureTimer{})), h, "h")
-	if result.Status != api.StatusCommitted || result.Error == nil {
+	if result.Status != api.StatusCommitted || result.Error == nil || !strings.Contains(result.Error.Error(), "injected: clear retained deadman failed") {
 		t.Fatalf("the run did not commit with the failed clear reported: %s %v", result.Status, result.Error)
 	}
 	timer := &recordedTimer{confirm: true}
 	e := New(WithStore(s), WithRegistry(reg), WithDeadman(timer))
 	refused := newWorkOn(ctx, e, h, "h")
 	var held *api.HostHeldError
-	if !errors.As(refused.Error, &held) || held.Kind != api.HoldRetainedDeadman || len(held.Holders) != 1 || held.Holders[0].TransactionID != txn.ID || !refused.HostUnchanged {
+	if !errors.As(refused.Error, &held) || held.Kind != api.HoldRetainedDeadman || len(held.Holders) != 1 || held.Holders[0].TransactionID != txn.ID || held.Holders[0].Host != "h" || !refused.HostUnchanged {
 		t.Fatalf("new work is not held by the uncleared record: %+v %v", held, refused.Error)
 	}
 	report, err := e.RecoverAcknowledged(ctx, NewFakeTransport(), "h", txn.ID)

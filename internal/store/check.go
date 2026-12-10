@@ -32,8 +32,11 @@ type ReadOnlyCheck struct {
 }
 
 // ErrStoreChangedDuringCheck refuses a [CheckReadOnly] answer: another
-// process opened or wrote the store while it was read, so the read may not
-// be consistent. Nothing was changed; check again.
+// process opened, wrote or closed the store while it was read, so the read
+// may not match the store. The store file was not changed. When a writer
+// closed the store during the read, SQLite's read-only open may have
+// created a -wal file in its place; the error then names it, and it is left
+// in place. Check again.
 var ErrStoreChangedDuringCheck = errors.New("store: the store changed while it was checked")
 
 // ErrStoreNotClosedCleanly refuses a [CheckReadOnly] answer for a store with
@@ -45,10 +48,10 @@ var ErrStoreNotClosedCleanly = errors.New("store: the store was not closed clean
 
 // CheckReadOnly reports whether opening the store at path with this build
 // would migrate it, and whether that migration would refuse it with
-// [ErrInterruptedLegacy], without migrating, creating or writing anything:
-// no store, no directory and no side file is created, and no write lock is
-// taken. A store newer than this build is reported as an error, as opening
-// it would be.
+// [ErrInterruptedLegacy], without migrating it: the store file, its -wal
+// and its -shm are opened read-only, no write lock is taken, and nothing is
+// created for a missing store. A store newer than this build is reported
+// as an error, as opening it would be.
 //
 // How the store is read depends on the files beside it:
 //   - with no -wal, -shm or -journal file, the store was closed cleanly
@@ -58,9 +61,14 @@ var ErrStoreNotClosedCleanly = errors.New("store: the store was not closed clean
 //     again afterwards: when a side file appeared, or the file's size or
 //     modification time changed, another process opened or wrote it during
 //     the read, and [ErrStoreChangedDuringCheck] is returned.
-//   - with both -wal and -shm, another process may have it open. It is
-//     read under SQLite's normal read lock, which records the reader in
-//     the existing -shm file and reads the log.
+//   - with both -wal and -shm, another process may have it open. The -shm
+//     file is opened read-only (SQLite's readonly_shm), so the reader
+//     records nothing in it and takes only read locks; when no process
+//     has the store open, SQLite reads the log into private memory
+//     instead. Afterwards both side files are checked again: when either
+//     was removed or replaced during the read, as a writer that closes the
+//     store does, the answer is refused with [ErrStoreChangedDuringCheck],
+//     which then names any side file the read may have created.
 //   - any other combination is refused with [ErrStoreNotClosedCleanly].
 //
 // path is a file path, not a DSN.
@@ -85,14 +93,40 @@ func CheckReadOnly(ctx context.Context, path string) (*ReadOnlyCheck, error) {
 		return nil, err
 	}
 	var query string
+	var walBefore, shmBefore os.FileInfo
 	switch {
 	case len(sides) == 0:
 		query = "mode=ro&immutable=1"
 	case len(sides) == 2 && sides[0] == "-shm" && sides[1] == "-wal":
-		query = "mode=ro&_pragma=" + url.QueryEscape("busy_timeout(5000)")
+		// Each side file is held open, read-only, until the check ends, so
+		// a file put in its place during the read cannot reuse its inode
+		// and pass for it.
+		var held []*os.File
+		defer func() {
+			for _, f := range held {
+				_ = f.Close()
+			}
+		}()
+		for _, side := range []struct {
+			suffix string
+			info   *os.FileInfo
+		}{{"-wal", &walBefore}, {"-shm", &shmBefore}} {
+			f, err := os.Open(path + side.suffix)
+			if err == nil {
+				held = append(held, f)
+				*side.info, err = f.Stat()
+			}
+			if err != nil {
+				return nil, fmt.Errorf("%w: %s: %v; check again; nothing was changed", ErrStoreChangedDuringCheck, path, err)
+			}
+		}
+		query = "mode=ro&readonly_shm=1&_pragma=" + url.QueryEscape("busy_timeout(5000)")
 	default:
 		return nil, fmt.Errorf("%w: %s has %s beside it; open it once with Kensa as the user that owns it, or with the release that last wrote it, and check again; nothing was changed",
 			ErrStoreNotClosedCleanly, path, strings.Join(sides, " and "))
+	}
+	if beforeCheckOpen != nil {
+		beforeCheckOpen()
 	}
 	db, err := sql.Open("sqlite", "file:"+(&url.URL{Path: path}).EscapedPath()+"?"+query)
 	if err != nil {
@@ -101,6 +135,9 @@ func CheckReadOnly(ctx context.Context, path string) (*ReadOnlyCheck, error) {
 	defer func() { _ = db.Close() }()
 	db.SetMaxOpenConns(1)
 	if out.Version, err = readSchemaVersionSnapshot(ctx, db); err != nil {
+		if changed := sidesChanged(path, walBefore, shmBefore); changed != nil {
+			return nil, changed
+		}
 		return nil, fmt.Errorf("store: check %s: %w", path, err)
 	}
 	out.WouldMigrate = out.Version < schemaVersion
@@ -114,6 +151,9 @@ func CheckReadOnly(ctx context.Context, path string) (*ReadOnlyCheck, error) {
 	}
 	if afterCheckRead != nil {
 		afterCheckRead()
+	}
+	if changed := sidesChanged(path, walBefore, shmBefore); changed != nil {
+		return nil, changed
 	}
 	if len(sides) == 0 {
 		after, err := os.Stat(path)
@@ -134,6 +174,55 @@ func CheckReadOnly(ctx context.Context, path string) (*ReadOnlyCheck, error) {
 // afterCheckRead, when set by a test, runs between the read and the check
 // that nothing changed during it.
 var afterCheckRead func()
+
+// beforeCheckOpen, when set by a test, runs between the look at the side
+// files and the open.
+var beforeCheckOpen func()
+
+// sidesChanged reports, for a store read beside its -wal and -shm files
+// (wal and shm, as they were before the read; nil for an immutable read),
+// whether either was removed or replaced during the read. SQLite opens the
+// -wal file for writing and may create it; a writer that closes the store
+// removes both. Either way the read may not match the files now there, and
+// a side file present now may be one this read created, owned by its user.
+// It is named and left in place: removing it could remove another
+// process's log.
+func sidesChanged(path string, wal, shm os.FileInfo) error {
+	if wal == nil {
+		return nil
+	}
+	var gone, replaced []string
+	for _, side := range []struct {
+		suffix string
+		before os.FileInfo
+	}{{"-wal", wal}, {"-shm", shm}} {
+		now, err := os.Lstat(path + side.suffix)
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			gone = append(gone, side.suffix)
+		case err != nil:
+			return fmt.Errorf("store: check %s%s: %w", path, side.suffix, err)
+		case !os.SameFile(side.before, now):
+			replaced = append(replaced, side.suffix)
+		}
+	}
+	if len(gone) == 0 && len(replaced) == 0 {
+		return nil
+	}
+	var what []string
+	if len(gone) > 0 {
+		what = append(what, strings.Join(gone, " and ")+" removed")
+	}
+	if len(replaced) > 0 {
+		what = append(what, strings.Join(replaced, " and ")+" replaced")
+	}
+	created := ""
+	if len(replaced) > 0 {
+		created = fmt.Sprintf("; the %s there now may have been created by this check, owned by the user running it, and is left in place", strings.Join(replaced, " and "))
+	}
+	return fmt.Errorf("%w: %s had %s while it was read%s; stop every process that uses it and check again",
+		ErrStoreChangedDuringCheck, path, strings.Join(what, " and "), created)
+}
 
 // sideFiles returns, sorted, which of the -journal, -shm and -wal files
 // SQLite keeps beside path exist.

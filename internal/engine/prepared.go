@@ -39,8 +39,11 @@ func (e *Engine) prepare(ctx context.Context, txn *api.Transaction, pre []api.Pr
 		if errors.As(err, &unfinished) {
 			return e.describeUnfinished(ctx, unfinished.Unfinished, admissionAfterProbe, identity)
 		}
-		if errors.Is(err, store.ErrUndecodable) {
-			return &UnfinishedTransactionError{msg: fmt.Sprintf("could not check the host for unfinished transactions, so %s: %v%s", admissionAfterProbe, err, readFault(err)), cause: err, kind: api.HoldCheckFailed}
+		// The check's read failed: refused as at admission, as a hold whose
+		// check failed, unless the caller was canceled.
+		var check *store.AdmissionCheckError
+		if errors.As(err, &check) && ctx.Err() == nil {
+			return &UnfinishedTransactionError{msg: fmt.Sprintf("could not check the host for unfinished transactions, so %s: %v%s", admissionAfterProbe, check.Err, readFault(check.Err)), cause: check.Err, kind: api.HoldCheckFailed}
 		}
 		return afterProbeErr(err)
 	}
@@ -152,7 +155,7 @@ func (missingArmHostError) Is(target error) bool { return target == api.ErrHostH
 
 // As sets an *[api.HostHeldError] target to a missing-arm-host hold.
 func (e missingArmHostError) As(target any) bool {
-	return heldAs(api.HoldMissingArmHost, nil, e.Error(), target)
+	return heldAs(api.HoldMissingArmHost, nil, e.Error(), nil, target)
 }
 
 // refusesEmptyHost reports whether a transaction with no host identity is

@@ -183,6 +183,20 @@ func (s *SQLite) UnfinishedOn(ctx context.Context, keys []string, exclude uuid.U
 	return unfinishedOn(ctx, s.db, keys, exclude)
 }
 
+// AdmissionCheckError is [SQLite.PrepareAdmitted]'s refusal when its read
+// of the unfinished transactions on the host failed: nothing was written.
+// Err is the read's error.
+type AdmissionCheckError struct {
+	Err error
+}
+
+func (e *AdmissionCheckError) Error() string {
+	return "store: check the host for unfinished transactions: " + e.Err.Error()
+}
+
+// Unwrap returns the read's error.
+func (e *AdmissionCheckError) Unwrap() error { return e.Err }
+
 // PrepareAdmitted is PrepareTransaction behind the admission gate. On its
 // own connection it takes the store's write lock first (BEGIN IMMEDIATE),
 // so the check and the insert are one step for every process on the store:
@@ -220,7 +234,7 @@ func (s *SQLite) PrepareAdmitted(ctx context.Context, entry api.JournalEntry, pr
 	}()
 	found, err := unfinishedOn(ctx, conn, keys, entry.TxnID)
 	if err != nil {
-		return err
+		return &AdmissionCheckError{Err: err}
 	}
 	if found = Blocking(found, entry.TargetIdentity); len(found) > 0 {
 		return &UnfinishedError{Unfinished: found}

@@ -95,7 +95,9 @@ type HoldKind string
 const (
 	// HoldUnfinished: another transaction on the host is unfinished. Its
 	// outcome is not recorded, its completion is unknown, or it has steps
-	// still to restore.
+	// still to restore. A rollback of a transaction whose remote
+	// quiescence is unknown is refused with this kind too, naming that
+	// transaction as the holder: its recover acknowledgment releases it.
 	HoldUnfinished HoldKind = "unfinished"
 	// HoldRetainedDeadman: deadman legs or a restoration gate of a
 	// transaction on the host are recorded and not confirmed gone.
@@ -130,6 +132,8 @@ type HostHeldError struct {
 	// Detail is the refusal's text, unchanged: it names each holder and
 	// the command that finishes or releases it.
 	Detail string
+	// Cause is the store error for [HoldCheckFailed], and nil otherwise.
+	Cause error
 }
 
 // Error returns [HostHeldError.Detail].
@@ -137,3 +141,6 @@ func (e *HostHeldError) Error() string { return e.Detail }
 
 // Is reports whether target is [ErrHostHeld].
 func (e *HostHeldError) Is(target error) bool { return target == ErrHostHeld }
+
+// Unwrap returns [HostHeldError.Cause].
+func (e *HostHeldError) Unwrap() error { return e.Cause }

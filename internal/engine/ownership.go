@@ -313,18 +313,18 @@ func (e *RetainedDeadmanError) As(target any) bool {
 	if kind == "" {
 		kind = api.HoldRetainedDeadman
 	}
-	return heldAs(kind, e.holders, e.msg, target)
+	return heldAs(kind, e.holders, e.msg, e.cause, target)
 }
 
 // heldAs sets target, when it is a **api.HostHeldError, to a new
-// [api.HostHeldError] with its own copy of holders, and reports whether it
-// did.
-func heldAs(kind api.HoldKind, holders []api.HostHolder, msg string, target any) bool {
+// [api.HostHeldError] with its own copy of holders and the store error
+// cause, and reports whether it did.
+func heldAs(kind api.HoldKind, holders []api.HostHolder, msg string, cause error, target any) bool {
 	p, ok := target.(**api.HostHeldError)
 	if !ok {
 		return false
 	}
-	*p = &api.HostHeldError{Kind: kind, Holders: append([]api.HostHolder(nil), holders...), Detail: msg}
+	*p = &api.HostHeldError{Kind: kind, Holders: append([]api.HostHolder(nil), holders...), Detail: msg, Cause: cause}
 	return true
 }
 
@@ -478,7 +478,7 @@ func (e *UnfinishedTransactionError) As(target any) bool {
 	if kind == "" {
 		kind = api.HoldUnfinished
 	}
-	return heldAs(kind, e.holders, e.msg, target)
+	return heldAs(kind, e.holders, e.msg, e.cause, target)
 }
 
 type unfinishedStore interface {
@@ -1195,7 +1195,24 @@ func (e *Engine) newWorkRefusal(ctx context.Context, tr api.Transport, keys []st
 		if perr != nil {
 			why += ": " + perr.Error()
 		}
-		return fmt.Errorf("%w; the target's identity could not be read to check the clearance (%s)", refusal, why)
+		return withHeldSuffix(refusal, fmt.Sprintf("; the target's identity could not be read to check the clearance (%s)", why))
 	}
 	return check(observed)
+}
+
+// withHeldSuffix returns refusal with suffix added to its text. A hold
+// keeps its type, so the suffix is also in the [api.HostHeldError] Detail
+// errors.As reaches; any other error is wrapped.
+func withHeldSuffix(refusal error, suffix string) error {
+	switch r := refusal.(type) {
+	case *UnfinishedTransactionError:
+		c := *r
+		c.msg += suffix
+		return &c
+	case *RetainedDeadmanError:
+		c := *r
+		c.msg += suffix
+		return &c
+	}
+	return fmt.Errorf("%w%s", refusal, suffix)
 }

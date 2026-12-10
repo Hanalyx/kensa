@@ -325,7 +325,7 @@ type rollbackStartTxnEntry struct {
 // would make an invalid request cost an SSH round trip, and would touch a host
 // the operator is not entitled to target with this session.
 func validateRollbackStart(ctx context.Context, dbPath string, sessID uuid.UUID, hostCfg api.HostConfig) (store.SessionRollbackPlan, []kensa.MemberNotRestored, error) {
-	svc, err := kensa.Default(ctx, dbPath)
+	svc, err := kensa.DefaultWithEngineOptions(ctx, dbPath, engine.WithStorePath(printedStorePath(dbPath)))
 	if err != nil {
 		return store.SessionRollbackPlan{}, nil, fmt.Errorf("open store: %w", err)
 	}
@@ -492,7 +492,7 @@ var openTxnRollbacker = func(ctx context.Context, dbPath string, sessID uuid.UUI
 	if err != nil {
 		return hostRollback{}, nil, err
 	}
-	svc, err := kensa.DefaultWithEngineOptions(ctx, dbPath, engineOpts...)
+	svc, err := kensa.DefaultWithEngineOptions(ctx, dbPath, append(engineOpts, engine.WithStorePath(printedStorePath(dbPath)))...)
 	if err != nil {
 		agentCleanup()
 		return hostRollback{}, nil, fmt.Errorf("open store: %w", err)

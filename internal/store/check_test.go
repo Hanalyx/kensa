@@ -140,44 +140,53 @@ func TestCheckReadOnlyReportsWhatMigrationFourRefuses(t *testing.T) {
 	}
 }
 
-// TestCheckReadOnlyHelperWriter is the other process of
-// TestCheckReadOnlyBesideALiveWriter: it holds the store open with a write
-// transaction in progress until its stdin closes.
+// TestCheckReadOnlyHelperWriter is the other process of the tests beside a
+// live writer: it commits a change that stays in the write-ahead log
+// (removing the newest migration record, so a reader of the log alone sees
+// the store one format back), then holds a write transaction open until
+// its stdin closes, and then closes the store, which checkpoints the log
+// and removes -wal and -shm.
 func TestCheckReadOnlyHelperWriter(t *testing.T) {
 	path := os.Getenv("KENSA_CHECK_HELPER_STORE")
 	if path == "" {
 		t.Skip("helper process only")
 	}
-	s, err := OpenSQLite(context.Background(), path)
-	if err != nil {
+	fail := func(err error) {
 		fmt.Println("helper:", err)
 		os.Exit(2)
+	}
+	s, err := OpenSQLite(context.Background(), path)
+	if err != nil {
+		fail(err)
+	}
+	s.db.SetMaxOpenConns(1)
+	if _, err := s.db.Exec(`PRAGMA wal_autocheckpoint=0`); err != nil {
+		fail(err)
+	}
+	if _, err := s.db.Exec(`DELETE FROM schema_migration_history WHERE version = (SELECT MAX(version) FROM schema_migration_history)`); err != nil {
+		fail(err)
 	}
 	tx, err := s.db.Begin()
 	if err == nil {
 		_, err = tx.Exec(`INSERT INTO schema_migration_history(version) VALUES (0)`)
 	}
 	if err != nil {
-		fmt.Println("helper:", err)
-		os.Exit(2)
+		fail(err)
 	}
 	fmt.Println("WRITING")
 	_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
 	_ = tx.Rollback()
-	_ = s.Close()
+	if err := s.Close(); err != nil {
+		fail(err)
+	}
 	os.Exit(0)
 }
 
-// Beside another process holding the store open in the middle of a write,
-// the check reads the committed state under the normal read lock and
-// creates no file; the store file itself is unchanged.
-//
-// @spec pkg-held-host-integration
-// @ac AC-05
-func TestCheckReadOnlyBesideALiveWriter(t *testing.T) {
-	t.Log("// @spec pkg-held-host-integration\n// @ac AC-05")
-	dir := t.TempDir()
-	path := currentStore(t, dir)
+// liveWriter starts TestCheckReadOnlyHelperWriter on the store at path and
+// returns once it holds its write transaction. stop closes its stdin and
+// waits for it to close the store and exit.
+func liveWriter(t *testing.T, path string) (stop func()) {
+	t.Helper()
 	helper := exec.Command(os.Args[0], "-test.run=^TestCheckReadOnlyHelperWriter$")
 	helper.Env = append(os.Environ(), "KENSA_CHECK_HELPER_STORE="+path)
 	stdin, err := helper.StdinPipe()
@@ -191,7 +200,18 @@ func TestCheckReadOnlyBesideALiveWriter(t *testing.T) {
 	if err := helper.Start(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = stdin.Close(); _ = helper.Wait() })
+	stopped := false
+	stop = func() {
+		if stopped {
+			return
+		}
+		stopped = true
+		_ = stdin.Close()
+		if err := helper.Wait(); err != nil {
+			t.Errorf("the writer did not close cleanly: %v", err)
+		}
+	}
+	t.Cleanup(stop)
 	ready := make(chan string, 1)
 	go func() {
 		line, _ := bufio.NewReader(stdout).ReadString('\n')
@@ -205,35 +225,84 @@ func TestCheckReadOnlyBesideALiveWriter(t *testing.T) {
 	case <-time.After(30 * time.Second):
 		t.Fatal("the writer did not start within 30s")
 	}
-	names := func() []string {
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			t.Fatal(err)
+	return stop
+}
+
+// Beside another process holding the store open in the middle of a write,
+// the check reads the committed state, the write-ahead log included, and
+// leaves every file as it was: the store, its -wal and its -shm keep their
+// bytes, and no file is created. So does a store left with -wal and -shm
+// that no process has open, which SQLite reads without the -shm index.
+//
+// @spec pkg-held-host-integration
+// @ac AC-05
+func TestCheckReadOnlyBesideALiveWriter(t *testing.T) {
+	t.Log("// @spec pkg-held-host-integration\n// @ac AC-05")
+	dir := t.TempDir()
+	path := currentStore(t, dir)
+	liveWriter(t, path)
+	check := func(t *testing.T, dir, path string) {
+		t.Helper()
+		before := dirState(t, dir)
+		if n := strings.Count(before, "="); n != 3 {
+			t.Fatalf("the store should have -wal and -shm beside it:\n%s", before)
 		}
-		var n []string
-		for _, e := range entries {
-			n = append(n, e.Name())
+		got, err := CheckReadOnly(context.Background(), path)
+		if err != nil || got.Version != schemaVersion-1 || !got.WouldMigrate {
+			t.Fatalf("the check did not read the committed change in the log: %+v, %v", got, err)
 		}
-		return n
-	}
-	sum := func() string {
-		b, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
+		if after := dirState(t, dir); after != before {
+			t.Fatalf("the check changed a file:\nbefore:\n%s\nafter:\n%s", before, after)
 		}
-		s := sha256.Sum256(b)
-		return hex.EncodeToString(s[:])
 	}
-	beforeNames, beforeSum := names(), sum()
-	if len(beforeNames) != 3 {
-		t.Fatalf("the writer's store should have -wal and -shm beside it: %v", beforeNames)
-	}
+	t.Run("held open by a writer", func(t *testing.T) { check(t, dir, path) })
+	t.Run("left by a writer, held by none", func(t *testing.T) {
+		copied := t.TempDir()
+		for _, suffix := range []string{"", "-wal", "-shm"} {
+			b, err := os.ReadFile(path + suffix)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(copied, filepath.Base(path)+suffix), b, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		check(t, copied, filepath.Join(copied, filepath.Base(path)))
+	})
+}
+
+// A writer that closes the store between the check's look at its side
+// files and its open removes -wal and -shm. The check does not report an
+// answer as if nothing had changed: it is refused, and any side file
+// present afterwards is named as one the check may have created and left
+// in place.
+//
+// @spec pkg-held-host-integration
+// @ac AC-15
+func TestCheckReadOnlyAWriterClosingDuringTheCheck(t *testing.T) {
+	t.Log("// @spec pkg-held-host-integration\n// @ac AC-15")
+	dir := t.TempDir()
+	path := currentStore(t, dir)
+	stop := liveWriter(t, path)
+	beforeCheckOpen = stop
+	t.Cleanup(func() { beforeCheckOpen = nil })
 	got, err := CheckReadOnly(context.Background(), path)
-	if err != nil || got.Version != schemaVersion || got.WouldMigrate {
-		t.Fatalf("check beside a live writer: %+v, %v", got, err)
+	if !errors.Is(err, ErrStoreChangedDuringCheck) {
+		t.Fatalf("the check answered across a writer's close: %+v, %v", got, err)
 	}
-	if after := names(); strings.Join(after, " ") != strings.Join(beforeNames, " ") || sum() != beforeSum {
-		t.Fatalf("the check changed the store beside a live writer: files %v -> %v", beforeNames, after)
+	left := dirState(t, dir)
+	t.Logf("refusal: %v\nfiles after:\n%s", err, left)
+	for _, suffix := range []string{"-wal", "-shm"} {
+		_, statErr := os.Lstat(path + suffix)
+		switch {
+		case statErr == nil && !(strings.Contains(err.Error(), suffix) && strings.Contains(err.Error(), "may have been created by this check")):
+			t.Errorf("%s is present after the check, and the refusal does not name it: %v", suffix, err)
+		case errors.Is(statErr, os.ErrNotExist) && !strings.Contains(err.Error(), "removed"):
+			t.Errorf("%s was removed, and the refusal does not say so: %v", suffix, err)
+		}
+	}
+	if strings.Contains(err.Error(), "nothing was changed") {
+		t.Errorf("the refusal claims nothing was changed: %v", err)
 	}
 }
 

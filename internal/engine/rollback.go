@@ -343,7 +343,10 @@ func (e *Engine) rollbackStoreChecks(ctx context.Context, transport api.Transpor
 			if record.HostID != "" {
 				command = fmt.Sprintf("%s --host %s --txn %s --acknowledge-quiescence", e.kensaCommand("recover"), record.HostID, record.ID)
 			}
-			return nil, nil, nil, nil, nil, fmt.Errorf("manual rollback refused: remote quiescence unknown; %s, then use %s", store.QuiescenceAcknowledgmentPrecondition, command)
+			// The transaction holds its own host until recover acknowledges
+			// it, as an unfinished one holds new work.
+			return nil, nil, nil, nil, nil, &UnfinishedTransactionError{msg: fmt.Sprintf("manual rollback refused: remote quiescence unknown; %s, then use %s", store.QuiescenceAcknowledgmentPrecondition, command),
+				kind: api.HoldUnfinished, holders: []api.HostHolder{{TransactionID: record.ID, Host: record.HostID}}}
 		}
 	}
 
