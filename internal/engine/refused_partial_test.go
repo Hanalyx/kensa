@@ -115,3 +115,39 @@ func TestAPartialAfterARefusedCallIsNotRuntimeResidue(t *testing.T) {
 		})
 	}
 }
+
+// A rollback with a refused call names what its handler reported. A
+// restoration it reported, whole or partial, is named as the handler's
+// report and as not confirmed; a failure it reported is kept with the
+// refusal after it.
+//
+// @spec engine-transaction
+// @ac AC-58
+func TestARefusedRollbackNamesItsHandlersReportAsNotConfirmed(t *testing.T) {
+	t.Run("engine-transaction/AC-58", func(t *testing.T) {})
+	const note = "a command of this rollback was refused before it was sent"
+	for _, tc := range []struct {
+		name   string
+		result *api.RollbackResult
+		want   string
+	}{
+		{"a success", &api.RollbackResult{Success: true, Detail: "file restored"}, "the handler reported: file restored; " + note + ", so that report is not confirmed"},
+		{"a partial", &api.RollbackResult{PartialRestore: true, Detail: "file restored; running value not set"}, "the handler reported: file restored; running value not set; " + note + ", so that report is not confirmed"},
+		{"a success with no detail", &api.RollbackResult{Success: true}, note + ", so the handler's report of a restoration is not confirmed"},
+		{"a failure", &api.RollbackResult{Detail: "restore exited 1"}, "restore exited 1; " + note},
+		{"a failure with no detail", &api.RollbackResult{}, note},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newGateFixture(t)
+			f.e.registry.Register(&scripted{FakeHandler: &FakeHandler{HandlerName: "fake_s", IsCapturable: true}, calls: []string{"ack", "refused"}, result: tc.result})
+			rec := f.commit(t, "web1", "fake_s")
+			res, err := f.e.RollbackTransaction(f.ctx, observing{NewFakeTransport()}, rec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Detail != tc.want {
+				t.Errorf("detail %q, want %q", res.Detail, tc.want)
+			}
+		})
+	}
+}

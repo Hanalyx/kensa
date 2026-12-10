@@ -96,7 +96,8 @@ func sessionOf(t *testing.T, dir string, mechanisms ...string) (string, uuid.UUI
 // stops at a sysctl_set step whose handler returned a running-state-only
 // partial after a rollback command was refused before it was sent: the
 // step reads not sent when every command was refused, and ran and did not
-// restore when one ran first. The older transaction is not attempted, no
+// restore when one ran first, and names what the handler reported as not
+// confirmed. The older transaction is not attempted, no
 // runtime-residue outcome is recorded, and a retry of the newer one with
 // --txn is not refused and restores it.
 //
@@ -132,8 +133,9 @@ func TestRollbackStart_APartialAfterARefusedCallStops(t *testing.T) {
 			if code == 0 {
 				t.Errorf("--start exited 0:\n%s\n%s", out, errOut)
 			}
-			if !strings.Contains(out, tc.words) {
-				t.Errorf("the text does not say %q:\n%s", tc.words, out)
+			line := tc.words + ": the handler reported: persist file restored; running value not set; a command of this rollback was refused before it was sent, so that report is not confirmed"
+			if !strings.Contains(out, line) {
+				t.Errorf("the text does not say %q:\n%s", line, out)
 			}
 			if old.RollbackCalls != 0 {
 				t.Errorf("--start went on to the older transaction:\n%s", out)

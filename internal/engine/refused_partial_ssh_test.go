@@ -97,6 +97,9 @@ func TestARealRollbackWhoseReadBackIsRefusedIsNotRuntimeResidue(t *testing.T) {
 	if !strings.Contains(res.Detail, "fstab restored for /tmp but runtime not reconciled") || !strings.Contains(res.Detail, "transport is closed") {
 		t.Fatalf("fixture: the handler did not return its running-state partial after the refusal: %q", res.Detail)
 	}
+	if !strings.HasPrefix(res.Detail, "the handler reported: mount_option_set: fstab restored for /tmp") || !strings.HasSuffix(res.Detail, "; a command of this rollback was refused before it was sent, so that report is not confirmed") {
+		t.Errorf("the detail does not name the handler's report as not confirmed: %q", res.Detail)
+	}
 	steps := report.Steps()
 	if len(steps) != 1 || steps[0].Class != rollbackoutcome.Failed {
 		t.Fatalf("steps %+v, want one failed", steps)
