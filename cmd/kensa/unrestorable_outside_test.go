@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -55,6 +56,11 @@ func (signFails) Sign(*api.EvidenceEnvelope) ([]byte, string, error) {
 
 func (signFails) Verify(*api.EvidenceEnvelope) (*api.VerifyResult, error) {
 	return nil, errors.New("injected: no signing key")
+}
+
+// refuses is a fake handler whose apply refuses before any change.
+func refuses(name string, capturable bool) *engine.FakeHandler {
+	return &engine.FakeHandler{HandlerName: name, IsCapturable: capturable, ApplyErr: fmt.Errorf("%s: injected: %w", name, api.ErrRefused)}
 }
 
 // validateFails fails a run's post-check, which drives its own rollback.
@@ -129,12 +135,14 @@ func sessionWith(t *testing.T, dbPath, host string, older []*api.TransactionResu
 // in its JSON warning, counts it partial (not attempted), exits non-zero and
 // leaves its status. It still rolls back the members in its plan. An errored
 // member that records no step stopped before any step ran, as its run
-// records, and is not named.
+// records, and is not named. A refused member declined before changing
+// anything and is not named either, whether Kensa captures its step or not.
 //
 // @spec cli-rollback-session-aware
 // @ac AC-24
 func TestRollback_AMemberOutsideThePlanWithAStepNoRollbackRestoresIsNamed(t *testing.T) {
 	t.Run("cli-rollback-session-aware/AC-24", func(t *testing.T) {})
+	t.Run("engine-transaction/AC-62", func(t *testing.T) {})
 	const host = "fixture.invalid"
 	ctx := context.Background()
 	fail := func(name string) *engine.FakeHandler {
@@ -205,6 +213,12 @@ func TestRollback_AMemberOutsideThePlanWithAStepNoRollbackRestoresIsNamed(t *tes
 			return engineMember(t, dbPath, host, nil, fail("service_enabled")), "rollback_failed",
 				"step 0 (service_enabled) failed and may have written; not known to be restored"
 		}, false, "", "", false},
+		{"refused: a step refused before any change: not named", func(t *testing.T, dbPath string) (*api.TransactionResult, string, string) {
+			return engineMember(t, dbPath, host, nil, refuses("file_permissions", true)), "refused", ""
+		}, true, "", "", false},
+		{"refused: a grub step Kensa cannot capture, refused before any change: not named", func(t *testing.T, dbPath string) (*api.TransactionResult, string, string) {
+			return engineMember(t, dbPath, host, nil, refuses("grub_parameter_set", false)), "refused", ""
+		}, true, "", "", false},
 		{"errored after its pre-states were recorded, before any step ran: not named", func(t *testing.T, dbPath string) (*api.TransactionResult, string, string) {
 			return engineMember(t, dbPath, host, []engine.Option{engine.WithDeadman(armFails{})}, &engine.FakeHandler{HandlerName: "command_exec"}), "errored", ""
 		}, true, "", "", false},

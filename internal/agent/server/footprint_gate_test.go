@@ -56,8 +56,6 @@ func (h *fakeFootprintHandler) CapturedFootprint(_ *api.PreState) (*footprint.Fo
 	return f, nil
 }
 
-// applyWithPreState sends an ApplyRequest carrying a (minimal) pre-state, so
-// the opt-in gate/probe — which fire only when pre != nil — engage.
 // refusalDetail fails the test unless resp is a refusal: no StepResult and an
 // envelope Error with code "refused". It returns the error's detail.
 func refusalDetail(t *testing.T, resp *wirev1.Response) string {
@@ -75,6 +73,8 @@ func refusalDetail(t *testing.T, resp *wirev1.Response) string {
 	return detail
 }
 
+// applyWithPreState sends an ApplyRequest carrying a (minimal) pre-state, so
+// the opt-in gate/probe — which fire only when pre != nil — engage.
 func applyWithPreState(t *testing.T, mechanism string) *wirev1.Response {
 	t.Helper()
 	wirePre, err := wirev1.APIPreStateToWire(api.PreState{

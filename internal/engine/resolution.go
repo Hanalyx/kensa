@@ -215,7 +215,7 @@ func (e *Engine) confirmRefusal(ctx context.Context, tr api.Transport, txn *api.
 		x.mu.Lock()
 		x.refusalPost = post
 		x.mu.Unlock()
-		matched, observed := postMatchesPre(pre, post, index)
+		matched, observed := refusalReadBackMatches(pre, post, index)
 		if !observed || !matched {
 			cause := "its state could not be read back"
 			if observed {

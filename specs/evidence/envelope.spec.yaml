@@ -112,7 +112,8 @@ spec:
               Decision, Severity, PostStateBundle, FrameworkRefs, SigningKeyID
               and Signature. The permitted Decision values are committed,
               rolled_back, partially_applied, errored, rollback_failed,
-              recovered, staged and refused. This criterion adds no API fields or statuses; check the
+              recovered, staged and refused; refused is the one status v0.14.0 adds
+              (engine-transaction C-25), and this criterion adds no API fields. Check the
               actual struct and wire tags, including optional field behavior.
           references_constraints: [C-01, C-03]
           priority: critical

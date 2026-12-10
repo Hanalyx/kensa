@@ -384,22 +384,23 @@ Current phase. Indicates:
   `RolledBack` for these transactions. A transaction ends `refused` when
   its first step's handler declined before changing anything, the step's
   completion is known, and, for a step whose state Kensa captures, the
-  engine's read-back of the step equals its captured pre-state. Its signed
+  engine's read-back of the step equals its captured pre-state. For a step
+  Kensa cannot capture (the grub mechanisms), nothing is read back and the
+  status rests on the handler refusing before any change. Its signed
   decision is `refused`, `HostUnchanged` is true and `Error` is nil; a
   refusal that cannot keep all three stays `rollback_failed`, or becomes
   `errored` when its evidence cannot be signed or recorded. The converted
   refusals were reported as `rollback_failed` with `HostUnchanged` false and
   a `RolledBack` event, although nothing was applied or rolled back. They
   are: the audit_rule_set duplicate-rule and conflict guard, including the
-  refusals when the facts it compares cannot be read, and its agent-path
-  refusals when the loaded rules cannot be listed or changed since capture;
-  grub_parameter_set and grub_parameter_remove on a host that cannot be
-  armed; the identity refusals of sysctl_set, mount_option_set and
-  kernel_module_disable; the find-based file_permissions pre-state
-  refusals; and the agent's restorability-gate refusals before Apply. A
-  manual rollback of a refused transaction is refused before any change.
-  Refusals at a later step, path-guard refusals inside shell commands,
-  capture-phase refusals and admission refusals are unchanged. Records
+  refusals when the facts it compares cannot be read; grub_parameter_set
+  and grub_parameter_remove on a host that cannot be armed; the identity
+  refusals of sysctl_set, mount_option_set and kernel_module_disable, in
+  agent mode only; and the agent's restorability-gate refusals before
+  Apply. A manual rollback of a refused transaction is refused before any
+  change. Refusals at a later step, path-guard refusals inside shell
+  commands, capture-phase refusals and admission refusals are unchanged,
+  and other refusals not listed here still report `rollback_failed`. Records
   already in a store are not rewritten. This adds a value to a documented
   closed set, so it is not the corrective exception above; it is granted
   for this change only, as `staged` was added in v0.8.0. Compatibility:

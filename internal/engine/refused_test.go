@@ -42,7 +42,10 @@ type driftingHandler struct {
 	*engine.FakeHandler
 	unreadable bool
 	// stable is how many captures read back the original state.
-	stable   int
+	stable int
+	// drifted is the state read back after the stable captures; nil reads
+	// back a changed value.
+	drifted  map[string]any
 	mu       sync.Mutex
 	captures int
 }
@@ -57,6 +60,9 @@ func (d *driftingHandler) Capture(ctx context.Context, tr api.Transport, p api.P
 	}
 	if d.unreadable {
 		return nil, errors.New("induced read-back failure")
+	}
+	if d.drifted != nil {
+		return &api.PreState{Mechanism: d.HandlerName, Capturable: true, Data: d.drifted}, nil
 	}
 	return &api.PreState{Mechanism: d.HandlerName, Capturable: true, Data: map[string]any{"prior": "changed"}}, nil
 }

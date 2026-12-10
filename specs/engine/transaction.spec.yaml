@@ -414,13 +414,20 @@ spec:
               wrapping api.ErrRefused, the step's completion is known, no other step ran, no
               rollback ran, no deadman timer is in doubt, and, for a step whose state Kensa
               captures, the step's state read back after the refusal equals its captured
-              pre-state. A refused result has HostUnchanged true, Error nil, exactly one step
+              pre-state, compared by JSON encoding as ExecutePlan's staleness check compares.
+              For a step Kensa cannot capture (the grub mechanisms) nothing is read back, and
+              the status and HostUnchanged rest on the handler refusing before any change; the
+              rollback and session readers trust the handler the same way and never count a
+              refused transaction's step as one that may have changed the host. A refused
+              result has HostUnchanged true, Error nil, exactly one step
               (Success false, Staged and Stranded false, Detail the handler's bare reason), a
               pre-state and a post-state per declared step, no rollback or validator results,
               no CommittedAt or RolledBackAt, and a signed envelope whose decision is refused;
               it is resolved and publishes Refused, never RolledBack. A refusal that cannot
-              keep these reports rollback_failed, or errored when its evidence cannot be
-              signed or recorded. A manual rollback of a refused transaction is refused before
+              keep these reports rollback_failed, or errored, with HostUnchanged true and the
+              failure in Error, when its evidence cannot be signed or recorded or its journal
+              entry cannot be cleared. A journal entry that cannot be cleared leaves the stored
+              record refused while the call returns errored. A manual rollback of a refused transaction is refused before
               any change, with no command and no rollback record. Refusals decided before any
               step, through Engine.errored, stay errored. In agent mode a refusal crosses as
               the refused error code with the bare reason.
@@ -1522,13 +1529,17 @@ spec:
               cases: |
                   a refusal after an earlier step applied, reversible or not; the state read back differs or
                   cannot be read; completion unknown; a failure that is not a refusal; the
-                  deadman cancel is not confirmed; the evidence cannot be copied; the signer
-                  fails; the result cannot be recorded.
+                  deadman cancel is not confirmed or its record cannot be cleared; the evidence
+                  cannot be copied; the signer fails; the result cannot be recorded; the journal
+                  entry cannot be cleared; a plan whose pre-states went through JSON.
           expected_output:
               assertions: |
-                  rollback_failed for the first five kinds, errored with HostUnchanged for the
-                  last three; with the deadman cancel confirmed, the refusal stays refused; no Refused event; refused never appears with an error or a changed
-                  host.
+                  rollback_failed for the refusal after an earlier step, the read-back cases,
+                  completion unknown, the non-refusal and the deadman cases; errored with
+                  HostUnchanged and an error for the evidence, signer, record and journal
+                  cases; with the deadman cancel confirmed, and for the plan through JSON, the
+                  refusal stays refused; no Refused event on a fallback; across every terminal
+                  path, refused never appears with an error or a changed host.
           references_constraints: [C-25]
           priority: critical
         - id: AC-62
@@ -1536,14 +1547,18 @@ spec:
               A refused transaction is never rolled back, and sessions offer nothing of it.
           inputs:
               fixture: |
-                  A committed and a newer refused transaction on one host; sessions holding only
-                  a refused member, and a refused and a committed member.
+                  A committed and a newer refused transaction of the same mechanism on one
+                  host; a committed file_permissions transaction and a newer refused
+                  grub_parameter_set transaction on one host; sessions holding only a refused
+                  member, and a refused and a committed member; rollback --start on a session
+                  whose member outside the plan is refused, captured or not.
           expected_output:
               assertions: |
                   rollback and the pre-write check refuse with the same nothing-applied message,
-                  run no command or handler rollback and write no rollback_events row; the older
-                  committed rollback succeeds; the only-refused session is not rollbackable and
-                  the mixed session's rollback members are the committed one only.
+                  run no command or handler rollback and write no rollback_events row; each older
+                  committed rollback succeeds and is not partial; the only-refused session is not
+                  rollbackable and the mixed session's rollback members are the committed one
+                  only; rollback --start exits 0 and names no refused member.
           references_constraints: [C-25]
           priority: critical
         - id: AC-63

@@ -17,8 +17,10 @@ import (
 // change, and returns its record as the log holds it.
 func (f *gateFixture) refuse(t *testing.T, host, mechanism string) *api.TransactionRecord {
 	t.Helper()
-	f.handlers[mechanism].ApplyErr = fmt.Errorf("%s: refusing: fixture: %w", mechanism, api.ErrRefused)
-	txn := &api.Transaction{ID: uuid.New(), HostID: host, RuleID: "rule-" + mechanism, Transactional: true, StartedAt: time.Now().UTC(),
+	h := f.handlers[mechanism]
+	h.ApplyErr = fmt.Errorf("%s: refusing: fixture: %w", mechanism, api.ErrRefused)
+	defer func() { h.ApplyErr = nil }()
+	txn := &api.Transaction{ID: uuid.New(), HostID: host, RuleID: "rule-" + mechanism, Transactional: h.IsCapturable, StartedAt: time.Now().UTC(),
 		Steps: []api.Step{{Index: 0, Mechanism: mechanism}}}
 	res, err := f.e.Run(f.ctx, NewFakeTransport(), txn, false)
 	if err != nil || res.Status != api.StatusRefused {
@@ -33,15 +35,16 @@ func (f *gateFixture) refuse(t *testing.T, host, mechanism string) *api.Transact
 
 // A refused transaction is never rolled back: a manual rollback is refused
 // before any change, as the pre-write check refuses it, with no command, no
-// handler rollback and no rollback record. A newer refused transaction does
-// not hold an older one's rollback.
+// handler rollback and no rollback record. A newer refused transaction of
+// the same mechanism does not hold an older one's rollback: its failed step
+// changed nothing, so it is no newer change the rollback could write over.
 //
 // @spec engine-transaction
 // @ac AC-62
 func TestRefused_ManualRollbackIsRefusedBeforeAnyChange(t *testing.T) {
 	t.Log("// @spec engine-transaction\n// @ac AC-62")
-	f := newGateFixture(t, "fake_cap", "fake_refuse")
-	older := f.commit(t, "web1", "fake_cap")
+	f := newGateFixture(t, "fake_refuse")
+	older := f.commit(t, "web1", "fake_refuse")
 	refused := f.refuse(t, "web1", "fake_refuse")
 
 	tr := NewFakeTransport()
@@ -71,9 +74,28 @@ func TestRefused_ManualRollbackIsRefusedBeforeAnyChange(t *testing.T) {
 		t.Errorf("%d rollback_events row(s) for the refused transaction (err %v), want none", events, err)
 	}
 
-	// The newer refused transaction is no newer revertible holder.
-	if res, err := f.e.RollbackTransaction(f.ctx, NewFakeTransport(), older); err != nil || !res.Success {
+	// The newer refused transaction is no newer holder of any kind.
+	if res, err := f.e.RollbackTransaction(f.ctx, NewFakeTransport(), older); err != nil || !res.Success || res.PartialRestore {
 		t.Errorf("older committed rollback under a newer refused transaction: %+v, %v", res, err)
+	}
+}
+
+// A refused step of a mechanism Kensa cannot capture (the grub mechanisms)
+// is not counted as a change no rollback restores: the record rests on the
+// handler refusing before any change, as the transaction's HostUnchanged
+// does. An older rollback on the same host is not held by it.
+//
+// @spec engine-transaction
+// @ac AC-62
+func TestRefused_UncapturableRefusalHoldsNoOlderRollback(t *testing.T) {
+	t.Log("// @spec engine-transaction\n// @ac AC-62")
+	f := newUnrestorableFixture(t, map[string]map[string]interface{}{
+		"file_permissions": {"files": []interface{}{map[string]interface{}{"path": "/boot/grub2/grub.cfg", "mode": "0600"}}},
+	}, "grub_parameter_set")
+	older := f.commit(t, "web1", "file_permissions")
+	refused := f.refuse(t, "web1", "grub_parameter_set")
+	if res, err := f.e.RollbackTransaction(f.ctx, NewFakeTransport(), older); err != nil || !res.Success || res.PartialRestore {
+		t.Errorf("older rollback under a newer refused grub transaction %s: %+v, %v", refused.ID, res, err)
 	}
 }
 

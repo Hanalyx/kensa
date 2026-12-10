@@ -22,9 +22,12 @@ any pair).
   reported `refused`.** `api.TransactionStatus` gains `StatusRefused`,
   `api` gains `ErrRefused`, and the event stream gains a `Refused` event
   with `api.RefusedData` (rule id and reason). A transaction is `refused`
-  when its first step's handler declined before any change and the engine
-  confirmed the host unchanged: for a step whose state Kensa captures, by
-  reading the state back and comparing it with the captured pre-state. A
+  when its first step's handler declined before any change. For a step
+  whose state Kensa captures, the engine reads the state back and the
+  refusal stands only if it equals the captured pre-state. For a step
+  Kensa cannot capture (grub_parameter_set and grub_parameter_remove),
+  nothing is read back: the status rests on the handler refusing before
+  any change, which a unit test of its read-only probes covers. A
   refused result has `HostUnchanged` true, `Error` nil, one step whose
   `Detail` is the handler's reason, and a signed envelope whose decision is
   `refused`. It publishes `Refused`, not `RolledBack`. A handler refuses by
@@ -199,19 +202,16 @@ any pair).
     `/etc/audit/rules.d`, or that cannot be shown to differ from one, and
     the refusals when the drop-in, the rules directory or the host facts
     the comparison needs cannot be read;
-  - audit_rule_set in agent mode: the loaded audit rules cannot be listed,
-    or changed since capture;
   - grub_parameter_set and grub_parameter_remove: a host the boot guard
     cannot arm on;
-  - sysctl_set, mount_option_set and kernel_module_disable: a file whose
-    hard links or extended attributes a rewrite would lose, or cannot be
-    read;
-  - file_permissions with find: a pre-state whose members or find roots do
-    not match the rule;
+  - sysctl_set, mount_option_set and kernel_module_disable in agent mode:
+    a file whose hard links or extended attributes a rewrite would lose, or
+    cannot be read;
   - agent mode: the restorability gate before Apply.
 
   A refusal at a later step, after earlier steps applied, still reports
-  `rollback_failed`, as does a refusal inside a shell command. A refusal at
+  `rollback_failed`, as does a refusal inside a shell command, and other
+  refusals not listed above still report `rollback_failed`. A refusal at
   capture, and a refusal before any step runs (another transaction
   unfinished on the host, a retained deadman timer), still report
   `errored`. A program

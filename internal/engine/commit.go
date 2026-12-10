@@ -228,6 +228,17 @@ func (e *Engine) finalize(
 		cc, cleanupDone := ownedPhase(ctx, cleanupBudget)
 		if err := js.ClearJournalEntry(cc, txn.ID); err != nil {
 			result.Error = errors.Join(result.Error, fmt.Errorf("clear resolved journal: %w", err))
+			if result.Status == api.StatusRefused {
+				// A refused result never carries an error. The record is
+				// already stored as refused, but the stale journal entry
+				// may still hold the host, so the caller is told through
+				// an errored result, with the host still unchanged and
+				// evidence re-signed for the status it returns.
+				result.Status = api.StatusErrored
+				if err := e.resignAsErrored(result, txn, startedAt, now, steps, preStates, validators, rollbacks, postStates); err != nil {
+					result.Error = errors.Join(result.Error, err)
+				}
+			}
 		}
 		cleanupDone()
 	}
