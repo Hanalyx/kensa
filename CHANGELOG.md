@@ -117,6 +117,24 @@ any pair).
 
 ### Changed
 
+- **`kensa remediate --format` refuses a value it cannot write.** A value
+  other than `table` or a format with a remediation writer (`csv`,
+  `evidence`, `json`, `oscal`, `pdf`, `text`) exits 2 before the host is
+  reached. It used to print text.
+
+- **`kensa remediate --oscal` checks its destination before the host is
+  reached, and refuses a path written under `/dev`, `/proc` or `/sys`.** A
+  directory, a file in a missing directory, and an existing file or a new
+  name that the kernel says the real user and group ids may not write exit
+  2 before the host is reached. They used to print a warning after the run
+  and exit 0. A path written under `/dev`, `/proc` or `/sys`, such as
+  `/dev/stdout`, `/dev/null` or a `/dev/fd/N` from process substitution,
+  or a dangling link whose end is there, used to be written and now exits
+  2 before the host is reached; write the OSCAL document with `-o oscal`
+  to stdout, or `-o oscal:PATH` to a file. An `--oscal` write that fails
+  after the host is reached exits 1 and names the rollback session, as
+  `-o oscal:PATH` does.
+
 - **Without the agent, a remediation step whose handler returns no result
   and no error now fails, as it already did with the agent.** It was counted
   as applied.
@@ -667,6 +685,35 @@ any pair).
   Ubuntu listing was measured. The record test ran on RHEL 10.2 only.
 
 ### Fixed
+
+- **`kensa remediate` checks its outputs before it reaches the host, and a
+  change it made stays in a rollback session when its result cannot be
+  written.** An unknown `-o` format, a format with no remediation writer,
+  a format that needs a path given none, and an `-o` destination that is a
+  path written under `/dev`, `/proc` or `/sys` or a dangling link whose
+  end is there, a directory, or an existing file or a new name that the
+  kernel says the real user and group ids may not write exit 2 before the
+  host is reached. They used to exit after the host had changed, and the
+  change was not in any rollback session, so `kensa rollback --list` did
+  not show it. A non-root account that may write only through a capability
+  is refused. A result meant for stdout when the reader of stdout is
+  already gone also exits 2 before the host is reached. Once a run returns
+  a result, its rollback session is recorded before the summary, the `-o`
+  files and the `--oscal` file are written; the streamed table's rows are
+  written as the run goes. A write that fails after the host is reached,
+  to `-o`, to `--oscal` or in the streamed table, exits non-zero and names
+  the session. Such a failure can follow the check: opening a destination
+  the check accepted can still fail, for an existing file under the
+  system's protected-file rules or for a socket. An existing FIFO passes
+  the check too, and with nothing reading it a result that fits in the
+  pipe's buffer is lost while the run exits 0. A run stopped by a recover
+  after a rule committed records its session, writes that rule's result
+  and exits 1. When stdout has its own pipe, `kensa remediate` and
+  `kensa rollback` are no longer ended by SIGPIPE when the reader of
+  stdout goes away, and a stderr closed before they start no longer ends
+  them. A stderr that shares the pipe with stdout, as in `2>&1 | head` or
+  `|& tee`, or whose reader goes away after the command starts, can still
+  end the command.
 
 - **With an OpenSSH 8.0 client, such as RHEL 8's, connecting to a host no
   longer waits for the ten-minute idle limit of the connection it starts.**

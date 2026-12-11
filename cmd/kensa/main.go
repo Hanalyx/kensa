@@ -163,6 +163,9 @@ func runCLI(argv []string) int {
 	cmd := topFlags.Arg(0)
 	args := topFlags.Args()[1:]
 	ctx := context.Background()
+	if cmd == "remediate" || cmd == "rollback" {
+		defer protectOutput()()
+	}
 
 	var err error
 	switch cmd {
@@ -1363,6 +1366,29 @@ func runRemediate(ctx context.Context, dbPath string, args []string) error {
 	warnDeprecatedFlag(fs, "format", "--output FORMAT[:PATH]")
 	warnDeprecatedFlag(fs, "oscal", "--output oscal:PATH")
 
+	// The outputs are checked before the host is reached, because once the
+	// host has changed a refusal can no longer leave it as it was: each
+	// format is known and has a remediation writer, a format that needs a
+	// path has one, each destination passes output.CheckDestination, and a
+	// result meant for stdout has a stdout someone still reads. A write can
+	// still fail after these checks; the rollback session recorded before
+	// the write then holds the change.
+	outputSpecs, err := output.ValidateFor(outputs, output.RemediationPayload)
+	if err != nil {
+		return WrapUsageError("--output", err)
+	}
+	if oscalOut != "" {
+		if err := output.CheckDestination(oscalOut); err != nil {
+			return WrapUsageError("--oscal", err)
+		}
+	}
+	if !quiet && resultToStdout(outputSpecs) && readerGone(os.Stdout) {
+		return NewUsageError("stdout cannot be written: its reader is gone, so the result would be lost; write it to a file with -o FORMAT:PATH, or pass --quiet")
+	}
+	if format != "table" && format != "" && !output.HasWriter(output.RemediationPayload, format) {
+		return NewUsageError(fmt.Sprintf("--format %q: must be table or one of %s", format, strings.Join(output.WritersFor(output.RemediationPayload), ", ")))
+	}
+
 	// Validate flag-only constraints up front, before any expensive
 	// setup (rule load, store open). Operators with both
 	// --strict-host-keys and --no-strict-host-keys (or a malformed
@@ -1558,57 +1584,94 @@ func runRemediate(ctx context.Context, dbPath string, args []string) error {
 	// one row per rule as each remediation completes (PASS = already
 	// compliant, FIXED = remediated, FAIL = fix failed, ERROR), matching
 	// `kensa check`. Machine formats / -o sinks stay buffered/structured.
-	streamText := len(outputs) == 0 && (format == "text" || format == "table" || format == "")
+	streamText := len(outputSpecs) == 0 && (format == "text" || format == "table" || format == "")
 
 	var result *api.RemediationResult
+	var runErr error
+	var sw *output.StreamScanWriter
 	if streamText {
-		sw := output.NewStreamScanWriter(bodyOut(quiet), stdoutIsTerminal() && !quiet, resolved.Order)
+		sw = output.NewStreamScanWriter(bodyOut(quiet), stdoutIsTerminal() && !quiet, resolved.Order)
 		if !quiet {
 			sw.Banner(host, "")
 		}
-		result, err = svc.RemediateWithProgress(ctx, hostCfg, resolved.Order, sw)
-		if err != nil {
-			return err
-		}
+		result, runErr = svc.RemediateWithProgress(ctx, hostCfg, resolved.Order, sw)
+	} else {
+		result, runErr = svc.Remediate(ctx, hostCfg, resolved.Order)
+	}
+	if result == nil {
+		return runErr
+	}
+
+	// The host may have changed. Group the committed transactions under a
+	// session before the summary, the -o files and the --oscal file are
+	// written (the streamed rows were written during the run), so that
+	// nothing that ends the command from here on hides the change from the
+	// session-aware rollback workflow (`kensa rollback --list`,
+	// `rollback --start`). The engine persisted each transaction with a NULL
+	// session_id; without this they are reachable only by
+	// `rollback --txn UUID`. Done through the service's own store handle so
+	// the just-committed rows are visible. A store error here does not fail
+	// the command: the result below still reports what the run did.
+	sessID, err := svc.RecordRemediateSession(ctx, host, result)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "warn: record rollback session: %v\n", err)
+	}
+
+	var writeErr error
+	switch {
+	case streamText:
 		if !quiet {
 			sw.Summary()
 		}
-	} else {
-		result, err = svc.Remediate(ctx, hostCfg, resolved.Order)
-		if err != nil {
-			return err
+		if err := sw.Err(); err != nil {
+			writeErr = fmt.Errorf("write result: %w", err)
 		}
-		if len(outputs) > 0 {
-			specs, perr := output.ParseAll(outputs)
-			if perr != nil {
-				return WrapUsageError("--output", perr)
-			}
-			if err := routeFanOutError(output.FanOutRemediationResult(specs, bodyOut(quiet), host, resolved.Order, result)); err != nil {
-				return err
-			}
-		} else if err := output.RemediationWriterOrText(format).WriteRemediationResult(bodyOut(quiet), host, resolved.Order, result); err != nil {
-			return err
-		}
+	case len(outputSpecs) > 0:
+		writeErr = routeFanOutError(output.FanOutRemediationResult(outputSpecs, bodyOut(quiet), host, resolved.Order, result))
+	default:
+		writeErr = output.RemediationWriterOrText(format).WriteRemediationResult(bodyOut(quiet), host, resolved.Order, result)
 	}
 
 	// Optionally export OSCAL for each committed transaction.
 	if oscalOut != "" {
 		if err := writeOSCALFile(oscalOut, result); err != nil {
-			fmt.Fprintf(os.Stderr, "kensa remediate: OSCAL export: %v\n", err)
+			err = fmt.Errorf("--oscal: %w", err)
+			if writeErr == nil {
+				writeErr = err
+			} else {
+				fmt.Fprintf(os.Stderr, "kensa remediate: %v\n", err)
+			}
 		}
 	}
-
-	// Group the committed transactions under a session so the session-aware
-	// rollback workflow (`kensa list sessions`, `rollback --start`) can find
-	// them. The engine persisted each transaction with a NULL session_id;
-	// without this they are reachable only by `rollback --txn UUID`. Done
-	// through the service's own store handle so the just-committed rows are
-	// visible. Best-effort — the host is already changed, so a store error
-	// must not fail the command.
-	if _, err := svc.RecordRemediateSession(ctx, host, result); err != nil {
-		fmt.Fprintf(os.Stderr, "warn: record rollback session: %v\n", err)
+	if writeErr != nil && sessID != uuid.Nil {
+		fmt.Fprintf(os.Stderr, "kensa remediate: a result could not be written; this run's rollback session is %s (see kensa rollback --info %s)\n", sessID, sessID)
 	}
-	return reportGateRefusals(os.Stderr, result)
+
+	refusedErr := reportGateRefusals(os.Stderr, result)
+	switch {
+	case runErr != nil:
+		if writeErr != nil {
+			fmt.Fprintf(os.Stderr, "kensa remediate: %v\n", writeErr)
+		}
+		return runErr
+	case writeErr != nil:
+		return writeErr
+	}
+	return refusedErr
+}
+
+// resultToStdout reports whether remediate writes its result to stdout: with
+// no -o, the table or --format goes there, and so does each -o without a path.
+func resultToStdout(specs []output.Spec) bool {
+	if len(specs) == 0 {
+		return true
+	}
+	for _, s := range specs {
+		if s.Path == "" {
+			return true
+		}
+	}
+	return false
 }
 
 // reportGateRefusals writes to w, for every rule refused because the host

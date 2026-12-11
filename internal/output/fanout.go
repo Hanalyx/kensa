@@ -178,8 +178,8 @@ func runOneSpec(spec Spec, stdoutOverride io.Writer, writeFunc func(Spec, io.Wri
 	// Reject path traversal that would clobber sensitive paths. The
 	// operator-supplied path is trusted (kensa runs as the operator),
 	// but a small amount of defense against typos is cheap.
-	if strings.HasPrefix(spec.Path, "/dev/") || strings.HasPrefix(spec.Path, "/proc/") || strings.HasPrefix(spec.Path, "/sys/") {
-		return fmt.Errorf("path %q rejected: writing under /dev, /proc, or /sys is unsupported", spec.Path)
+	if err := rejectPseudoFS(spec.Path); err != nil {
+		return err
 	}
 	f, err := os.Create(spec.Path)
 	if err != nil {
@@ -187,4 +187,12 @@ func runOneSpec(spec Spec, stdoutOverride io.Writer, writeFunc func(Spec, io.Wri
 	}
 	defer func() { _ = f.Close() }()
 	return writeFunc(spec, f)
+}
+
+// rejectPseudoFS refuses a path under /dev, /proc or /sys.
+func rejectPseudoFS(path string) error {
+	if strings.HasPrefix(path, "/dev/") || strings.HasPrefix(path, "/proc/") || strings.HasPrefix(path, "/sys/") {
+		return fmt.Errorf("path %q rejected: writing under /dev, /proc, or /sys is unsupported", path)
+	}
+	return nil
 }

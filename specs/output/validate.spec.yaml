@@ -1,0 +1,113 @@
+spec:
+    id: output-validate
+    version: 0.1.0
+    status: draft
+    tier: 2
+
+    context:
+        system: kensa
+        feature: output-validate
+        description: |
+            The fan-out checks a spec's writer and opens its destination only
+            when the result is written. A command that changes a host needs
+            those checks before it starts.
+
+    objective:
+        summary: |
+            ValidateFor parses output values and checks, without creating or
+            changing any file, that each one can be written for a payload.
+        scope:
+            includes:
+                - "internal/output: Payload, HasWriter, WritersFor, ValidateFor, CheckDestination, ErrUnwritableDestination"
+            excludes:
+                - "A destination that fails at write time after it was checked, for example on a full file system"
+
+    constraints:
+        - id: C-01
+          description: |
+              ValidateFor MUST return ParseAll's error for a value Parse
+              refuses, and ErrUnsupportedFormat for a format with no writer
+              for the payload, named as the fan-out names a failing spec:
+              "output[i] (spec): cause".
+          type: technical
+          enforcement: error
+        - id: C-02
+          description: |
+              For a file destination, ValidateFor MUST refuse a path written
+              under /dev, /proc or /sys, a dangling link whose end is there, a
+              directory, an existing file that does not pass faccessat for
+              writing with the real ids, and a new name whose directory is
+              missing, not a directory, or does not pass faccessat for writing
+              and search with the real ids. A symbolic link to a name that does
+              not exist yet is judged at the end of its chain of links (at most
+              40), where os.Create makes the file. faccessat takes ACLs into
+              account and, for a non-root caller, not the effective
+              capabilities. The check is not open: open can still refuse an
+              accepted path (fs.protected_regular or fs.protected_fifos, a
+              socket). An existing FIFO is accepted; written with no reader,
+              a result that fits in its pipe buffer is lost. It MUST NOT
+              create, open or change the destination.
+          type: technical
+          enforcement: error
+        - id: C-03
+          description: |
+              WritersFor MUST return, sorted, exactly the formats HasWriter
+              accepts for the payload.
+          type: technical
+          enforcement: error
+
+    acceptance_criteria:
+        - id: AC-01
+          description: |
+              json and evidence are accepted for remediation results, jsonl
+              and markdown are not; jsonl is accepted for scan results and
+              evidence is not; json is accepted for caps and csv is not. A
+              refusal wraps ErrUnsupportedFormat and begins
+              "output[0] (format)". An unknown format wraps ErrUnknownFormat.
+              No values validate to no specs. Locked by
+              TestValidateForChecksEachSpecAgainstItsPayload.
+          references_constraints: [C-01]
+          priority: high
+        - id: AC-02
+          description: |
+              A missing directory, a directory, a parent that is a file, and
+              paths under /dev, /proc and /sys are refused; as a non-root
+              account, so are a directory and a file it cannot write. A new
+              file in a writable directory and an existing writable file are
+              accepted. The new file is not created and the existing files
+              are unchanged. Locked by
+              TestValidateForChecksADestinationWithoutTouchingIt.
+          references_constraints: [C-02]
+          priority: high
+        - id: AC-03
+          description: |
+              WritersFor returns csv, evidence, json, oscal, pdf, text for
+              remediation results; csv, json, jsonl, oscal, pdf, text for scan
+              results; json, text for caps. Locked by
+              TestWritersForListsEachPayloadsWriters.
+          references_constraints: [C-03]
+          priority: medium
+        - id: AC-04
+          description: |
+              For dangling links, CheckDestination accepts exactly what
+              os.Create writes, whether the links' own directory is writable or
+              not: a link, a relative link and a link to a link into a writable
+              directory are accepted; a link into a missing directory, a
+              relative link that resolves only from elsewhere, and, as a
+              non-root account, a link into a directory it cannot write are
+              refused; links to a name under /dev, absolute or relative, are
+              refused. Locked by
+              TestCheckDestinationFollowsADanglingLinkAsCreateWould.
+          references_constraints: [C-02]
+          priority: high
+        - id: AC-05
+          description: |
+              A new file in a directory owned by another account, writable by
+              this account only through an access ACL entry, is accepted, as
+              os.Create writes it, with the faccessat2 system call blocked.
+              Locked by TestCheckDestinationHonorsAnACLGrant, which runs where
+              KENSA_TEST_ACL_DIR names such a directory.
+          references_constraints: [C-02]
+          priority: high
+
+    tags: [output, validation]
