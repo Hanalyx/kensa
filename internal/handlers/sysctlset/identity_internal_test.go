@@ -46,11 +46,8 @@ func TestApplyKernel_PersistFileIdentityRefusesBeforeRuntimeWrite(t *testing.T) 
 			f.Files[persist] = "net.ipv4.ip_forward = 1\n"
 			res, err := New().Apply(context.Background(), f,
 				api.Params{"key": "net.ipv4.ip_forward", "value": "0", "persist_file": persist}, nil)
-			if err != nil {
-				t.Fatalf("Apply: %v", err)
-			}
-			if res.Success {
-				t.Fatalf("Apply must refuse; detail: %s", res.Detail)
+			if res != nil || !errors.Is(err, api.ErrRefused) {
+				t.Fatalf("Apply must refuse before any change: res=%+v err=%v", res, err)
 			}
 			if len(f.Runtime) != 0 || f.Files[persist] != "net.ipv4.ip_forward = 1\n" {
 				t.Fatalf("refusal must come before any change: runtime=%v file=%q", f.Runtime, f.Files[persist])
@@ -76,11 +73,11 @@ func TestApplyKernel_SymlinkedPersistFileRefusesBeforeRuntimeWrite(t *testing.T)
 	f := kernelio.NewFakeSysctl()
 	res, err := New().Apply(context.Background(), f,
 		api.Params{"key": "net.ipv4.conf.all.log_martians", "value": "1", "persist_file": persist}, nil)
-	if err != nil {
-		t.Fatalf("Apply: %v", err)
+	if res != nil || !errors.Is(err, api.ErrRefused) {
+		t.Fatalf("Apply must refuse before any change: res=%+v err=%v", res, err)
 	}
-	if res.Success || !strings.Contains(res.Detail, "symbolic link") {
-		t.Fatalf("Apply must refuse naming the link; detail: %s", res.Detail)
+	if reason := strings.TrimSuffix(err.Error(), ": "+api.ErrRefused.Error()); !strings.Contains(reason, "symbolic link") {
+		t.Fatalf("Apply must refuse naming the link; reason: %s", reason)
 	}
 	if len(f.Runtime) != 0 || len(f.Files) != 0 {
 		t.Fatalf("refusal must come before any change: runtime=%v files=%v", f.Runtime, f.Files)

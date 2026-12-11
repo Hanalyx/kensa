@@ -222,12 +222,7 @@ func TestApplyNetlink_RefusesDriftSinceCapture(t *testing.T) {
 	calls := f.AddCalls
 
 	res, err := h.Apply(ctx, f, xattrParams(), pre)
-	if err != nil {
-		t.Fatalf("Apply: %v", err)
-	}
-	if res.Success {
-		t.Fatalf("Apply succeeded over drift since capture: %s", res.Detail)
-	}
+	mustRefuse(t, res, err)
 	if f.AddCalls != calls {
 		t.Errorf("Apply made %d AddRule call(s) after drift, want none", f.AddCalls-calls)
 	}
@@ -577,9 +572,7 @@ func TestApplyNetlink_RefusesUnlistableKernelAndShellPreState(t *testing.T) {
 		f.GetRulesErr = errors.New("fake list failure")
 		calls := f.AddCalls
 		res, err := auditruleset.New().Apply(context.Background(), f, xattrParams(), pre)
-		if err != nil || res.Success {
-			t.Fatalf("Apply: err=%v res=%+v", err, res)
-		}
+		mustRefuse(t, res, err)
 		if f.AddCalls != calls {
 			t.Errorf("AddRule called after a failed listing")
 		}
@@ -590,9 +583,7 @@ func TestApplyNetlink_RefusesUnlistableKernelAndShellPreState(t *testing.T) {
 			Data: map[string]interface{}{"path": xattrDropin, "file_existed": true, "prior_content": f.Files[xattrDropin]}}
 		calls := f.AddCalls
 		res, err := auditruleset.New().Apply(context.Background(), f, xattrParams(), shellPre)
-		if err != nil || res.Success {
-			t.Fatalf("Apply: err=%v res=%+v", err, res)
-		}
+		mustRefuse(t, res, err)
 		if f.AddCalls != calls {
 			t.Errorf("AddRule called with a pre-state that records no loads")
 		}
@@ -797,14 +788,12 @@ func TestApplyNetlink_RefusesSameCountDriftAndUnlistableKernel(t *testing.T) {
 		f.Loaded[hexOf(mustWire(t, xattrLines[0]))] = mustWire(t, xattrLines[0])
 		calls := f.AddCalls
 		res, err := auditruleset.New().Apply(context.Background(), f, xattrParams(), pre)
-		if err != nil || res.Success {
-			t.Fatalf("Apply: err=%v res=%+v", err, res)
-		}
+		reason := mustRefuse(t, res, err)
 		if f.AddCalls != calls {
 			t.Errorf("AddRule called %d time(s) after drift", f.AddCalls-calls)
 		}
-		if !strings.Contains(res.Detail, "changed since capture") {
-			t.Errorf("detail = %s", res.Detail)
+		if !strings.Contains(reason, "changed since capture") {
+			t.Errorf("reason = %s", reason)
 		}
 	})
 	t.Run("listing fails, capture found every line unloaded", func(t *testing.T) {
@@ -816,14 +805,12 @@ func TestApplyNetlink_RefusesSameCountDriftAndUnlistableKernel(t *testing.T) {
 		}
 		f.GetRulesErr = errors.New("fake list failure")
 		res, err := auditruleset.New().Apply(context.Background(), f, xattrParams(), pre)
-		if err != nil || res.Success {
-			t.Fatalf("Apply: err=%v res=%+v", err, res)
-		}
+		reason := mustRefuse(t, res, err)
 		if f.AddCalls != 0 || f.LoadedCount() != 0 {
 			t.Errorf("%d load(s), %d rule(s) loaded after a failed listing", f.AddCalls, f.LoadedCount())
 		}
-		if !strings.Contains(res.Detail, "cannot list the loaded audit rules") {
-			t.Errorf("detail = %s", res.Detail)
+		if !strings.Contains(reason, "cannot list the loaded audit rules") {
+			t.Errorf("reason = %s", reason)
 		}
 	})
 }

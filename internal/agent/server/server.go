@@ -33,6 +33,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/Hanalyx/kensa/api"
@@ -59,6 +60,9 @@ import (
 //   - Handshake / Heartbeat → agent.HandleEcho passthrough
 //   - Unknown mechanism → envelope Error code "unknown_mechanism"
 //   - Handler returned error → envelope Error code "handler_error"
+//   - Apply refused before any change (an error wrapping api.ErrRefused,
+//     or the restorability gate) → envelope Error code "refused", with the
+//     bare reason as its detail
 //   - Capturable-handler-but-not-CaptureHandler → envelope
 //     Error code "not_capturable" (defensive — registry
 //     consistency should prevent this)
@@ -214,10 +218,10 @@ func dispatchApply(ctx context.Context, req *wirev1.ApplyRequest, resp *wirev1.R
 	// Coverage is necessary but insufficient; this is the "is it restorable
 	// now" complement.
 	if fp, ok := h.(footprint.Footprinter); ok && pre != nil {
+		// The gate runs before Apply and only reads, so its refusal is a
+		// refusal before any change.
 		refuse := func(detail string) {
-			resp.Payload = &wirev1.Response_ApplyResp{ApplyResp: &wirev1.ApplyResponse{
-				StepResult: wirev1.APIStepResultToWire(api.StepResult{Success: false, Detail: detail}),
-			}}
+			setError(resp, "refused", detail)
 		}
 		captured, ferr := fp.CapturedFootprint(pre)
 		if ferr != nil {
@@ -238,6 +242,13 @@ func dispatchApply(ctx context.Context, req *wirev1.ApplyRequest, resp *wirev1.R
 
 	sr, err := h.Apply(ctx, rec, params, pre)
 	if err != nil {
+		if errors.Is(err, api.ErrRefused) {
+			// A refusal before any change crosses as its own code with the
+			// handler's bare reason, so the controller can tell it from a
+			// failure and records the same step Detail as in shell mode.
+			setError(resp, "refused", strings.TrimSuffix(err.Error(), ": "+api.ErrRefused.Error()))
+			return
+		}
 		// Handler-returned error: convention from L-009
 		// package doc — wrap as envelope Error.
 		setError(resp, "handler_error", fmt.Sprintf("Apply(%s): %v", mechanism, err))

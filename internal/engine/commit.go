@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/Hanalyx/kensa/api"
@@ -32,8 +33,9 @@ func (e *Engine) finalize(
 	// envelope proves a re-measurement, not just the attempted steps. Runs
 	// before the envelope is built so the signature covers it; never fails
 	// the transaction (a failed re-read is an "unobserved" entry).
-	postStates := e.recapture(ctx, transport, txn)
+	postStates := e.postStates(ctx, transport, txn)
 	status = verifyFailedRestoration(ctx, status, steps, preStates, postStates)
+	status = keepRefusal(ctx, status, steps)
 	physicalStatus := status
 	e.emitter.EmitPhase(txn.ID.String(), string(status), status == api.StatusCommitted)
 	now := time.Now().UTC()
@@ -83,7 +85,7 @@ func (e *Engine) finalize(
 	// failure does not touch the host, so this value is preserved across the
 	// demotion-to-errored paths.
 	hostUnchanged := status == api.StatusRolledBack || status == api.StatusRecovered ||
-		(status == api.StatusErrored && len(steps) == 0)
+		status == api.StatusRefused || (status == api.StatusErrored && len(steps) == 0)
 	// A recovered transaction records no step, and recovery restores only
 	// capturable steps. When its pre-state markers hold a step Kensa cannot
 	// restore that runs on the host, that step may have run before the run
@@ -172,7 +174,7 @@ func (e *Engine) finalize(
 	// is NOT a real committed/rolled_back outcome (C-08): demote so the
 	// caller never observes an unrecorded success. "Evidence written to the
 	// transaction log" must be a fact, not a claim.
-	resolution := store.Resolution{Resolved: physicalStatus == api.StatusCommitted || physicalStatus == api.StatusStaged || physicalStatus == api.StatusRolledBack || physicalStatus == api.StatusRecovered || (physicalStatus == api.StatusErrored && len(steps) == 0), Pending: []int{}}
+	resolution := store.Resolution{Resolved: physicalStatus == api.StatusCommitted || physicalStatus == api.StatusStaged || physicalStatus == api.StatusRolledBack || physicalStatus == api.StatusRecovered || physicalStatus == api.StatusRefused || (physicalStatus == api.StatusErrored && len(steps) == 0), Pending: []int{}}
 	uncleared := false
 	if x := executionOf(ctx); x != nil {
 		x.mu.Lock()
@@ -203,7 +205,7 @@ func (e *Engine) finalize(
 	if perr != nil {
 		persistErr := fmt.Errorf("persist terminal result: %w", perr)
 		switch result.Status {
-		case api.StatusCommitted, api.StatusRolledBack, api.StatusStaged:
+		case api.StatusCommitted, api.StatusRolledBack, api.StatusStaged, api.StatusRefused:
 			result.Status = api.StatusErrored
 			result.CommittedAt = nil
 			result.RolledBackAt = nil
@@ -226,7 +228,21 @@ func (e *Engine) finalize(
 	} else if js, ok := e.store.(JournalStore); ok && resolution.Resolved {
 		cc, cleanupDone := ownedPhase(ctx, cleanupBudget)
 		if err := js.ClearJournalEntry(cc, txn.ID); err != nil {
-			result.Error = errors.Join(result.Error, fmt.Errorf("clear resolved journal: %w", err))
+			clearErr := fmt.Errorf("clear resolved journal: %w", err)
+			if result.Status == api.StatusRefused {
+				// A refused result never carries an error, and it stays the
+				// refused record just stored, with its signed envelope. The
+				// entry left behind is inert: the record is stored resolved
+				// with a transactions row, and every reader of journal
+				// entries (admission, recovery, the newer-transaction
+				// checks, prune) skips an entry whose transaction has a
+				// row or a resolved record. The failure is reported as a
+				// warning, the channel engine diagnostics use.
+				slog.Warn("refused transaction recorded, but its journal entry could not be cleared; the entry is inert",
+					"transaction", txn.ID.String(), "error", clearErr.Error())
+			} else {
+				result.Error = errors.Join(result.Error, clearErr)
+			}
 		}
 		cleanupDone()
 	}
@@ -252,6 +268,18 @@ func (e *Engine) finalize(
 			HostID:    txn.HostID,
 			Timestamp: now,
 			Data:      api.RolledBackData{Source: source, RuleID: txn.RuleID},
+		})
+	case api.StatusRefused:
+		detail := ""
+		if len(steps) > 0 {
+			detail = steps[0].Detail
+		}
+		e.publish(ctx, api.Event{
+			Kind:      api.Refused,
+			TxnID:     &txn.ID,
+			HostID:    txn.HostID,
+			Timestamp: now,
+			Data:      api.RefusedData{RuleID: txn.RuleID, Detail: detail},
 		})
 	case api.StatusStaged:
 		e.publish(ctx, api.Event{

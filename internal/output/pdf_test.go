@@ -122,7 +122,7 @@ func TestPDFRemediationWriter_PreservesRawStatus(t *testing.T) {
 	// is preserved so auditors can distinguish rolled_back from
 	// partially_applied.
 	rules := []*api.Rule{
-		{ID: "r1"}, {ID: "r2"}, {ID: "r3"}, {ID: "r4"},
+		{ID: "r1"}, {ID: "r2"}, {ID: "r3"}, {ID: "r4"}, {ID: "r5"},
 	}
 	result := &api.RemediationResult{
 		Transactions: []api.TransactionResult{
@@ -130,6 +130,7 @@ func TestPDFRemediationWriter_PreservesRawStatus(t *testing.T) {
 			{Status: api.StatusRolledBack},
 			{Status: api.StatusErrored, Error: errors.New("boom")},
 			{Status: api.StatusPartiallyApplied},
+			{Status: api.StatusRefused, HostUnchanged: true},
 		},
 	}
 	var buf bytes.Buffer
@@ -139,8 +140,8 @@ func TestPDFRemediationWriter_PreservesRawStatus(t *testing.T) {
 	body := buf.String()
 	for _, want := range []string{
 		"kensa remediation report",
-		"committed", "rolled_back", "errored", "partially_applied",
-		"1 committed, 0 staged, 1 rolled_back, 1 partially_applied, 1 errors",
+		"committed", "rolled_back", "errored", "partially_applied", "refused",
+		"1 committed, 0 staged, 1 rolled_back, 1 refused, 1 partially_applied, 1 errors",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("remediation PDF missing %q", want)

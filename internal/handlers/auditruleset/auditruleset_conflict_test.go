@@ -2,6 +2,7 @@ package auditruleset_test
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -31,6 +32,41 @@ func measuredHost(tp *engine.FakeTransport, lines ...string) {
 		}
 	}
 	tp.Results[check.AuditTargetProbe(lines)] = &api.CommandResult{Stdout: out}
+}
+
+// applyOutcome reads what Apply returned. A refusal is a nil StepResult and
+// an error wrapping api.ErrRefused; it reports refused and the reason with
+// the sentinel's suffix removed. Any other error, or a StepResult that did
+// not succeed, fails the test.
+func applyOutcome(t *testing.T, res *api.StepResult, err error) (refused bool, reason string) {
+	t.Helper()
+	if err != nil {
+		if !errors.Is(err, api.ErrRefused) {
+			t.Fatalf("Apply: %v", err)
+		}
+		if res != nil {
+			t.Fatalf("Apply refused but returned a StepResult: %+v", res)
+		}
+		return true, strings.TrimSuffix(err.Error(), ": "+api.ErrRefused.Error())
+	}
+	if res == nil {
+		t.Fatal("Apply returned neither a StepResult nor an error")
+	}
+	if !res.Success {
+		t.Fatalf("Apply failed without refusing: %+v", res)
+	}
+	return false, res.Detail
+}
+
+// mustRefuse fails the test unless Apply refused before any change, and
+// returns the refusal reason.
+func mustRefuse(t *testing.T, res *api.StepResult, err error) string {
+	t.Helper()
+	refused, reason := applyOutcome(t, res, err)
+	if !refused {
+		t.Fatalf("Apply succeeded, want a refusal: %s", reason)
+	}
+	return reason
 }
 
 // assertNotWritten fails when Apply wrote or loaded the drop-in. The write
@@ -67,15 +103,13 @@ func TestApply_RefusesCrossFileDuplicate(t *testing.T) {
 		measuredHost(tp, rule, c.onDisk)
 		res, err := auditruleset.New().Apply(context.Background(), tp,
 			api.Params{"rule": rule, "persist_file": auditPath}, nil)
-		if err != nil {
-			t.Fatalf("Apply: %v", err)
-		}
-		if res.Success == c.refuse {
-			t.Errorf("against %q: Success=%v, want refuse=%v (detail %q)", c.onDisk, res.Success, c.refuse, res.Detail)
+		refused, detail := applyOutcome(t, res, err)
+		if refused != c.refuse {
+			t.Errorf("against %q: refused=%v, want %v (detail %q)", c.onDisk, refused, c.refuse, detail)
 		}
 		if c.refuse {
-			if !strings.Contains(res.Detail, "conflict") || !strings.Contains(res.Detail, "same kernel rule") {
-				t.Errorf("conflict detail should explain the duplicate; got %q", res.Detail)
+			if !strings.Contains(detail, "conflict") || !strings.Contains(detail, "same kernel rule") {
+				t.Errorf("conflict detail should explain the duplicate; got %q", detail)
 			}
 			assertNotWritten(t, tp)
 		}
@@ -103,11 +137,9 @@ func TestApply_SyscallDuplicateNeedsTheSameKey(t *testing.T) {
 		measuredHost(tp, c.rule, onDisk)
 		res, err := auditruleset.New().Apply(context.Background(), tp,
 			api.Params{"rule": c.rule, "persist_file": auditPath}, nil)
-		if err != nil {
-			t.Fatalf("Apply: %v", err)
-		}
-		if res.Success == c.refuse {
-			t.Errorf("%q: Success=%v, want refuse=%v (detail %q)", c.rule, res.Success, c.refuse, res.Detail)
+		refused, detail := applyOutcome(t, res, err)
+		if refused != c.refuse {
+			t.Errorf("%q: refused=%v, want %v (detail %q)", c.rule, refused, c.refuse, detail)
 		}
 	}
 }
@@ -123,20 +155,17 @@ func TestApply_SyscallDuplicateNeedsTheSameKey(t *testing.T) {
 func TestApply_GuardFailsClosed(t *testing.T) {
 	t.Run("auditnl-rule-set/AC-09", func(t *testing.T) {
 		const rule = "-a always,exit -F arch=b64 -S chown -F auid>=1000 -k perm_mod"
-		apply := func(tp *engine.FakeTransport) *api.StepResult {
+		apply := func(tp *engine.FakeTransport) (refused bool, reason string) {
 			t.Helper()
 			res, err := auditruleset.New().Apply(context.Background(), tp,
 				api.Params{"rule": rule, "persist_file": auditPath}, nil)
-			if err != nil {
-				t.Fatalf("Apply: %v", err)
-			}
-			return res
+			return applyOutcome(t, res, err)
 		}
 		// Unreadable rules.d (grep exit 2, as for a non-root reader).
 		tp := engine.NewFakeTransport()
 		tp.Results[scanCmd] = &api.CommandResult{ExitCode: 2, Stderr: "Permission denied"}
-		if res := apply(tp); res.Success || !strings.Contains(res.Detail, "cannot read /etc/audit/rules.d") {
-			t.Errorf("unreadable rules.d: %+v", res)
+		if refused, reason := apply(tp); !refused || !strings.Contains(reason, "cannot read /etc/audit/rules.d") {
+			t.Errorf("unreadable rules.d: refused=%v reason=%q", refused, reason)
 		}
 		assertNotWritten(t, tp)
 		// A host-facts probe that fails.
@@ -144,15 +173,15 @@ func TestApply_GuardFailsClosed(t *testing.T) {
 		tp = engine.NewFakeTransport()
 		tp.Results[scanCmd] = &api.CommandResult{Stdout: onDisk + "\n"}
 		tp.Results[check.AuditTargetProbe([]string{rule, onDisk})] = &api.CommandResult{ExitCode: 1}
-		if res := apply(tp); res.Success || !strings.Contains(res.Detail, "host facts") {
-			t.Errorf("failed probe: %+v", res)
+		if refused, reason := apply(tp); !refused || !strings.Contains(reason, "host facts") {
+			t.Errorf("failed probe: refused=%v reason=%q", refused, reason)
 		}
 		assertNotWritten(t, tp)
 		// Unreadable target drop-in.
 		tp = engine.NewFakeTransport()
 		tp.Results[shellcapture.ExistenceReadCmd("-e", "'"+auditPath+"'", "__KENSA_ABSENT__")] = &api.CommandResult{ExitCode: 1, Stderr: "Input/output error"}
-		if res := apply(tp); res.Success || !strings.Contains(res.Detail, "cannot read "+auditPath) {
-			t.Errorf("unreadable drop-in: %+v", res)
+		if refused, reason := apply(tp); !refused || !strings.Contains(reason, "cannot read "+auditPath) {
+			t.Errorf("unreadable drop-in: refused=%v reason=%q", refused, reason)
 		}
 		// An unresolved pair: the same syscall rule with auid written as a
 		// name only a directory service knows. Refused, with the reason.
@@ -163,16 +192,14 @@ func TestApply_GuardFailsClosed(t *testing.T) {
 		measuredHost(tp, numeric, named)
 		res, err := auditruleset.New().Apply(context.Background(), tp,
 			api.Params{"rule": numeric, "persist_file": auditPath}, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if res.Success || !strings.Contains(res.Detail, "cannot show") {
-			t.Errorf("unresolved pair: %+v", res)
+		refused, reason := applyOutcome(t, res, err)
+		if !refused || !strings.Contains(reason, "cannot show") {
+			t.Errorf("unresolved pair: refused=%v reason=%q", refused, reason)
 		}
 		// No rules.d lines at all: nothing to collide with.
 		tp = engine.NewFakeTransport()
-		if res := apply(tp); !res.Success {
-			t.Errorf("empty rules.d: %+v", res)
+		if refused, reason := apply(tp); refused {
+			t.Errorf("empty rules.d: refused: %q", reason)
 		}
 		// Two lines of one rule that alias each other are refused even with
 		// nothing on disk.
@@ -182,11 +209,9 @@ func TestApply_GuardFailsClosed(t *testing.T) {
 		measuredHost(tp, auditnl.RuleLines(twoWays)...)
 		res, err = auditruleset.New().Apply(context.Background(), tp,
 			api.Params{"rule": twoWays, "persist_file": auditPath}, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if res.Success || !strings.Contains(res.Detail, "in this rule build the same kernel rule") {
-			t.Errorf("self-aliasing rule: %+v", res)
+		refused, reason = applyOutcome(t, res, err)
+		if !refused || !strings.Contains(reason, "in this rule build the same kernel rule") {
+			t.Errorf("self-aliasing rule: refused=%v reason=%q", refused, reason)
 		}
 		assertNotWritten(t, tp)
 		// An attached flag in rules.d reaches the comparison.
@@ -194,8 +219,8 @@ func TestApply_GuardFailsClosed(t *testing.T) {
 		const attached = "-aalways,exit -Farch=b64 -Schown -Fauid>=1000 -kperm_mod"
 		tp.Results[scanCmd] = &api.CommandResult{Stdout: attached + "\n"}
 		measuredHost(tp, rule, attached)
-		if res := apply(tp); res.Success || !strings.Contains(res.Detail, "same kernel rule") {
-			t.Errorf("attached-flag duplicate: %+v", res)
+		if refused, reason := apply(tp); !refused || !strings.Contains(reason, "same kernel rule") {
+			t.Errorf("attached-flag duplicate: refused=%v reason=%q", refused, reason)
 		}
 	})
 }

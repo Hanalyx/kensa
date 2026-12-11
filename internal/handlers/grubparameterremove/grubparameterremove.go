@@ -52,8 +52,10 @@ func (h *Handler) Capturable() bool { return false }
 //
 // On success the removal is staged on a one-shot trial and is PENDING until the
 // operator reboots. Returns an error for a malformed rule (bad params or an
-// off-allowlist key — deterministic, host untouched); returns a StepResult with
-// Success=false for a runtime refusal/failure (non-armable host, arm failure).
+// off-allowlist key — deterministic, host untouched). On a host the guard
+// cannot arm on, returns no StepResult and an error wrapping [api.ErrRefused]:
+// only the read-only CheckArmable probes ran. Returns a StepResult with
+// Success=false for a confirm-unit install or arm failure.
 func (h *Handler) Apply(ctx context.Context, transport api.Transport, params api.Params, _ *api.PreState) (*api.StepResult, error) {
 	key, err := decodeParams(params)
 	if err != nil {
@@ -72,10 +74,8 @@ func (h *Handler) Apply(ctx context.Context, transport api.Transport, params api
 		return nil, fmt.Errorf("grub_parameter_remove: arm-ability probe: %w", err)
 	}
 	if !dec.Armable {
-		return &api.StepResult{
-			Success: false,
-			Detail:  fmt.Sprintf("grub_parameter_remove: refusing to arm on this host: %v", dec.Refusals),
-		}, nil
+		// A refusal before any change: CheckArmable only reads the host.
+		return nil, fmt.Errorf("grub_parameter_remove: refusing to arm on this host: %v: %w", dec.Refusals, api.ErrRefused)
 	}
 
 	// Install the confirm unit FIRST, then arm the one-shot. Fail-safe ordering:

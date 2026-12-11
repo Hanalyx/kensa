@@ -41,8 +41,9 @@ func errorOutcome(base api.RuleOutcome, detail string, err error) api.RuleOutcom
 //
 // A pass needs proof that the host is correct now: a commit the engine
 // reports as Verified. A fail needs proof that it is not: a failing check
-// before the transaction, and a host the transaction left unchanged or
-// only staged. Everything else is an error, because the verdict is not
+// before the transaction, and a host the transaction left unchanged
+// (rolled back, refused before any change, or stopped before any apply)
+// or only staged. Everything else is an error, because the verdict is not
 // known.
 func transactionOutcome(base api.RuleOutcome, txr *api.TransactionResult, preFailed bool, detail string, preEvidence []api.CheckEvidence) api.RuleOutcome {
 	switch {
@@ -55,7 +56,7 @@ func transactionOutcome(base api.RuleOutcome, txr *api.TransactionResult, preFai
 		why := unverifiedReason(txr)
 		return errorOutcome(base, why, fmt.Errorf("%w: %s", errUnverified, why))
 	case preFailed && txr.Status == api.StatusStaged,
-		preFailed && txr.HostUnchanged && (txr.Status == api.StatusRolledBack || txr.Status == api.StatusErrored):
+		preFailed && txr.HostUnchanged && (txr.Status == api.StatusRolledBack || txr.Status == api.StatusRefused || txr.Status == api.StatusErrored):
 		o := base
 		o.Status = api.ComplianceFail
 		o.Detail = detail
@@ -63,7 +64,15 @@ func transactionOutcome(base api.RuleOutcome, txr *api.TransactionResult, preFai
 		return o
 	}
 	err := txr.Error
-	if err == nil {
+	switch {
+	case err != nil:
+	case txr.Status == api.StatusRefused:
+		// The host is unchanged, but no check stands behind a fail. The
+		// detail says so beside the refusal, so a row shows why it is an
+		// error.
+		err = errRefusedUnchecked
+		detail = refusedUncheckedDetail(detail)
+	default:
 		err = fmt.Errorf("remediation ended %s without proof of the host's state", txr.Status)
 	}
 	return errorOutcome(base, detail, err)
@@ -82,10 +91,25 @@ func unverifiedReason(txr *api.TransactionResult) string {
 	return "the rule's check did not run after apply"
 }
 
+// errRefusedUnchecked is the error of a refusal whose rule check could not
+// run before it.
+var errRefusedUnchecked = errors.New("the remediation was refused before any change, but the rule's check could not run before it, so the verdict is not known")
+
+// refusedUncheckedDetail is the Detail of a refusal whose rule check could
+// not run before it: the refusal, then why the verdict is an error.
+func refusedUncheckedDetail(reason string) string {
+	const why = "verdict not known: the rule's check could not run before the change"
+	if reason == "" {
+		return why
+	}
+	return reason + "; " + why
+}
+
 // progressOf is the progress update for a rule's verdict, so the live rows
 // and their tally say what the outcome says: FIXED only for a verified
-// commit, STAGED for a staged change, FAIL for a fail, ERROR for an error
-// and SKIP for a skip. index is the rule's 0-based position. txr is the
+// commit, STAGED for a staged change, REFUSED for a change refused before
+// it was made, FAIL for another fail, ERROR for an error and SKIP for a
+// skip. index is the rule's 0-based position. txr is the
 // rule's transaction, or nil when the engine did not run.
 func progressOf(ruleID string, index, total int, o api.RuleOutcome, txr *api.TransactionResult) progress.Update {
 	u := progress.Update{Kind: progress.RuleChecked, RuleID: ruleID, Index: index + 1, Total: total, Detail: o.Detail}
@@ -100,6 +124,7 @@ func progressOf(ruleID string, index, total int, o api.RuleOutcome, txr *api.Tra
 	default:
 		u.Errored = true
 	}
+	u.Refused = o.Status != api.CompliancePass && o.Status != api.ComplianceSkipped && txr != nil && txr.Status == api.StatusRefused
 	return u
 }
 

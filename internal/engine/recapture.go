@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"time"
@@ -111,6 +112,36 @@ func postMatchesPre(pre, post []api.PreState, stepIndex int) (matched, observed 
 	return reflect.DeepEqual(prState.Data, poState.Data), true
 }
 
+// refusalReadBackMatches is postMatchesPre for a refusal's confirming
+// read-back, compared as ExecutePlan's staleness check compares a plan's
+// pre-state with a fresh capture: by JSON encoding. A plan's pre-states may
+// have gone through JSON (a list of strings comes back as a list of
+// interfaces), and a read-back that passed the staleness check must not be
+// reported as differing here.
+func refusalReadBackMatches(pre, post []api.PreState, stepIndex int) (matched, observed bool) {
+	prState := findState(pre, stepIndex)
+	poState := findState(post, stepIndex)
+	if prState == nil || poState == nil {
+		return false, false
+	}
+	if v, ok := poState.Data[postStateUnobservedKey]; ok && v == "unobserved" {
+		return false, false
+	}
+	return sameStateData(prState.Data, poState.Data), true
+}
+
+// sameStateData reports whether two captured states are equal, directly or
+// by JSON encoding. The encoding tells an invalid UTF-8 byte from U+FFFD:
+// it writes the first as the escape \ufffd and the second as the character.
+func sameStateData(pre, post map[string]interface{}) bool {
+	if reflect.DeepEqual(pre, post) {
+		return true
+	}
+	a, err1 := json.Marshal(pre)
+	b, err2 := json.Marshal(post)
+	return err1 == nil && err2 == nil && string(a) == string(b)
+}
+
 func findState(states []api.PreState, stepIndex int) *api.PreState {
 	for i := range states {
 		if states[i].StepIndex == stepIndex {
@@ -118,4 +149,18 @@ func findState(states []api.PreState, stepIndex int) *api.PreState {
 		}
 	}
 	return nil
+}
+
+// postStates returns the post-states a refusal's confirmation already read
+// back, or reads them now.
+func (e *Engine) postStates(ctx context.Context, transport api.Transport, txn *api.Transaction) []api.PreState {
+	if x := executionOf(ctx); x != nil {
+		x.mu.Lock()
+		post := x.refusalPost
+		x.mu.Unlock()
+		if post != nil {
+			return post
+		}
+	}
+	return e.recapture(ctx, transport, txn)
 }

@@ -92,6 +92,14 @@ type Update struct {
 	// OK=false; Staged renders as STAGED (distinct from FAIL — a reboot loads
 	// the change). Only meaningful for the remediate path.
 	Staged bool
+	// Refused marks a remediation whose handler refused before changing
+	// anything (status refused); the host is unchanged. It is set beside
+	// the verdict, not instead of it: a refusal after a failing check is a
+	// fail and renders as REFUSED, and one after a check that could not run
+	// is Errored and renders as ERROR. Either way the tally counts it in its
+	// verdict's bucket and names it as a refusal, and Detail gives the
+	// reason. Only meaningful for the remediate path.
+	Refused bool
 	// Detail is an optional human-readable note (a refusal reason, a probe
 	// name, an error summary).
 	Detail string

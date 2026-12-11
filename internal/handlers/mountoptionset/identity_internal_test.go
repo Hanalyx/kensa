@@ -41,11 +41,8 @@ func TestApplyKernel_FstabIdentityRefusesBeforeRewrite(t *testing.T) {
 			f.Files[fstabPath] = before
 			res, err := New().Apply(context.Background(), f,
 				api.Params{"mount_point": "/tmp", "options": []interface{}{"nodev"}}, nil)
-			if err != nil {
-				t.Fatalf("Apply: %v", err)
-			}
-			if res.Success || f.Files[fstabPath] != before || len(f.Runs) != 0 {
-				t.Fatalf("Apply must refuse before rewriting or remounting: success=%v fstab=%q runs=%v", res.Success, f.Files[fstabPath], f.Runs)
+			if res != nil || !errors.Is(err, api.ErrRefused) || f.Files[fstabPath] != before || len(f.Runs) != 0 {
+				t.Fatalf("Apply must refuse before rewriting or remounting: res=%+v err=%v fstab=%q runs=%v", res, err, f.Files[fstabPath], f.Runs)
 			}
 		})
 	}

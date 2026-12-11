@@ -1,6 +1,6 @@
 spec:
   id: remediation-outcome
-  version: 0.3.0
+  version: 0.4.0
   status: draft
   tier: 1
   context:
@@ -38,9 +38,9 @@ spec:
     - id: C-02
       description: A pass needs proof the host is correct now, which is an already-compliant check or a
         committed transaction with Verified true. A fail needs a check that ran before the transaction and
-        failed, and a host the transaction left unchanged (rolled back, or errored before any apply,
-        including a rollback demoted to errored by a signing or persistence failure) or staged until a
-        reboot. Only a pass is checked again. When a later rule may have changed the host, the check of
+        failed, and a host the transaction left unchanged (rolled back, refused before any change, or
+        errored before any apply, including a rollback demoted to errored by a signing or persistence
+        failure) or staged until a reboot. Only a pass is checked again. When a later rule may have changed the host, the check of
         each pass decided before that rule runs again after the last rule; a pass whose check now fails
         becomes fail, and one whose check cannot run becomes error. A fail, error or skip reflects the
         host when its own rule ran. Every other result is an error, with Err non-nil exactly then. A
@@ -64,7 +64,8 @@ spec:
         a later rule counts as failed after a later rule, and a revised row prints the outcome's Detail. A
         row with no outcome counts as an error. The live progress rows and their tally follow the verdict;
         a revised rule is streamed as a second row, and the tally counts the rule once, by its latest
-        outcome.
+        outcome. A refusal counts in its verdict's bucket, fail or error, and the tally names it there as
+        refused with the host unchanged; a refusal row prints the outcome's Detail.
       type: technical
       enforcement: error
     - id: C-05
@@ -108,22 +109,26 @@ spec:
           - committed and verified with a cleanup error
           - staged
           - rolled_back with and without HostUnchanged
+          - refused, with the handler's reason as its step Detail
           - errored with and without HostUnchanged
           - rollback_failed
           - partially_applied
           - recovered
       expected_output:
         pass: verified commits
-        fail: staged, unchanged rolled_back and unchanged errored, only after a failing pre-check, with
-          the pre-check evidence
-        error: everything else, with Err naming an unverified commit or carrying the transaction error
+        fail: staged, unchanged rolled_back, refused and unchanged errored, only after a failing
+          pre-check, with the pre-check evidence; a refused fail has the refusal reason as its Detail
+        error: everything else, with Err naming an unverified commit, carrying the transaction error, or,
+          for a refusal after a pre-check that could not run, saying the verdict is not known, and that
+          refusal's Detail giving the refusal reason and then the verdict-not-known reason
       references_constraints:
         - C-01
         - C-02
       priority: critical
     - id: AC-03
       description: Runner with the real engine. A verified commit is a pass; with the re-check disabled
-        the same commit is an error.
+        the same commit is an error. A handler that refuses before any change gives a refused
+        transaction and a fail.
       inputs:
         engine: real engine, fake handler
         post_apply_recheck:
@@ -132,6 +137,9 @@ spec:
       expected_output:
         enabled: Verified true, outcome pass
         disabled: Verified false, outcome error, detail says the check did not run after apply
+        refused: status refused with HostUnchanged, outcome fail with the refusal as its Detail and the
+          pre-check evidence, a REFUSED live row with the reason, counted once among the failures and named
+          as refused
       references_constraints:
         - C-02
         - C-03
@@ -183,6 +191,7 @@ spec:
           - already compliant
           - staged
           - rolled back
+          - refused, fail verdict, and refused with an error verdict
           - errored, host unchanged, fail verdict
           - unverified commit
           - rollback_failed
@@ -194,10 +203,13 @@ spec:
           - a verified commit revised to error
           - a transaction with no outcome
       expected_output:
-        tally: 1 applied, 1 already-compliant, 1 staged (reboot required), 1 rolled_back, 1 stopped (host
-          unchanged), 2 failed after a later rule, 6 errors, 1 skipped
+        tally: 1 applied, 1 already-compliant, 1 staged (reboot required), 1 rolled_back, 1 refused (host
+          unchanged), 1 stopped (host unchanged), 2 failed after a later rule, 7 errors (1 refused, host
+          unchanged), 1 skipped
         revised_rows: fail applied, fail already-compliant and error applied, each followed by the
           revision Detail
+        refused_rows: fail refused and error refused, each followed by its Detail; the error row's Detail
+          says the verdict is not known
         rows: each row names its verdict first, such as error applied (unverified) and skipped
           platform_not_applicable; a row with no outcome reads no verdict
       references_constraints:
@@ -260,12 +272,17 @@ spec:
           - verified and unverified commits
           - staged
           - rolled_back and errored with the host unchanged
+          - refused
           - errored with the host changed, rollback_failed, partially_applied, recovered
-          - a rollback after a pre-check that could not run
+          - a rollback and a refusal after a pre-check that could not run
           - a second row for a rule already counted
       expected_output:
-        rows: FIXED only for the verified commit, STAGED, FAIL for the unchanged fails, ERROR otherwise
-        tally: each rule counted once, a revised rule in its new bucket only
+        rows: FIXED only for the verified commit, STAGED, REFUSED with the reason for a refusal after a
+          failing pre-check, FAIL for the other unchanged fails, ERROR otherwise, and an ERROR row for a
+          refusal after a pre-check that could not run gives the reason and that the verdict is not known
+        tally: each rule counted once, a revised rule in its new bucket only; a refusal counts as failed
+          or errored and is named there, such as 1 failed (1 refused, host unchanged) or 1 errored (1
+          refused, host unchanged)
       references_constraints:
         - C-04
       priority: critical

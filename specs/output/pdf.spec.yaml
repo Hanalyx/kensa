@@ -1,6 +1,6 @@
 spec:
     id: output-pdf
-    version: 0.1.0
+    version: 0.1.1
     status: draft
     tier: 3
 
@@ -119,7 +119,7 @@ spec:
         - id: C-06
           description: |
               pdfRemediationWriter MUST preserve the raw API status
-              vocabulary (committed / rolled_back /
+              vocabulary (committed / rolled_back / refused /
               partially_applied / errored) so auditors of a
               remediation run can distinguish a rolled-back
               transaction from a partially-applied one.

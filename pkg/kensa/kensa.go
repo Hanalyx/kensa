@@ -353,6 +353,9 @@ type MemberNotRestored struct {
 //     with the command that finishes it, whatever its status;
 //   - a rollback_failed status that none of the above explains.
 //
+// A refused member gets no step line: its one step declined before
+// changing anything.
+//
 // An errored member that records no step gets no step or marker line: its
 // run stopped before any step ran, or, in a legacy record, it is a demoted
 // recovery whose marker is then not named. Only an unfinished run names it
@@ -424,7 +427,13 @@ func (s *Service) MembersNotRestored(ctx context.Context, sessID uuid.UUID, plan
 
 // recordLines states, for member m, each step and pre-state marker its
 // record shows may have changed the host and is not known to be restored.
+// A refused member's step declined before changing anything, so it gets
+// no line (for a step Kensa cannot capture, that rests on the handler, as
+// the transaction's HostUnchanged does).
 func (s *Service) recordLines(ctx context.Context, m store.MemberRecord) ([]string, error) {
+	if m.Status == string(api.StatusRefused) {
+		return nil, nil
+	}
 	restored, err := s.store.RestoredSteps(ctx, m.Ref.TxnID)
 	if err != nil {
 		return nil, err

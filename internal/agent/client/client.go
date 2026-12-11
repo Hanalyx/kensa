@@ -77,13 +77,28 @@ type AgentError struct {
 	Retryable bool
 }
 
+// CodeRefused is the Error code the agent sends when a handler's Apply
+// refused before any change (an error wrapping api.ErrRefused). Detail is
+// the handler's reason, without any prefix.
+const CodeRefused = "refused"
+
 func (e *AgentError) Error() string {
+	if e.Code == CodeRefused {
+		// The same text a refusal has in shell mode, so the engine records
+		// the same step Detail in both modes.
+		return e.Detail + ": " + api.ErrRefused.Error()
+	}
 	return fmt.Sprintf("agent error: code=%s detail=%s retryable=%v", e.Code, e.Detail, e.Retryable)
 }
 
-// Unwrap lets errors.Is(err, ErrAgent) succeed for any
-// *AgentError.
-func (e *AgentError) Unwrap() error { return ErrAgent }
+// Unwrap lets errors.Is(err, ErrAgent) succeed for any *AgentError, and
+// errors.Is(err, api.ErrRefused) for a refusal.
+func (e *AgentError) Unwrap() []error {
+	if e.Code == CodeRefused {
+		return []error{ErrAgent, api.ErrRefused}
+	}
+	return []error{ErrAgent}
+}
 
 // pendingResponse is the channel a request method waits on
 // for its Response. Closed by the reader goroutine on Close.

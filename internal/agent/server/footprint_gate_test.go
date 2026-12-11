@@ -56,6 +56,23 @@ func (h *fakeFootprintHandler) CapturedFootprint(_ *api.PreState) (*footprint.Fo
 	return f, nil
 }
 
+// refusalDetail fails the test unless resp is a refusal: no StepResult and an
+// envelope Error with code "refused". It returns the error's detail.
+func refusalDetail(t *testing.T, resp *wirev1.Response) string {
+	t.Helper()
+	if sr := resp.GetApplyResp().GetStepResult(); sr != nil {
+		t.Fatalf("refusal must carry no StepResult; resp=%+v", resp)
+	}
+	if code := resp.GetError().GetCode(); code != "refused" {
+		t.Fatalf("error code = %q, want \"refused\"; resp=%+v", code, resp)
+	}
+	detail := resp.GetError().GetDetail()
+	if strings.HasPrefix(detail, "Apply(") {
+		t.Errorf("detail = %q, want the bare reason with no Apply( prefix", detail)
+	}
+	return detail
+}
+
 // applyWithPreState sends an ApplyRequest carrying a (minimal) pre-state, so
 // the opt-in gate/probe — which fire only when pre != nil — engage.
 func applyWithPreState(t *testing.T, mechanism string) *wirev1.Response {
@@ -122,20 +139,13 @@ func TestDispatchApply_RefusesImmutableCaptured(t *testing.T) {
 	immutableProbe = func(p string) (bool, error) { return p == h.declarePath, nil }
 	defer func() { immutableProbe = orig }()
 
-	resp := applyWithPreState(t, h.name)
-	sr := resp.GetApplyResp().GetStepResult()
-	if sr == nil {
-		t.Fatalf("no StepResult; resp=%+v", resp)
-	}
-	if sr.GetSuccess() {
-		t.Errorf("probe should have refused an immutable captured resource; detail=%q", sr.GetDetail())
-	}
-	if !strings.Contains(sr.GetDetail(), "restorability gate") {
-		t.Errorf("detail = %q, want a restorability-gate message", sr.GetDetail())
+	detail := refusalDetail(t, applyWithPreState(t, h.name))
+	if !strings.Contains(detail, "restorability gate") {
+		t.Errorf("detail = %q, want a restorability-gate message", detail)
 	}
 	// The message names each resource with its own reason.
-	if !strings.Contains(sr.GetDetail(), h.declarePath+": immutable (chattr +i)") {
-		t.Errorf("detail = %q, want the path named with its reason", sr.GetDetail())
+	if !strings.Contains(detail, h.declarePath+": immutable (chattr +i)") {
+		t.Errorf("detail = %q, want the path named with its reason", detail)
 	}
 	if h.applyCalled {
 		t.Error("Apply must NOT run when the probe refuses (no mutation before refusal)")
@@ -161,15 +171,9 @@ func TestDispatchApply_FootprintErrorRefusesBeforeApply(t *testing.T) {
 	immutableProbe = func(string) (bool, error) { return false, nil }
 	defer func() { immutableProbe = orig }()
 
-	sr := applyWithPreState(t, h.name).GetApplyResp().GetStepResult()
-	if sr == nil {
-		t.Fatal("no StepResult")
-	}
-	if sr.GetSuccess() {
-		t.Errorf("a footprint error must refuse; detail=%q", sr.GetDetail())
-	}
-	if !strings.Contains(sr.GetDetail(), "restorability gate") || !strings.Contains(sr.GetDetail(), "pre-state has no path") {
-		t.Errorf("detail = %q, want a restorability-gate refusal naming the error", sr.GetDetail())
+	detail := refusalDetail(t, applyWithPreState(t, h.name))
+	if !strings.Contains(detail, "restorability gate") || !strings.Contains(detail, "pre-state has no path") {
+		t.Errorf("detail = %q, want a restorability-gate refusal naming the error", detail)
 	}
 	if h.applyCalled {
 		t.Error("Apply must NOT run when the captured footprint cannot be built")

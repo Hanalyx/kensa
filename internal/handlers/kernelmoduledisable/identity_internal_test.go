@@ -41,11 +41,8 @@ func TestApplyKernel_DropinIdentityRefusesBeforeWrite(t *testing.T) {
 			f := kernelio.NewFakeSysctl()
 			f.Files[dropin] = "# admin\n"
 			res, err := New().Apply(context.Background(), f, api.Params{"name": "usb-storage"}, nil)
-			if err != nil {
-				t.Fatalf("Apply: %v", err)
-			}
-			if res.Success {
-				t.Fatalf("Apply must refuse; detail: %s", res.Detail)
+			if res != nil || !errors.Is(err, api.ErrRefused) {
+				t.Fatalf("Apply must refuse before any change: res=%+v err=%v", res, err)
 			}
 			if f.Files[dropin] != "# admin\n" || len(f.DeletedModules) != 0 {
 				t.Fatalf("refusal must come before any change: file=%q unloaded=%v", f.Files[dropin], f.DeletedModules)

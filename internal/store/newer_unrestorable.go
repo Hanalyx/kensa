@@ -60,10 +60,20 @@ func hostUnrestorableIn() string {
 	return "('" + strings.Join(HostUnrestorableMechanisms, "', '") + "')"
 }
 
+// notRefusedStep is the SQL test, on steps aliased s, that the step's
+// transaction is not refused. A refused transaction's one step declined
+// before changing anything: for a step Kensa captures, the engine read its
+// state back and found it equal to the captured pre-state; for one it
+// cannot capture (the grub mechanisms), the record rests on the handler
+// refusing before any change, as the transaction's HostUnchanged does. So
+// its step is never counted as a change that may stay on the host.
+const notRefusedStep = `NOT EXISTS (SELECT 1 FROM transactions rt WHERE rt.id = s.transaction_id AND rt.status = 'refused')`
+
 // unrestorableStep is the SQL test, on steps aliased s, for a step Kensa
-// cannot restore that runs on the host.
+// cannot restore that runs on the host, of a transaction that is not
+// refused.
 func unrestorableStep() string {
-	return `s.capturable = 0 AND s.mechanism IN ` + hostUnrestorableIn()
+	return `s.capturable = 0 AND s.mechanism IN ` + hostUnrestorableIn() + ` AND ` + notRefusedStep
 }
 
 // unrestorableMarker is the SQL test, on pre_states aliased p of a
@@ -79,13 +89,14 @@ func unrestorableMarker() string {
 }
 
 // writtenStep is the SQL test, on steps aliased s, for a capturable step
-// recorded as failed that no rollback_events row records as restored. A
-// manual rollback that restores a step its run's safety record left
-// pending writes such a row; a run's own rollback does not restore a
-// failed apply.
+// recorded as failed that no rollback_events row records as restored, of a
+// transaction that is not refused. A manual rollback that restores a step
+// its run's safety record left pending writes such a row; a run's own
+// rollback does not restore a failed apply.
 const writtenStep = `s.capturable = 1 AND s.success = 0
 	AND NOT EXISTS (SELECT 1 FROM rollback_events r
-	                 WHERE r.transaction_id = s.transaction_id AND r.step_index = s.step_index AND r.success = 1)`
+	                 WHERE r.transaction_id = s.transaction_id AND r.step_index = s.step_index AND r.success = 1)
+	AND ` + notRefusedStep
 
 // NewerUnrestorableOn returns the transactions that match keys (see
 // [HostKeys]), other than target, that started after target, or cannot be
@@ -103,10 +114,11 @@ const writtenStep = `s.capturable = 1 AND s.success = 0
 //   - a capturable step recorded as failed that no rollback restored (see
 //     [WrittenStep]).
 //
-// The status of such a transaction does not matter: no rollback, its run's
-// own or a manual one, undoes those steps, so their effect may stay on the
-// host whatever the transaction's status says. Keys that match every host
-// match every transaction.
+// Apart from refused, the status of such a transaction does not matter: no
+// rollback, its run's own or a manual one, undoes those steps, so their
+// effect may stay on the host whatever the transaction's status says. A
+// refused transaction's step changed nothing, so it is never returned for
+// its step. Keys that match every host match every transaction.
 //
 // Restoring target's pre-state can write over that effect. Which of these
 // a rollback of target must answer for is decided by the caller, from the

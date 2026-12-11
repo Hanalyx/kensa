@@ -379,6 +379,7 @@ func (e *Engine) executePrepared(ctx context.Context, tr api.Transport, txn *api
 		return e.finalize(ctx, tr, txn, start, rollbackStatus(rb, txn, steps), steps, pre, validators, rechecked, rb)
 	}
 	rb := e.rollback(ctx, tr, steps, pre, "inline")
+	refused := e.confirmRefusal(ctx, tr, txn, steps, pre, rb)
 	remaining := x.resolution()
 	if armed && len(remaining.DeadmanLegs) > 0 && (remaining.QuiescenceUnknown || remaining.Unrestorable || len(remaining.Pending) > 0) {
 		x.retainTimer(pre, fmt.Errorf("deadman remains armed: admitted work is unrestored or uncertain"))
@@ -386,6 +387,9 @@ func (e *Engine) executePrepared(ctx context.Context, tr api.Transport, txn *api
 		_, _ = cancelDeadman()
 	}
 	status := rollbackStatus(rb, txn, steps)
+	if refused {
+		status = api.StatusRefused
+	}
 	if len(steps) == 0 {
 		status = api.StatusErrored
 		x.issue(ctx.Err())

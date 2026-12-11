@@ -126,9 +126,9 @@ func (h *Handler) applyKernel(ctx context.Context, mt kernelio.ModuleTransport, 
 	// carries none of its ACLs, extended attributes or other hard links.
 	// Refuse before any change when that would lose part of its identity.
 	if reason, err := identityLoss(path); err != nil {
-		return &api.StepResult{Success: false, Detail: fmt.Sprintf("kernel_module_disable: refusing: cannot read the hard links and extended attributes of %s, so rollback could not be sure to restore it: %v", path, err)}, nil
+		return nil, fmt.Errorf("kernel_module_disable: refusing: cannot read the hard links and extended attributes of %s, so rollback could not be sure to restore it: %v: %w", path, err, api.ErrRefused)
 	} else if reason != "" {
-		return &api.StepResult{Success: false, Detail: fmt.Sprintf("kernel_module_disable: refusing: %s %s", path, reason)}, nil
+		return nil, fmt.Errorf("kernel_module_disable: refusing: %s %s: %w", path, reason, api.ErrRefused)
 	}
 	if err := kernelio.WriteFile(ctx, mt, path, blacklistMode, []byte(blacklistContent(p.Module))); err != nil {
 		return nil, fmt.Errorf("kernel_module_disable: write blacklist: %w", err)
