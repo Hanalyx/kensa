@@ -1,0 +1,182 @@
+spec:
+    id: cli-validate-before-connect
+    version: 0.1.0
+    status: draft
+    tier: 2
+
+    context:
+        system: kensa
+        feature: cli-validate-before-connect
+        description: |
+            remediate checked how its result would be written only after the
+            run had changed the host and committed, and it grouped the
+            committed transactions into a rollback session only as its last
+            step. An unknown -o format, a format with no remediation writer,
+            or a destination it could not open exited after the change, with
+            no session: `kensa rollback --list` did not show the change, which
+            was reachable only through `kensa history` and `rollback --txn`.
+            A closed stdout ended the process with SIGPIPE in the same place.
+
+    objective:
+        summary: |
+            Before it reaches the host, remediate refuses an output it can
+            tell it cannot write: an unknown format, a format with no
+            remediation writer, a format that needs a path given none, a
+            destination that output.CheckDestination refuses, and a result
+            meant for stdout when the reader of stdout is already gone. Once
+            the run returns a result, it records the rollback session before
+            it writes the summary, the -o files and the --oscal file (the
+            streamed table's rows are written as the run goes), so a write
+            that fails anyway, to -o, to --oscal or in the streamed table,
+            exits non-zero and names the session. When stdout has its own
+            pipe, remediate and rollback are not ended by SIGPIPE when the
+            reader of stdout goes away, nor by a stderr closed before they
+            start. A stderr that shares the pipe with stdout, or whose reader
+            goes away after the command starts, can still end them.
+        scope:
+            includes:
+                - "cmd/kensa: remediate checks -o, --oscal and --format, and a stdout that carries the result, before connecting"
+                - "cmd/kensa: remediate records the session before writing the result, also when the run returns an error with a result"
+                - "cmd/kensa: remediate and rollback write stdout through a duplicate descriptor, and point a stderr closed at the start at /dev/null"
+                - "internal/output: ValidateFor, CheckDestination, HasWriter, WritersFor"
+            excludes:
+                - "detect, check, check --inventory and plan: read-only; they keep their current order"
+                - "A process ended by SIGINT, SIGTERM, SIGKILL or a crash between two commits"
+                - "A stderr whose reader goes away after the command starts"
+                - "recover's output handling"
+                - "An error closing an output file after its result was written"
+
+    constraints:
+        - id: C-01
+          description: |
+              remediate MUST refuse, with exit 2 and before any connection to
+              the host, every -o value it cannot write: an unknown format, a
+              format with no remediation writer, a format that needs a path
+              given none, and a destination that output.ValidateFor refuses.
+              The same holds for a --oscal destination that
+              output.CheckDestination refuses, for a --format that is not
+              table, empty, or a format with a remediation writer, and, when
+              the result goes to stdout and --quiet is not given, for a stdout
+              whose reader is already gone. A refusal creates no output file
+              and leaves the store unchanged.
+          type: business
+          enforcement: error
+        - id: C-02
+          description: |
+              rollback and recover MUST refuse a bad flag with exit 2 before
+              any connection to the host, as they did before this change.
+          type: business
+          enforcement: error
+        - id: C-03
+          description: |
+              When remediate's run returns a result, the committed
+              transactions MUST be grouped into a rollback session before the
+              summary, the -o files and the --oscal file are written; the
+              streamed table's rows are written during the run, before the
+              session exists. A result that cannot be written, to -o, to
+              --oscal or in the streamed table, exits non-zero and names the
+              session on stderr; for the streamed table, a row that could not
+              be written counts, and the run still goes to its end. A run that
+              returns a result with an error records the session, writes the
+              result and exits 1 with that error.
+          type: business
+          enforcement: error
+        - id: C-04
+          description: |
+              remediate and rollback MUST NOT be ended by SIGPIPE when stdout
+              is a pipe of its own whose reader is gone; the write fails and
+              the command continues. When stderr is such a pipe as the command
+              starts, its descriptor MUST be pointed at /dev/null, so that
+              neither the command nor a process it starts, such as the agent
+              subprocess, which is given stderr directly, is ended by writing
+              to it. This does not cover a stderr that shares the pipe with
+              stdout (2>&1 | head, |& tee) or whose reader goes away after the
+              command starts: the next write to it can still end the command
+              or the agent subprocess.
+          type: technical
+          enforcement: error
+
+    acceptance_criteria:
+        - id: AC-01
+          description: |
+              remediate, in direct SSH (KENSA_NO_AGENT=1) and in agent mode,
+              exits 2 with ssh
+              never run, no connection to the host's port, the store unchanged
+              and no output file created, for: -o table, -o jsonl, -o pdf with
+              no path, a destination in a missing directory, a destination
+              that is a directory, a destination under /dev, as a non-root
+              account a destination in a directory it cannot write, a bad -o
+              after a good one, --format bogus, --format jsonl, and a --oscal destination
+              in a missing directory or under /dev. Locked by
+              TestRemediateRefusesAnOutputItCannotWriteBeforeConnecting.
+          references_constraints: [C-01]
+          priority: critical
+        - id: AC-02
+          description: |
+              rollback --start and --txn with an unknown --format or a
+              malformed id, recover --txn with a malformed id, and recover
+              --txn with neither --acknowledge-quiescence nor --accept-target
+              exit 2 with ssh never run, no connection to the host's port
+              and the store unchanged. Locked by
+              TestRollbackAndRecoverRefuseABadFlagBeforeConnecting.
+          references_constraints: [C-02]
+          priority: high
+        - id: AC-03
+          description: |
+              A remediation whose stdout reader goes away once the host is
+              reached, so that its -o json result cannot be written, changes
+              the target, exits non-zero, names on stderr the one rollback
+              session `rollback --list` shows for it, and `rollback --start`
+              of that session restores the target. Locked by
+              TestRemediateRecordsItsSessionWhenItsOutputCannotBeWritten. A
+              --oscal destination whose directory goes away once the host is
+              reached likewise exits non-zero and names the session. Locked by
+              TestRemediateRecordsItsSessionWhenItsOSCALFileCannotBeWritten.
+          references_constraints: [C-03]
+          priority: critical
+        - id: AC-04
+          description: |
+              A recover that takes the store between two rules stops the run
+              after the first commits: remediate exits 1 with the error naming
+              the recover, writes the committed rule's result, leaves the
+              second target unchanged, and `rollback --list` shows one session
+              holding the committed rule. Locked by
+              TestRemediateRecordsItsSessionWhenARecoverStopsItMidRun.
+          references_constraints: [C-03]
+          priority: critical
+        - id: AC-05
+          description: |
+              Run as a child process and not ended by a signal: remediate -o
+              json whose stdout reader goes away once the host is reached
+              changes the target, exits non-zero and records one session;
+              remediate with streamed text, the same stdout and a stderr closed
+              at the start changes both targets, exits non-zero and records
+              one session; remediate with streamed text and the same stdout
+              exits non-zero and names on stderr the session it recorded;
+              rollback --start with stdout and stderr closed at the start exits
+              0 and restores both targets. Locked by
+              TestACommandThatChangesAHostKeepsRunningWhenItsOutputCloses.
+          references_constraints: [C-04, C-03]
+          priority: critical
+
+        - id: AC-06
+          description: |
+              With stderr a pipe whose reader closed before protectOutput, a
+              child given stderr writes to it and runs to its end, not ended
+              by a signal. Locked by TestAStderrClosedAtTheStartReachesNoChild.
+          references_constraints: [C-04]
+          priority: high
+
+        - id: AC-07
+          description: |
+              In direct SSH and in agent mode, with a stdout whose reader is
+              already gone, remediate exits 2 naming stdout, with ssh never
+              run, no connection to the host's port and the store unchanged,
+              for the streamed table, --format json, -o json, -o json:- and a
+              file -o followed by -o text. With the result going only to a
+              file, or with --quiet, it is not refused and goes on to the host.
+              Locked by TestRemediateRefusesAStdoutWithNoReaderBeforeConnecting.
+          references_constraints: [C-01]
+          priority: critical
+
+    tags: [cli, remediate, rollback, output, session]

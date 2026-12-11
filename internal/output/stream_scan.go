@@ -33,7 +33,7 @@ const (
 // it, not a separate progress channel — so they go to the result stream
 // (stdout), never stderr.
 type StreamScanWriter struct {
-	w     io.Writer
+	w     *firstErrWriter
 	color bool
 	byID  map[string]*api.Rule
 
@@ -59,7 +59,30 @@ func NewStreamScanWriter(w io.Writer, color bool, rules []*api.Rule) *StreamScan
 	for _, r := range rules {
 		byID[r.ID] = r
 	}
-	return &StreamScanWriter{w: w, color: color, byID: byID}
+	return &StreamScanWriter{w: &firstErrWriter{w: w}, color: color, byID: byID}
+}
+
+// Err returns the first error writing to the underlying writer, or nil when
+// every write reached it.
+func (s *StreamScanWriter) Err() error {
+	return s.w.err
+}
+
+// firstErrWriter passes every write through and keeps the first error.
+type firstErrWriter struct {
+	w   io.Writer
+	err error
+}
+
+func (f *firstErrWriter) Write(p []byte) (int, error) {
+	n, err := f.w.Write(p)
+	if err == nil && n < len(p) {
+		err = io.ErrShortWrite
+	}
+	if f.err == nil {
+		f.err = err
+	}
+	return n, err
 }
 
 // Banner prints the host-identification rule and platform label, before any
