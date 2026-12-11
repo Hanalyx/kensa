@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/detect"
 	"github.com/Hanalyx/kensa/internal/scan"
 )
 
@@ -50,8 +51,8 @@ func skipTransport(listing string) *fakeTransport {
 		audit = api.CommandResult{Stdout: listing}
 	}
 	return &fakeTransport{results: map[string]api.CommandResult{
-		"cat /etc/os-release 2>/dev/null": osReleaseResult("rhel", "8.10"),
-		"threshold-check":                 {Stdout: "no window is declared", ExitCode: 3},
+		detect.OSReleaseCommand: osReleaseResult("rhel", "8.10"),
+		"threshold-check":       {Stdout: "no window is declared", ExitCode: 3},
 		"advisory-check": {Stdout: "could not read security advisory metadata, so the age of any uncorrected\n" +
 			"flaw is unknown. Check repository access on this host.", ExitCode: 3},
 		"auditctl -l":                     audit,

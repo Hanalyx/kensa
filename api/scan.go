@@ -150,7 +150,12 @@ type CheckEvidence struct {
 	Stdout string `json:"stdout,omitempty"`
 	// Stderr is the command's captured standard error. May be truncated.
 	Stderr string `json:"stderr,omitempty"`
-	// ExitCode is the command's exit status.
+	// ExitCode is the command's exit status, or -1 when the transport
+	// returned no result for the command (for example, its connection was
+	// lost) or returned an error with it. Stderr then begins with
+	// "kensa: the transport returned no result: " and holds the
+	// transport's error. That prefix, not -1 alone, marks the case: a
+	// command killed by a signal can also report -1.
 	ExitCode int `json:"exit_code"`
 	// Expected is the value/state the check required, when the check declared
 	// one (from its `expected` parameter). Empty for checks that do not

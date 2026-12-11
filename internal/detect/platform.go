@@ -38,8 +38,9 @@ func (o OSInfo) MajorVersion() int {
 //
 // It is deliberately lenient — it returns true ("applies") when:
 //   - platforms is empty (the rule declares no OS constraint), or
-//   - o.Family is empty (the host OS could not be detected): a caller MUST NOT
-//     silently skip rules on an undetectable host.
+//   - o.Family is empty (the os-release is absent or has no ID): a caller
+//     MUST NOT silently skip rules on such a host. A read that failed is an
+//     error from DetectOS, never an empty Family.
 //
 // Otherwise the rule applies iff some platform entry matches the host family
 // (with rhel/redhat aliasing, and EL-family equivalence when Derivatives is

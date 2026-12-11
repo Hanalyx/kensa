@@ -2,9 +2,11 @@ package check
 
 import (
 	"context"
+	"fmt"
 	"io/fs"
 
 	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/completion"
 )
 
 // maxEvidenceFieldBytes caps each captured stdout/stderr field. Raw check
@@ -45,8 +47,32 @@ type commandRecord struct {
 
 func (r *recordingTransport) Run(ctx context.Context, cmd string) (*api.CommandResult, error) {
 	res, err := r.inner.Run(ctx, cmd)
+	if res == nil && err == nil {
+		// Neither a result nor an error: nothing answered. Hand the check the
+		// no-answer error, so it reports ERROR rather than reading a missing
+		// result, and a remediate pre-check or post-apply re-check treats it
+		// as no answer.
+		err = errNoResultNoError
+	}
 	rec := commandRecord{command: cmd}
-	if res != nil {
+	switch {
+	case err != nil:
+		// The transport returned no result, or an error with one: the check
+		// reads no answer, so the record must not read as the command's exit
+		// status. Whatever came back with the error is kept after it.
+		rec.exitCode = NoResultExitCode
+		msg := NoResultPrefix + err.Error()
+		var stdoutCut bool
+		if res != nil {
+			rec.stdout, stdoutCut = capEvidenceField(res.Stdout)
+			if res.Stderr != "" {
+				msg += "; stderr returned with the error: " + res.Stderr
+			}
+		}
+		var stderrCut bool
+		rec.stderr, stderrCut = capEvidenceField(msg)
+		rec.truncated = stdoutCut || stderrCut
+	default:
 		var t1, t2 bool
 		rec.stdout, t1 = capEvidenceField(res.Stdout)
 		rec.stderr, t2 = capEvidenceField(res.Stderr)
@@ -70,6 +96,21 @@ func (r *recordingTransport) Close() error { return r.inner.Close() }
 func (r *recordingTransport) ControlChannelSensitive() bool {
 	return r.inner.ControlChannelSensitive()
 }
+
+// NoResultExitCode is the exit code recorded in check evidence for a command
+// the transport returned no result for (a lost or refused connection, for
+// example); the evidence's Stderr then begins with [NoResultPrefix] and holds
+// the transport's error.
+const NoResultExitCode = -1
+
+// NoResultPrefix begins the recorded Stderr of a command with no result.
+const NoResultPrefix = "kensa: the transport returned no result: "
+
+// errNoResultNoError is the error a check sees for a command the transport
+// returned neither a result nor an error for. It wraps
+// [completion.ErrConnectionLost]: nothing answered, so whether the command
+// ran, and what it returned, is unknown.
+var errNoResultNoError = fmt.Errorf("the transport returned neither a result nor an error: %w", completion.ErrConnectionLost)
 
 // capEvidenceField truncates s at maxEvidenceFieldBytes, reporting whether it
 // truncated.

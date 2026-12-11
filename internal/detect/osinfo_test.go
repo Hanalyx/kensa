@@ -4,6 +4,10 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/Hanalyx/kensa/api"
@@ -159,17 +163,128 @@ VERSION_ID="9.6"`,
 	}
 }
 
+// TestDetectOS_MissingFile: some minimal hosts (containers, RHEL 6) have no
+// /etc/os-release. The read answers that it is absent, with exit 0, and
+// DetectOS returns a zero OSInfo without erroring: platform gating gates
+// nothing and the host banner falls back.
+//
+// @spec no-answer
+// @ac AC-02
 func TestDetectOS_MissingFile(t *testing.T) {
-	// Some minimal hosts (containers, RHEL 6) don't have
-	// /etc/os-release. Run exits non-zero. DetectOS returns a zero
-	// OSInfo without erroring; the host banner falls back.
-	tx := &osTestTransport{exitCode: 1}
-	info, err := DetectOS(context.Background(), tx)
-	if err != nil {
-		t.Errorf("missing file should not produce an error: %v", err)
+	t.Run("no-answer/AC-02", func(t *testing.T) {
+		tx := &osTestTransport{stdout: "KENSA_OSRELEASE_ABSENT\n"}
+		info, err := DetectOS(context.Background(), tx)
+		if err != nil {
+			t.Errorf("missing file should not produce an error: %v", err)
+		}
+		if info.Label() != "" {
+			t.Errorf("missing file should produce zero OSInfo; got Label %q", info.Label())
+		}
+	})
+}
+
+// nilTransport returns neither a result nor an error.
+type nilTransport struct{ osTestTransport }
+
+func (*nilTransport) Run(context.Context, string) (*api.CommandResult, error) { return nil, nil }
+
+// TestDetectOSFailsClosedOnAFailedRead: a nonzero exit is not proof that
+// /etc/os-release is missing, because sudo can refuse or the read can fail.
+// Nor is a transport that returned nothing. Each is an error, never an empty
+// OSInfo that turns platform gating off.
+//
+// @spec no-answer
+// @ac AC-02
+func TestDetectOSFailsClosedOnAFailedRead(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		tx   api.Transport
+	}{
+		{"sudo refused", &osTestTransport{exitCode: 1}},
+		{"exit 255 reported as a result", &osTestTransport{exitCode: 255}},
+		{"neither a result nor an error", &nilTransport{}},
+	} {
+		t.Run("no-answer/AC-02/"+c.name, func(t *testing.T) {
+			var (
+				info OSInfo
+				err  error
+			)
+			func() {
+				defer func() {
+					if r := recover(); r != nil {
+						t.Fatalf("DetectOS panicked: %v", r)
+					}
+				}()
+				info, err = DetectOS(context.Background(), c.tx)
+			}()
+			if err == nil {
+				t.Errorf("DetectOS = %+v, nil; want an error", info)
+			}
+		})
 	}
-	if info.Label() != "" {
-		t.Errorf("missing file should produce zero OSInfo; got Label %q", info.Label())
+}
+
+// shTransport runs each command under the local sh, with /etc/os-release
+// replaced by path, so the read's own shell logic answers.
+type shTransport struct {
+	osTestTransport
+	path string
+	ran  []string
+}
+
+func (f *shTransport) Run(ctx context.Context, cmd string) (*api.CommandResult, error) {
+	f.ran = append(f.ran, cmd)
+	var stdout, stderr strings.Builder
+	c := exec.CommandContext(ctx, "sh", "-c", strings.ReplaceAll(cmd, "/etc/os-release", f.path))
+	c.Stdout, c.Stderr = &stdout, &stderr
+	err := c.Run()
+	var exitErr *exec.ExitError
+	if err != nil && !errors.As(err, &exitErr) {
+		return nil, err
+	}
+	return &api.CommandResult{Stdout: stdout.String(), Stderr: stderr.String(), ExitCode: c.ProcessState.ExitCode()}, nil
+}
+
+// TestOSReleaseReadTellsAnAbsentFileFromAFailedRead runs the command DetectOS
+// sends under sh against a stand-in path. Only an absent file (a link to
+// nothing counts as absent) reads as "no OS"; a file that exists but cannot
+// be read is an error.
+//
+// @spec no-answer
+// @ac AC-02
+func TestOSReleaseReadTellsAnAbsentFileFromAFailedRead(t *testing.T) {
+	dir := t.TempDir()
+	present := filepath.Join(dir, "present")
+	if err := os.WriteFile(present, []byte("ID=rocky\nVERSION_ID=\"9.8\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	unreadable := filepath.Join(dir, "a-directory")
+	if err := os.Mkdir(unreadable, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dangling := filepath.Join(dir, "dangling")
+	if err := os.Symlink(filepath.Join(dir, "nothing"), dangling); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name, path, family string
+		wantErr            bool
+	}{
+		{"present", present, "rocky", false},
+		{"absent", filepath.Join(dir, "absent"), "", false},
+		{"a link to nothing", dangling, "", false},
+		{"exists but cannot be read", unreadable, "", true},
+	} {
+		t.Run("no-answer/AC-02/"+c.name, func(t *testing.T) {
+			tx := &shTransport{path: c.path}
+			info, err := DetectOS(context.Background(), tx)
+			if len(tx.ran) != 1 || !strings.Contains(tx.ran[0], "/etc/os-release") {
+				t.Fatalf("DetectOS ran %q; want one read of /etc/os-release", tx.ran)
+			}
+			if (err != nil) != c.wantErr || info.Family != c.family {
+				t.Errorf("DetectOS = %+v, %v; want family %q, error %v", info, err, c.family, c.wantErr)
+			}
+		})
 	}
 }
 

@@ -358,7 +358,16 @@ func (e *Engine) executePrepared(ctx context.Context, tr api.Transport, txn *api
 	rechecked := recheckNotRun
 	staged := ok && anyStaged(steps)
 	if ok && !staged {
-		validators, ok, rechecked = e.validate(ctx, tr, txn)
+		var lost error
+		validators, ok, rechecked, lost = e.validate(ctx, tr, txn)
+		if lost != nil && armed {
+			// The re-check got no answer: nothing shows the change left the
+			// host reachable and correct. Record completion unknown, so a
+			// deadman with a durable leg stays armed whatever the inline
+			// rollback below achieves. An inert arm has no leg to keep; the
+			// retain block below cancels it.
+			x.retainTimer(pre, fmt.Errorf("post-apply re-check got no answer: %w", lost))
+		}
 		e.publishPhaseCompleted(ctx, txn, api.PhaseValidate, ok, time.Since(start))
 		e.emitter.EmitPhase(txn.ID.String(), "validate", ok)
 	}

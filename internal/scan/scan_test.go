@@ -11,12 +11,13 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/detect"
 	"github.com/Hanalyx/kensa/internal/progress"
 	"github.com/Hanalyx/kensa/internal/rule"
 	"github.com/Hanalyx/kensa/internal/scan"
 )
 
-// osReleaseResult fakes `cat /etc/os-release` output for a given ID/VERSION_ID.
+// osReleaseResult fakes the /etc/os-release read's output for a given ID/VERSION_ID.
 func osReleaseResult(id, versionID string) api.CommandResult {
 	return api.CommandResult{ExitCode: 0, Stdout: fmt.Sprintf("ID=%s\nVERSION_ID=%q\n", id, versionID)}
 }
@@ -599,7 +600,7 @@ func TestScan_Outcomes(t *testing.T) {
 		// @ac AC-07
 		// (a) rhel>=9 rule on a rhel 8 host: skipped (would PASS if evaluated).
 		tp8 := &fakeTransport{results: map[string]api.CommandResult{
-			"cat /etc/os-release 2>/dev/null": osReleaseResult("rhel", "8.10"),
+			detect.OSReleaseCommand:           osReleaseResult("rhel", "8.10"),
 			"sysctl -n 'net.ipv4.ip_forward'": {Stdout: "0", ExitCode: 0},
 		}}
 		r8, err := scan.New(nil).Scan(context.Background(), tp8, []*api.Rule{rhelMinRule("rule-rhel9", 9)})
@@ -612,7 +613,7 @@ func TestScan_Outcomes(t *testing.T) {
 
 		// (b) same rule on a rhel 9 host: evaluated -> pass.
 		tp9 := &fakeTransport{results: map[string]api.CommandResult{
-			"cat /etc/os-release 2>/dev/null": osReleaseResult("rhel", "9.6"),
+			detect.OSReleaseCommand:           osReleaseResult("rhel", "9.6"),
 			"sysctl -n 'net.ipv4.ip_forward'": {Stdout: "0", ExitCode: 0},
 		}}
 		r9, err := scan.New(nil).Scan(context.Background(), tp9, []*api.Rule{rhelMinRule("rule-rhel9b", 9)})
@@ -633,16 +634,17 @@ func TestScan_Outcomes(t *testing.T) {
 			t.Errorf("no-platform rule on rhel8: want pass, got %q", o.Status)
 		}
 
-		// (d) undetectable OS must NOT gate (no os-release -> zero OSInfo).
-		tpUnknown := &fakeTransport{results: map[string]api.CommandResult{
+		// (d) an os-release read that answers exit 0 with no ID line (here,
+		// empty output) gives an empty Family and must NOT gate.
+		tpNoID := &fakeTransport{results: map[string]api.CommandResult{
 			"sysctl -n 'net.ipv4.ip_forward'": {Stdout: "0", ExitCode: 0},
 		}}
-		rUnk, err := scan.New(nil).Scan(context.Background(), tpUnknown, []*api.Rule{rhelMinRule("rule-unk", 9)})
+		rNoID, err := scan.New(nil).Scan(context.Background(), tpNoID, []*api.Rule{rhelMinRule("rule-no-id", 9)})
 		if err != nil {
-			t.Fatalf("unknown-OS scan: %v", err)
+			t.Fatalf("no-ID scan: %v", err)
 		}
-		if o := rUnk.Outcomes[0]; o.Status == api.ComplianceSkipped {
-			t.Errorf("undetectable OS must not gate: want evaluated, got skipped")
+		if o := rNoID.Outcomes[0]; o.Status == api.ComplianceSkipped {
+			t.Errorf("an os-release with no ID line must not gate: want evaluated, got skipped")
 		}
 	})
 }
@@ -694,7 +696,7 @@ func TestScan_PopulatesHostContext(t *testing.T) {
 		// @spec output-native-evidence
 		// @ac AC-03
 		tp := &fakeTransport{results: map[string]api.CommandResult{
-			"cat /etc/os-release 2>/dev/null": osReleaseResult("rhel", "9.6"),
+			detect.OSReleaseCommand:           osReleaseResult("rhel", "9.6"),
 			"sysctl -n 'net.ipv4.ip_forward'": {Stdout: "0", ExitCode: 0},
 		}}
 		rule := sysctlRule("rule-ctx", "low", "net.ipv4.ip_forward", "0")
@@ -727,7 +729,7 @@ func TestRemediate_PlatformGate(t *testing.T) {
 		failing := minimalRule("rule-rhel9-remediate")
 		failing.Platforms = []api.Platform{{Family: "rhel", MinVersion: 9}}
 		tp := &fakeTransport{results: map[string]api.CommandResult{
-			"cat /etc/os-release 2>/dev/null": osReleaseResult("rhel", "8.10"),
+			detect.OSReleaseCommand:           osReleaseResult("rhel", "8.10"),
 			"sysctl -n 'net.ipv4.ip_forward'": {Stdout: "1", ExitCode: 0},
 		}}
 		eng := &fakeEngine{}
@@ -750,7 +752,7 @@ func TestRemediate_PlatformGate(t *testing.T) {
 
 		// Control: same failing rule on rhel 9 — the engine MUST run.
 		tp9 := &fakeTransport{results: map[string]api.CommandResult{
-			"cat /etc/os-release 2>/dev/null": osReleaseResult("rhel", "9.6"),
+			detect.OSReleaseCommand:           osReleaseResult("rhel", "9.6"),
 			"sysctl -n 'net.ipv4.ip_forward'": {Stdout: "1", ExitCode: 0},
 		}}
 		if _, err := runner.Remediate(context.Background(), tp9, []*api.Rule{failing}); err != nil {

@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/detect"
 	"github.com/Hanalyx/kensa/internal/engine"
 	"github.com/Hanalyx/kensa/internal/pathguard"
 	"github.com/Hanalyx/kensa/internal/shellcapture"
@@ -71,7 +72,7 @@ var targetProbeCommands = []string{
 }
 
 const (
-	targetOSRelease     = "cat /etc/os-release 2>/dev/null"
+	targetOSRelease     = detect.OSReleaseCommand
 	targetAbsentMarker  = "__KENSA_ABSENT__"
 	targetForwardKey    = "net.ipv4.ip_forward"
 	targetKptrKey       = "kernel.kptr_restrict"

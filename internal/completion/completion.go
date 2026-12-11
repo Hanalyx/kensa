@@ -8,6 +8,15 @@ import (
 	"sync"
 )
 
+// ErrConnectionLost is the error for a call that got no answer from the host:
+// whether the command ran, and what it returned, is unknown. Callers fail
+// closed on it and never read it as the command's result. Today only Kensa's
+// check recorder produces it, for a call that returned neither a result nor
+// an error; no transport wraps it yet. A transport that adopts it should name
+// the cause it saw, such as an exit status or a signal, in its wrapping
+// error.
+var ErrConnectionLost = errors.New("no answer: whether the command ran, and what it returned, is unknown")
+
 type scopeKey struct{}
 type callbackKey struct{}
 type restorationKey struct{}

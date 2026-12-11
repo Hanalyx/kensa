@@ -23,6 +23,7 @@ import (
 
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/check"
+	"github.com/Hanalyx/kensa/internal/completion"
 	"github.com/Hanalyx/kensa/internal/detect"
 	"github.com/Hanalyx/kensa/internal/mappings"
 	"github.com/Hanalyx/kensa/internal/progress"
@@ -84,19 +85,21 @@ func (r *Runner) Scan(ctx context.Context, transport api.Transport, rules []*api
 // (or an empty map) for the legacy "use detected verbatim"
 // behavior — Scan above does exactly that.
 func (r *Runner) ScanWithOverrides(ctx context.Context, transport api.Transport, rules []*api.Rule, overrides api.CapabilitySet) (*api.ScanResult, error) {
+	// Detection must answer before any rule is judged. A probe or OS read the
+	// transport could not run is not an answer: reading it as "capability
+	// absent" or "no platform" would skip rules that apply and judge rules
+	// for another OS, so every rule reports ERROR instead. A host whose
+	// /etc/os-release is absent (the read's exit-0 marker) or has no ID line
+	// still gates nothing.
 	detected, err := detect.Detect(ctx, transport)
 	if err != nil {
-		return nil, fmt.Errorf("scan: detect capabilities: %w", err)
+		return r.allErrored(rules, fmt.Errorf("scan: detect capabilities: %w", err)), nil
 	}
 	caps := detect.ApplyOverrides(detected, overrides)
 
-	// Detect the host OS so we can platform-gate rules. A transport error here
-	// must NOT abort the scan or silently skip everything: fall back to a zero
-	// OSInfo, which detect.AppliesTo treats as "applies" (no gating). OpenWatch
-	// may pre-filter by platform upstream; this is the standalone-CLI safety net.
 	osInfo, osErr := detect.DetectOS(ctx, transport)
 	if osErr != nil {
-		osInfo = detect.OSInfo{}
+		return r.allErrored(rules, fmt.Errorf("scan: detect the OS: %w", osErr)), nil
 	}
 
 	hostID := "" // transport does not expose hostname; populated by caller
@@ -298,19 +301,22 @@ func (r *Runner) remediate(ctx context.Context, transport api.Transport, rules [
 		return nil, fmt.Errorf("scan: engine not wired, cannot remediate")
 	}
 
-	detected, err := detect.Detect(ctx, transport)
-	if err != nil {
-		return nil, fmt.Errorf("scan: detect capabilities: %w", err)
-	}
-	caps := detect.ApplyOverrides(detected, overrides)
-
 	// Platform-gate remediation exactly like Scan — and more importantly so:
 	// an ungated remediate would APPLY a non-applicable rule's remediation to
 	// the host (e.g. a rhel>=9 change on rhel 8), not just misreport a verdict.
-	// Same leniency: undetectable OS gates nothing.
+	// So a probe or OS read the transport could not run refuses the whole
+	// run before any rule is checked or prepared. Only a host whose
+	// /etc/os-release is absent (the read's exit-0 marker) or has no ID line
+	// gates nothing.
+	detected, err := detect.Detect(ctx, transport)
+	if err != nil {
+		return nil, fmt.Errorf("scan: detect capabilities: %w; no rule was checked or changed", err)
+	}
+	caps := detect.ApplyOverrides(detected, overrides)
+
 	osInfo, osErr := detect.DetectOS(ctx, transport)
 	if osErr != nil {
-		osInfo = detect.OSInfo{}
+		return nil, fmt.Errorf("scan: detect the OS: %w; no rule was checked or changed", osErr)
 	}
 
 	result := &api.RemediationResult{HostID: hostID}
@@ -361,6 +367,22 @@ func (r *Runner) remediate(ctx context.Context, transport api.Transport, rules [
 		// Check first: skip rules already in desired state.
 		checkRes, checkErr := check.Run(ctx, transport, impl.Check)
 		passed := checkRes.Passed
+		if errors.Is(checkErr, completion.ErrConnectionLost) {
+			// The pre-check got no answer (completion.ErrConnectionLost), so
+			// the rule's state was never read. A command that
+			// could not run is never an answer, and applying would change a
+			// host that may already be compliant. Report ERROR, as a scan
+			// does: StatusErrored, HostUnchanged, and the engine is never run.
+			// This is tested before ambiguous evidence, as the re-check does:
+			// a multi check joins its children's errors, so one child's
+			// ambiguity must not hide another's lack of an answer.
+			result.Transactions = append(result.Transactions, erroredResult(rl, checkErr, true))
+			outcome := errorOutcome(base, checkErr.Error(), checkErr)
+			outcome.Evidence = checkRes.Evidence
+			result.Outcomes = append(result.Outcomes, outcome)
+			r.emit(progressOf(rl.ID, i, total, outcome, nil))
+			continue
+		}
 		if errors.Is(checkErr, check.ErrAmbiguousEvidence) {
 			// The host was read and holds something that may already satisfy
 			// the rule, which the check cannot prove either way. Applying
@@ -579,8 +601,29 @@ func platformsSummary(platforms []api.Platform) string {
 	return strings.Join(parts, ", ")
 }
 
-// erroredResult builds a synthetic errored [api.TransactionResult] for
-// a rule that could not be checked or remediated.
+// allErrored reports every rule ERROR with err, for a scan whose detection
+// could not run: no rule can be judged without knowing the host's
+// capabilities and OS.
+func (r *Runner) allErrored(rules []*api.Rule, err error) *api.ScanResult {
+	result := &api.ScanResult{}
+	for i, rl := range rules {
+		result.Transactions = append(result.Transactions, erroredResult(rl, err, true))
+		result.Outcomes = append(result.Outcomes, api.RuleOutcome{
+			RuleID:        rl.ID,
+			Status:        api.ComplianceError,
+			Severity:      rl.Severity,
+			Detail:        err.Error(),
+			FrameworkRefs: mappings.RefsFromReferences(rl.References),
+			Err:           err,
+		})
+		r.emit(progress.Update{
+			Kind: progress.RuleChecked, RuleID: rl.ID,
+			Index: i + 1, Total: len(rules), OK: false, Errored: true, Detail: err.Error(),
+		})
+	}
+	return result
+}
+
 // erroredResult builds the synthetic errored record for a rule the runner
 // could not carry through.
 //

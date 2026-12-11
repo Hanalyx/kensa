@@ -2,6 +2,7 @@ package detect
 
 import (
 	"context"
+	"errors"
 	"io/fs"
 	"strings"
 	"testing"
@@ -88,47 +89,75 @@ func TestDetect_OneFalse(t *testing.T) {
 	}
 }
 
-// TestDetect_ErrorsAreSuppressed verifies that a transport-level error
-// on a single probe does not abort the full detection run. The
-// erroring capability is marked false; others are still evaluated.
-func TestDetect_ErrorsAreSuppressed(t *testing.T) {
-	target := probes[1]    // authselect
-	errTarget := probes[2] // crypto_policies — will return a transport error
-
-	results := allZeroResults()
-	results[target.cmd] = 1 // explicit false via exit code
-
-	ft := &fakeTransport{
-		results: results,
-		errOn: map[string]error{
-			errTarget.cmd: context.DeadlineExceeded,
-		},
-	}
-
-	caps, err := Detect(context.Background(), ft)
-	if err != nil {
-		t.Fatalf("Detect returned unexpected error even though probe errors should be suppressed: %v", err)
-	}
-	if caps[target.name] {
-		t.Errorf("expected capability %q to be false, got true", target.name)
-	}
-	if caps[errTarget.name] {
-		t.Errorf("expected capability %q to be false after transport error, got true", errTarget.name)
-	}
-	// Verify that the remaining probes are still evaluated.
-	evaluated := 0
-	for _, p := range probes {
-		if p.name == target.name || p.name == errTarget.name {
-			continue
+// TestDetect_TransportErrorIsReturned verifies that a probe the transport
+// could not run is returned as an error that names the probe, never read as
+// "capability absent": that reading would skip or misselect every rule gated
+// on the capability. A nonzero exit is still an answer (TestDetect_OneFalse).
+//
+// @spec no-answer
+// @ac AC-01
+func TestDetect_TransportErrorIsReturned(t *testing.T) {
+	t.Run("no-answer/AC-01", func(t *testing.T) {
+		errTarget := probes[2]
+		ft := &fakeTransport{
+			results: allZeroResults(),
+			errOn:   map[string]error{errTarget.cmd: context.DeadlineExceeded},
 		}
-		evaluated++
-		if !caps[p.name] {
-			t.Errorf("expected capability %q to remain true, got false", p.name)
+		caps, err := Detect(context.Background(), ft)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Detect = %v, %v; want the probe's transport error", caps, err)
 		}
+		if !strings.Contains(err.Error(), errTarget.name) {
+			t.Errorf("the error does not name the probe: %v", err)
+		}
+		if caps != nil {
+			t.Errorf("Detect returned capabilities with its error: %v", caps)
+		}
+	})
+}
+
+// nilProbeTransport answers every probe with exit 0, except one that gets
+// neither a result nor an error.
+type nilProbeTransport struct {
+	fakeTransport
+	nilOn string
+}
+
+func (f *nilProbeTransport) Run(ctx context.Context, cmd string) (*api.CommandResult, error) {
+	if cmd == f.nilOn {
+		return nil, nil
 	}
-	if evaluated == 0 {
-		t.Error("no remaining probes were checked")
-	}
+	return f.fakeTransport.Run(ctx, cmd)
+}
+
+// TestDetect_ProbeWithNoResultIsAnError verifies that a probe the transport
+// returned neither a result nor an error for is an error, not an answer.
+//
+// @spec no-answer
+// @ac AC-01
+func TestDetect_ProbeWithNoResultIsAnError(t *testing.T) {
+	t.Run("no-answer/AC-01", func(t *testing.T) {
+		target := probes[1]
+		ft := &nilProbeTransport{fakeTransport: fakeTransport{results: allZeroResults()}, nilOn: target.cmd}
+		var (
+			caps api.CapabilitySet
+			err  error
+		)
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Fatalf("Detect panicked on a probe with no result: %v", r)
+				}
+			}()
+			caps, err = Detect(context.Background(), ft)
+		}()
+		if err == nil || !strings.Contains(err.Error(), target.name) {
+			t.Fatalf("Detect = %v, %v; want an error naming %s", caps, err, target.name)
+		}
+		if caps != nil {
+			t.Errorf("Detect returned capabilities with its error: %v", caps)
+		}
+	})
 }
 
 // TestDetect_AllAbsent verifies that a host returning exit 1 for

@@ -954,6 +954,62 @@ any pair).
     Otherwise only an edit of the store removes it, and that is not
     supported.
 
+- **A detection read or check command that got no answer is no longer read
+  as one.**
+  - **A failed capability probe or OS read stops the run.** Before, a
+    capability probe that failed at the transport (a Go error) read as the
+    capability being absent, which skipped the rules gated on it or
+    selected another implementation. A failed `/etc/os-release` read (a
+    transport error or any nonzero exit) gave no OS, which turned platform
+    gating off: `check` judged rules for other platforms and `remediate`
+    applied them. Now a scan (`kensa check`, `scan.Runner`, `pkg/kensa` and
+    `api.Kensa.Scan`) reports every rule ERROR with the cause and runs no
+    check, and `remediate` refuses before any rule is checked or changed,
+    with an error that says so. In agent mode, `remediate` installs or
+    reuses the agent and starts it before it reads the capabilities and the
+    OS, so the agent is already on the host when it refuses. The os-release
+    read now tests for the file first: a host without `/etc/os-release` (a
+    link to nothing counts as without one), or whose file has no `ID` line,
+    is still checked with no platform gate, as before. Over the SSH
+    transport, an os-release read that ssh reports as exit 255 is now
+    refused this way. A probe or
+    os-release read for which the transport returns neither a result nor an
+    error is an error; before, it panicked. Detection now returns a probe's
+    transport error, so `kensa detect` exits 1 instead of reporting the
+    capability absent; a probe that runs and exits nonzero still reports
+    it absent.
+  - **Check evidence no longer records an answer it did not get.** For a
+    command whose transport call returned an error, check evidence recorded
+    exit 0 with empty output, or the exit code of a result returned with
+    the error. It now records `exit_code` -1 and a `stderr` that begins
+    `kensa: the transport returned no result: ` followed by the error and
+    any stderr that came back with it; stdout that came back is kept. That
+    prefix, not -1 alone, marks the case: a command killed by a signal can
+    also report -1. A check whose transport call returns neither a result
+    nor an error now reports an error; before, it panicked.
+  - **No-answer handling at the pre-check, composite checks and the
+    re-check.** A remediate pre-check whose error wraps Kensa's internal
+    no-answer error applies nothing for the rule: ERROR, `errored` with the
+    host unchanged, and no transaction runs for it, even when another child
+    of a composite check is ambiguous. A composite check with such a child
+    reports the error even when another child failed cleanly. A post-apply
+    re-check with such an error does not commit: the inline rollback runs,
+    and a deadman with a durable leg is kept, not canceled, with completion
+    recorded unknown, so the transaction ends `rollback_failed`. An inert
+    arm, which has no durable leg, is canceled; the status then follows the
+    inline rollback: `rolled_back` when it is clean and no step that cannot
+    be captured is left applied, `partially_applied` over such a step, which
+    has nothing to roll back, and `rollback_failed` when the rollback fails.
+    A transport call that returns neither a result nor an error is read as
+    that error in all three places; before, the check panicked. No transport in this release returns the error itself, so
+    apart from that case none of this changes an outcome yet. Any other
+    re-check error still commits the change unverified, and any other
+    pre-check error still applies the rule.
+  - **Compatibility.** Scans through `scan.Runner`, `pkg/kensa` and
+    `api.Kensa` now return a result with every rule ERROR, and remediation
+    an error, where they continued before; evidence `exit_code` gains the
+    value -1 for a command with no result.
+
 - **`Kensa.Remediate` transactions now carry their host and fleet, so
   `kensa recover --host` finds an interrupted one; `Service.RemediateWithProgress`
   transactions now also carry the fleet.** The scanner `pkg/kensa` wires into `api.Kensa`

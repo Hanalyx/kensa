@@ -951,19 +951,18 @@ func runCheck(ctx context.Context, dbPath string, args []string) error {
 	}
 	defer func() { _ = transport.Close() }()
 
-	// OS detection runs once per scan: a single `cat /etc/os-release`
-	// over the established transport.
+	// OS detection for the banner: one read of /etc/os-release over the
+	// established transport (detect.OSReleaseCommand).
 	//
-	// Missing-file failures (zero exit code, no /etc/os-release) fall
-	// through silently — the host banner just omits the OS segment.
-	// Transport-level errors (broken pipe, sudo denied, AppArmor)
-	// emit a stderr warning so the operator has diagnostic context;
-	// the banner still falls back to host-only and the scan
-	// continues. Persistent transport problems will resurface
-	// immediately on the scan call below.
+	// A host without the file answers so with exit 0, and the banner
+	// just omits the OS segment. A read that failed (a transport error,
+	// a nonzero exit such as sudo refusing, or no result) prints a
+	// stderr warning here and the banner falls back to host-only. The
+	// scan below reads the OS again; if that read fails too, it reports
+	// every rule ERROR rather than judging rules with no platform gate.
 	osInfo, err := detect.DetectOS(ctx, transport)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "kensa: warning: OS detection: %v (banner will omit OS)\n", err)
+		fmt.Fprintf(os.Stderr, "kensa: warning: OS detection failed: %v; unless the scan's own read of the OS succeeds, every rule will report ERROR\n", err)
 	}
 
 	// Defensive operator-UX: --verbose only flows through the

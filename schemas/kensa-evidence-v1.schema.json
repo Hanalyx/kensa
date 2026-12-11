@@ -108,7 +108,7 @@
         "command": { "type": "string", "description": "The exact command executed on the host." },
         "stdout": { "type": "string", "description": "Captured standard output (may be truncated; see `truncated`)." },
         "stderr": { "type": "string", "description": "Captured standard error (may be truncated; see `truncated`)." },
-        "exit_code": { "type": "integer", "description": "Command exit status." },
+        "exit_code": { "type": "integer", "description": "Command exit status. -1 with a `stderr` that begins \"kensa: the transport returned no result: \" means the command got no answer: the transport returned no result, or an error with one. -1 alone does not mark it: a command killed by a signal can also report -1." },
         "expected": { "type": "string", "description": "The value/state the check required." },
         "actual": { "type": "string", "description": "The value/state observed on the host." },
         "truncated": { "type": "boolean", "description": "True when `stdout`/`stderr` were truncated at the per-field byte cap (64 KiB). The retained content is the leading bytes." }

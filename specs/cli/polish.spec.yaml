@@ -1,6 +1,6 @@
 spec:
     id: cli-polish-c023
-    version: 0.1.0
+    version: 0.2.0
     status: draft
     tier: 3
 
@@ -101,7 +101,8 @@ spec:
         - id: C-07
           description: |
               When --verbose is set, the PASSED section MUST emit
-              one rule ID per line with a "✓ " prefix, NOT the
+              one rule ID per line prefixed by a check mark
+              (U+2713) and a space, NOT the
               glob-compacted summary. Compaction is the operator's
               default; -v is the explicit opt-in for full detail.
           type: business
@@ -136,8 +137,10 @@ spec:
         - id: AC-03
           description: |
               DetectOS returns a zero OSInfo without erroring when
-              the host has no /etc/os-release (Run exits non-zero).
-              Locked by TestDetectOS_MissingFile.
+              the host has no /etc/os-release (the read answers that
+              the file is absent, with exit 0). A nonzero exit is an
+              error (spec no-answer AC-02). Locked by
+              TestDetectOS_MissingFile.
           references_constraints: [C-01]
           priority: critical
         - id: AC-04
@@ -187,7 +190,8 @@ spec:
         - id: AC-10
           description: |
               Verbose mode expands the PASSED section: one rule
-              ID per line with "✓ " prefix; no compaction patterns
+              ID per line prefixed by a check mark (U+2713) and a
+              space; no compaction patterns
               and no -v hint. Locked by
               TestRenderScanResult_VerboseExpandsPassed.
           references_constraints: [C-07]

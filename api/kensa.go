@@ -303,8 +303,8 @@ type ScanResult struct {
 	// re-probing.
 	Capabilities CapabilitySet
 	// Platform is the host's detected OS (family + version from
-	// /etc/os-release), the basis for platform gating. A zero value (empty
-	// Family) means the OS could not be detected.
+	// /etc/os-release), the basis for platform gating. An empty Family means
+	// the os-release is absent or has no ID.
 	Platform DetectedPlatform
 }
 
@@ -312,7 +312,7 @@ type ScanResult struct {
 // detected from /etc/os-release at scan time.
 type DetectedPlatform struct {
 	// Family is the lowercase os-release ID (e.g. "rhel", "ubuntu"). Empty
-	// when the host OS could not be detected.
+	// when the os-release is absent or has no ID.
 	Family string
 	// Version is the os-release VERSION_ID (e.g. "9.6", "22.04"). Empty when
 	// the host does not expose it.

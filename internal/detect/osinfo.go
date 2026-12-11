@@ -3,6 +3,8 @@ package detect
 import (
 	"bufio"
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/Hanalyx/kensa/api"
@@ -10,8 +12,8 @@ import (
 
 // OSInfo carries the structured /etc/os-release fields the operator-
 // facing UX cares about. Populated by DetectOS via a single
-// `cat /etc/os-release` over the transport. Unparseable or missing
-// hosts return a zero OSInfo (Family="", Version=""); callers
+// read of /etc/os-release over the transport. Unparseable or absent
+// files return a zero OSInfo (Family="", Version=""); callers
 // should treat that as "unknown" rather than erroring — operator
 // UX falls back to displaying just the hostname.
 type OSInfo struct {
@@ -85,20 +87,39 @@ func osShortName(family string) string {
 	return ""
 }
 
+// OSReleaseCommand reads /etc/os-release. It tests for the file first, so a
+// host without one answers osReleaseAbsent with exit 0: any other nonzero
+// exit is a read that failed, not a missing file.
+const OSReleaseCommand = "[ -e /etc/os-release ] || { echo " + osReleaseAbsent + "; exit 0; }; cat /etc/os-release"
+
+// osReleaseAbsent is OSReleaseCommand's answer for a host with no
+// /etc/os-release.
+const osReleaseAbsent = "KENSA_OSRELEASE_ABSENT"
+
 // DetectOS reads /etc/os-release on the remote host and parses it.
-// Returns a zero OSInfo (NOT an error) when the file is missing or
-// unparseable; the host banner falls back to hostID-only.
+// Returns a zero OSInfo (NOT an error) when the file is absent, as on some
+// minimal containers and RHEL 6, or has no ID line or an empty one;
+// platform gating then gates nothing. Any other ID is the host's family: a
+// rule for a different family is skipped, except that rhel and redhat count
+// as one family and a rule with derivatives: true covers the other EL
+// families (see AppliesTo).
 //
-// Network failures surface as errors so the caller can decide
-// whether to retry or fall through.
+// Every other failure is an error, because a read that failed is not an
+// answer: a transport error, a nonzero exit (for example sudo refusing, or
+// the file unreadable), and a transport that returned neither a result nor
+// an error.
 func DetectOS(ctx context.Context, transport api.Transport) (OSInfo, error) {
-	res, err := transport.Run(ctx, "cat /etc/os-release 2>/dev/null")
+	res, err := transport.Run(ctx, OSReleaseCommand)
 	if err != nil {
 		return OSInfo{}, err
 	}
+	if res == nil {
+		return OSInfo{}, errors.New("read /etc/os-release: the transport returned neither a result nor an error")
+	}
 	if res.ExitCode != 0 {
-		// Not an error: some minimal containers / older RHEL 6
-		// hosts don't have /etc/os-release. The banner falls back.
+		return OSInfo{}, fmt.Errorf("read /etc/os-release: exit %d: %s", res.ExitCode, strings.TrimSpace(res.Stderr))
+	}
+	if strings.TrimSpace(res.Stdout) == osReleaseAbsent {
 		return OSInfo{}, nil
 	}
 	return parseOSRelease(res.Stdout), nil
