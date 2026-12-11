@@ -814,9 +814,11 @@ type attemptedStep struct {
 	restored   bool
 	// refused records that the step's handler declined before changing
 	// anything (its Apply returned an error wrapping api.ErrRefused) and
-	// that its completion is known. refusalConfirmed records that the
-	// engine then confirmed the host unchanged (confirmRefusal); only a
-	// confirmed refusal leaves the step with nothing to restore.
+	// that its completion is known. refusalConfirmed records that
+	// confirmRefusal accepted the refusal: a read-back equal to the
+	// pre-state, or, for a step Kensa cannot capture, the handler's
+	// refusal alone. Only a confirmed refusal leaves the step with nothing
+	// to restore.
 	refused          bool
 	refusalConfirmed bool
 	detection        sync.Once

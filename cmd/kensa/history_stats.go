@@ -81,8 +81,9 @@ func writeHistoryStatsText(w io.Writer, st *store.Stats, host, since string) {
 		fmt.Fprintln(w, "          its other steps restored, and kensa history names the step left in place")
 	}
 	if st.ByStatus["refused"] > 0 {
-		fmt.Fprintln(w, "  refused: a handler declined before changing anything, and the host was confirmed unchanged;")
-		fmt.Fprintln(w, "           nothing was applied, so there is nothing to roll back")
+		fmt.Fprintln(w, "  refused: a handler declined before changing anything; a read-back confirmed the host")
+		fmt.Fprintln(w, "           unchanged, or, for a step Kensa cannot capture (grub), the handler refused")
+		fmt.Fprintln(w, "           before any change; nothing was applied, so there is nothing to roll back")
 	}
 }
 

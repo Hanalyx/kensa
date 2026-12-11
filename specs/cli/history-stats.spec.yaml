@@ -1,6 +1,6 @@
 spec:
     id: cli-history-stats
-    version: 0.1.1
+    version: 0.1.2
     status: draft
     tier: 3
 
@@ -192,5 +192,15 @@ spec:
               Verified during the C-042 merge workflow.
           references_constraints: [C-01, C-06]
           priority: critical
+        - id: AC-10
+          description: |
+              When the window holds a refused transaction,
+              the text legend says what the status rests
+              on: a read-back confirmed the host unchanged,
+              or, for a step Kensa cannot capture (grub),
+              the handler refused before any change. Locked
+              by TestWriteHistoryStatsText_RefusedLegendSaysWhatItRestsOn.
+          references_constraints: [C-06]
+          priority: medium
 
     tags: [cli, history, stats, store, phase-4, c-042]

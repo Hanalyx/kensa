@@ -521,8 +521,9 @@ func (e *Engine) rollbackStoreChecks(ctx context.Context, transport api.Transpor
 	}
 
 	// A refused transaction changed nothing: its handler declined before any
-	// change and the engine confirmed the host unchanged. There is nothing
-	// to roll back, and a rollback that restored nothing must not read as a
+	// change, and the engine's read-back confirmed the host unchanged or,
+	// for a step Kensa cannot capture, the status rests on the handler
+	// refusing before any change. There is nothing to roll back, and a rollback that restored nothing must not read as a
 	// success, so it is refused before any change.
 	if record.Status == api.StatusRefused {
 		return nil, nil, nil, nil, nil, &NothingAppliedError{TransactionID: record.ID}
