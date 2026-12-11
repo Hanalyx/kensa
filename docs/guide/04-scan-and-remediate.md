@@ -334,8 +334,18 @@ OS from `/etc/os-release` and compares:
   misleading pass or fail. On `remediate`, a skipped rule's remediation
   is **never applied** (the engine is provably not invoked for it).
 - A rule with **no `platforms:` block** runs everywhere.
-- A host whose OS **cannot be detected** is never gated (every rule
-  runs), so a detection blip cannot silently skip a scan.
+- A host whose `/etc/os-release` is **absent**, or has no `ID` line or an
+  empty one, is never gated (every rule runs). Any other `ID` is the host's
+  family: a rule for a different family is skipped, except that `rhel` and
+  `redhat` count as one family and a rule with `derivatives: true` covers
+  the other EL families.
+- A read of `/etc/os-release` that **fails** is not an absent file: a
+  transport error, a nonzero exit (for example `sudo` refusing) or no
+  result at all. Then `check` reports every rule `error` and runs no
+  check, and `remediate` refuses before it checks or changes any rule.
+  A capability probe that fails at the transport does the same, instead
+  of reading as the capability being absent. So a detection blip can
+  neither skip rules nor turn the gate off.
 
 Platform gating is the standalone-CLI safety net. In a fleet, OpenWatch
 pre-filters by platform upstream; this in-engine gate exists for CLI
@@ -394,6 +404,11 @@ kensa check -H rhel9-host.example.com --sudo -o evidence:scan-evidence.json -r .
 Reproducible per-check proof behind each verdict: session and host
 context plus, per rule, every command run with its stdout/stderr, exit
 code, expected vs actual, and a `Truncated` flag (64 KiB per-field cap).
+A command the transport returned no result for, or an error with one, is
+recorded with exit code -1 and a stderr that begins
+`kensa: the transport returned no result: ` followed by the error. That
+prefix, not -1 alone, marks the case: a command killed by a signal can
+also report -1.
 On `check` this document is **unsigned**; the Ed25519 signature is
 exclusive to the remediation evidence-envelope path.
 

@@ -25,6 +25,7 @@ domains:
             - api-event-rule-id
             - remediation-partial-result
             - remediation-host-id
+            - no-answer
             - progress-types
             - progress-emission
             - deadman-timer

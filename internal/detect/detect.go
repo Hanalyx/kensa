@@ -5,6 +5,8 @@ package detect
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"sort"
 
 	"github.com/Hanalyx/kensa/api"
@@ -301,26 +303,34 @@ var probes = []probe{
 
 // Detect runs all capability probes against the host reachable via
 // transport and returns the resulting [api.CapabilitySet]. Each
-// capability is true when its probe exits with code 0. Transport
-// errors on individual probes are suppressed — the capability is
-// marked false and detection continues with the remaining probes.
+// capability is true when its probe exits with code 0 and false when it
+// exits nonzero. A probe the transport could not run (a Go error, such as
+// a lost or refused connection) is not an answer: Detect returns that
+// error, because reading it as "capability absent" would skip or misselect
+// every rule that depends on the capability.
 func Detect(ctx context.Context, transport api.Transport) (api.CapabilitySet, error) {
 	caps := make(api.CapabilitySet, len(probes))
 	for _, p := range probes {
-		caps[p.name] = runProbe(ctx, transport, p.cmd)
+		ok, err := runProbe(ctx, transport, p.cmd)
+		if err != nil {
+			return nil, fmt.Errorf("capability probe %s: %w", p.name, err)
+		}
+		caps[p.name] = ok
 	}
 	return caps, nil
 }
 
-// runProbe executes one probe command and returns true when it exits
-// with code 0. Any transport error is treated as a negative result so
-// that a single failing probe cannot abort the overall detection run.
-func runProbe(ctx context.Context, transport api.Transport, cmd string) bool {
+// runProbe executes one probe command and reports whether it exited with
+// code 0. A transport error is returned, never read as a negative result.
+func runProbe(ctx context.Context, transport api.Transport, cmd string) (bool, error) {
 	res, err := transport.Run(ctx, cmd)
 	if err != nil {
-		return false
+		return false, err
 	}
-	return res.ExitCode == 0
+	if res == nil {
+		return false, errors.New("the transport returned no result and no error")
+	}
+	return res.ExitCode == 0, nil
 }
 
 // KnownCapabilities returns the set of capability names that Detect

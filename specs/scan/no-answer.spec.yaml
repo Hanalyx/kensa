@@ -1,0 +1,259 @@
+spec:
+  id: no-answer
+  version: 0.4.0
+  status: draft
+  tier: 1
+  context:
+    system: kensa
+    feature: a command that got no answer is never a verdict
+    description: |
+      Kensa reads a transport's CommandResult as the remote command's own
+      answer. Several readers turned a call that got no answer (a Go error
+      from the transport, or neither a result nor an error) into an answer:
+      a capability probe read as "capability absent", an /etc/os-release
+      read that failed read as "no OS" and turned platform gating off, a
+      remediate pre-check that got no answer went on to apply the rule, a
+      composite check let a clean failure hide a lost child, check evidence
+      recorded exit 0 with empty output, and a post-apply re-check that got
+      no answer committed the change unverified and canceled the deadman.
+
+      completion.ErrConnectionLost names a call that got no answer: whether
+      the command ran, and what it returned, is unknown. A transport that
+      returns neither a result nor an error to a check is read as that
+      error too. Detection fails closed on any transport error. The
+      remediate pre-check, the composite check and the post-apply re-check
+      fail closed on ErrConnectionLost; another Go error keeps its earlier
+      reading there.
+  objective:
+    summary: A detection read that got no answer never yields "capability absent" or "no OS", and check
+      evidence never records an answer for it. A remediate pre-check, a composite check or a post-apply
+      re-check that got ErrConnectionLost, or neither a result nor an error, never yields PASS, FAIL,
+      SKIP, an applied rule or a commit.
+    scope:
+      includes:
+        - internal/detect capability probes and the /etc/os-release read
+        - scan and remediate handling of a failed detection
+        - the remediate pre-check that got no answer, and the streamed row of an errored pre-check
+        - internal/check composite checks and check evidence
+        - the engine's post-apply re-check that got no answer
+        - completion.ErrConnectionLost
+      excludes:
+        - which transport errors wrap ErrConnectionLost (the transports own that)
+        - the text that says what an inline rollback did or what restores the host
+        - agent bootstrap ordering
+        - a remediate pre-check or re-check that gets a Go error other than ErrConnectionLost
+  constraints:
+    - id: C-01
+      description: >-
+        A capability probe or /etc/os-release read that got no answer (a transport error, a
+        nonzero exit of the os-release read, or neither a result nor an error) is an error, never
+        "capability absent" or "no OS". Only an os-release read that answers the file is absent
+        (the exit-0 marker), or that exits 0 with a file that has no ID line or an empty one, gates
+        nothing. Any other ID is the host family and gates rules for other families.
+      type: security
+      enforcement: error
+    - id: C-02
+      description: >-
+        When detection fails, a scan reports every rule ERROR wrapping the cause and runs no
+        check, and remediate refuses before any rule is checked or handed to the engine.
+      type: security
+      enforcement: error
+    - id: C-03
+      description: >-
+        A remediate pre-check whose error wraps completion.ErrConnectionLost applies nothing
+        for the rule. This is decided before ambiguous evidence, so an ambiguous child cannot hide a
+        lost one. A pre-check that errored for another reason and was not fixed or staged streams as
+        ERROR, not FAIL.
+      type: security
+      enforcement: error
+    - id: C-04
+      description: >-
+        A composite check with a child whose error wraps ErrConnectionLost returns an error,
+        even when another child cleanly failed. Check evidence for a command with an error, or with
+        neither a result nor an error, records exit -1 and a Stderr beginning "kensa: the transport
+        returned no result: ", and the check sees an error. For neither a result nor an error that
+        error wraps ErrConnectionLost. Stdout kept from a result returned with an error is cut at
+        the evidence cap and marks the record truncated when it is cut.
+      type: technical
+      enforcement: error
+    - id: C-05
+      description: >-
+        A post-apply re-check whose error wraps ErrConnectionLost is not a pass. The engine
+        does not commit and runs the inline rollback; with an armed deadman that has a durable leg
+        it never cancels it and records completion unknown. An inert arm, with no durable leg, is
+        canceled and nothing is committed; the status follows the inline rollback: rolled_back when
+        it is clean and no step that cannot be captured is left applied, partially_applied over such
+        a step, rollback_failed when the rollback fails. The re-check detail is written before the
+        rollback runs and claims no outcome of it. A re-check that failed for another reason still
+        commits unverified.
+      type: security
+      enforcement: error
+  acceptance_criteria:
+    - id: AC-01
+      description: >-
+        detect.Detect returns a probe's transport error, naming the probe, with no capability
+        set. A probe that got neither a result nor an error is an error naming the probe.
+      inputs:
+        probe_results:
+          - context.DeadlineExceeded on one probe
+          - (nil, nil) on one probe
+      expected_output:
+        error: wraps the transport error, or is non-nil, and names the probe
+        capabilities: nil
+      references_constraints: [C-01]
+      priority: critical
+    - id: AC-02
+      description: >-
+        detect.DetectOS reads /etc/os-release with a command that tests for the file first.
+        An absent file (a link to nothing counts as absent) gives a zero OSInfo and no error. A nonzero
+        exit (1, or 255 reported as a result), a file that exists but cannot be read, and neither a
+        result nor an error are errors.
+      inputs:
+        answers:
+          - KENSA_OSRELEASE_ABSENT with exit 0
+          - exit 1
+          - exit 255 as a result
+          - (nil, nil)
+          - the command run under sh against a present file, an absent path, a link to nothing and a directory
+      expected_output:
+        absent: zero OSInfo, nil error
+        present: parsed OSInfo
+        failed_read: error
+      references_constraints: [C-01]
+      priority: critical
+    - id: AC-03
+      description: >-
+        A scan whose os-release read is refused, whose capability probe is refused, or whose
+        os-release read exits 1 reports every rule ComplianceError wrapping the cause, streams every row
+        as ERROR (not FAIL or SKIP), and runs no check.
+      inputs:
+        rules: an Ubuntu-only rule, a rule gated on a capability with no default, and an ungated rule
+        host: Rocky 9.8
+      expected_output:
+        outcomes: three, each ERROR
+        streamed: three rows, each Errored, none OK or Skipped
+        checks_run: none
+      references_constraints: [C-02]
+      priority: critical
+    - id: AC-04
+      description: >-
+        Remediate with the same detection failures returns an error that wraps the cause and
+        says "no rule was checked or changed"; the engine never runs and no check runs.
+      inputs:
+        rules: the AC-03 rules
+      expected_output:
+        error: wraps the cause; says no rule was checked or changed
+        engine_runs: 0
+        checks_run: none
+      references_constraints: [C-02]
+      priority: critical
+    - id: AC-05
+      description: >-
+        A host whose os-release read answers that the file is absent still gates nothing, so
+        an Ubuntu-only rule is judged on it in a scan and handed to the engine by remediate.
+      inputs:
+        os_release: KENSA_OSRELEASE_ABSENT with exit 0
+      expected_output:
+        scan: the Ubuntu-only rule is PASS
+        remediate: the engine runs once
+      references_constraints: [C-01]
+      priority: high
+    - id: AC-06
+      description: >-
+        A remediate pre-check whose error wraps ErrConnectionLost, alone or as one child of a
+        composite check beside an ambiguous child in either order, or whose command got neither a
+        result nor an error, records StatusErrored with HostUnchanged and no commit, reports an error
+        outcome, streams one ERROR row and never runs the engine.
+      inputs:
+        pre_checks:
+          - a single check whose command fails with ErrConnectionLost
+          - a single check whose command gets neither a result nor an error
+          - an ambiguous child then a lost child
+          - a lost child then an ambiguous child
+      expected_output:
+        record: StatusErrored, HostUnchanged, error wraps ErrConnectionLost
+        outcome: ComplianceError, Err wraps ErrConnectionLost
+        streamed: one Errored row, not Skipped
+        engine_runs: 0
+      references_constraints: [C-03]
+      priority: critical
+    - id: AC-07
+      description: >-
+        A remediate pre-check that errored for another reason still goes to the engine. Its
+        streamed row is ERROR when the transaction ends rolled_back or rollback_failed, or commits
+        without a verifying re-check, and fixed when it commits verified.
+      inputs:
+        pre_check_error: a plain tool failure
+        transaction_status: [rolled_back, rollback_failed, committed unverified, committed verified]
+      expected_output:
+        engine_runs: 1
+        streamed: Errored for rolled_back, rollback_failed and committed unverified; Fixed for committed verified
+      references_constraints: [C-03]
+      priority: high
+    - id: AC-08
+      description: >-
+        A composite check with one child that cleanly fails and one whose command fails with
+        ErrConnectionLost, or gets neither a result nor an error, returns an error wrapping
+        ErrConnectionLost, not passed, with both children's evidence; for neither a result nor an
+        error, in both child orders.
+      inputs:
+        children:
+          - a failing sysctl_value and a sysctl_value whose read is lost
+          - a failing sysctl_value and a sysctl_value whose read gets (nil, nil), in both orders
+      expected_output:
+        error: wraps ErrConnectionLost
+        passed: false
+        evidence: two entries
+      references_constraints: [C-04]
+      priority: critical
+    - id: AC-09
+      description: >-
+        Check evidence for (nil, err), (result, err) and (nil, nil) records exit -1 and a Stderr
+        beginning "kensa: the transport returned no result: " followed by the error. Stdout and Stderr
+        that came back with an error are kept after it, and stdout over the 64 KiB cap is cut and
+        marks the record truncated. The check returns an error in every case.
+      inputs:
+        pairs:
+          - (nil, error)
+          - (exit 0 with stdout and stderr, error)
+          - (nil, nil)
+          - (stdout of 71 KiB, error)
+      expected_output:
+        exit_code: -1
+        stderr_prefix: 'kensa: the transport returned no result: '
+        check_error: non-nil
+        truncated: true for the 71 KiB stdout, which is kept to 64 KiB
+      references_constraints: [C-04]
+      priority: critical
+    - id: AC-10
+      description: >-
+        A post-apply re-check whose command fails with ErrConnectionLost, or gets neither a result
+        nor an error. Armed with a deadman that has a durable leg, the transaction ends
+        rollback_failed, uncommitted, with one arm and no cancel, completion recorded unknown with the
+        leg kept, and one inline rollback. Armed with an inert arm (no durable leg) over a step that
+        cannot be captured, as the real deadman arms for command_exec, it ends partially_applied,
+        uncommitted, with one arm, one cancel and no rollback. In the fixture shape of an inert arm
+        over a capturable step, it ends rolled_back when the rollback is clean and rollback_failed
+        when it fails, uncommitted, with one arm and one cancel. Unarmed, it ends
+        rolled_back with no arm and one inline rollback. In each, the re-check detail says it got no
+        answer, so whether it ran and what it returned is unknown, and that the change is not
+        committed, and claims no rollback outcome. A re-check that failed with another error commits
+        unverified, with no rollback and one deadman cancel.
+      inputs:
+        recheck_error:
+          - wraps ErrConnectionLost, armed with a durable leg
+          - neither a result nor an error, armed with a durable leg
+          - wraps ErrConnectionLost, inert arm over a step that cannot be captured
+          - wraps ErrConnectionLost, inert arm over a capturable step (fixture shape), rollback clean
+          - wraps ErrConnectionLost, inert arm over a capturable step (fixture shape), rollback fails
+          - wraps ErrConnectionLost, unarmed
+          - a plain error, armed
+      expected_output:
+        armed_lost: rollback_failed; arms 1, cancels 0; QuiescenceUnknown with one leg; 1 rollback
+        inert_arm_noncapturable_lost: partially_applied; arms 1, cancels 1; 0 rollbacks
+        inert_arm_fixture_lost: rolled_back (clean rollback) or rollback_failed (failed rollback); arms 1, cancels 1
+        unarmed_lost: rolled_back; arms 0; 1 rollback; completion not recorded unknown
+        other_error: committed; 0 rollbacks; 1 cancel
+        detail: names no answer and no commit; does not say rolled back, restored or armed
+      references_constraints: [C-05]
+      priority: critical

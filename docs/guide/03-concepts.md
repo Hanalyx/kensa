@@ -145,7 +145,8 @@ running a rule, Kensa compares the rule's `platforms:` block against the
 host's detected OS. A rule that doesn't apply to this host renders **`SKIP`**:
 it is neither checked for a pass/fail nor, on `remediate`, ever applied.
 This is deliberately lenient: a rule with no `platforms:` block runs
-everywhere, and an undetectable host OS gates nothing.
+everywhere, and a host whose `/etc/os-release` is absent or has no ID
+gates nothing; a failed read reports every rule ERROR.
 
 Gating is the standalone-CLI safety net. It's why a `SKIP` is meaningful in
 the output: it tells you the rule was *intentionally not applicable here*,

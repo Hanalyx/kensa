@@ -6,6 +6,7 @@ package check
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"sort"
@@ -13,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/completion"
 )
 
 // compareValue reports whether got satisfies (comparator) expected.
@@ -143,11 +145,15 @@ func dispatch(ctx context.Context, transport api.Transport, chk api.Check) (bool
 // child's Run wraps the transport in its own recorder, so commands are
 // attributed to the right sub-check method).
 //
-// A child that cleanly fails decides the result even when another child
-// returned an error: under AND, one proven failure makes the whole check
-// fail, whatever the other child could not establish. Only when no child
-// failed are the errors returned: every child's, joined, so errors.Is finds
-// a sentinel such as ErrAmbiguousEvidence at any position or depth.
+// A child that got no answer (completion.ErrConnectionLost) makes the whole
+// check an error, even when another child cleanly failed: a check that got
+// no answer reports ERROR, never PASS or FAIL, so a caller sees the missing
+// answer and handles it as one. Otherwise a child that cleanly fails
+// decides the result even when another child returned an error: under AND,
+// one proven failure makes the whole check fail, whatever the other child
+// could not establish. Only when no child failed are the errors returned:
+// every child's, joined, so errors.Is finds a sentinel such as
+// ErrAmbiguousEvidence at any position or depth.
 func runMulti(ctx context.Context, transport api.Transport, checks []api.Check) (Result, error) {
 	var details []string
 	var evidence []api.CheckEvidence
@@ -168,6 +174,11 @@ func runMulti(ctx context.Context, transport api.Transport, checks []api.Check) 
 		}
 		if !sub.Passed {
 			allPass = false
+		}
+	}
+	for _, err := range errs {
+		if errors.Is(err, completion.ErrConnectionLost) {
+			return Result{Detail: strings.Join(details, "; "), Evidence: evidence}, joinedError(errs)
 		}
 	}
 	if allPass && len(errs) > 0 {

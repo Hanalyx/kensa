@@ -178,6 +178,10 @@ kensa detect -H rhel9-host.example.com -u admin --sudo
 kensa detect --host rhel9-host.example.com --user admin --format json
 ```
 
+A probe that fails at the transport is not reported as the capability
+being absent: `kensa detect` prints the error and exits `1`. A probe that
+runs and exits nonzero reports the capability absent.
+
 ## check
 
 Run read-only compliance checks against one host or an inventory. See

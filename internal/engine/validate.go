@@ -6,6 +6,7 @@ import (
 
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/check"
+	"github.com/Hanalyx/kensa/internal/completion"
 	"github.com/Hanalyx/kensa/internal/evidence"
 )
 
@@ -48,24 +49,27 @@ import (
 //
 // The third result says what the re-check established. It is decided in
 // recheck, beside the signed ValidatorResult it describes, and is
-// recheckNotRun whenever the re-check did not run.
-func (e *Engine) validate(ctx context.Context, transport api.Transport, txn *api.Transaction) ([]api.ValidatorResult, bool, recheckOutcome) {
+// recheckNotRun whenever the re-check did not run. lost is non-nil when the
+// re-check got no answer (completion.ErrConnectionLost): the caller must then
+// not commit, and must keep a deadman with a durable leg armed with
+// completion recorded unknown.
+func (e *Engine) validate(ctx context.Context, transport api.Transport, txn *api.Transaction) (results []api.ValidatorResult, passed bool, rechecked recheckOutcome, lost error) {
 	if e.forceValidateFail {
 		return []api.ValidatorResult{{
 			Name:   "kensa-fuzz-injected",
 			Passed: false,
 			Detail: "kensa-fuzz: injected validate failure",
-		}}, false, recheckNotRun
+		}}, false, recheckNotRun, nil
 	}
 
-	results := make([]api.ValidatorResult, 0, len(e.validators)+2)
+	results = make([]api.ValidatorResult, 0, len(e.validators)+2)
 	allPassed := true
-	rechecked := recheckNotRun
+	rechecked = recheckNotRun
 
 	// 1. Mandatory post-apply desired-state re-check.
 	if e.postApplyRecheck && hasCheck(txn.Check) {
 		var vr api.ValidatorResult
-		vr, rechecked = e.recheck(ctx, transport, txn.Check)
+		vr, rechecked, lost = e.recheck(ctx, transport, txn.Check)
 		results = append(results, vr)
 		if !vr.Passed {
 			allPassed = false
@@ -89,9 +93,9 @@ func (e *Engine) validate(ctx context.Context, transport api.Transport, txn *api
 	if len(results) == 0 {
 		// Nothing to verify (no check, no validators, not CC-sensitive):
 		// treat a successful apply as a successful validate.
-		return nil, true, rechecked
+		return nil, true, rechecked, lost
 	}
-	return results, allPassed, rechecked
+	return results, allPassed, rechecked, lost
 }
 
 // recheckOutcome is what the post-apply re-check established about the
@@ -107,7 +111,9 @@ const (
 	// recheckVerified: the rule's check ran after apply and passed.
 	recheckVerified
 	// recheckUnverified: the check could not read the host, or read it
-	// and could not show the result. The change is left applied.
+	// and could not show the result. The change is left applied, except
+	// when the re-check got no answer (completion.ErrConnectionLost), which
+	// fails VALIDATE and so is not committed.
 	recheckUnverified
 	// recheckFailed: the check ran and the rule still fails. This drives
 	// a rollback.
@@ -117,31 +123,41 @@ const (
 // recheck re-runs the rule's own check against the live host and maps the
 // outcome onto a ValidatorResult under the ERROR != FAIL rule:
 //
+//   - check got no answer (completion.ErrConnectionLost)
+//     → Passed:false, with lost set: the engine does not commit, keeps a
+//     deadman with a durable leg armed and records completion unknown,
+//     because nothing shows the change left the host reachable and correct.
+//     The detail says only that: it is written before the inline rollback
+//     runs, so it claims no outcome of that rollback.
 //   - check errored (transport/tool failure) → Passed:true, committed-but-
 //     unverified. A read we could not perform is NOT evidence the change
 //     failed; never roll back a correct change over an unreadable re-check.
 //   - check Passed                            → Passed:true, verified.
 //   - check cleanly returned not-passing      → Passed:false, drives rollback.
-func (e *Engine) recheck(ctx context.Context, transport api.Transport, chk api.Check) (api.ValidatorResult, recheckOutcome) {
+func (e *Engine) recheck(ctx context.Context, transport api.Transport, chk api.Check) (api.ValidatorResult, recheckOutcome, error) {
 	res, err := check.Run(ctx, transport, chk)
 	vr := api.ValidatorResult{Name: evidence.RecheckValidatorName, Evidence: res.Detail}
 	switch {
+	case errors.Is(err, completion.ErrConnectionLost):
+		vr.Passed = false
+		vr.Detail = "unverified: the post-apply re-check got no answer, so whether it ran, and what it returned, is unknown; the change is not committed (" + err.Error() + ")"
+		return vr, recheckUnverified, err
 	case errors.Is(err, check.ErrAmbiguousEvidence):
 		vr.Passed = true
 		vr.Detail = "unverified: post-apply re-check read the host but cannot show the result (change left applied): " + err.Error()
-		return vr, recheckUnverified
+		return vr, recheckUnverified, nil
 	case err != nil:
 		vr.Passed = true
 		vr.Detail = "unverified: post-apply re-check could not read host state (ERROR != FAIL, change left applied): " + err.Error()
-		return vr, recheckUnverified
+		return vr, recheckUnverified, nil
 	case res.Passed:
 		vr.Passed = true
 		vr.Detail = evidence.RecheckVerifiedDetail
-		return vr, recheckVerified
+		return vr, recheckVerified, nil
 	default:
 		vr.Passed = false
 		vr.Detail = "rule check still fails after apply: " + res.Detail
-		return vr, recheckFailed
+		return vr, recheckFailed, nil
 	}
 }
 

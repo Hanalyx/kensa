@@ -1,6 +1,6 @@
 spec:
     id: scan-compliance-outcome
-    version: 0.5.0
+    version: 0.6.0
     status: draft
     tier: 2
 
@@ -125,9 +125,14 @@ spec:
               and, on the remediate path, WITHOUT ever invoking the engine, so
               a non-applicable rule's remediation can never mutate the host.
               Scan reports such a rule ComplianceSkipped. A rule with no
-              platforms MUST be evaluated. An undetectable host OS (zero
-              OSInfo) MUST NOT gate any rule — every rule is evaluated — so a
-              detection blip cannot silently skip a scan. (OpenWatch may
+              platforms MUST be evaluated. A host whose /etc/os-release is
+              absent (the read's exit-0 marker) or has no ID line or an
+              empty one (empty Family) MUST NOT gate any rule — every rule is evaluated. Any
+              other ID is the host family, so an ID Kensa has no rules for
+              gates every platform-scoped rule. A read of it that got no
+              answer is not an empty Family: it fails the run (spec no-answer
+              C-02), so a detection blip can neither skip rules nor turn the
+              gate off. (OpenWatch may
               additionally pre-filter by platform upstream; this gate is the
               standalone-CLI safety net.)
           type: technical
@@ -231,7 +236,7 @@ spec:
           references_constraints: [C-06]
           priority: critical
         - id: AC-07
-          description: A rhel>=9 rule on a rhel 8 host yields ComplianceSkipped without running the check; the same rule on rhel 9 is evaluated; a no-platform rule is evaluated on any host; and an undetectable-OS host gates nothing (the rhel>=9 rule is evaluated, not skipped).
+          description: A rhel>=9 rule on a rhel 8 host yields ComplianceSkipped without running the check; the same rule on rhel 9 is evaluated; a no-platform rule is evaluated on any host; and a host whose os-release read answers exit 0 with no ID line gates nothing (the rhel>=9 rule is evaluated, not skipped).
           references_constraints: [C-07]
           priority: critical
         - id: AC-08

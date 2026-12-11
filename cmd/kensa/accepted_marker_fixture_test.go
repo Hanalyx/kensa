@@ -101,6 +101,9 @@ func (r *markRoute) fragment() string {
 	if r.exec {
 		return frag + "exec sh -c \"$last\"\n"
 	}
+	// The os-release read answers as a machine without the file, so OS
+	// detection succeeds, gates nothing, and the run reaches the rules.
+	frag += "case \"$last\" in *KENSA_OSRELEASE_ABSENT*) echo KENSA_OSRELEASE_ABSENT; exit 0;; esac\n"
 	return frag + "printf '%s\\n' \"$last\" >> '" + r.commands + "'; exit 97\n"
 }
 

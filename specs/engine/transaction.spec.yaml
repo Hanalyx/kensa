@@ -1,6 +1,6 @@
 spec:
     id: engine-transaction
-    version: 0.13.0
+    version: 0.14.0
     status: draft
     tier: 1
 
@@ -172,7 +172,9 @@ spec:
               Without pending caller cancellation or uncertain mutating completion, preserve the
               existing post-Apply validation rule: clean Passed=false drives compensation, while
               a read-only transport/tool error commits unverified with ValidatorResults
-              evidence. This rule must not override cancellation-triggered compensation or the
+              evidence. A re-check error that wraps completion.ErrConnectionLost is not such
+              an error: it got no answer, so it is not a pass and drives compensation (spec
+              no-answer C-05). This rule must not override cancellation-triggered compensation or the
               prohibition on compensating the uncertain step; earlier eligible steps still
               receive base-equivalent compensation.
           type: security
@@ -723,7 +725,8 @@ spec:
           description: |
               Without pending caller cancellation or uncertainty about the mutating Apply's
               completion, a transport/tool error only in the post-Apply read check does not by
-              itself trigger compensation. Commit as unverified with that error in
+              itself trigger compensation, unless it wraps completion.ErrConnectionLost (spec
+              no-answer AC-10). Commit as unverified with that error in
               ValidatorResults, preserving the existing ERROR-not-FAIL behavior.
           inputs:
               fixture: |

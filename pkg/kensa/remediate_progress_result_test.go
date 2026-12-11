@@ -21,6 +21,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/detect"
 	"github.com/Hanalyx/kensa/internal/progress"
 )
 
@@ -98,7 +99,7 @@ func installRemediationSSH(t *testing.T, rejectConnect bool) {
 	for _, command := range remediationCapabilityCommands {
 		fixture.Commands[command] = api.CommandResult{ExitCode: 1}
 	}
-	fixture.Commands["cat /etc/os-release 2>/dev/null"] = api.CommandResult{Stdout: "ID=rhel\nVERSION_ID=\"9.6\"\n"}
+	fixture.Commands[detect.OSReleaseCommand] = api.CommandResult{Stdout: "ID=rhel\nVERSION_ID=\"9.6\"\n"}
 	fixture.Commands["sysctl -n 'net.ipv4.ip_forward'"] = api.CommandResult{Stdout: "1\n"}
 	data, err := json.Marshal(fixture)
 	if err != nil {
