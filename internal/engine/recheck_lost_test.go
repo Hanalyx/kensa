@@ -218,6 +218,11 @@ func TestRecheckOverALostConnectionIsNotAPass(t *testing.T) {
 		if timer.arms != 1 || timer.cancels != 1 || h.RollbackCalls != 1 {
 			t.Errorf("arms=%d cancels=%d rollbacks=%d, want 1, 1 and 1", timer.arms, timer.cancels, h.RollbackCalls)
 		}
+		// The clean rollback resolves the record: nothing is pending and
+		// completion is not left unknown.
+		if m == nil || !m.Resolved || m.QuiescenceUnknown || len(m.Pending) != 0 {
+			t.Errorf("resolution = %+v, want resolved, completion known and nothing pending", m)
+		}
 		checkNeutralDetail(t, recheckDetail(r))
 	})
 	// The realistic inert arm: the step cannot be captured (command_exec),
@@ -232,6 +237,12 @@ func TestRecheckOverALostConnectionIsNotAPass(t *testing.T) {
 		}
 		if timer.arms != 1 || timer.cancels != 1 || h.RollbackCalls != 0 {
 			t.Errorf("arms=%d cancels=%d rollbacks=%d, want 1, 1 and 0", timer.arms, timer.cancels, h.RollbackCalls)
+		}
+		// The applied step has no inverse, so the record says the change
+		// cannot be restored and stays partially applied; completion is not
+		// left unknown.
+		if m == nil || !m.Unrestorable || m.Residual != api.StatusPartiallyApplied || m.QuiescenceUnknown {
+			t.Errorf("resolution = %+v, want unrestorable, residual partially_applied and completion known", m)
 		}
 		checkNeutralDetail(t, recheckDetail(r))
 	})
