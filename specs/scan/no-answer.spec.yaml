@@ -1,6 +1,6 @@
 spec:
   id: no-answer
-  version: 0.4.0
+  version: 0.4.1
   status: draft
   tier: 1
   context:
@@ -33,7 +33,7 @@ spec:
       includes:
         - internal/detect capability probes and the /etc/os-release read
         - scan and remediate handling of a failed detection
-        - the remediate pre-check that got no answer, and the streamed row of an errored pre-check
+        - the remediate pre-check that got no answer
         - internal/check composite checks and check evidence
         - the engine's post-apply re-check that got no answer
         - completion.ErrConnectionLost
@@ -42,6 +42,8 @@ spec:
         - the text that says what an inline rollback did or what restores the host
         - agent bootstrap ordering
         - a remediate pre-check or re-check that gets a Go error other than ErrConnectionLost
+        - the verdict and streamed row of a pre-check that errored for another reason (the
+          remediation-outcome spec owns them in its C-02 and C-04)
   constraints:
     - id: C-01
       description: >-
@@ -62,8 +64,8 @@ spec:
       description: >-
         A remediate pre-check whose error wraps completion.ErrConnectionLost applies nothing
         for the rule. This is decided before ambiguous evidence, so an ambiguous child cannot hide a
-        lost one. A pre-check that errored for another reason and was not fixed or staged streams as
-        ERROR, not FAIL.
+        lost one. A pre-check that errored for another reason still goes to the engine; its
+        verdict and streamed row are owned by the remediation-outcome spec, C-02 and C-04.
       type: security
       enforcement: error
     - id: C-04
@@ -180,8 +182,9 @@ spec:
     - id: AC-07
       description: >-
         A remediate pre-check that errored for another reason still goes to the engine. Its
-        streamed row is ERROR when the transaction ends rolled_back or rollback_failed, or commits
-        without a verifying re-check, and fixed when it commits verified.
+        streamed row is owned by the remediation-outcome spec (C-02 and C-04); this criterion
+        cross-checks that rule for four transaction ends: ERROR for rolled_back, rollback_failed
+        and a commit without a verifying re-check, FIXED for a verified commit.
       inputs:
         pre_check_error: a plain tool failure
         transaction_status: [rolled_back, rollback_failed, committed unverified, committed verified]

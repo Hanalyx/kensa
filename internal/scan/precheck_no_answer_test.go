@@ -123,7 +123,8 @@ func TestRemediateAppliesNothingWhenThePreCheckGotNoAnswer(t *testing.T) {
 // A pre-check that errored for another reason, such as a tool failure, still
 // goes to the engine. The streamed row is ERROR, not FAIL, unless the
 // transaction commits and its re-check verifies the rule: the rule's state
-// was never read, so only that proof makes it fixed.
+// was never read, so only that proof makes it fixed. The remediation-outcome
+// spec owns this rule (C-02 and C-04); this test cross-checks it.
 //
 // @spec no-answer
 // @ac AC-07
