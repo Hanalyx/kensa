@@ -1,6 +1,6 @@
 spec:
     id: cli-history-stats
-    version: 0.1.1
+    version: 0.1.2
     status: draft
     tier: 3
 
@@ -130,6 +130,10 @@ spec:
               counts and zero EarliestStartedAt /
               LatestFinishedAt timestamps. Locked by
               TestComputeStats_EmptyStore.
+          inputs:
+              fixture: An empty SQLite store with no sessions or transactions.
+          expected_output:
+              assertions: SessionsTotal and TransactionsTotal are zero; both time bounds are zero.
           references_constraints: [C-02]
           priority: critical
         - id: AC-02
@@ -138,6 +142,10 @@ spec:
               matching rows; ByStatus / BySeverity / ByHost
               partition the same set. Locked by
               TestComputeStats_BasicCounts.
+          inputs:
+              fixture: Two committed high rows on host-a, one rolled_back critical row and one errored low row on host-b.
+          expected_output:
+              assertions: Total is four; status counts are 2/1/1, severity counts are 2/1/1, and each host has two.
           references_constraints: [C-01]
           priority: critical
         - id: AC-03
@@ -145,18 +153,30 @@ spec:
               Empty-string severity rows normalize to
               "(unset)". Locked by
               TestComputeStats_UnsetSeverityNormalized.
+          inputs:
+              fixture: One committed transaction with an empty severity string.
+          expected_output:
+              assertions: BySeverity has one (unset) row and no empty-string key.
           references_constraints: [C-03]
           priority: high
         - id: AC-04
           description: |
               `--host` filter narrows the result. Locked by
               TestComputeStats_FilterByHost.
+          inputs:
+              fixture: One transaction on host-a and one on host-b; filter for host-a.
+          expected_output:
+              assertions: TransactionsTotal is one and ByHost excludes host-b.
           references_constraints: [C-05]
           priority: critical
         - id: AC-05
           description: |
               `--since` filter narrows the result. Locked by
               TestComputeStats_FilterBySince.
+          inputs:
+              fixture: Transactions two hours ago and now; cutoff one hour ago.
+          expected_output:
+              assertions: TransactionsTotal is one.
           references_constraints: [C-05]
           priority: high
         - id: AC-06
@@ -165,6 +185,10 @@ spec:
               hosts verbatim and sums the rest into
               "(other)". Locked by
               TestComputeStats_TopHostsRollup.
+          inputs:
+              fixture: Five hosts with counts 5, 4, 3, 2, 1 and TopHostsLimit three.
+          expected_output:
+              assertions: The first three hosts retain counts 5, 4, 3; (other) is three.
           references_constraints: [C-04]
           priority: critical
         - id: AC-07
@@ -172,6 +196,10 @@ spec:
               EarliestStartedAt and LatestFinishedAt span
               the matching window. Locked by
               TestComputeStats_TimeWindow.
+          inputs:
+              fixture: Transactions started one hour apart, each finishing one second later.
+          expected_output:
+              assertions: Both bounds are populated, with EarliestStartedAt before LatestFinishedAt.
           references_constraints: [C-01]
           priority: medium
         - id: AC-08
@@ -179,6 +207,10 @@ spec:
               SessionsTotal counts session rows scoped by
               the same hostname/since filter. Locked by
               TestComputeStats_SessionsCounted.
+          inputs:
+              fixture: One session row for host-a and no transactions, with no filter.
+          expected_output:
+              assertions: SessionsTotal is one.
           references_constraints: [C-05]
           priority: high
         - id: AC-09
@@ -190,7 +222,26 @@ spec:
               host). JSON form via `--format json`
               produces a parseable Stats struct.
               Verified during the C-042 merge workflow.
+          inputs:
+              invocation: Run a real scan, then kensa history --stats in text and JSON formats against its store.
+          expected_output:
+              assertions: Text has window, sessions, transactions, status, severity, and host sections; JSON parses as Stats.
           references_constraints: [C-01, C-06]
           priority: critical
+        - id: AC-10
+          description: |
+              When the window holds a refused transaction,
+              the text legend says what the status rests
+              on: a read-back confirmed the host unchanged,
+              or, for a step Kensa cannot capture (grub),
+              the handler refused before any change. Locked
+              by TestWriteHistoryStatsText_RefusedLegendSaysWhatItRestsOn.
+          inputs:
+              fixture: Stats with one transaction whose status is refused.
+              invocation: Render the text form with writeHistoryStatsText.
+          expected_output:
+              assertions: Legend names read-back confirmation or the grub handler refusal before change; it does not claim every case had a read-back.
+          references_constraints: [C-06]
+          priority: medium
 
     tags: [cli, history, stats, store, phase-4, c-042]

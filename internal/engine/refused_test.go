@@ -129,18 +129,18 @@ func kinds(events []api.Event) map[api.EventKind]int {
 	return out
 }
 
-// requireK1 is the property every result must keep: refused implies the
-// host unchanged and no error.
-func requireK1(t *testing.T, res *api.TransactionResult) {
+// requireRefusedImpliesUnchangedAndNoError is the property every result
+// must keep: refused implies the host unchanged and no error.
+func requireRefusedImpliesUnchangedAndNoError(t *testing.T, res *api.TransactionResult) {
 	t.Helper()
 	if res.Status == api.StatusRefused && (!res.HostUnchanged || res.Error != nil) {
 		t.Errorf("refused with HostUnchanged=%v Error=%v", res.HostUnchanged, res.Error)
 	}
 }
 
-// A first-step refusal ends the transaction refused, with every field the
-// clearance (K1 to K4) and the design's K3 table name, for a step whose
-// state Kensa captures and one whose state it cannot capture.
+// A first-step refusal ends the transaction refused, with every field a
+// refused result promises, for a step whose state Kensa captures and one
+// whose state it cannot capture.
 //
 // @spec engine-transaction
 // @ac AC-62
@@ -158,16 +158,17 @@ func TestRefused_FirstStepRefusalIsRefused(t *testing.T) {
 				if res.Status != api.StatusRefused {
 					t.Fatalf("status %s (error %v), want refused", res.Status, res.Error)
 				}
-				requireK1(t, res)
+				requireRefusedImpliesUnchangedAndNoError(t, res)
 				if !res.HostUnchanged || res.Error != nil {
 					t.Errorf("HostUnchanged=%v Error=%v", res.HostUnchanged, res.Error)
 				}
-				// K2: signed, with the refused decision.
+				// Signed, with the refused decision.
 				if res.Envelope == nil || res.Envelope.Decision != api.StatusRefused || len(res.Envelope.Signature) == 0 {
 					t.Fatalf("envelope %+v", res.Envelope)
 				}
 				mustVerify(t, signer, res.Envelope, "refused envelope")
-				// K3 and K4.
+				// One step with the bare reason, nothing committed or rolled
+				// back, a pre-state and post-state per declared step.
 				if len(res.Steps) != 1 {
 					t.Fatalf("%d steps, want exactly one", len(res.Steps))
 				}
@@ -273,7 +274,7 @@ func TestRefused_FallsBackWhenItCannotKeepItsPromises(t *testing.T) {
 				}
 				run := runRefusalOver(t, tr, st, signer, tc.txn, tc.handlers...)
 				res := run.res
-				requireK1(t, res)
+				requireRefusedImpliesUnchangedAndNoError(t, res)
 				if res.Status != tc.status || res.HostUnchanged != tc.unchanged {
 					t.Fatalf("status %s HostUnchanged %v (error %v), want %s %v", res.Status, res.HostUnchanged, res.Error, tc.status, tc.unchanged)
 				}
@@ -321,7 +322,7 @@ func TestRefused_AgentModeMatchesShellMode(t *testing.T) {
 		if res.Status != api.StatusRefused {
 			t.Fatalf("%s: status %s (error %v), want refused", name, res.Status, res.Error)
 		}
-		requireK1(t, res)
+		requireRefusedImpliesUnchangedAndNoError(t, res)
 		if res.Envelope == nil || len(res.Envelope.Signature) == 0 {
 			t.Errorf("%s: envelope not signed", name)
 		}

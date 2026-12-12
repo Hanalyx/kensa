@@ -126,3 +126,28 @@ func TestWriteHistoryStatsText_LegendSaysCommittedMayBePartlyRestored(t *testing
 		t.Fatalf("the legend still reads committed as untouched:\n%s", out)
 	}
 }
+
+// The refused legend does not claim a read-back for a step Kensa cannot
+// capture: there the status rests on the handler refusing before any
+// change.
+//
+// @spec cli-history-stats
+// @ac AC-10
+func TestWriteHistoryStatsText_RefusedLegendSaysWhatItRestsOn(t *testing.T) {
+	t.Run("cli-history-stats/AC-10", func(t *testing.T) {})
+	var buf bytes.Buffer
+	writeHistoryStatsText(&buf, &store.Stats{SessionsTotal: 1, TransactionsTotal: 1, ByStatus: map[string]int{"refused": 1}}, "", "")
+	out := strings.Join(strings.Fields(buf.String()), " ")
+	for _, want := range []string{
+		"refused: a handler declined before changing anything;",
+		"a read-back confirmed the host unchanged, or, for a step Kensa cannot capture (grub), the handler refused before any change;",
+		"nothing was applied, so there is nothing to roll back",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the refused legend lacks %q:\n%s", want, buf.String())
+		}
+	}
+	if strings.Contains(out, "and the host was confirmed unchanged") {
+		t.Errorf("the refused legend claims every refusal was confirmed by a read-back:\n%s", buf.String())
+	}
+}

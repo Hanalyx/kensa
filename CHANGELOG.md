@@ -205,7 +205,9 @@ any pair).
   `rollback_failed` to `refused`.** These cases reported `rollback_failed`,
   with `HostUnchanged` false and a `RolledBack` event, although nothing was
   applied or rolled back. When the refusal is the transaction's first step
-  and the host is confirmed unchanged, they now report `refused`:
+  and the host is confirmed unchanged (for the grub mechanisms, which Kensa
+  cannot capture, the handler refused before any change), they now report
+  `refused`:
   - audit_rule_set: a line that would duplicate an audit rule already in
     `/etc/audit/rules.d`, or that cannot be shown to differ from one, and
     the refusals when the drop-in, the rules directory or the host facts
@@ -218,8 +220,8 @@ any pair).
   - agent mode: the restorability gate before Apply.
 
   A refusal at a later step, after earlier steps applied, still reports
-  `rollback_failed`, as does a refusal inside a shell command, and other
-  refusals not listed above still report `rollback_failed`. A refusal at
+  `rollback_failed`, as does a refusal inside a shell command. Other
+  refusals not listed above may report either status. A refusal at
   capture, and a refusal before any step runs (another transaction
   unfinished on the host, a retained deadman timer), still report
   `errored`. A program

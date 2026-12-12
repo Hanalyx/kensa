@@ -400,7 +400,7 @@ Current phase. Indicates:
   Apply. A manual rollback of a refused transaction is refused before any
   change. Refusals at a later step, path-guard refusals inside shell
   commands, capture-phase refusals and admission refusals are unchanged,
-  and other refusals not listed here still report `rollback_failed`. Records
+  and other refusals not listed here may report either status. Records
   already in a store are not rewritten. This adds a value to a documented
   closed set, so it is not the corrective exception above; it is granted
   for this change only, as `staged` was added in v0.8.0. Compatibility:
@@ -412,7 +412,7 @@ Current phase. Indicates:
   unassessed. A consumer that switches on `TransactionStatus` or
   `EventKind` adds a `refused` branch: the host is unchanged, there is
   nothing to roll back, and the rule is still not compliant. No stored data
-  migrates. The CHANGELOG lists each converted case.
+  migrates.
 - No long-term support commitment for 0.x lines
 
 ### Production Phase (1.x.x+)

@@ -18,14 +18,15 @@ import (
 	"github.com/Hanalyx/kensa/internal/store"
 )
 
-// k1Timer arms with no durable legs; its cancel is confirmed unless failCancel.
-type k1Timer struct{ failCancel bool }
+// refusalTimer arms with no durable legs; its cancel is confirmed unless
+// failCancel.
+type refusalTimer struct{ failCancel bool }
 
-func (k1Timer) Arm(context.Context, api.Transport, uuid.UUID, []api.PreState) (string, int64, error) {
+func (refusalTimer) Arm(context.Context, api.Transport, uuid.UUID, []api.PreState) (string, int64, error) {
 	return "", 0, nil
 }
 
-func (t k1Timer) Cancel(context.Context, api.Transport, uuid.UUID) error {
+func (t refusalTimer) Cancel(context.Context, api.Transport, uuid.UUID) error {
 	if t.failCancel {
 		return errors.New("induced: the timer cancel was not confirmed")
 	}
@@ -79,14 +80,14 @@ func (deadmanClearFailStore) ClearDeadman(context.Context, uuid.UUID) error {
 	return errors.New("induced: the deadman record could not be cleared")
 }
 
-// K1 as a property over every terminal path a first-step refusal can take:
-// a result whose status is refused has HostUnchanged true, Error nil and a
+// Over every terminal path a first-step refusal can take, a result whose
+// status is refused has HostUnchanged true, Error nil and a
 // signed refused envelope, and every path that cannot keep that ends with
 // the status it names and publishes no Refused event.
 //
 // @spec engine-transaction
 // @ac AC-63
-func TestRefused_K1HoldsOnEveryTerminalPath(t *testing.T) {
+func TestRefused_HoldsItsPromisesOnEveryTerminalPath(t *testing.T) {
 	t.Log("// @spec engine-transaction\n// @ac AC-63")
 	type path struct {
 		name      string
@@ -97,6 +98,8 @@ func TestRefused_K1HoldsOnEveryTerminalPath(t *testing.T) {
 		transport func() api.Transport
 		opts      []engine.Option
 		want      api.TransactionStatus
+		// after checks what a path leaves recorded beyond its status.
+		after func(t *testing.T, st engine.Store, res *api.TransactionResult)
 	}
 	one := func(capturable bool, mech string) func() *api.Transaction {
 		return func() *api.Transaction { return applyFailTxn(capturable, mech) }
@@ -109,7 +112,7 @@ func TestRefused_K1HoldsOnEveryTerminalPath(t *testing.T) {
 		{name: "captured step, confirmed", txn: one(true, "fixture_set"), handlers: refuser("fixture_set", true), want: api.StatusRefused},
 		{name: "step Kensa cannot capture", txn: one(false, "fixture_set"), handlers: refuser("fixture_set", false), want: api.StatusRefused},
 		{name: "control-channel step, timer canceled", txn: one(true, "service_enabled"), handlers: refuser("service_enabled", true),
-			opts: []engine.Option{engine.WithDeadman(k1Timer{})}, want: api.StatusRefused},
+			opts: []engine.Option{engine.WithDeadman(refusalTimer{})}, want: api.StatusRefused},
 		{name: "after an earlier reversible step", txn: func() *api.Transaction { return applyFailTxn(true, "fixture_first", "fixture_set") },
 			handlers: func() []api.Handler {
 				return []api.Handler{capOK("fixture_first"), refusingHandler("fixture_set", true)}
@@ -128,12 +131,27 @@ func TestRefused_K1HoldsOnEveryTerminalPath(t *testing.T) {
 			}, want: api.StatusRollbackFailed},
 		{name: "completion unknown", txn: one(true, "fixture_set"),
 			handlers:  func() []api.Handler { return []api.Handler{unknownRefuser{refusingHandler("fixture_set", true)}} },
-			transport: func() api.Transport { return classifiedTransport{engine.NewFakeTransport()} }, want: api.StatusRollbackFailed},
+			transport: func() api.Transport { return classifiedTransport{engine.NewFakeTransport()} }, want: api.StatusRollbackFailed,
+			// An Apply whose completion is unknown may still be running: its
+			// step stays pending, with the quiescence unknown, so recovery
+			// or an acknowledgment restores it. A refusal does not excuse it.
+			after: func(t *testing.T, st engine.Store, res *api.TransactionResult) {
+				r, err := st.(*store.SQLite).LoadResolution(context.Background(), res.TransactionID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(r.Pending) != 1 || r.Pending[0] != 0 || !r.QuiescenceUnknown || !r.WorkQuiescenceUnknown {
+					t.Errorf("resolution Pending=%v QuiescenceUnknown=%v WorkQuiescenceUnknown=%v; want step 0 pending, quiescence unknown", r.Pending, r.QuiescenceUnknown, r.WorkQuiescenceUnknown)
+				}
+				if len(res.Steps) != 1 || !strings.Contains(res.Steps[0].Detail, "[completion unknown]") || !strings.Contains(res.Steps[0].Detail, fixtureReason) {
+					t.Errorf("steps %+v; want one step whose detail gives the reason and says its completion is unknown", res.Steps)
+				}
+			}},
 		{name: "timer cancel not confirmed", txn: one(true, "service_enabled"), handlers: refuser("service_enabled", true),
-			opts: []engine.Option{engine.WithDeadman(k1Timer{failCancel: true})}, want: api.StatusRollbackFailed},
+			opts: []engine.Option{engine.WithDeadman(refusalTimer{failCancel: true})}, want: api.StatusRollbackFailed},
 		{name: "deadman record not cleared", txn: one(true, "service_enabled"), handlers: refuser("service_enabled", true),
 			store: func(t *testing.T) engine.Store { return deadmanClearFailStore{openStore(t)} },
-			opts:  []engine.Option{engine.WithDeadman(k1Timer{})}, want: api.StatusRollbackFailed},
+			opts:  []engine.Option{engine.WithDeadman(refusalTimer{})}, want: api.StatusRollbackFailed},
 		{name: "evidence cannot be copied", txn: one(true, "fixture_set"),
 			handlers: func() []api.Handler { return []api.Handler{uncopyableRefuser()} }, want: api.StatusErrored},
 		{name: "signer fails", txn: one(true, "fixture_set"), handlers: refuser("fixture_set", true),
@@ -186,6 +204,9 @@ func TestRefused_K1HoldsOnEveryTerminalPath(t *testing.T) {
 			if res.Status != p.want {
 				t.Fatalf("status %s (error %v), want %s", res.Status, res.Error, p.want)
 			}
+			if p.after != nil {
+				p.after(t, store, res)
+			}
 			// The stored record says what the call returned. Only a store
 			// that cannot record the result has none to read back.
 			var r recordReader
@@ -215,10 +236,10 @@ func TestRefused_K1HoldsOnEveryTerminalPath(t *testing.T) {
 			}
 			if res.Status == api.StatusRefused {
 				if v, err := signer.Verify(res.Envelope); err != nil || !v.Valid {
-					t.Errorf("K2: the refused envelope does not verify: %+v, %v", v, err)
+					t.Errorf("the refused envelope does not verify: %+v, %v", v, err)
 				}
 				if !res.HostUnchanged || res.Error != nil || res.Envelope == nil || res.Envelope.Decision != api.StatusRefused || len(res.Envelope.Signature) == 0 || refusedEvents != 1 {
-					t.Errorf("K1/K2: HostUnchanged=%v Error=%v envelope=%+v refused events=%d", res.HostUnchanged, res.Error, res.Envelope, refusedEvents)
+					t.Errorf("refused result: HostUnchanged=%v Error=%v envelope=%+v refused events=%d", res.HostUnchanged, res.Error, res.Envelope, refusedEvents)
 				}
 				return
 			}

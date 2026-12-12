@@ -31,8 +31,10 @@ func (x *execution) resolution() store.Resolution {
 		_, reversible := h.(api.RollbackHandler)
 		switch {
 		case step.refusalConfirmed:
-			// The handler declined before changing anything and the engine
-			// confirmed the host unchanged: nothing to restore.
+			// The handler declined before changing anything, and the
+			// engine's read-back confirmed the host unchanged or, for a step
+			// Kensa cannot capture, the refusal rests on the handler: nothing
+			// to restore.
 		case !step.result.Capturable:
 			if step.result.Success && r.Residual != api.StatusRollbackFailed {
 				r.Residual = api.StatusPartiallyApplied
