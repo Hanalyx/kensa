@@ -741,6 +741,10 @@ any pair).
 
 ### Fixed
 
+- Manual rollback and resumed recovery now use the remaining write
+  timeout to read the safety record after saving the result. Previously,
+  canceling the request could interrupt that read and leave a completed
+  restoration unconfirmed.
 - **`kensa remediate` checks its outputs before it reaches the host, and a
   change it made stays in a rollback session when its result cannot be
   written.** An unknown `-o` format, a format with no remediation writer,

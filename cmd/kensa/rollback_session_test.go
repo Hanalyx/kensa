@@ -521,6 +521,38 @@ func TestWriteRollbackStartText_SurfacesWarning(t *testing.T) {
 	}
 }
 
+// An uncertain post-rollback read stops older session members without
+// claiming that the inverse did not run or that retry will repeat it.
+// @spec cli-rollback-session-aware
+// @ac AC-15
+func TestWriteRollbackStartText_UnconfirmedReadKeepsOlderAdviceAccurate(t *testing.T) {
+	outcome, entry := classifyRollbackOutcome("newer", &api.RollbackResult{
+		Success: false, Detail: "manual rollback outcome cannot be confirmed; reload rollback safety: unavailable",
+	}, nil)
+	if outcome != rollbackFailed || entry.Success || !strings.Contains(entry.Error, "cannot be confirmed") {
+		t.Fatalf("unconfirmed rollback classification: outcome=%v entry=%+v", outcome, entry)
+	}
+	r := &rollbackStartResult{
+		SessionID: uuid.NewString(), Attempted: 2, Failed: 1, Partial: 1,
+		PerTxn: []rollbackStartTxnEntry{
+			{RuleID: "newest", Partial: true, RuntimePending: true, Warning: "files restored, running state pending"},
+			entry,
+		},
+		NotAttempted: []rollbackStartSkipped{{RuleID: "older", TransactionID: uuid.NewString()}},
+	}
+	var b strings.Builder
+	writeRollbackStartText(&b, r)
+	out := b.String()
+	for _, want := range []string{"did not report confirmed completion", "older changes were left in place", "inspect the recorded history and host state", "recorded runtime residue alone does not stop older eligible rollbacks"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("session advice missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "rollback did not complete") || strings.Contains(out, "it retries the transaction") || strings.Contains(out, "the older transactions were still rolled back") {
+		t.Errorf("session advice asserted an unverified outcome:\n%s", out)
+	}
+}
+
 // A session with zero committed transactions has no host work, so it must
 // return its result without connecting. Before this was enforced the test
 // hung on an SSH timeout to a host that was never needed.

@@ -419,6 +419,113 @@ func TestAManualRollbackRestoresAnAcknowledgedLostCompletion(t *testing.T) {
 	admitted(t, f)
 }
 
+// A caller cancellation after a successful inverse cannot obscure the
+// durable resolution written with an owned persistence context.
+// @spec recovery-replay
+// @ac AC-29
+func TestAcknowledgedLostCompletionManualRollbackAfterCancel(t *testing.T) {
+	ctx := context.Background()
+	f := newCancellationFixture(t)
+	f.transport.target, f.transport.mode = f.files[1], "disconnect"
+	id := f.txn.ID
+	if r, err := f.engine.Run(ctx, f.transport, f.txn, false); err != nil || r == nil || r.Status != api.StatusRollbackFailed {
+		t.Fatalf("lost completion fixture: %+v %v commands=%q", r, err, f.transport.runs)
+	}
+	if _, err := f.engine.RecoverAcknowledged(ctx, f.transport, f.txn.HostID, id); err != nil {
+		t.Fatal(err)
+	}
+	record, err := f.store.Get(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call, cancel := context.WithCancel(ctx)
+	defer cancel()
+	f.transport.mu.Lock()
+	f.transport.target, f.transport.mode, f.transport.consumed, f.transport.cancel = f.files[1], "cancel-success", false, cancel
+	f.transport.mu.Unlock()
+	rb, err := f.engine.RollbackTransaction(call, f.transport, record)
+	if err != nil || rb == nil || !rb.Success || call.Err() != context.Canceled {
+		t.Fatalf("successful inverse reported incomplete: %+v %v", rb, err)
+	}
+	fileIs(t, f, 1, f.before[1])
+	if !settled(t, f, id) {
+		t.Fatal("durable resolution remains pending")
+	}
+	recorded, err := f.store.Get(context.Background(), id)
+	if err != nil || recorded == nil || recorded.Status != api.StatusRolledBack {
+		t.Fatalf("durable status after inverse: %+v %v", recorded, err)
+	}
+	admitted(t, f)
+}
+
+// A failed post-write read gives no evidence that the earlier pending
+// marker still describes the durable outcome.
+// @spec recovery-replay
+// @ac AC-29
+func TestManualRollbackDoesNotReportStalePendingAfterReloadFailure(t *testing.T) {
+	ctx := context.Background()
+	f := newCancellationFixture(t)
+	f.transport.target, f.transport.mode = f.files[1], "disconnect"
+	id := f.txn.ID
+	if r, err := f.engine.Run(ctx, f.transport, f.txn, false); err != nil || r == nil || r.Status != api.StatusRollbackFailed {
+		t.Fatalf("lost completion fixture: %+v %v", r, err)
+	}
+	if _, err := f.engine.RecoverAcknowledged(ctx, f.transport, f.txn.HostID, id); err != nil {
+		t.Fatal(err)
+	}
+	record, err := f.store.Get(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := &postRollbackReadFailureStore{SQLite: f.store}
+	reg := handler.NewRegistry()
+	reg.Register(filecontent.New())
+	e := engine.New(engine.WithStore(st), engine.WithRegistry(reg))
+	f.transport.mu.Lock()
+	f.transport.target, f.transport.mode, f.transport.consumed = "", "", false
+	f.transport.mu.Unlock()
+	rb, err := e.RollbackTransaction(ctx, f.transport, record)
+	if err != nil || rb == nil || rb.Success || !st.finished || !strings.Contains(rb.Detail, "reload") || strings.Contains(rb.Detail, "pending step indices") {
+		t.Fatalf("a stale pending marker was asserted after reload failed: %+v %v", rb, err)
+	}
+}
+
+// A clean committed record has no pending preflight marker. A failed
+// read after the successful write still cannot establish a clean reply.
+// @spec recovery-replay
+// @ac AC-29
+func TestCommittedManualRollbackCannotClaimSuccessAfterReloadFailure(t *testing.T) {
+	ctx := context.Background()
+	f := newCancellationFixture(t)
+	committed := f.run(ctx, t, f.transport)
+	if committed.Status != api.StatusCommitted {
+		t.Fatalf("fixture did not commit: %+v", committed)
+	}
+	before, err := f.store.LoadResolution(ctx, f.txn.ID)
+	if err != nil || before == nil || len(before.Pending) != 0 {
+		t.Fatalf("expected no pending preflight marker: %+v %v", before, err)
+	}
+	record, err := f.store.Get(ctx, f.txn.ID)
+	if err != nil || record == nil {
+		t.Fatalf("committed record: %+v %v", record, err)
+	}
+	st := &postRollbackReadFailureStore{SQLite: f.store}
+	reg := handler.NewRegistry()
+	reg.Register(filecontent.New())
+	e := engine.New(engine.WithStore(st), engine.WithRegistry(reg))
+	rb, err := e.RollbackTransaction(ctx, f.transport, record)
+	if err != nil || rb == nil || rb.Success || !st.finished || !strings.Contains(rb.Detail, "cannot be confirmed") || strings.Contains(rb.Detail, "pending step indices") {
+		t.Fatalf("unconfirmed clean reload returned success or stale pending: %+v %v", rb, err)
+	}
+	for i := range f.files {
+		fileIs(t, f, i, f.before[i])
+	}
+	recorded, err := f.store.Get(ctx, f.txn.ID)
+	if err != nil || recorded == nil || recorded.Status != api.StatusRolledBack {
+		t.Fatalf("persisted status: %+v %v", recorded, err)
+	}
+}
+
 // uncapturedFile restores like file_content but reports itself not
 // capturable, so a pre-state that says capturable disagrees with it.
 type uncapturedFile struct{ *filecontent.Handler }

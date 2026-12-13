@@ -2042,7 +2042,8 @@ func runRollback(ctx context.Context, dbPath string, args []string) error {
 		return err
 	}
 	incomplete := result != nil && (!result.Success || result.PartialRestore)
-	if fs.Changed("accept-kept-outputs") {
+	readErr := report.ResolutionError()
+	if fs.Changed("accept-kept-outputs") && readErr == nil {
 		a := keptOutputsAcceptanceRead{KeptOutputsAcceptanceReport: engine.KeptOutputsAcceptanceOutcome(ctx), restored: !incomplete}
 		_, a.accepted, a.readErr = svc.KeptOutputsAccepted(ctx, txnID)
 		note, ok := keptOutputsAcceptanceNote(txnID, a)
@@ -2051,9 +2052,13 @@ func runRollback(ctx context.Context, dbPath string, args []string) error {
 			return nil
 		}
 	}
-	if incomplete {
+	if incomplete || readErr != nil {
 		for _, line := range stepOutcomeLines(report.Steps()) {
 			fmt.Fprintf(os.Stderr, "kensa rollback --txn %s: %s\n", txnID, line)
+		}
+		if readErr != nil {
+			history := store.KensaCommand(printedStorePath(dbPath), "history")
+			return accepted.note(fmt.Errorf("rollback outcome unconfirmed: the safety record could not be read back (%w). Check the host and run %s --txn %s before retrying or rolling back older changes", readErr, history, txnID))
 		}
 		return accepted.note(fmt.Errorf("rollback incomplete: %s", result.Detail))
 	}

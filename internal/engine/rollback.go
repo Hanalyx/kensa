@@ -422,9 +422,11 @@ func (e *Engine) rollbackTransaction(ctx context.Context, transport api.Transpor
 
 	detail := "all rollback steps succeeded"
 	var persistErr error
+	// The safety read shares the write's cancellation budget. A store can
+	// expose resolution records even when it has no rollback writer.
+	pc, done := ownedPhase(ctx, persistBudget)
+	defer done()
 	if rs, ok := e.store.(RollbackStore); ok {
-		pc, done := ownedPhase(ctx, persistBudget)
-		defer done()
 		persist := rs.PersistRollback
 		// Every recorded step restored from its pre-state leaves none of
 		// the run's effects on the host, so its residual goes too.
@@ -440,12 +442,15 @@ func (e *Engine) rollbackTransaction(ctx context.Context, transport api.Transpor
 	}
 	if persistErr == nil {
 		if rs, ok := e.store.(resolutionStore); ok {
-			marker, err := rs.LoadResolution(ctx, record.ID)
+			marker, err := rs.LoadResolution(pc, record.ID)
 			if err != nil {
-				persistErr = fmt.Errorf("reload rollback safety: %w", err)
-			} else {
-				resolution = marker
+				rollbackoutcome.RecordResolutionError(ctx, err)
+				return &api.RollbackResult{
+					StepIndex: -1, Success: false, Source: "manual", ExecutedAt: rolledBackAt,
+					Detail: fmt.Sprintf("manual rollback outcome cannot be confirmed; reload rollback safety: %v", err),
+				}, nil
 			}
+			resolution = marker
 		}
 	}
 	if incomplete := incompleteManualRollback(resolution, rolledBackAt, persistErr); incomplete != nil {

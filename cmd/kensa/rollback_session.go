@@ -548,7 +548,7 @@ func rollbackNewestFirst(ctx context.Context, refs []store.TxnRef, h hostRollbac
 			result.Succeeded++
 		}
 		if entry.Error != "" {
-			fmt.Fprintf(os.Stderr, "kensa rollback --start: %s rollback failed: %s\n", ref.RuleID, entry.Error)
+			fmt.Fprintf(os.Stderr, "kensa rollback --start: %s rollback failed or could not be confirmed: %s\n", ref.RuleID, entry.Error)
 		} else if entry.Warning != "" {
 			fmt.Fprintf(os.Stderr, "kensa rollback --start: %s: %s\n", ref.RuleID, entry.Warning)
 		}
@@ -728,7 +728,7 @@ func writeRollbackStartText(w io.Writer, r *rollbackStartResult) {
 	}
 	if len(pending) > 0 {
 		fmt.Fprintf(w, "\n  files restored, running state pending: %s\n", strings.Join(pending, ", "))
-		fmt.Fprintln(w, "  next step: apply the remedy each warning names to bring the running state back (a reboot reloads the restored files, which is not always the running state before the change); the older transactions were still rolled back, and a later --start does not restore these files again")
+		fmt.Fprintln(w, "  next step: apply the remedy each warning names to bring the running state back (a reboot reloads the restored files, which is not always the running state before the change); recorded runtime residue alone does not stop older eligible rollbacks, and a later --start does not restore these files again")
 	}
 	var accepted []string
 	for _, e := range r.PerTxn {
@@ -754,11 +754,11 @@ func writeRollbackStartText(w io.Writer, r *rollbackStartResult) {
 		}
 	}
 	if len(r.NotAttempted) > 0 {
-		fmt.Fprintln(w, "\n  not attempted (a newer rollback did not complete, so these older changes were left in place):")
+		fmt.Fprintln(w, "\n  not attempted (a newer rollback did not report confirmed completion, so these older changes were left in place):")
 		for _, e := range r.NotAttempted {
 			fmt.Fprintf(w, "    %s (%s)\n", e.RuleID, e.TransactionID)
 		}
-		fmt.Fprintf(w, "\n  next step: fix what stopped the rollback above, then run kensa rollback --start %s again; it retries the transaction that stopped it, then the older ones\n", r.SessionID)
+		fmt.Fprintf(w, "\n  next step: inspect the recorded history and host state for the rollback above; once resolved, run kensa rollback --start %s again for work still eligible\n", r.SessionID)
 	}
 }
 

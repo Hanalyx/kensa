@@ -270,8 +270,8 @@ func TestRollbackTxnNamesWhatBecameOfEachStep(t *testing.T) {
 
 	id := txn.ID.String()
 	code, _, errOut := runCLICapture(t, "--db", dbPath, "rollback", "--txn", id, "--host=fixture.invalid")
-	if code == 0 {
-		t.Fatalf("an incomplete rollback exited 0:\n%s", errOut)
+	if code == 0 || !strings.Contains(errOut, "rollback incomplete:") || strings.Contains(errOut, "rollback outcome unconfirmed:") {
+		t.Fatalf("an incomplete rollback was misreported:\n%s", errOut)
 	}
 	for _, want := range []string{
 		"kensa rollback --txn " + id + ": step 1 fake_b: not sent; nothing of its rollback reached the host: fake_b: restore exited 1",
