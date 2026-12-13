@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/transport/sshmux"
 )
 
 // fakeTransport: bootstrap.EnsureAgent uses this to check
@@ -384,3 +385,25 @@ func (emptySocketTransport) ControlSocket() string { return "" }
 type liveSocketTransport struct{ api.Transport }
 
 func (liveSocketTransport) ControlSocket() string { return "/run/live.sock" }
+
+// The agent session multiplexes over the transport's master and never
+// dials on its own: its command passes no port, so a fallback would connect
+// without Kensa's own port, identity and host-key options (ssh_config still
+// applies).
+//
+// @spec ssh-connection
+// @ac AC-02
+func TestDefaultSSHCommand_NeverConnectsDirectly(t *testing.T) {
+	t.Log("// @spec ssh-connection\n// @ac AC-02")
+	for _, pw := range []string{"", "pw"} {
+		for _, sudo := range []bool{false, true} {
+			cmd := defaultSSHCommand(context.Background(), "/run/kensa-test.sock", "owadmin", "host-x", "/var/cache/kensa/agent-abc", sudo, pw)
+			tIdx := indexOf(cmd.Args, "owadmin@host-x")
+			for _, want := range []string{"ControlMaster=no", "ControlPath=/run/kensa-test.sock", "ProxyCommand=" + sshmux.NoDirectConnection} {
+				if i := indexOf(cmd.Args, want); i < 1 || cmd.Args[i-1] != "-o" || i > tIdx {
+					t.Errorf("sudo=%v pw=%q: -o %s missing or after the target: %q", sudo, pw, want, cmd.Args)
+				}
+			}
+		}
+	}
+}

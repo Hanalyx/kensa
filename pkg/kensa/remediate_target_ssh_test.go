@@ -7,8 +7,12 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/Hanalyx/kensa/internal/transport/sshmux"
+	"github.com/Hanalyx/kensa/internal/transport/sshtest"
 )
 
 // Service.RemediateWithProgress always connects through the bundled
@@ -20,6 +24,10 @@ import (
 // host with no user, port 22 and no key are accepted.
 
 const targetSSHState = "KENSA_TEST_REMEDIATE_TARGET_SSH_STATE"
+
+// connectMark matches the option that marks a master's ssh processes as one
+// Connect's own: a fresh random value per Connect, so only its form is fixed.
+var connectMark = regexp.MustCompile(`^LocalCommand=#kensa-connect-[0-9a-f]{16}$`)
 
 func init() {
 	if path := os.Getenv(targetSSHState); path != "" {
@@ -58,19 +66,24 @@ func runTargetSSH(path string, args []string) int {
 	}
 	controlPath := func(arg string) bool { return strings.HasPrefix(arg, "ControlPath=") }
 	switch {
-	case len(args) == 14 && controlPath(args[4]):
-		want := []string{"-fN", "-o", "ControlMaster=yes", "-o", args[4], "-o", "ControlPersist=600",
+	case len(args) == 24 && controlPath(args[8]) && connectMark.MatchString(args[4]):
+		want := []string{"-fN", "-o", "PermitLocalCommand=no", "-o", args[4], "-o", "ControlMaster=yes", "-o", args[8], "-o", "LogLevel=ERROR", "-o", "ControlPersist=14400",
+			"-o", "ServerAliveInterval=60", "-o", "ServerAliveCountMax=3",
 			"-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=30", "-p", "22", st.Name}
 		if !reflect.DeepEqual(args, want) {
 			return reject()
 		}
-		return 0
-	case len(args) == 5 && controlPath(args[3]):
-		if !reflect.DeepEqual(args, []string{"-O", "exit", "-o", args[3], st.Name}) {
+		return sshtest.StartMaster(args)
+	case len(args) == 9 && controlPath(args[5]):
+		if !reflect.DeepEqual(args, append(append([]string{"-O", args[1]}, sshmux.ClientOptions(strings.TrimPrefix(args[5], "ControlPath="))...), st.Name)) {
 			return reject()
 		}
-		return 0
-	case len(args) == 6 && args[0] == "-o" && controlPath(args[1]) && args[2] == "-p" && args[3] == "22" && args[4] == st.Name:
+		if code, handled := sshtest.Control(args); handled {
+			return code
+		}
+		return reject()
+	case len(args) == 10 && controlPath(args[3]) &&
+		reflect.DeepEqual(args[:9], append(sshmux.ClientOptions(strings.TrimPrefix(args[3], "ControlPath=")), "-p", "22", st.Name)):
 	default:
 		return reject()
 	}
@@ -78,8 +91,9 @@ func runTargetSSH(path string, args []string) int {
 	h := &targetHost{name: st.Name, sysctl: st.Sysctl, files: st.Files}
 	h.fail = func(format string, a ...any) { st.Unexpected = append(st.Unexpected, fmt.Sprintf(format, a...)) }
 	h.answers = h.enumerate()
-	res, err := h.Run(context.Background(), args[5])
-	st.Commands = append(st.Commands, args[5])
+	command := args[len(args)-1]
+	res, err := h.Run(context.Background(), command)
+	st.Commands = append(st.Commands, command)
 	if err != nil {
 		return save(255)
 	}

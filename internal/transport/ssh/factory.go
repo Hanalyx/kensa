@@ -11,9 +11,9 @@ import (
 // wiring an [api.Kensa] that needs to open SSH connections from
 // caller-supplied host descriptions.
 type Factory struct {
-	// SocketTag is passed through to [Config.SocketTag], giving this
-	// factory's transports a private ControlMaster socket. The zero value
-	// keeps the shared socket, so existing callers are unaffected.
+	// SocketTag is passed through to [Config.SocketTag], naming this
+	// factory's transports' sockets. Every transport has its own private
+	// directory and socket whatever the tag; the tag only labels them.
 	SocketTag string
 }
 

@@ -25,8 +25,8 @@ const remediateAfterMark = "nothing on the host was changed outside Kensa's own 
 
 // connectIdentity opens the connection agent-mode remediation reads the
 // target's identity over, and writes Kensa's instance marker over when the
-// target has none. Its own SocketTag keeps it apart from the agent's master
-// connection and the transactions' connection.
+// target has none. It has its own master, as every Connect does, apart from
+// the agent's and the transactions' connections; the tag labels the socket.
 var connectIdentity = func(ctx context.Context, hostCfg api.HostConfig) (api.Transport, error) {
 	return ssh.Factory{SocketTag: "identity"}.Connect(ctx, hostCfg)
 }

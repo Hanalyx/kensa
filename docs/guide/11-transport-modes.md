@@ -18,31 +18,67 @@ see [Concepts](03-concepts.md#agent-mode-vs-shell-fallback).
 | Default for | `remediate`, `rollback`, `recover` | `check`, `detect`, `inventory` |
 | What runs on the host | a short-lived `kensa agent` process | shell commands |
 | How to force it | default | `KENSA_NO_AGENT=1` |
-| Lives beyond the command | no | no |
+| SSH master lifetime | normally the duration of the command | normally the duration of the command |
 
-Neither mode leaves anything running. The agent starts when the command starts
-and exits when it ends.
+After an interruption, crash or cleanup failure, the SSH master can stay
+logged in for up to four hours after its last command. See
+[How the connection is made](#how-the-connection-is-made).
 
 `check` is read-only and does not spawn the agent. The agent matters where Kensa
 writes.
 
 ## How the connection is made
 
-Both modes use one SSH connection per host per command, held open with OpenSSH
-connection multiplexing. Kensa starts a control master, then every later command
-rides the same connection instead of paying for a new handshake. A scan of 700
-rules is one login, not 700.
+Both modes use OpenSSH connection multiplexing. Kensa starts a control master,
+then every later command rides a master connection instead of paying for a new
+handshake. A scan of 700 rules is one login, not 700. A command can open
+several masters: `check`, and `remediate` without the agent, open one;
+`remediate` in agent mode adds one for the agent's session, described below,
+and one to read the target's identity; `rollback` adds one to read the
+target's identity in either mode, and one for the agent's session in agent
+mode.
 
-The control socket lives in your temporary directory and is named for the user,
-host, port and process. It goes away when the command ends.
+A command never opens a connection of its own beside a master. If its master
+is gone, refuses a new session (sshd's `MaxSessions`), or has expired after
+four hours with no command, the command fails as a lost connection: a check
+reports ERROR, and a transaction step's completion is unknown. A new
+connection would resolve the host name again and could reach a different
+machine.
 
-Agent mode opens a second connection for the agent, with the same settings you
-passed on the command line: the port, the identity file, the host key policy and
-the authentication method. It is kept separate from the connection the rest of
-the command uses, so that finishing one piece of work cannot close the
-connection another piece is still using. Because it is a new connection, it
-looks the host name up again, and it can reach a different machine than the
-first one did.
+The Linux machine running Kensa needs access to its own processes through
+`/proc` and support for `pidfd_send_signal` on process directory descriptors.
+Kensa checks these requirements before starting SSH. A kernel or sandbox
+that denies the check prevents the connection in either mode. This check
+runs on the controller, even when the target runs a different kernel.
+
+Each control socket has a private directory with mode 0700, for example
+`/tmp/kensa-1a2b3c4d/m-agent`. Kensa refuses a socket path longer than 90
+bytes. Set `TMPDIR` to a shorter directory if the error names that limit.
+Kensa asks the master for its process ID and checks its connection mark and
+startup arguments. The master binds through a temporary alias to the
+directory. Kensa disables that alias after startup so a closing master
+cannot remove another connection's socket at the original path.
+
+Kensa tries to end its own master and remove its socket and directory.
+If ownership changes or cleanup fails, a socket or directory may remain.
+A successful CLI result does not certify cleanup. Callers using the SSH
+transport directly should check the error from `Close`.
+After interruption or a crash, confirm which master owns a socket before
+using `ssh -O exit -S <socket> <host>` to end it.
+
+The master sends a keepalive every minute and gives up after three unanswered ones, so a connection a firewall or
+NAT device drops silently, or any loss of reachability that long, fails as a
+lost connection within about three to four minutes.
+
+Agent mode opens its own master connection for the agent's session, with
+the same settings you passed on the command line: the port, the identity file,
+the host key policy and the authentication method. It is kept separate from
+the connection the rest of the command uses, so that finishing one piece of
+work cannot close the connection another piece is still using. The agent's
+session multiplexes over its master and never dials around it, and a lost
+master ends the agent's session rather than reconnecting. Because the agent's
+master is a new connection, it looks the host name up again, and it can reach
+a different machine than the first one did.
 
 `kensa recover` and `kensa rollback` check that both connections reach the same
 machine. Before the agent is copied or started, they read the target's identity

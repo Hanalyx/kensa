@@ -1,6 +1,6 @@
 spec:
     id: transport-ssh-connect
-    version: 0.1.0
+    version: 0.2.0
     status: approved
     tier: 2
 
@@ -15,7 +15,8 @@ spec:
             such as RHEL 8's, leaves that master holding the stderr it was
             started with. When Connect read ssh's stderr through a pipe, it
             waited until the master closed it, which the master does
-            when it exits at its ControlPersist idle limit (600 seconds).
+            when it exits at its ControlPersist idle limit (MasterIdleLimit,
+            four hours).
 
     objective:
         summary: |
@@ -33,24 +34,24 @@ spec:
         - id: C-01
           description: |
               Connect MUST send the stderr of the ssh that starts the master to
-              a file, never a pipe: created mode 0600 in the socket directory
-              and unlinked before ssh runs. Connect returns when that ssh
+              a file, never a pipe: created mode 0600 in the Connect's private
+              socket directory and unlinked before ssh runs. Connect returns when that ssh
               exits, whatever the master it leaves keeps open.
           type: technical
           enforcement: error
         - id: C-02
           description: |
               A failed connect's error MUST carry at most 64 KiB of ssh's
-              stderr. The strict host-key hint is kept. A password is scrubbed
-              before the cut, so one that starts before the bound is replaced
-              whole.
+              stderr. The strict host-key hint is kept. Each password
+              (Password and SudoPassword) is scrubbed before the cut, so one
+              that starts before the bound is replaced whole.
           type: security
           enforcement: error
         - id: C-03
           description: |
-              When the file cannot be created in the socket directory, or
-              cannot be unlinked, Connect MUST refuse before ssh runs; it never
-              falls back to a pipe.
+              When the file cannot be created in the private socket directory,
+              or cannot be unlinked, Connect MUST refuse before ssh runs, and
+              remove that directory; it never falls back to a pipe.
           type: technical
           enforcement: error
 
@@ -60,8 +61,13 @@ spec:
               A stand-in ssh that leaves a background child holding its
               stderr, as a master does, and exits 0, run with a key and with a
               password through a stand-in sshpass: Connect returns within
-              seconds, and no error file is left in the socket directory.
+              seconds, and no error file is left in the private socket
+              directory.
               Locked by TestConnectReturnsWhileTheMasterKeepsItsStderr.
+          inputs:
+            fixture: ssh exits successfully with its child holding stderr, using key and password authentication
+          expected_output:
+            result: Connect returns while the child runs and leaves no error file
           references_constraints: [C-01]
           priority: critical
         - id: AC-02
@@ -69,22 +75,40 @@ spec:
               A stand-in ssh that fails: its "Host key verification failed."
               text and the strict host-key hint reach the error; a password it
               writes reads as ***, also when it starts four bytes before the
-              bound; of 100000 bytes of output, 65536 reach the error. Locked by
-              TestConnectReturnsWhileTheMasterKeepsItsStderr.
+              bound, and so does a sudo password there, also one that ends
+              with the SSH password; of 100000 bytes of output, 65536 reach the
+              error. Locked by TestConnectReturnsWhileTheMasterKeepsItsStderr
+              and TestTheConnectErrorHidesEitherPasswordAcrossTheBound.
+          inputs:
+            fixture: Failed host-key check, 100000 bytes of stderr and overlapping credentials crossing byte 65536
+          expected_output:
+            result: Keep the host-key hint and at most 65536 bytes of redacted output with no exposed credential fragment
           references_constraints: [C-02]
           priority: critical
         - id: AC-03
           description: |
-              A socket directory that does not exist: Connect refuses with an
-              error naming the file for ssh's error output, and ssh does not
-              run. Locked by TestConnectReturnsWhileTheMasterKeepsItsStderr.
+              The file cannot be created (a test replaces its maker with one
+              aimed at a directory that does not exist), or its unlink fails
+              and leaves it (a test replaces the maker with one that does
+              so, in a socket directory whose path holds '[' as well as in
+              a plain one): Connect refuses with an error naming the file for ssh's
+              error output, ssh does not run, and no private socket directory
+              is left. Locked by TestConnectReturnsWhileTheMasterKeepsItsStderr.
+          inputs:
+            fixture: Creation or unlink fails in a plain directory or one containing [
+          expected_output:
+            result: Refuse before starting ssh, identify the failed error file operation and remove the private directory
           references_constraints: [C-03]
           priority: high
         - id: AC-04
           description: |
-              The file is mode 0600 and no longer linked in the socket
-              directory when it is handed to ssh. Locked by
+              The file is mode 0600 and no longer linked in its directory
+              when it is handed to ssh. Locked by
               TestTheConnectErrorFileIsPrivateAndUnlinked.
+          inputs:
+            fixture: Inspect the stderr descriptor when ssh starts
+          expected_output:
+            result: Mode 0600 and link count zero
           references_constraints: [C-01]
           priority: high
 

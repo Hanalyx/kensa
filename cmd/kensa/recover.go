@@ -222,7 +222,7 @@ func runRecover(ctx context.Context, dbPath string, args []string) error {
 				}
 				opts.AcceptTarget = accepted.accept
 			}
-			// Private ControlMaster; see the remediate path for why the tag matters.
+			// Its own master, as every Connect has; the tag labels the socket.
 			bootstrap, err := ssh.Factory{SocketTag: "agent"}.Connect(ctx, hostCfg)
 			if err != nil {
 				return accepted.note(fmt.Errorf("connect for agent bootstrap: %w; %s", err, unreachableRecovery))

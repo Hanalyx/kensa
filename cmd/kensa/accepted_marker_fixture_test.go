@@ -18,6 +18,7 @@ import (
 	"github.com/Hanalyx/kensa/internal/engine"
 	"github.com/Hanalyx/kensa/internal/handlers/filecontent"
 	"github.com/Hanalyx/kensa/internal/targetid"
+	"github.com/Hanalyx/kensa/internal/transport/sshtest"
 )
 
 // unmarkedFixture is the fixture machine's machine-id and host keys with no
@@ -127,7 +128,7 @@ func (r *markRoute) preparesSent(t *testing.T) []string {
 	return strings.Split(string(b), targetid.ProbeTag+" prepare")[1:]
 }
 
-const standInHead = "#!/bin/sh\nfor arg do last=$arg; done\ncase \"$*\" in *ControlMaster*|*' -O '*|'-O '*) exit 0;; esac\n"
+const standInHead = "#!/bin/sh\n" + sshtest.MasterShell + "kensa_master \"$@\"\nfor arg do last=$arg; done\n"
 
 // installMarkRoutes makes the agent's connection, whose ControlPath carries
 // the "agent" socket tag, reach agent, and every other connection reach
@@ -135,7 +136,7 @@ const standInHead = "#!/bin/sh\nfor arg do last=$arg; done\ncase \"$*\" in *Cont
 // real agent bootstrap uses, is logged to agent's commands and fails.
 func installMarkRoutes(t *testing.T, dir string, plain, agent *markRoute) {
 	t.Helper()
-	installShim(t, dir, standInHead+"case \"$*\" in *'-agent -p '*)\n"+agent.fragment()+";;\nesac\n"+plain.fragment())
+	installShim(t, dir, standInHead+"case \"$*\" in *'/m-agent '*)\n"+agent.fragment()+";;\nesac\n"+plain.fragment())
 	if err := os.WriteFile(filepath.Join(dir, "scp"), []byte("#!/bin/sh\nprintf 'scp %s\\n' \"$*\" >> '"+agent.commands+"'\nexit 1\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +153,7 @@ func installCountedRoute(t *testing.T, dir string, first *markRoute, n int, rest
 		t.Skip("temporary path needs quoting: " + counter)
 	}
 	count := "case \"$last\" in *'" + targetid.ProbeTag + "'*) n=$(cat '" + counter + "' 2>/dev/null || echo 0); echo $((n+1)) > '" + counter + "';; esac\n"
-	installShim(t, dir, standInHead+"case \"$*\" in *'-agent -p '*)\n"+agent.fragment()+";;\nesac\n"+count+
+	installShim(t, dir, standInHead+"case \"$*\" in *'/m-agent '*)\n"+agent.fragment()+";;\nesac\n"+count+
 		"if [ \"$(cat '"+counter+"' 2>/dev/null || echo 0)\" -le "+strconv.Itoa(n)+" ]; then\n"+first.fragment()+"fi\n"+rest.fragment())
 	if err := os.WriteFile(filepath.Join(dir, "scp"), []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
 		t.Fatal(err)

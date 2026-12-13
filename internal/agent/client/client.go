@@ -2,9 +2,10 @@
 // protocol over the L-010 framing to a kensa agent process.
 // L-011 deliverable per spec agent-client.
 //
-// **Lifecycle.** Caller wires the SSH-subprocess plumbing
-// (`exec.Command("ssh", host, "kensa", "agent", "--stdio")`)
-// and passes the StdinPipe + StdoutPipe to Open. The reader
+// **Lifecycle.** Caller wires the SSH-subprocess plumbing (the
+// dispatcher runs `ssh` with the ControlMaster client options of
+// sshmux.ClientOptions and `<agent path> agent --stdio`) and passes the
+// StdinPipe + StdoutPipe to Open. The reader
 // goroutine drains stdout and routes Responses by
 // correlation_id. Close terminates the reader and rejects
 // in-flight calls.
@@ -135,9 +136,9 @@ type Client struct {
 
 // Open constructs a Client over caller-supplied pipes and
 // starts the background reader goroutine. The pipes typically
-// come from `exec.Command("ssh", host, "kensa", "agent",
-// "--stdio").StdinPipe()` / `.StdoutPipe()` — the SSH
-// subprocess lifecycle is the caller's responsibility.
+// come from the dispatcher's `ssh` subprocess (a client of the
+// ControlMaster, with sshmux.ClientOptions, running `<agent path> agent
+// --stdio`) — the SSH subprocess lifecycle is the caller's responsibility.
 func Open(stdin io.WriteCloser, stdout io.Reader) (*Client, error) {
 	c := &Client{
 		stdin:      stdin,

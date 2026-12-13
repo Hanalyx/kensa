@@ -23,6 +23,8 @@ import (
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/detect"
 	"github.com/Hanalyx/kensa/internal/progress"
+	"github.com/Hanalyx/kensa/internal/transport/sshmux"
+	"github.com/Hanalyx/kensa/internal/transport/sshtest"
 )
 
 // The test executable doubles as SSH only in a subprocess explicitly given
@@ -56,22 +58,26 @@ func runRemediationSSH(path string, args []string) int {
 		_ = os.WriteFile(fixture.Unexpected, []byte(fmt.Sprintf("unexpected SSH invocation: %q\n", args)), 0o600)
 		return 255
 	}
-	if len(args) == 14 && strings.HasPrefix(args[4], "ControlPath=") {
-		want := []string{"-fN", "-o", "ControlMaster=yes", "-o", args[4], "-o", "ControlPersist=600", "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=30", "-p", "22", "fixture-host"}
+	if len(args) == 24 && strings.HasPrefix(args[8], "ControlPath=") && connectMark.MatchString(args[4]) {
+		want := []string{"-fN", "-o", "PermitLocalCommand=no", "-o", args[4], "-o", "ControlMaster=yes", "-o", args[8], "-o", "LogLevel=ERROR", "-o", "ControlPersist=14400", "-o", "ServerAliveInterval=60", "-o", "ServerAliveCountMax=3", "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=30", "-p", "22", "fixture-host"}
 		if !reflect.DeepEqual(args, want) {
 			return reject()
 		}
 		if fixture.RejectConnect {
 			return 255
 		}
-		return 0
+		return sshtest.StartMaster(args)
 	}
-	if len(args) == 5 && strings.HasPrefix(args[3], "ControlPath=") {
-		if reflect.DeepEqual(args, []string{"-O", "exit", "-o", args[3], "fixture-host"}) {
-			return 0
+	if len(args) == 9 && strings.HasPrefix(args[5], "ControlPath=") {
+		for _, verb := range []string{"check", "exit"} {
+			if reflect.DeepEqual(args, append(append([]string{"-O", verb}, sshmux.ClientOptions(strings.TrimPrefix(args[5], "ControlPath="))...), "fixture-host")) {
+				code, _ := sshtest.Control(args)
+				return code
+			}
 		}
 	}
-	if len(args) != 6 || args[0] != "-o" || !strings.HasPrefix(args[1], "ControlPath=") || args[2] != "-p" || args[3] != "22" || args[4] != "fixture-host" {
+	if len(args) != 10 || !strings.HasPrefix(args[3], "ControlPath=") ||
+		!reflect.DeepEqual(args[:9], append(sshmux.ClientOptions(strings.TrimPrefix(args[3], "ControlPath=")), "-p", "22", "fixture-host")) {
 		return reject()
 	}
 	command := args[len(args)-1]

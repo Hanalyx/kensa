@@ -530,9 +530,11 @@ func (a *Armer) Cancel(ctx context.Context, transport api.Transport, txnID uuid.
 		a.mu.Unlock()
 		return nil
 	}
-	// Direct SSH can represent a dropped control channel as exit 255 with a nil
-	// Go error. Every shell cancellation read and write must treat that as
-	// unknown completion rather than proof that a timer disappeared.
+	// Kensa's SSH transport returns a lost connection (ssh exit 255, or a
+	// signal) as an error. An embedder's transport may instead report it as
+	// exit 255 or a negative exit with a nil Go error; the wrapper reads that
+	// as unknown completion too, so no shell cancellation read or write takes
+	// it as proof that a timer disappeared.
 	transport = armCleanupTransport{transport}
 
 	// Ask whether the deadman already fired BEFORE canceling anything. Both
@@ -861,8 +863,10 @@ type unconfirmedArmError struct{ error }
 func (unconfirmedArmError) UnconfirmedDeadman() bool { return true }
 func (e unconfirmedArmError) Unwrap() error          { return e.error }
 
-// Deadman arm cleanup and cancellation must not mistake an SSH transport's
-// nil-error exit 255 for an empty successful verification response.
+// Deadman arm cleanup and cancellation must not mistake a nil-error exit 255
+// or negative exit for an empty successful verification response. Kensa's
+// SSH transport already returns those as an error; the wrapper defends
+// against an embedder's transport that does not.
 type armCleanupTransport struct{ api.Transport }
 
 func (t armCleanupTransport) Run(ctx context.Context, command string) (*api.CommandResult, error) {
@@ -981,6 +985,10 @@ func scheduleAt(ctx context.Context, transport api.Transport, txnID uuid.UUID, s
 	// A job line in a reply whose session exited 255 or below zero does not
 	// confirm the submission: the job may be queued, and its completion is
 	// unknown. The leg is kept under its number, never read as a refusal.
+	// Kensa's SSH transport returns such a reply as an error, handled above,
+	// so over it the job line is not seen and the leg is kept without a
+	// number; this branch serves an embedder's transport that returns the
+	// reply as a result.
 	if res.ExitCode < 0 || res.ExitCode == 255 {
 		return jobID, unconfirmedArmError{fmt.Errorf("deadman: at(1) printed job %s but the submission's completion is unknown (exit %d)", jobID, res.ExitCode)}
 	}

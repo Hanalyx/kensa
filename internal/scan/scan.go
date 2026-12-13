@@ -793,16 +793,39 @@ func (r *Runner) allErrored(rules []*api.Rule, err error) *api.ScanResult {
 // tells a consumer a mutation happened when none did. A synthetic engine error
 // has no result to prove the host stayed unchanged. The shipped engine
 // returns Go errors before capture, but api.Engine does not require that.
+//
+// Every hostUnchanged call site is a refusal before the engine ran, so the
+// record's Error also matches [ErrNotRun]: nothing persisted its
+// TransactionID.
 func erroredResult(rl *api.Rule, err error, hostUnchanged bool) api.TransactionResult {
+	recErr := fmt.Errorf("%s: %w", rl.ID, err)
+	if hostUnchanged {
+		recErr = notRunError{recErr}
+	}
 	return api.TransactionResult{
 		TransactionID: uuid.New(),
 		Status:        api.StatusErrored,
 		HostUnchanged: hostUnchanged,
 		StartedAt:     time.Now().UTC(),
 		FinishedAt:    time.Now().UTC(),
-		Error:         fmt.Errorf("%s: %w", rl.ID, err),
+		Error:         recErr,
 	}
 }
+
+// ErrNotRun marks the Error of a record for a rule the runner refused before
+// the engine ran (the platform gate, implementation selection, a pre-check
+// error, ambiguous evidence, failed detection). No transaction was persisted
+// under that record's TransactionID, so there is nothing to attach to a
+// session or roll back. errors.Is matches it; the record's error text is
+// unchanged.
+var ErrNotRun = errors.New("scan: the rule was refused before the engine ran")
+
+// notRunError carries [ErrNotRun] beside a record's own error.
+type notRunError struct{ err error }
+
+func (e notRunError) Error() string        { return e.err.Error() }
+func (e notRunError) Unwrap() error        { return e.err }
+func (e notRunError) Is(target error) bool { return target == ErrNotRun }
 
 // The shipped runner backs [api.Kensa.Remediate] through this surface.
 var _ api.ScannerWithTarget = (*Runner)(nil)

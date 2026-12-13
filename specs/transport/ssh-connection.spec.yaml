@@ -1,0 +1,336 @@
+spec:
+    id: ssh-connection
+    version: 0.1.0
+    status: draft
+    tier: 1
+
+    context:
+        system: kensa
+        feature: ssh-connection
+        description: |
+            Kensa's SSH transport runs every command of a host over an
+            OpenSSH ControlMaster it starts. A client of that master given
+            only ControlPath falls back to a direct connection when the
+            socket is gone, stale or not a master, or when a live master
+            refuses a session (sshd MaxSessions). That connection resolves
+            the host name again, without Kensa's own identity and host-key
+            options (and, for the agent session, its port; ssh_config still
+            applies), and can reach another machine than the one the master
+            reached, so a transaction, a checked rollback or a recovery
+            could act on the wrong machine.
+
+            ssh exits 255 when its connection fails or is lost. A transport
+            that returns that exit code as the command's result lets a check
+            read it as the host's answer, so a rule whose check passes on a
+            nonzero exit passes on a host that was never checked.
+
+            The socket path was kensa-user@host:port-pid in the temporary
+            directory, with -tag added for a tagged transport, so two
+            transports with the same tag (or none) to one host in one
+            process shared it, and a later run could adopt the master a
+            crashed run left at the same path.
+
+            This spec pins how the transport connects, what it returns when
+            the connection is lost, and how it owns and gives up its control
+            socket. It is Tier 1 because every rollback and recovery reaches
+            the host through it.
+
+    objective:
+        summary: |
+            The master is the only process that connects. Every client
+            fails, rather than connecting on its own, when the master cannot
+            serve it, and the transport returns that failure as a Go error,
+            never as a result. Each Connect owns a private control socket,
+            proves the master there is its own, and acts only on what it can
+            show is its own when it refuses.
+        scope:
+            includes:
+                - Session grouping of rules refused before the engine ran, which a lost connection makes reachable
+                - The options every ssh and scp client of the master passes (Run, Put, Get, Close, the ownership check and the agent session's ssh)
+                - The ProxyCommand that runs in place of a direct connection, its message and its exit status
+                - Run's handling of missing client results, an ssh exit of 255 or a signal
+                - The master's idle limit, keepalives and log level
+                - The private socket directory, its name, its mode and the socket path limit
+                - The master's mark, the ownership check, and what each refusal ends or removes
+                - Hiding the SSH and sudo passwords in every error the transport builds from ssh, sshpass or scp output
+            excludes:
+                - How callers turn a lost connection into a verdict or a refusal (pre-check, post-apply re-check, OS and capability detection, evidence rows)
+                - Rollback outcome texts for a lost connection
+                - Classifying a lost connection for transports other than Kensa's SSH transport (the api.Transport doc comment states the requirement for an embedder's transport; nothing enforces it)
+                - Masters and directories a crashed or interrupted run (Ctrl-C, SIGTERM) leaves behind
+
+    constraints:
+        - id: C-01
+          description: |
+              Every ssh and scp client of a Kensa ControlMaster MUST pass
+              ControlMaster=no, a ControlPath for the master's socket, and a ProxyCommand
+              that always fails, before the target. This covers Run, Put,
+              Get, Close's -O exit, the -O check and -O exit a Connect sends,
+              and the agent session's ssh. The master binds the private
+              socket through a temporary directory descriptor alias.
+              Ordinary clients use the same entry in the private directory.
+              The exit client MUST address the
+              original ControlPath through the pinned socket descriptor
+              (/proc/<controller-pid>/fd/<fd>) so a different entry at the
+              path cannot receive that request. Command-line options
+              take precedence over the operator's ssh_config, so no config
+              (ControlMaster yes or auto, ProxyJump, ProxyCommand) can make a
+              client connect on its own.
+          type: technical
+          enforcement: error
+        - id: C-02
+          description: |
+              The ProxyCommand MUST parse in a POSIX shell, print a message
+              that names a gone or expired control connection and a refused
+              session (as at the sshd MaxSessions limit) and says Kensa does
+              not open a direct connection, and exit 1.
+          type: technical
+          enforcement: error
+        - id: C-03
+          description: |
+              Run MUST return a nil result and an error wrapping
+              ErrConnectionLost when ssh exits 255 or is ended by a signal.
+              In a transaction scope, that call's completion is unknown. A
+              remote command that itself exits 255, or a remote command a
+              signal ends, cannot be told apart and is reported the same
+              way. Every other exit code is the command's result. A closed
+              transport or client startup failure MUST also return nil and
+              wrap ErrConnectionLost, recording that no command was sent.
+              A client wait failure without an exit status MUST return nil
+              and wrap ErrConnectionLost with unknown completion. When the
+              caller's context ended ssh, the error also wraps the context's
+              error and says the caller's deadline or cancellation ended ssh
+              before its result arrived. Only the local ssh is ended: with a
+              master, the remote command may still run to completion.
+          type: technical
+          enforcement: error
+        - id: C-04
+          description: |
+              The master MUST be started with ControlPersist=14400 (four
+              hours), ServerAliveInterval=60, ServerAliveCountMax=3 and
+              LogLevel=ERROR.
+          type: technical
+          enforcement: error
+        - id: C-05
+          description: |
+              Each Connect MUST create its own directory, mode 0700, named
+              kensa- and 8 random hex digits, under SocketDir or the
+              temporary directory, and put its socket there, named m or
+              m-<tag>. Close MUST end only that master, through the socket
+              and, when the socket is gone, by ending the processes that carry
+              this Connect's mark, and remove the socket and the directory. A
+              transport with no mark ends no process. Cleanup MUST preserve a
+              replacement master and its socket, including a swap after the
+              final ownership check. Connect MUST disable the master's
+              bind alias after startup so OpenSSH cannot unlink a later
+              arrival. The alias slot MUST remain reserved until the
+              master's absence is confirmed. Cleanup MUST verify the
+              original socket and directory identities before removal.
+              When ownership is uncertain,
+              Close MUST withhold exit, avoid unlinking the entry and return
+              an error if cleanup is incomplete. Two Connects, in one
+              process or across runs, never share a socket.
+          type: technical
+          enforcement: error
+        - id: C-06
+          description: |
+              Connect MUST refuse, before ssh runs, a socket path longer
+              than 90 characters, naming the limit and TMPDIR, and MUST
+              refuse an entry that already exists at the path without using,
+              removing or ending it.
+          type: technical
+          enforcement: error
+        - id: C-07
+          description: |
+              The master's command line MUST carry a random mark of the
+              Connect's own, in an option that runs nothing
+              (PermitLocalCommand=no, LocalCommand=#kensa-connect-<16 hex>),
+              right after -fN. After ssh returns, the master answering
+              ssh -O check MUST be a process of this user that carries the
+              mark and the master's ControlMaster=yes and bind-alias ControlPath
+              options; any other answer is refused.
+          type: technical
+          enforcement: error
+        - id: C-08
+          description: |
+              A refusal MUST act only on what it shows is this Connect's.
+              When the master answering at the path carries the mark, the
+              refusal asks it to exit through the socket, ends the marked
+              processes, and removes the socket and the directory. Every
+              other refusal (ssh reports the socket taken, the master there
+              lacks the mark, no master answers, its pid cannot be read, or
+              the connect failed with none of its own answering) ends only
+              the marked processes, sends nothing through the socket after
+              at most one read-only ssh -O check, and removes the directory
+              only if it is empty. Process lists count only this user's
+              processes. A signal MUST use a stable descriptor for the same
+              process whose owner and mark were checked. If descriptor
+              signaling is unavailable, Connect MUST refuse before starting
+              ssh. A failed process enumeration or an unreadable
+              same-user process MUST NOT count as proof of absence.
+          type: technical
+          enforcement: error
+        - id: C-09
+          description: |
+              Grouping a remediate run into a session MUST pass over, without
+              a warning, the record of every rule the runner refused before
+              the engine ran (its error matches scan.ErrNotRun), for example
+              a pre-check that got no answer, which C-03 makes reachable over
+              SSH, or the platform gate. An unmarked record the store holds
+              is still attached; a marked record is passed over without
+              consulting the store. A missing record without that mark,
+              committed or errored, is still reported.
+          type: technical
+          enforcement: error
+        - id: C-11
+          description: |
+              Every error the transport builds from the output of an ssh,
+              sshpass or scp process (each Connect refusal, the sudo probe,
+              Run, Put and Get) MUST show each non-empty Password and
+              SudoPassword as ***, leaving no part of either in clear when
+              they contain or overlap each other. A command's own stderr in
+              a result is not an error and is left as it is.
+          type: security
+          enforcement: error
+
+    acceptance_criteria:
+        - id: AC-01
+          description: With the control socket removed, stale, or not a master, Run and Close open no connection under ssh_config files that set ControlMaster yes or auto, a ProxyJump or a ProxyCommand, while a control run under each config does connect; Put and Get (scp, which runs its compiled-in ssh) open no connection under the default config; every client argument list, scp's included, carries ControlMaster=no, the master's socket path (its pinned descriptor alias for exit) and the failing ProxyCommand.
+          inputs:
+            fixture: Missing, stale or invalid socket under each listed client configuration
+          expected_output:
+            result: Zero new connections for clients, a connection for each positive control and the three required options before the target
+          references_constraints: [C-01]
+          priority: critical
+        - id: AC-02
+          description: The agent session's ssh command carries ControlMaster=no, the master's ControlPath and the failing ProxyCommand before the target, with and without sudo and a sudo password.
+          inputs:
+            fixture: Agent session with sudo disabled, passwordless sudo and password-fed sudo
+          expected_output:
+            result: ControlMaster=no, ControlPath and the failing ProxyCommand all precede the target
+          references_constraints: [C-01]
+          priority: critical
+        - id: AC-03
+          description: The ProxyCommand, run as ssh runs it under sh and bash, prints the reason for the lost connection and exits 1.
+          inputs:
+            fixture: Execute the proxy command with sh and bash
+          expected_output:
+            result: Exit 1 and report lost, expired or refused sessions and the direct connection restriction
+          references_constraints: [C-02]
+          priority: high
+        - id: AC-04
+          description: Run returns a nil result and ErrConnectionLost for an ssh exit of 255, inside and outside a transaction, and for ssh ended by a signal, leaving a transaction's completion unknown; an exit of 254 is returned as the command's result. A closed transport or startup failure reports an unsent command, and a missing wait status leaves completion unknown. Both return nil and wrap ErrConnectionLost.
+          inputs:
+            fixture: Closed transport, start or wait failure, exit 255, signal, and control exit 254
+          expected_output:
+            result: Return no result and wrap ErrConnectionLost except for 254. Record calls refused before startup as unsent and lost results after startup as unknown
+          references_constraints: [C-03]
+          priority: critical
+        - id: AC-05
+          description: After the master is lost in the middle of a scan, every later rule reports ERROR wrapping ErrConnectionLost, never PASS or FAIL, its evidence records the command with no result, and no connection is opened; in remediate, no later rule is recorded as already compliant or reaches the engine, each is errored with the host unchanged, and its row streams as ERROR.
+          inputs:
+            fixture: Remove the control socket after the first successful rule
+          expected_output:
+            result: Each affected check reports ERROR with exit_code -1 and remediation reaches no engine for those rules. No direct connection opens
+          references_constraints: [C-01, C-03]
+          priority: critical
+        - id: AC-06
+          description: The master's argument list carries ControlPersist=14400, ServerAliveInterval=60, ServerAliveCountMax=3 and LogLevel=ERROR.
+          inputs:
+            fixture: Inspect the command that starts the master
+          expected_output:
+            result: ControlPersist=14400, ServerAliveInterval=60, ServerAliveCountMax=3 and LogLevel=ERROR
+          references_constraints: [C-04]
+          priority: high
+        - id: AC-07
+          description: Two Connects to one host get different private 0700 directories and sockets, the tag names the socket, and Close removes its own socket and directory and ends its master even when the socket is gone, while a transport with no mark ends no process. A replacement master stays usable even when swapped as the exit client starts. A replacement directory or symlink survives. A stalled check is bounded and repeated Close returns the same result. Two concurrent runs to one host in one process each keep their own master, and one run's Close does not end the other's.
+          inputs:
+            fixture: Concurrent connections, missing socket, empty mark, replacement during exit, stalled check and repeated Close
+          expected_output:
+            result: Distinct 0700 directories and masters. Preserve foreign entries and masters. Report stalled cleanup consistently
+          references_constraints: [C-05]
+          priority: critical
+        - id: AC-08
+          description: A master already listening at a Connect's socket path is neither adopted nor ended, and the Connect is refused.
+          inputs:
+            fixture: Existing listener at the selected socket path
+          expected_output:
+            result: Refuse the connection and leave the listener running
+          references_constraints: [C-06]
+          priority: critical
+        - id: AC-09
+          description: A socket path of 90 characters is accepted and one of 91 is refused before ssh runs, with a message naming the limit and TMPDIR.
+          inputs:
+            fixture: Control path lengths of 90 and 91 bytes
+          expected_output:
+            result: Accept 90 and refuse 91 before starting ssh with the limit and TMPDIR in the error
+          references_constraints: [C-06]
+          priority: high
+        - id: AC-10
+          description: A socket another process holds, whether ssh reports it taken, it is taken while ssh starts, its master lacks the mark (including under LogLevel QUIET), or the connect then fails, is refused with no exit sent through it, and the other master and its socket stay.
+          inputs:
+            fixture: Socket taken before or during startup, including quiet mode and failed startup
+          expected_output:
+            result: Refuse without requesting exit from the other master or removing its socket
+          references_constraints: [C-07, C-08]
+          priority: critical
+        - id: AC-11
+          description: The mark sits right after -fN in an option that runs nothing; a marked master without the master's ControlMaster and ControlPath options is refused and ended; a refusal with no master answering ends the processes this Connect's ssh forked.
+          inputs:
+            fixture: Inspect the mark after -fN, rewrite master options or leave only a marked child
+          expected_output:
+            result: Disable local execution, reject rewritten arguments and terminate only owned marked processes
+          references_constraints: [C-07, C-08]
+          priority: critical
+        - id: AC-18
+          description: Ending this Connect's processes does not stop at one scan that finds none; it stops only after two scans in a row find none, so a process the first scan missed is found and ended. SIGKILL goes only to a process the last scan found, never to a pid remembered from an earlier scan. A replacement process occupying a selected pid receives no signal. Failed observations return an error and keep the descriptor slot reserved.
+          inputs:
+            fixture: Empty and failing process scans, process replacement and changing process membership
+          expected_output:
+            result: Require two consecutive empty scans, signal only revalidated processes and retain the slot on observation failure
+          references_constraints: [C-08]
+          priority: high
+        - id: AC-12
+          description: A refused master with rewritten arguments, a failed connect and a missing sshpass each leave no master, forked process or directory behind, and another user's process is never counted as this Connect's master or mark, nor ended.
+          inputs:
+            fixture: Rewritten master, failed Connect, unavailable sshpass or another user's process
+          expected_output:
+            result: Remove owned processes and directory on refusal and leave unrelated processes alone
+          references_constraints: [C-08]
+          priority: critical
+        - id: AC-13
+          description: A remediate run whose only rule's pre-check got no answer over SSH, or whose only rule the platform gate skipped, reports the rule and prints no session-attach warning; only a record marked as refused before the engine ran is passed over, without consulting the store; an unmarked errored record the store holds is still attached, and a missing errored record without the mark or a missing committed record is still reported.
+          inputs:
+            fixture: Unanswered pre-check, platform refusal, stored unmarked error and missing unmarked records
+          expected_output:
+            result: Skip marked records silently, attach stored unmarked records and report missing unmarked records
+          references_constraints: [C-09]
+          priority: medium
+        - id: AC-17
+          description: A Run whose ssh the caller's deadline ends returns a nil result and an error that wraps both ErrConnectionLost and context.DeadlineExceeded and says the caller's deadline or cancellation ended ssh before its result arrived and that the command may still have run to completion.
+          inputs:
+            fixture: Caller deadline ends the local client during Run
+          expected_output:
+            result: Return nil and wrap ErrConnectionLost and context.DeadlineExceeded. Say the command may have finished remotely
+          references_constraints: [C-03]
+          priority: high
+        - id: AC-16
+          description: An ssh -O check that its deadline or the caller's context cuts off returns an error that wraps the context's error, not the refusal that no master answers, and does not report this Connect's master.
+          inputs:
+            fixture: Interrupt the master ownership check by context cancellation or deadline
+          expected_output:
+            result: Wrap the context error without claiming the master was absent or owned
+          references_constraints: [C-08]
+          priority: high
+        - id: AC-15
+          description: With an ssh, sshpass and scp that print both passwords, and the SSHPASS sshpass passes on to Connect's master call, the errors of a Connect that finds the socket taken, fails, or finds no master answering, of a sudo probe that fails, rejects the sudo password or requires one, of Run on an ssh exit of 255 or with no exit status, and of Put and Get show *** in place of each password and keep the rest of the output; no part of either password is left in clear when one contains the other, they are equal, or they or one password's own occurrences overlap.
+          inputs:
+            fixture: Credentials in ssh, sshpass and scp diagnostics, including repeated, overlapping and numeric values
+          expected_output:
+            result: Replace credential spans with *** and retain surrounding text without leaking fragments
+          references_constraints: [C-11]
+          priority: critical
+
+    depends_on: []
+
+    tags: [transport, ssh, controlmaster, tier-1]

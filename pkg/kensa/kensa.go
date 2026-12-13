@@ -20,6 +20,7 @@ package kensa
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"time"
@@ -176,6 +177,14 @@ func (s *Service) RecordRemediateSession(ctx context.Context, host string, resul
 		// counted toward the "could not be attached" total, which reports a
 		// storage failure for a transaction that was never meant to exist.
 		if result.Transactions[i].AlreadyCompliant {
+			continue
+		}
+		// A rule the runner refused before the engine ran (the platform
+		// gate, no implementation, ambiguous evidence, or a pre-check that
+		// got no answer) has a record nothing persisted, by design. There is
+		// nothing to attach, and no storage failure to report; the rule's
+		// own row already says why it errored.
+		if errors.Is(result.Transactions[i].Error, scan.ErrNotRun) {
 			continue
 		}
 		if err := s.store.AttachTransaction(ctx, txnID, sess.ID); err != nil {

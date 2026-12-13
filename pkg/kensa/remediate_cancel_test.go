@@ -180,6 +180,15 @@ func TestRemediateWithProgressCancellation(t *testing.T) {
 	})
 }
 
+// installDeadlineSSH keeps the race runtime's exit delay in a successful
+// stand-in process from consuming the deadline before the slow command
+// starts. The child processes still run with race detection enabled.
+func installDeadlineSSH(t *testing.T) {
+	t.Helper()
+	t.Setenv("GORACE", strings.TrimSpace(os.Getenv("GORACE")+" atexit_sleep_ms=0"))
+	installRemediationSSH(t, false)
+}
+
 // A real deadline that passes during host detection: the first capability
 // probe outlasts it, and the SSH transport kills it. The detection is
 // discarded rather than read as a host with no capabilities.
@@ -188,7 +197,7 @@ func TestRemediateWithProgressCancellation(t *testing.T) {
 // @ac AC-09
 func TestRemediateWithProgressDeadlineDuringDetection(t *testing.T) {
 	t.Run("remediation-cancellation/AC-09", func(t *testing.T) {
-		installRemediationSSH(t, false)
+		installDeadlineSSH(t)
 		slowFirstProbe(t)
 		engine := &endingEngine{status: map[string]api.TransactionStatus{}}
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -213,7 +222,7 @@ func TestRemediateWithProgressDeadlineDuringDetection(t *testing.T) {
 // @ac AC-09
 func TestRemediateWithProgressDeadlineDuringCheck(t *testing.T) {
 	t.Run("remediation-cancellation/AC-09", func(t *testing.T) {
-		installRemediationSSH(t, false)
+		installDeadlineSSH(t)
 		slowCommand(t, "sysctl -n 'net.ipv4.ip_forward'")
 		engine := &endingEngine{status: map[string]api.TransactionStatus{}}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -423,16 +432,15 @@ func addFixtureCommand(t *testing.T, cmd string, result api.CommandResult, sleep
 }
 
 // Through the SSH transport, a deadline that kills a dpkg_absent query on a
-// host where the package is installed: ssh is killed and the transport
-// reports exit -1, which the check would read as "not installed". No verdict
-// is taken from it, the engine never runs, and the call returns the
-// deadline's error.
+// host where the package is installed. The SSH transport returns an error
+// wrapping the deadline error. The query gives no verdict, the engine
+// never runs, and the call returns the deadline error itself.
 //
 // @spec remediation-cancellation
 // @ac AC-12
 func TestRemediateWithProgressDeadlineKillsAPassPolarityCheck(t *testing.T) {
 	t.Run("remediation-cancellation/AC-12", func(t *testing.T) {
-		installRemediationSSH(t, false)
+		installDeadlineSSH(t)
 		query := "dpkg -l 'telnet' 2>/dev/null | grep -q '^ii'"
 		addFixtureCommand(t, query, api.CommandResult{}, 30)
 		rule := &api.Rule{ID: "telnet-absent", Severity: "high", Transactional: true, Implementations: []api.Implementation{{
