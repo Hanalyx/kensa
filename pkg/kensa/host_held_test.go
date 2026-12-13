@@ -46,7 +46,9 @@ func TestALibraryCallerReadsAHoldWithErrorsAs(t *testing.T) {
 	rule := &api.Rule{ID: "library-canceled", Transactional: true, Implementations: []api.Implementation{{Default: true, Check: api.Check{Method: "sysctl_value", Params: api.Params{"key": "net.ipv4.ip_forward", "expected": "0"}}, Remediation: api.Remediation{Mechanism: h.Name()}}}}
 	host := api.HostConfig{Hostname: "10.0.0.7", FleetID: "host-uuid-1"}
 	first, err := svc.Remediate(caller, host, []*api.Rule{rule})
-	if err != nil || first == nil || len(first.Transactions) != 1 {
+	// The caller's context ended during the only rule, which did not
+	// commit, so the call returns the context's error with the result.
+	if !errors.Is(err, context.Canceled) || first == nil || len(first.Transactions) != 1 {
 		t.Fatalf("fixture run: %+v %v", first, err)
 	}
 	holder := first.Transactions[0].TransactionID

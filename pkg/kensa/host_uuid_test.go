@@ -123,7 +123,10 @@ func TestAHostUUIDHoldsItsHostUnderAnotherName(t *testing.T) {
 		defer cancel()
 		h.cancel = cancel
 		res, err := svc.Remediate(ctx, host, []*api.Rule{rule})
-		if err != nil || res == nil || len(res.Transactions) != 1 {
+		// A run canceled during its only rule returns the context's error
+		// with the result; a run the hold refuses keeps a live context and
+		// a nil error.
+		if err != ctx.Err() || res == nil || len(res.Transactions) != 1 {
 			t.Fatalf("run on %s: %+v %v", host.Hostname, res, err)
 		}
 		return res.Transactions[0]

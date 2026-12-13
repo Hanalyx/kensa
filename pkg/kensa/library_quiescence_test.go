@@ -2,6 +2,7 @@ package kensa
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -61,7 +62,9 @@ func TestLibraryRemediateUnknownClearsByID(t *testing.T) {
 	rule := &api.Rule{ID: "library-canceled", Transactional: true, Implementations: []api.Implementation{{Default: true, Check: api.Check{Method: "sysctl_value", Params: api.Params{"key": "net.ipv4.ip_forward", "expected": "0"}}, Remediation: api.Remediation{Mechanism: h.Name()}}}}
 	started := time.Now()
 	r, err := svc.Remediate(caller, api.HostConfig{Hostname: "caller-target"}, []*api.Rule{rule})
-	if err != nil || r == nil || len(r.Transactions) != 1 {
+	// The caller's context ended during the only rule, which did not
+	// commit, so the call returns the context's error with the result.
+	if !errors.Is(err, context.Canceled) || r == nil || len(r.Transactions) != 1 {
 		t.Fatalf("real library path not reached: %+v %v", r, err)
 	}
 	tx := r.Transactions[0]

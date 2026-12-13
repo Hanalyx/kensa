@@ -148,13 +148,24 @@ const laterChangeDetail = "passed when its own rule was done, but a later rule i
 // when the later change was Kensa's own: the check observed the host
 // failing the rule, which is what fail means, and the transactions record
 // which rule changed what. A check that cannot run makes the outcome an
-// error, because a pass needs proof and there is none.
+// error, because a pass needs proof and there is none. That includes every
+// such pass when ctx has ended, before or while its check runs.
 func (r *Runner) recheckPasses(ctx context.Context, transport api.Transport, result *api.RemediationResult, rechecks []passRecheck, lastChange, total int) {
 	for _, pr := range rechecks {
 		if pr.index >= lastChange {
 			continue
 		}
-		res, err := check.Run(ctx, transport, pr.chk)
+		// On an ended context the check is not run: nothing more is sent to
+		// the host. A check the context ends while it runs proves nothing
+		// either way, so its answer is dropped.
+		var res check.Result
+		err := ctx.Err()
+		if err == nil {
+			res, err = check.Run(ctx, transport, pr.chk)
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				res, err = check.Result{}, ctxErr
+			}
+		}
 		if err == nil && res.Passed {
 			continue
 		}

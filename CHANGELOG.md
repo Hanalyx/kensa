@@ -294,23 +294,81 @@ any pair).
   return partial progress with an error.** Completed transactions and their
   evidence remain available, and every non-nil result carries the requested
   `HostID`. The original error is returned unchanged and remains authoritative.
-  During the rule loop, the shipped runner currently returns the result with
-  a nil error on cancellation or deadline expiry, so callers should inspect
-  transaction statuses. This known limit is tracked for a later release.
+  The next entry describes cancellation with the shipped runner. After
+  dispatch, the API preserves a custom scanner's error.
   A partial result records progress and gives no permission to replay the
   operation. Retry policy follows the error. For example, an
   `api.ErrRecoverActive` refusal may be retried after recovery finishes.
   The partial result itself grants nothing. A backend returning neither a
   result nor an error now returns a nil result and an error instead of
-  panicking. OpenWatch and the Kensa CLI are the known consumers. Callers
-  that check the error first and discard the result see no change. Callers
-  that assumed a nil result on error may now receive a non-nil one.
+  panicking. OpenWatch and the Kensa CLI are the known consumers.
   Compatibility for other consumers is unassessed.
-  The CLI still exits on the error, with no operator-visible change.
-  No migration is required for callers that check the error before the result.
-  Callers that read the result first must check `err`, because a non-nil result
-  can now accompany an error. To use partial progress, read the result when
-  `err != nil` and keep treating the operation as failed.
+  Check both return values. If `err != nil`, treat the operation as failed
+  and keep any result. Discarding it can lose evidence of changes to the host.
+
+- **`api.Kensa.Remediate` and `pkg/kensa.Service.RemediateWithProgress`
+  return the context's error when cancellation or a deadline stops a
+  remediation part-way with the shipped runner.** Both entry points
+  check for cancellation after connecting and before dispatch. The API
+  also checks at entry. A custom scanner controls its own result and
+  error after dispatch.
+  - With the shipped runner, if cancellation stops requested work,
+    callers receive `ctx.Err()` itself, either `context.Canceled` or
+    `context.DeadlineExceeded`. Some such calls previously returned nil.
+  - Cancellation before dispatch or during detection gives a nil
+    result. The runner discards incomplete detection data.
+  - After detection, the result keeps each transaction the engine
+    returned, its Status and its envelope, which may be nil.
+    Passing an envelope through does not verify its signature.
+  - A rule that never started gets no result entry or errored history
+    row. In two tests with a real store and simulated hosts, the previous
+    code recorded an errored row for the unstarted second rule. One test
+    canceled during Apply and the other canceled after a commit.
+  - An initial rule check interrupted by the context gives no verdict, whatever
+    it read, and its rule gets no entry. A canceled post-run recheck retains
+    its earlier entry and revises that pass outcome to an error. Before,
+    a check that passes on a nonzero exit, such as `dpkg_absent`, could
+    read a command the context killed as compliant.
+  - When the last rule's transaction ends committed or staged, or a check
+    that finished before the context ended finds it already compliant,
+    cancellation adds no error. The call error is nil unless the engine
+    returned a separate error with the final transaction. The runner returns
+    that error unchanged. A nil error does not prove the context stayed
+    live. Each transaction's Status stays authoritative.
+  - `Outcomes` keeps one entry per transaction. A pass decided before a
+    later rule may have changed the host is settled before the call
+    returns, as at the end of a full run. Once the context has ended, its
+    check does not run again, and the pass becomes an error that wraps the
+    context's error. So does a pass whose check the context ends while it
+    runs again.
+
+  The change moves no signature and adds no field or sentinel. Committed
+  rules are not rolled back or replayed.
+
+  **Compatibility:**
+  - The CLI passes `context.Background()` to both the streaming and
+    buffered remediation calls. Neither call sets a caller deadline.
+  - OpenWatch gave conditional clearance for its own use. It must
+    support partial results on context errors before updating its dependency.
+  - Other consumers of `api/` are unassessed.
+
+  **Operator-visible effect:**
+  - With the shipped runner, callers can now see the context error
+    where they previously received nil.
+  - With the shipped runner, rules that never started leave no errored
+    history rows when the context ends.
+
+  **Migration:**
+  - On a context error, keep the result. Record its transactions before
+    returning. A `rollback_failed` or `partially_applied` entry is a host
+    that needs attention, whatever the error says.
+  - Match the error with `errors.Is`, not its text.
+  - A missing entry means the result records no outcome for that rule.
+    Its check may have run. A custom engine may have changed the host
+    without returning a transaction. Check the host and transaction
+    history to resolve any uncertainty before retrying. Never replay
+    the run automatically from a partial result.
+  - No stored data migrates.
 
 - **Cancellation stops new transaction work while admitted work retains
   bounded completion grace.** A caller may wait past its deadline. Compensation
@@ -612,8 +670,11 @@ any pair).
   TransactionResult.Error can accompany rollback_failed or partially_applied,
   and a resolved committed, staged, rolled_back or recovered outcome whose
   cleanup failed. Inspect Status, HostUnchanged and Error together. The outer
-  runner can still return nil error after cancellation; that separate behavior
-  is unchanged. ExecutePlan writes intent before mutation and takes the shared
+  runner returns the context error when cancellation stops requested work.
+  See the remediation cancellation entry above for the completed-work
+  exception. A separate error returned with the final committed or staged
+  transaction still reaches the caller.
+  ExecutePlan writes intent before mutation and takes the shared
   recovery fence; Execute or ExecutePlan immediately returns temporary
   api.ErrRecoverActive when recovery owns the store. Retry after it finishes.
   Recording a post-mutation session owns its context and attaches transaction
