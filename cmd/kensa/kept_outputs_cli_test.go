@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -381,6 +382,217 @@ func TestTheAcceptanceLineIsWiredToTheRollback(t *testing.T) {
 	}
 	if n := accepted(); n != 1 {
 		t.Fatalf("accepted_partial rows = %d, want 1", n)
+	}
+}
+
+type cliPostWriteResolutionFailure struct {
+	*store.SQLite
+	id      uuid.UUID
+	written bool
+}
+
+func (s *cliPostWriteResolutionFailure) PersistRollback(ctx context.Context, id uuid.UUID, results []api.RollbackResult, at time.Time) error {
+	err := s.SQLite.PersistRollback(ctx, id, results, at)
+	if err == nil && id == s.id {
+		s.written = true
+	}
+	return err
+}
+
+func (s *cliPostWriteResolutionFailure) PersistWholeRollback(ctx context.Context, id uuid.UUID, results []api.RollbackResult, at time.Time) error {
+	err := s.SQLite.PersistWholeRollback(ctx, id, results, at)
+	if err == nil && id == s.id {
+		s.written = true
+	}
+	return err
+}
+
+func (s *cliPostWriteResolutionFailure) LoadResolution(ctx context.Context, id uuid.UUID) (*store.Resolution, error) {
+	if s.written && id == s.id {
+		return nil, errors.New("injected CLI post-write resolution read failure")
+	}
+	return s.SQLite.LoadResolution(ctx, id)
+}
+
+// The actual --txn CLI, with its normal Service wiring, must not print a
+// successful acceptance after the inverse was recorded but its safety record
+// could not be read back.
+//
+// @spec cli-rollback-session-aware
+// @ac AC-25
+func TestKeptOutputsCLIReportsPostWriteReadUncertainty(t *testing.T) {
+	dbPath, txn := keptOutputsCLIFixture(t, cliProbeCase(), false)
+	t.Setenv("KENSA_NO_AGENT", "1")
+	ctx := context.Background()
+	st, err := store.OpenSQLite(ctx, dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	fault := &cliPostWriteResolutionFailure{SQLite: st, id: txn.ID}
+	reg := handler.NewRegistry()
+	reg.Register(&engine.FakeHandler{HandlerName: "audit_rule_set", IsCapturable: true, RollbackResult: &api.RollbackResult{Success: true}})
+	rollbackTxnEngineOptions = func() []engine.Option { return []engine.Option{engine.WithStore(fault), engine.WithRegistry(reg)} }
+	id := txn.ID.String()
+	code, out, errOut := runCLICapture(t, "--db", dbPath, "rollback", "--txn", id, "--host=fixture.invalid", "--accept-kept-outputs="+id)
+	if code == 0 || !fault.written || !strings.Contains(errOut, "safety record could not be read back") ||
+		!strings.Contains(errOut, "rollback outcome unconfirmed:") || strings.Contains(errOut, "rollback incomplete:") ||
+		!strings.Contains(errOut, "injected CLI post-write resolution read failure") ||
+		!strings.Contains(errOut, store.KensaCommand(dbPath, "history")+" --txn "+id) ||
+		strings.Contains(errOut, "still wait") || strings.Contains(errOut, "restored every step") ||
+		strings.Contains(errOut, "rollbacks of older transactions on this host can go on") ||
+		strings.Contains(out, "accepted with --accept-kept-outputs") {
+		t.Fatalf("post-write CLI outcome: code=%d written=%v stdout=%q stderr=%q", code, fault.written, out, errOut)
+	}
+	var reply api.RollbackResult
+	if err := json.Unmarshal([]byte(out), &reply); err != nil || reply.Success || reply.PartialRestore {
+		t.Fatalf("CLI printed a settled success or an unreadable result: %+v %v", reply, err)
+	}
+	// Read independently through the real SQLite store rather than the
+	// fault-injecting engine wrapper.
+	check, err := store.OpenSQLite(ctx, dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer check.Close()
+	record, err := check.Get(ctx, txn.ID)
+	if err != nil || record == nil || record.Status != api.StatusRolledBack {
+		t.Fatalf("durable status: %+v %v", record, err)
+	}
+	marker, err := check.LoadResolution(ctx, txn.ID)
+	if err != nil || marker == nil || !marker.Resolved || len(marker.Pending) != 0 {
+		t.Fatalf("durable marker: %+v %v", marker, err)
+	}
+}
+
+// @spec cli-rollback-session-aware
+// @ac AC-15
+func TestPlainRollbackTxnReportsPostWriteReadUncertainty(t *testing.T) {
+	dbPath, paths, ids, _ := committedFixture(t, []*api.TargetIdentity{cliFixtureIdentity()}, false)
+	ctx := context.Background()
+	st, err := store.OpenSQLite(ctx, dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	fault := &cliPostWriteResolutionFailure{SQLite: st, id: ids[0]}
+	prev := rollbackTxnEngineOptions
+	t.Cleanup(func() { rollbackTxnEngineOptions = prev })
+	rollbackTxnEngineOptions = func() []engine.Option { return []engine.Option{engine.WithStore(fault)} }
+	id := ids[0].String()
+	code, out, errOut := runCLICapture(t, "--db", dbPath, "rollback", "--txn", id, "--host=fixture.invalid")
+	if b, err := os.ReadFile(paths[0]); err != nil || string(b) != "before-0\n" {
+		t.Fatalf("restored file: %q %v", b, err)
+	}
+	record, err := st.Get(ctx, ids[0])
+	if !fault.written || err != nil || record == nil || record.Status != api.StatusRolledBack {
+		t.Fatalf("written=%v durable status: %+v %v", fault.written, record, err)
+	}
+	marker, err := st.LoadResolution(ctx, ids[0])
+	if err != nil || marker == nil || !marker.Resolved || len(marker.Pending) != 0 {
+		t.Fatalf("durable marker: %+v %v", marker, err)
+	}
+	var reply api.RollbackResult
+	if err := json.Unmarshal([]byte(out), &reply); err != nil || reply.Success || reply.PartialRestore ||
+		!strings.Contains(reply.Detail, "injected CLI post-write resolution read failure") {
+		t.Fatalf("unexpected rollback reply: %+v %v", reply, err)
+	}
+	if code == 0 || !strings.Contains(errOut, "rollback outcome unconfirmed:") ||
+		!strings.Contains(errOut, store.KensaCommand(dbPath, "history")+" --txn "+id) ||
+		!strings.Contains(errOut, "step 0 file_content: restored") || strings.Contains(errOut, "rollback incomplete:") {
+		t.Fatalf("post-write rollback was misreported: code=%d stderr=%q", code, errOut)
+	}
+}
+
+// An actual --start command must stop at the newest member when its inverse
+// was recorded but its safety record could not be read back. The older
+// member's host bytes and durable row stay as they were.
+//
+// @spec cli-rollback-session-aware
+// @ac AC-15
+func TestRollbackStartStopsAfterPostWriteReadFailure(t *testing.T) {
+	dbPath, paths, ids, sid := committedFixture(t, []*api.TargetIdentity{cliFixtureIdentity(), cliFixtureIdentity()}, true)
+	ctx := context.Background()
+	st, err := store.OpenSQLite(ctx, dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	fault := &cliPostWriteResolutionFailure{SQLite: st, id: ids[1]}
+	prev := rollbackTxnEngineOptions
+	t.Cleanup(func() { rollbackTxnEngineOptions = prev })
+	rollbackTxnEngineOptions = func() []engine.Option { return []engine.Option{engine.WithStore(fault)} }
+	code, out, errOut := runCLICapture(t, "--db", dbPath, "rollback", "--start", sid.String(), "--host=fixture.invalid", "--format=json")
+	var reply rollbackStartResult
+	if err := json.Unmarshal([]byte(out), &reply); err != nil {
+		t.Fatalf("decode --start result: %v; stdout=%q stderr=%q", err, out, errOut)
+	}
+	if code == 0 || !fault.written || reply.Attempted != 1 || reply.Failed != 1 || reply.Succeeded != 0 ||
+		len(reply.PerTxn) != 1 || reply.PerTxn[0].Success || !strings.Contains(reply.PerTxn[0].Error, "cannot be confirmed") ||
+		len(reply.NotAttempted) != 1 || reply.NotAttempted[0].TransactionID != ids[0].String() ||
+		!strings.Contains(errOut, "rollback failed or could not be confirmed") || strings.Contains(errOut, "rollback succeeded") {
+		t.Fatalf("--start asserted a completed rollback or dispatched older work: code=%d reply=%+v stderr=%q", code, reply, errOut)
+	}
+	check, err := store.OpenSQLite(ctx, dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer check.Close()
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for i, want := range []api.TransactionStatus{api.StatusCommitted, api.StatusRolledBack} {
+		rec, err := check.Get(ctx, ids[i])
+		if err != nil || rec == nil || rec.Status != want {
+			t.Fatalf("durable member %d: %+v %v, want %s", i, rec, err, want)
+		}
+		var events int
+		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM rollback_events WHERE transaction_id = ?`, ids[i].String()).Scan(&events); err != nil {
+			t.Fatal(err)
+		}
+		if (i == 0 && events != 0) || (i == 1 && events == 0) {
+			t.Errorf("member %d has %d rollback event(s)", i, events)
+		}
+	}
+	marker, err := check.LoadResolution(ctx, ids[1])
+	if err != nil || marker == nil || !marker.Resolved || len(marker.Pending) != 0 {
+		t.Fatalf("newest durable marker: %+v %v", marker, err)
+	}
+	if b, err := os.ReadFile(paths[0]); err != nil || string(b) != "changed-0\n" {
+		t.Fatalf("older file was touched: %q %v", b, err)
+	}
+	if b, err := os.ReadFile(paths[1]); err != nil || string(b) != "before-1\n" {
+		t.Fatalf("newer inverse did not run: %q %v", b, err)
+	}
+}
+
+func TestSessionStopsOlderDispatchAfterUnconfirmedRead(t *testing.T) {
+	ids := []uuid.UUID{uuid.New(), uuid.New(), uuid.New()}
+	refs := []store.TxnRef{{TxnID: ids[0], RuleID: "runtime"}, {TxnID: ids[1], RuleID: "unconfirmed"}, {TxnID: ids[2], RuleID: "older"}}
+	var calls []uuid.UUID
+	h := hostRollback{
+		rollback: func(_ context.Context, id uuid.UUID) (*api.RollbackResult, error) {
+			calls = append(calls, id)
+			switch id {
+			case ids[0]:
+				return &api.RollbackResult{PartialRestore: true, Detail: "running state pending"}, nil
+			case ids[1]:
+				return &api.RollbackResult{Success: false, Detail: "manual rollback outcome cannot be confirmed; reload rollback safety: injected read failure"}, nil
+			default:
+				t.Fatal("older rollback dispatched after unconfirmed result")
+				return nil, nil
+			}
+		},
+		residueStanding: func(_ context.Context, id uuid.UUID) (bool, error) { return id == ids[0], nil },
+	}
+	var result rollbackStartResult
+	rollbackNewestFirst(context.Background(), refs, h, &result)
+	if len(calls) != 2 || result.Attempted != 2 || result.Partial != 1 || result.Failed != 1 ||
+		len(result.NotAttempted) != 1 || result.NotAttempted[0].TransactionID != ids[2].String() ||
+		len(result.PerTxn) != 2 || !result.PerTxn[0].RuntimePending || result.PerTxn[1].Success {
+		t.Fatalf("session continued after an unconfirmed read: calls=%v result=%+v", calls, result)
 	}
 }
 

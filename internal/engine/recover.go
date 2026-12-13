@@ -715,13 +715,13 @@ func (e *Engine) resumeOutcome(ctx context.Context, entry api.JournalEntry, reco
 	// restored: the write clears the completion-unknown mark set before
 	// restoring, and keeps the gate while a step is pending.
 	pc, done := ownedPhase(ctx, persistBudget)
+	defer done()
 	err := rs.PersistResumedRestoration(pc, entry.TxnID, restored, now)
-	done()
 	if err != nil {
 		result.Error = errors.Join(result.Error, fmt.Errorf("record the resumed restoration: %w", err))
 		return result
 	}
-	marker, err := e.store.(resolutionStore).LoadResolution(ctx, entry.TxnID)
+	marker, err := e.store.(resolutionStore).LoadResolution(pc, entry.TxnID)
 	switch {
 	case err != nil:
 		result.Error = errors.Join(result.Error, fmt.Errorf("reload the resumed restoration: %w", err))

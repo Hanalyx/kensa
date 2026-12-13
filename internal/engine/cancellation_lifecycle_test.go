@@ -27,6 +27,34 @@ type cancellationStore struct {
 	persistCalls                                                    int
 }
 
+type postRollbackReadFailureStore struct {
+	*store.SQLite
+	finished bool
+}
+
+func (s *postRollbackReadFailureStore) PersistRollback(ctx context.Context, id uuid.UUID, results []api.RollbackResult, at time.Time) error {
+	err := s.SQLite.PersistRollback(ctx, id, results, at)
+	if err == nil {
+		s.finished = true
+	}
+	return err
+}
+
+func (s *postRollbackReadFailureStore) PersistWholeRollback(ctx context.Context, id uuid.UUID, results []api.RollbackResult, at time.Time) error {
+	err := s.SQLite.PersistWholeRollback(ctx, id, results, at)
+	if err == nil {
+		s.finished = true
+	}
+	return err
+}
+
+func (s *postRollbackReadFailureStore) LoadResolution(ctx context.Context, id uuid.UUID) (*store.Resolution, error) {
+	if s.finished {
+		return nil, errors.New("injected post-rollback resolution read failure")
+	}
+	return s.SQLite.LoadResolution(ctx, id)
+}
+
 func (s *cancellationStore) PrepareTransaction(ctx context.Context, en api.JournalEntry, pre []api.PreState) error {
 	return s.PrepareAdmitted(ctx, en, pre, store.HostKeys{})
 }
@@ -332,5 +360,40 @@ func TestQualifiedFixtureCapturedFootprint(t *testing.T) {
 			}
 			f.expectMarker(t, true, false)
 		})
+	}
+}
+
+// Hide the optional rollback writer while retaining SQLite's safety reads.
+type resolutionOnlyStore struct {
+	*store.SQLite
+	PersistRollback struct{}
+}
+
+// @spec engine-transaction
+// @ac AC-33
+func TestManualRollbackResolutionWithoutWriterAfterCancel(t *testing.T) {
+	f := newCancellationFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if r := f.run(ctx, t, f.transport); r.Status != api.StatusCommitted {
+		t.Fatal(r)
+	}
+	rec, err := f.store.Get(ctx, f.txn.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := handler.NewRegistry()
+	reg.Register(filecontent.New())
+	e := engine.New(engine.WithStore(&resolutionOnlyStore{SQLite: f.store}), engine.WithRegistry(reg))
+	f.transport.target, f.transport.mode, f.transport.cancel = f.files[2], "cancel-success", cancel
+	r, err := e.RollbackTransaction(ctx, f.transport, rec)
+	for i := range f.files {
+		f.expectFile(t, i, true)
+	}
+	if stored, readErr := f.store.Get(context.Background(), f.txn.ID); readErr != nil || stored == nil || stored.Status != api.StatusCommitted {
+		t.Fatalf("store without writer: %+v %v", stored, readErr)
+	}
+	if err != nil || r == nil || !r.Success || ctx.Err() != context.Canceled {
+		t.Fatalf("unconfirmed inverse without rollback writer: %+v %v", r, err)
 	}
 }

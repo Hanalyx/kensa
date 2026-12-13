@@ -3,14 +3,19 @@ package engine_test
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/engine"
+	"github.com/Hanalyx/kensa/internal/handler"
 	"github.com/Hanalyx/kensa/internal/handlers/filecontent"
+	"github.com/Hanalyx/kensa/internal/store"
 )
 
 // cutRecovery prepares a two-step interrupted transaction, changes both
@@ -219,6 +224,97 @@ func TestACutRecoveryResumesItsPendingSteps(t *testing.T) {
 		}
 		f.expectFile(t, 0, true)
 	})
+}
+
+// The successful inverse and its durable outcome remain visible if the
+// caller cancels while the inverse returns.
+// @spec recovery-replay
+// @ac AC-21
+func TestResumeSuccessfulInverseAfterCallerCancel(t *testing.T) {
+	f, _ := cutRecovery(t, engine.WithDeadman(&legsGone{}))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f.transport.mu.Lock()
+	f.transport.target, f.transport.mode, f.transport.consumed, f.transport.cancel = f.files[0], "cancel-success", false, cancel
+	f.transport.mu.Unlock()
+	report, err := f.engine.RecoverAcknowledged(ctx, f.transport, f.txn.HostID, f.txn.ID)
+	if err != nil || report == nil || len(report.Results) != 1 || len(report.Refusals) != 0 || ctx.Err() != context.Canceled {
+		t.Fatalf("resumed recovery: %+v %v", report, err)
+	}
+	r := report.Results[0]
+	if r.Status != api.StatusRolledBack || !r.HostUnchanged || r.Error != nil {
+		t.Fatalf("durably completed inverse reported pending: %+v", r)
+	}
+	f.expectFile(t, 0, true)
+	marker, err := f.store.LoadResolution(context.Background(), f.txn.ID)
+	if err != nil || marker == nil || !marker.Resolved || len(marker.Pending) != 0 || journalOpen(t, f) {
+		t.Fatalf("resumed marker: %+v %v", marker, err)
+	}
+	recorded, err := f.store.Get(context.Background(), f.txn.ID)
+	if err != nil || recorded == nil || recorded.Status != api.StatusRolledBack {
+		t.Fatalf("durable status after resume: %+v %v", recorded, err)
+	}
+}
+
+type resumePostWriteReadFailure struct {
+	*store.SQLite
+	id        uuid.UUID
+	persisted bool
+}
+
+func (s *resumePostWriteReadFailure) PersistResumedRestoration(ctx context.Context, id uuid.UUID, results []api.RollbackResult, at time.Time) error {
+	err := s.SQLite.PersistResumedRestoration(ctx, id, results, at)
+	if err == nil && id == s.id {
+		s.persisted = true
+	}
+	return err
+}
+
+func (s *resumePostWriteReadFailure) LoadResolution(ctx context.Context, id uuid.UUID) (*store.Resolution, error) {
+	if s.persisted && id == s.id {
+		return nil, errors.New("injected resumed restoration reload failure")
+	}
+	return s.SQLite.LoadResolution(ctx, id)
+}
+
+// A successful resumed inverse can be persisted even when its confirming
+// read fails. The reply must remain unconfirmed, while independent durable
+// reads and subsequent admission show the actual stored outcome.
+//
+// @spec recovery-replay
+// @ac AC-21
+func TestResumePostWriteReloadFailureKeepsDurableOutcome(t *testing.T) {
+	f, _ := cutRecovery(t, engine.WithDeadman(&legsGone{}))
+	f.rearm("")
+	st := &resumePostWriteReadFailure{SQLite: f.store, id: f.txn.ID}
+	reg := handler.NewRegistry()
+	reg.Register(filecontent.New())
+	f.engine = engine.New(engine.WithStore(st), engine.WithRegistry(reg), engine.WithDeadman(&legsGone{}))
+	ctx := context.Background()
+	report, err := f.engine.RecoverAcknowledged(ctx, f.transport, f.txn.HostID, f.txn.ID)
+	if err != nil || report == nil || len(report.Results) != 1 || !st.persisted {
+		t.Fatalf("resumed recovery: %+v %v persisted=%v", report, err, st.persisted)
+	}
+	r := report.Results[0]
+	if r.Status != api.StatusRollbackFailed || r.HostUnchanged || r.Error == nil ||
+		!strings.Contains(r.Error.Error(), "injected resumed restoration reload failure") {
+		t.Fatalf("reload failure reported a confirmed restoration: %+v", r)
+	}
+	f.expectFile(t, 0, true)
+	marker, err := f.store.LoadResolution(ctx, f.txn.ID)
+	if err != nil || marker == nil || !marker.Resolved || len(marker.Pending) != 0 || journalOpen(t, f) {
+		t.Fatalf("durable marker: %+v %v", marker, err)
+	}
+	record, err := f.store.Get(ctx, f.txn.ID)
+	if err != nil || record == nil || record.Status != api.StatusRolledBack {
+		t.Fatalf("durable status: %+v %v", record, err)
+	}
+	f.rearm("")
+	next := &api.Transaction{ID: uuid.New(), RuleID: "admission-after-reload", HostID: f.txn.HostID, Transactional: true, StartedAt: time.Now().UTC(), Steps: []api.Step{{Index: 0, Mechanism: "file_content", Params: api.Params{"path": f.files[0], "content": "admitted\n", "mode": "0600"}}}}
+	admitted, err := f.engine.Run(ctx, f.transport, next, false)
+	if err != nil || admitted == nil || admitted.Status != api.StatusCommitted {
+		t.Fatalf("later work was not admitted: %+v %v", admitted, err)
+	}
 }
 
 // Pruning keeps a recovery that did not finish, and the pre-states its

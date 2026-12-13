@@ -13,6 +13,7 @@ import (
 
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/handler"
+	"github.com/Hanalyx/kensa/internal/rollbackoutcome"
 	"github.com/Hanalyx/kensa/internal/store"
 )
 
@@ -39,6 +40,64 @@ func (f *gateFixture) keptPartial(outputsKept, diskNotRestored, runningOnly bool
 	h.RollbackOutputsKept = outputsKept
 	h.RollbackDiskNotRestored = diskNotRestored
 	h.RollbackRunningStateOnly = runningOnly
+}
+
+type acceptanceReloadFails struct {
+	*store.SQLite
+	written bool
+}
+
+func (s *acceptanceReloadFails) PersistRollback(ctx context.Context, id uuid.UUID, results []api.RollbackResult, at time.Time) error {
+	err := s.SQLite.PersistRollback(ctx, id, results, at)
+	if err == nil {
+		s.written = true
+	}
+	return err
+}
+
+func (s *acceptanceReloadFails) PersistWholeRollback(ctx context.Context, id uuid.UUID, results []api.RollbackResult, at time.Time) error {
+	err := s.SQLite.PersistWholeRollback(ctx, id, results, at)
+	if err == nil {
+		s.written = true
+	}
+	return err
+}
+
+func (s *acceptanceReloadFails) LoadResolution(ctx context.Context, id uuid.UUID) (*store.Resolution, error) {
+	if s.written {
+		return nil, errors.New("injected acceptance resolution read failure")
+	}
+	return s.SQLite.LoadResolution(ctx, id)
+}
+
+// A valid --accept-kept-outputs rerun can restore everything, then fail
+// to read its safety marker. Its report must carry the uncertainty to CLI.
+// @spec cli-rollback-session-aware
+// @ac AC-25
+func TestAcceptedKeptOutputsReportsResolutionReadFailure(t *testing.T) {
+	f := newGateFixture(t, "audit_rule_set")
+	record := f.commit(t, "web1", "audit_rule_set")
+	f.keptPartial(true, false, false)
+	first, err := f.e.RollbackTransaction(f.ctx, NewFakeTransport(), record)
+	if err != nil || first == nil || !first.PartialRestore {
+		t.Fatalf("kept-outputs fixture: %+v %v", first, err)
+	}
+	f.handlers["audit_rule_set"].RollbackResult = &api.RollbackResult{Success: true}
+	f.handlers["audit_rule_set"].RollbackOutputsKept = false
+	st := &acceptanceReloadFails{SQLite: f.s}
+	reg := handler.NewRegistry()
+	reg.Register(f.handlers["audit_rule_set"])
+	e := New(WithStore(st), WithRegistry(reg))
+	ctx, outcome := rollbackoutcome.Begin(WithKeptOutputsAccepted(f.ctx, record.ID))
+	result, err := e.RollbackTransaction(ctx, NewFakeTransport(), record)
+	report := KeptOutputsAcceptanceOutcome(ctx)
+	if err != nil || result == nil || result.Success || !st.written || outcome.ResolutionError() == nil ||
+		!strings.Contains(outcome.ResolutionError().Error(), "injected acceptance resolution read failure") || report.KeptOnly || report.Residue {
+		t.Fatalf("unconfirmed accepted rerun: result=%+v err=%v report=%+v", result, err, report)
+	}
+	if got := f.status(t, record.ID); got != string(api.StatusRolledBack) {
+		t.Fatalf("stored status = %s, want rolled_back", got)
+	}
 }
 
 // A partial that kept the audit outputs is recorded so the operator can

@@ -79,8 +79,9 @@ type reportKey struct{}
 
 // Report collects the steps of the rollbacks run under one ctx.
 type Report struct {
-	mu    sync.Mutex
-	steps []Step
+	mu            sync.Mutex
+	steps         []Step
+	resolutionErr error
 }
 
 // Begin returns a ctx that collects the steps of the rollbacks run under
@@ -108,4 +109,24 @@ func (r *Report) Steps() []Step {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return append([]Step(nil), r.steps...)
+}
+
+// RecordResolutionError reports a failed safety read after the inverse.
+// The caller must distinguish this from an inverse known to be incomplete.
+func RecordResolutionError(ctx context.Context, err error) {
+	if r, ok := ctx.Value(reportKey{}).(*Report); ok {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.resolutionErr = err
+	}
+}
+
+// ResolutionError returns the error reading back the rollback safety record.
+func (r *Report) ResolutionError() error {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.resolutionErr
 }
