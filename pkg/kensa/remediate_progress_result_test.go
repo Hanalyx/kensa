@@ -37,6 +37,10 @@ type remediationSSHFixture struct {
 	Commands      map[string]api.CommandResult
 	RejectConnect bool
 	Unexpected    string
+	EventLog      string
+	// SleepSeconds delays the answer to a command, so a deadline can pass
+	// while it runs.
+	SleepSeconds map[string]int
 }
 
 func runRemediationSSH(path string, args []string) int {
@@ -70,14 +74,36 @@ func runRemediationSSH(path string, args []string) int {
 	if len(args) != 6 || args[0] != "-o" || !strings.HasPrefix(args[1], "ControlPath=") || args[2] != "-p" || args[3] != "22" || args[4] != "fixture-host" {
 		return reject()
 	}
-	result, ok := fixture.Commands[args[5]]
+	command := args[len(args)-1]
+	result, ok := fixture.Commands[command]
 	if !ok {
 		return reject()
+	}
+	record := func(stage string) bool {
+		if fixture.EventLog == "" {
+			return true
+		}
+		f, err := os.OpenFile(fixture.EventLog, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			return false
+		}
+		_, err = fmt.Fprintf(f, "%s\t%s\n", stage, command)
+		closeErr := f.Close()
+		return err == nil && closeErr == nil
+	}
+	if !record("start") {
+		return 255
+	}
+	if seconds := fixture.SleepSeconds[command]; seconds > 0 {
+		time.Sleep(time.Duration(seconds) * time.Second)
 	}
 	if _, err := fmt.Fprint(os.Stdout, result.Stdout); err != nil {
 		return 255
 	}
 	if _, err := fmt.Fprint(os.Stderr, result.Stderr); err != nil {
+		return 255
+	}
+	if !record("done") {
 		return 255
 	}
 	return result.ExitCode
@@ -93,7 +119,7 @@ func installRemediationSSH(t *testing.T, rejectConnect bool) {
 	if err := os.Symlink(executable, filepath.Join(dir, "ssh")); err != nil {
 		t.Fatal(err)
 	}
-	fixture := remediationSSHFixture{Commands: make(map[string]api.CommandResult), RejectConnect: rejectConnect, Unexpected: filepath.Join(dir, "unexpected")}
+	fixture := remediationSSHFixture{Commands: make(map[string]api.CommandResult), RejectConnect: rejectConnect, Unexpected: filepath.Join(dir, "unexpected"), EventLog: filepath.Join(dir, "commands.log")}
 	// Static command list from detect.go at de5efe8. New commands must be
 	// reviewed explicitly rather than being silently accepted by this fixture.
 	for _, command := range remediationCapabilityCommands {

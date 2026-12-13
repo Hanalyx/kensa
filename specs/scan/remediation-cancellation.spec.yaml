@@ -1,0 +1,265 @@
+spec:
+  id: remediation-cancellation
+  version: 0.1.0
+  status: draft
+  tier: 1
+  context:
+    system: kensa
+    feature: remediation cancellation error contract
+    description: Return the context's own error when cancellation or a deadline stops a remediation
+      before every requested rule reaches its own outcome.
+  objective:
+    summary: api.Kensa.Remediate and pkg/kensa.Service.RemediateWithProgress return ctx.Err(), unwrapped,
+      when the caller's context ends before every requested rule reaches its own outcome. The result keeps
+      each transaction the engine returned and has no entry for a rule that never started.
+    scope:
+      includes:
+        - api.Kensa.Remediate and pkg/kensa.Service.RemediateWithProgress with the shipped runner
+        - the runner's context checks before detection, after detection, before each rule, after each
+          check, after an engine refusal and after each transaction
+      excludes:
+        - the in-flight transaction's own outcome, restoration and record (engine)
+        - Scan and ScanWithOverrides
+        - CLI behavior
+        - automatic rollback or replay of committed rules
+        - new fields, signatures or sentinels
+  constraints:
+    - id: C-01
+      description: When cancellation stops requested work, the error is ctx.Err() itself,
+        context.Canceled or context.DeadlineExceeded, never wrapped. A context that ends before or during
+        connection or host detection gives a nil result. The runner discards incomplete detection data.
+        Capabilities read on an ended context are not a detection.
+      type: technical
+      enforcement: error
+    - id: C-02
+      description: After detection, the result holds each transaction the engine returned, with its Status
+        and envelope, and no entry for a rule that never started. No engine run, transport
+        command or persisted history row follows for such a rule.
+      type: technical
+      enforcement: error
+    - id: C-03
+      description: The last-rule exception. When a check that finished before the context ended finds the
+        last requested rule already compliant, or the last rule's transaction ends committed or staged, no
+        requested work was stopped. Cancellation adds no error. The call error is nil unless the engine
+        returned a separate error with the final transaction. The runner returns that error unchanged.
+        If the context ends during an earlier transaction, the call returns ctx.Err() instead.
+        A nil error does not prove the context stayed live.
+      type: technical
+      enforcement: error
+    - id: C-06
+      description: An initial rule check that the context ended while it ran gives no verdict, whatever it
+        read, because a transport can report a killed command as an ordinary nonzero exit or as an error.
+        Its rule gets no entry or outcome, and the call returns ctx.Err(). This includes checks that pass
+        on a nonzero exit and checks with ambiguous evidence. A canceled recheck after the last rule keeps
+        the earlier entry and revises only its pass outcome to an error wrapping ctx.Err(). The recheck
+        adds no call error and preserves any independent engine error.
+      type: technical
+      enforcement: error
+    - id: C-04
+      description: Each transaction's Status is authoritative. In any partial result, every entry's Envelope
+        is nil or names that entry's own TransactionID.
+      type: technical
+      enforcement: error
+    - id: C-05
+      description: Outcomes stays index-aligned with Transactions in every result, partial or not. A pass
+        decided before a later rule may have changed the host is settled before the call returns, as at
+        the end of a full run. When the context has ended, its check is not run again and the pass becomes
+        an error that wraps ctx.Err().
+      type: technical
+      enforcement: error
+  acceptance_criteria:
+    - id: AC-01
+      description: api.Kensa.Remediate. A context that ended before the call gives a nil result and
+        ctx.Err() with no connection attempt; one that ends while connecting gives the same with no
+        transport command, whether or not the connection fails.
+      inputs:
+        end: [before the call, during a connection that succeeds, during a connection that fails]
+        errors: [context.Canceled, context.DeadlineExceeded]
+      expected_output:
+        result: nil
+        error: ctx.Err() itself
+      references_constraints: [C-01]
+      priority: critical
+    - id: AC-02
+      description: api.Kensa.Remediate. A context that ends during capability detection or during OS
+        detection gives a nil result and ctx.Err(); no check or engine run follows.
+      inputs:
+        end: [first capability probe, os-release read]
+        errors: [context.Canceled, context.DeadlineExceeded]
+      expected_output:
+        result: nil
+        error: ctx.Err() itself
+      references_constraints: [C-01]
+      priority: critical
+    - id: AC-03
+      description: api.Kensa.Remediate. A context that ends during a check, during the check of a rule that
+        is already compliant, after an already-compliant rule's verdict is recorded, inside a committed
+        transaction with rules left, or before the engine returns an error without a transaction
+        returns the result so far and ctx.Err().
+        An interrupted initial check gives no verdict, result entry or engine run for that rule.
+        A rule that never started has no entry, engine run or command.
+      inputs:
+        end: [during the second rule's check, during an already-compliant rule's check, after an
+            already-compliant rule's progress row, inside the second of three transactions, before an engine
+            refusal, before an injected engine returns only an error after an earlier pass]
+        errors: [context.Canceled, context.DeadlineExceeded]
+      expected_output:
+        result: earlier entries retained, no entry for an interrupted check or a nil engine result
+        uncertain_later_change: earlier pass becomes an error wrapping ctx.Err()
+        error: ctx.Err() itself
+      references_constraints: [C-02, C-05]
+      priority: critical
+    - id: AC-04
+      description: api.Kensa.Remediate. When the context ends inside the last rule's transaction and it ends
+        rolled_back, rollback_failed or refused, the result includes that transaction and the error is
+        ctx.Err().
+      inputs:
+        last_rule_status: [rolled_back, rollback_failed, refused]
+        errors: [context.Canceled, context.DeadlineExceeded]
+      expected_output:
+        result: every transaction, the last with its own status
+        error: ctx.Err() itself
+      references_constraints: [C-02, C-03]
+      priority: critical
+    - id: AC-05
+      description: api.Kensa.Remediate. When the last rule's transaction ends committed or staged after the
+        context ended inside it, or the context ends after the last rule's already-compliant verdict is
+        recorded (on its progress row, so its check finished on a live context), the result includes it
+        and the call error is nil when the engine returned no separate error.
+      inputs:
+        engine_call_error: none
+        last_rule_status: [committed, staged, already compliant from a check that finished first]
+        errors: [context.Canceled, context.DeadlineExceeded]
+      expected_output:
+        result: every transaction
+        error: nil
+      references_constraints: [C-03]
+      priority: critical
+    - id: AC-06
+      description: Every entry of every non-nil result in AC-03 to AC-05 keeps the Status and envelope the
+        engine returned, and every envelope is nil or names its own transaction.
+      inputs:
+        cases: the AC-03 to AC-05 cases
+      expected_output:
+        entries: engine-returned Status and envelope; envelope TransactionID equals the entry's
+      references_constraints: [C-04]
+      priority: critical
+    - id: AC-07
+      description: api.Kensa.Remediate. With a live context and no engine call error, all three rules
+        run and the call error is nil.
+      inputs:
+        engine_call_error: none
+        rules: [failing, already compliant, failing]
+      expected_output:
+        result: three entries
+        error: nil
+      references_constraints: [C-02]
+      priority: high
+    - id: AC-08
+      description: pkg/kensa.Service.RemediateWithProgress through the SSH transport. Before the call,
+        between rules after a commit, and in the last rule's transaction ending rolled_back, it returns
+        ctx.Err(). A committed last rule with no separate engine error leaves the call error nil.
+      inputs:
+        engine_call_error: none
+        errors: [context.Canceled, context.DeadlineExceeded]
+      expected_output:
+        error: ctx.Err() itself, or nil for a committed last rule
+        result: nil before the call; otherwise the entries of the rules that ran
+      references_constraints: [C-01, C-02, C-03, C-04]
+      priority: critical
+    - id: AC-09
+      description: pkg/kensa.Service.RemediateWithProgress through the SSH transport, with the test's
+        stand-in for ssh (one process that sleeps before it answers) and a real deadline that passes while
+        the first capability probe or the first rule's check runs. Once the command returns, the call
+        returns context.DeadlineExceeded with no engine run; a nil result during detection, an empty result
+        during the check. This does not measure how soon a command over a real ssh session returns after
+        the deadline.
+      inputs:
+        slow_command: [first capability probe, first rule's check]
+      expected_output:
+        error: context.DeadlineExceeded itself
+        engine_runs: 0
+      references_constraints: [C-01, C-02]
+      priority: critical
+    - id: AC-10
+      description: The real engine and store. The context ends during the first rule's Apply
+        (api.Kensa.Remediate) or after its commit (RemediateWithProgress). The second rule has no entry,
+        no persisted history row, and its host state is untouched.
+      inputs:
+        rules: [sysctl rule, second sysctl rule with its own persist file]
+      expected_output:
+        error: context.Canceled itself
+        stored_rows_for_second_rule: 0
+        second_rule_host_state: unchanged
+      references_constraints: [C-02]
+      priority: critical
+    - id: AC-11
+      description: api.Kensa.Remediate. An already-compliant pass is followed by a rule whose transaction
+        changes the host and inside which the context ends. Whether rules remain (ctx.Err()) or that rule
+        is the last and commits without a separate engine error (nil call error), the pass becomes an
+        error that wraps ctx.Err(), with no transport command after the end. Every result has one outcome
+        per transaction.
+      inputs:
+        engine_call_error: none
+        rules: [already-compliant rule, rule that commits a change, optional third rule]
+        errors: [context.Canceled, context.DeadlineExceeded]
+      expected_output:
+        error: ctx.Err() itself with a rule left; nil when the changing rule is last
+        first_outcome: error, wrapping ctx.Err()
+        commands_after_end: 0
+      references_constraints: [C-03, C-05]
+      priority: critical
+    - id: AC-12
+      description: A check that passes on a nonzero exit (dpkg_absent, on a host where the package is
+        installed) and that the context ends while it runs gives no verdict. In api.Kensa.Remediate, as the
+        last rule and as a middle rule, with the command reported killed as exit -1 or as an error wrapping
+        the context's error; and in pkg/kensa.Service.RemediateWithProgress through the SSH transport, where
+        a real deadline kills the stand-in ssh process.
+      inputs:
+        position: [last rule, middle rule]
+        killed_command: [exit -1 with a nil error, an error wrapping ctx.Err()]
+        errors: [context.Canceled, context.DeadlineExceeded]
+      expected_output:
+        error: ctx.Err() itself
+        entry_or_outcome_for_the_rule: none
+        engine_runs_for_the_rule: 0
+      references_constraints: [C-06]
+      priority: critical
+    - id: AC-13
+      description: api.Kensa.Remediate. The last rule has a multi check whose first child reads ambiguous
+        audit evidence and whose second child the context ends while it runs. No verdict is taken, and the
+        call returns ctx.Err() with no entry for the rule.
+      inputs:
+        killed_command: [exit -1 with a nil error, an error wrapping ctx.Err()]
+        errors: [context.Canceled, context.DeadlineExceeded]
+      expected_output:
+        error: ctx.Err() itself
+        entry_for_the_rule: none
+      references_constraints: [C-06]
+      priority: critical
+    - id: AC-14
+      description: api.Kensa.Remediate. Every rule reaches its outcome on a live context, a later rule
+        changes the host, and the context ends while the pass of an earlier rule is checked again after the
+        last rule. The earlier transaction entry remains. Its pass becomes an error that wraps ctx.Err(),
+        not a fail. With no separate engine error, the call error is nil.
+      inputs:
+        engine_call_error: none
+        killed_command: [exit -1 with a nil error, an error wrapping ctx.Err()]
+        errors: [context.Canceled, context.DeadlineExceeded]
+      expected_output:
+        error: nil
+        earlier_transaction_entry: retained
+        first_outcome: error, wrapping ctx.Err()
+      references_constraints: [C-05, C-06]
+      priority: critical
+    - id: AC-15
+      description: api.Kensa.Remediate. The context ends inside a transaction for which the engine then
+        reports that a recover holds the store. The call returns ctx.Err(), not ErrRecoverActive, with the
+        entries of the rules before it.
+      inputs:
+        errors: [context.Canceled, context.DeadlineExceeded]
+      expected_output:
+        error: ctx.Err() itself
+        result: the entries of the rules before it
+      references_constraints: [C-01, C-02]
+      priority: critical

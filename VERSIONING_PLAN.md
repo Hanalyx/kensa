@@ -413,6 +413,49 @@ Current phase. Indicates:
   `EventKind` adds a `refused` branch: the host is unchanged, there is
   nothing to roll back, and the rule is still not compliant. No stored data
   migrates.
+- **Corrective exception, remediation cancellation error, founder-approved
+  2026-12-09, one change.** A use of the 2026-09-20 corrective `api/`
+  exception above. Both `api.Kensa.Remediate` and
+  `pkg/kensa.Service.RemediateWithProgress` check for cancellation after
+  connecting and before dispatch. The API also checks at entry. After
+  dispatch it preserves a custom scanner's error.
+  - With the shipped runner, cancellation that stops requested work
+    returns `ctx.Err()` itself. Some calls previously returned nil.
+    Cancellation before dispatch or during host detection gives a nil
+    result. The runner discards incomplete detection data.
+  - After detection the result keeps each transaction the engine
+    returned, its Status and any envelope. This preserves evidence
+    without checking its signature.
+  - **Approved by name:** a rule that never started gets no result entry
+    and no persisted errored history row. In two tests with a real store
+    and simulated hosts, the previous code recorded an errored row for the
+    unstarted second rule. One test canceled during Apply and the other
+    canceled after a commit.
+  - An initial rule check interrupted by the context gives no verdict, and its
+    rule gets no entry. A canceled post-run recheck retains its earlier entry
+    and revises that pass outcome to an error.
+  - **The last-rule exception:** when the last rule's transaction ends
+    committed or staged, or a check that finished before the context ended
+    finds it already compliant, cancellation adds no error. The call
+    error is nil unless the engine returned a separate error with the final
+    transaction. The runner returns that error unchanged. A nil error does
+    not prove the context stayed live.
+
+  The change moves no signature and adds no field or sentinel. It
+  authorizes no automatic rollback or replay of committed rules.
+  OpenWatch's written clearance applies only to OpenWatch. It has three
+  conditions:
+  - its own work lands before its `go.mod` moves to the release that carries
+    this change;
+  - that release also carries the partial-result change;
+  - the contract statements are asserted by tests: the last-rule exception
+    is defined by the final Status, a nil error does not prove the context
+    was live, Status is authoritative, and each envelope is nil or names its
+    own transaction.
+
+  The release notes carry the compatibility assessment, the
+  operator-visible effect and the migration: a consumer keeps the result on
+  a context error. This grants no merge or release permission.
 - No long-term support commitment for 0.x lines
 
 ### Production Phase (1.x.x+)

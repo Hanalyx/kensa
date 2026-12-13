@@ -67,9 +67,19 @@ type Service struct {
 // Runner errors are returned unchanged. A runner that returns neither a
 // result nor an error produces a nil result and a non-nil error.
 //
-// During the rule loop, the shipped runner currently returns the result with
-// a nil error on cancellation or deadline expiry, so callers should inspect
-// transaction statuses. This known limit is tracked for a later release.
+// When the caller's context ends before every requested rule reaches its own
+// outcome, the call returns ctx.Err() itself, unwrapped: context.Canceled or
+// context.DeadlineExceeded. A context that has already ended, or that ends
+// while connecting or during host detection, gives a nil result. After that,
+// the result keeps each transaction the engine returned, with its Status and
+// evidence. There is no entry for a rule that never started. An initial check
+// interrupted by the context gives no verdict or entry, whatever it read. A
+// canceled post-run recheck keeps its earlier entry and revises its pass
+// outcome. Cancellation adds no error if the last rule committed or staged,
+// or its check found it compliant before the context ended. In these cases,
+// the call error is nil unless the engine returned a separate error with the
+// final transaction. The runner returns that error unchanged. A nil error
+// does not prove the context stayed live.
 //
 // Retry policy follows the error. For example, an [api.ErrRecoverActive]
 // refusal may be retried after recovery finishes. The partial result itself
@@ -77,9 +87,15 @@ type Service struct {
 func (s *Service) RemediateWithProgress(ctx context.Context, host api.HostConfig, rules []*api.Rule, sink progress.Sink) (*api.RemediationResult, error) {
 	transport, err := ssh.Factory{}.Connect(ctx, host)
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
 		return nil, err
 	}
 	defer func() { _ = transport.Close() }()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
 	runner := scan.New(s.eng, scan.WithProgress(sink), scan.WithHostID(host.Hostname))
 	target := api.RemediationTarget{HostID: host.Hostname, FleetID: host.FleetID, HostUUID: host.HostUUID, Capabilities: host.Capabilities}

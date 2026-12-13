@@ -25,6 +25,7 @@ import (
 	"github.com/Hanalyx/kensa/internal/check"
 	"github.com/Hanalyx/kensa/internal/completion"
 	"github.com/Hanalyx/kensa/internal/detect"
+	"github.com/Hanalyx/kensa/internal/engine"
 	"github.com/Hanalyx/kensa/internal/mappings"
 	"github.com/Hanalyx/kensa/internal/progress"
 	"github.com/Hanalyx/kensa/internal/rule"
@@ -296,9 +297,25 @@ func (r *Runner) RemediateForTarget(ctx context.Context, transport api.Transport
 // remediate is the shared body of every remediation entry point. hostID,
 // fleetID and hostUUID are stamped on each transaction before the engine
 // runs it.
+//
+// When ctx ends before every requested rule reaches its own outcome, remediate
+// returns ctx.Err() itself, unwrapped. Before detection completes the result
+// is nil: capabilities read on a dead context are not a detection. After that,
+// the result keeps each transaction the engine returned, with its Status and
+// evidence. There is no entry for a rule that never started. An initial check
+// interrupted by the context gives no verdict or entry, whatever it read. A
+// canceled post-run recheck keeps its earlier entry and revises its pass
+// outcome. Cancellation adds no error if the last rule committed or staged,
+// or its check found it compliant before the context ended. In these cases,
+// the call error is nil unless the engine returned a separate error with the
+// final transaction. The runner returns that error unchanged. A nil error
+// does not prove the context stayed live.
 func (r *Runner) remediate(ctx context.Context, transport api.Transport, rules []*api.Rule, overrides api.CapabilitySet, hostID, fleetID, hostUUID string) (*api.RemediationResult, error) {
 	if r.engine == nil {
 		return nil, fmt.Errorf("scan: engine not wired, cannot remediate")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 
 	// Platform-gate remediation exactly like Scan — and more importantly so:
@@ -307,16 +324,30 @@ func (r *Runner) remediate(ctx context.Context, transport api.Transport, rules [
 	// So a probe or OS read the transport could not run refuses the whole
 	// run before any rule is checked or prepared. Only a host whose
 	// /etc/os-release is absent (the read's exit-0 marker) or has no ID line
-	// gates nothing.
+	// gates nothing. A read that failed because the context ended returns
+	// the context's error instead.
 	detected, err := detect.Detect(ctx, transport)
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
 		return nil, fmt.Errorf("scan: detect capabilities: %w; no rule was checked or changed", err)
 	}
 	caps := detect.ApplyOverrides(detected, overrides)
 
 	osInfo, osErr := detect.DetectOS(ctx, transport)
 	if osErr != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
 		return nil, fmt.Errorf("scan: detect the OS: %w; no rule was checked or changed", osErr)
+	}
+	// A transport can report a probe the context killed as an ordinary
+	// nonzero exit, which Detect reads as a missing capability. So a
+	// detection the context ended is discarded rather than used to select
+	// implementations.
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 
 	result := &api.RemediationResult{HostID: hostID}
@@ -328,7 +359,17 @@ func (r *Runner) remediate(ctx context.Context, transport api.Transport, rules [
 	// host; recheckPasses re-runs every pass decided before that.
 	var rechecks []passRecheck
 	lastChange := -1
+	// stop ends the run early with err. The passes are settled first, as
+	// at the end of a run, so a pass a later rule may have broken is not
+	// returned as a pass.
+	stop := func(err error) (*api.RemediationResult, error) {
+		r.recheckPasses(ctx, transport, result, rechecks, lastChange, total)
+		return result, err
+	}
 	for i, rl := range rules {
+		if err := ctx.Err(); err != nil {
+			return stop(err)
+		}
 		base := api.RuleOutcome{RuleID: rl.ID, Severity: rl.Severity, FrameworkRefs: mappings.RefsFromReferences(rl.References)}
 
 		// A rule whose platforms don't cover this host is skipped BEFORE any
@@ -366,6 +407,14 @@ func (r *Runner) remediate(ctx context.Context, transport api.Transport, rules [
 
 		// Check first: skip rules already in desired state.
 		checkRes, checkErr := check.Run(ctx, transport, impl.Check)
+		// A read the context may have cut short is no evidence either way.
+		// A transport can report a command the context killed as an ordinary
+		// nonzero exit, which a check that passes on a nonzero exit would
+		// read as compliant. So no verdict is taken from it, whatever it
+		// says.
+		if err := ctx.Err(); err != nil {
+			return stop(err)
+		}
 		passed := checkRes.Passed
 		if errors.Is(checkErr, completion.ErrConnectionLost) {
 			// The pre-check got no answer (completion.ErrConnectionLost), so
@@ -457,14 +506,42 @@ func (r *Runner) remediate(ctx context.Context, transport api.Transport, rules [
 		txn := implToTransaction(rl, impl, caps, hostID, fleetID, hostUUID)
 		txr, runErr := r.engine.Run(ctx, transport, txn, false)
 		if runErr != nil {
+			// The shipped engine returns a Go error only before capture.
+			// An injected api.Engine can also return a transaction. Keep
+			// its evidence and settle any earlier passes before stopping.
+			if txr != nil {
+				result.Transactions = append(result.Transactions, *txr)
+				if !txr.HostUnchanged {
+					lastChange = len(result.Outcomes)
+				}
+				outcome := errorOutcome(base, runErr.Error(), runErr)
+				result.Outcomes = append(result.Outcomes, outcome)
+				r.emit(progressOf(rl.ID, i, total, outcome, txr))
+				// If the final transaction completed the requested work,
+				// keep the independent engine error even on cancellation.
+				complete := txr.Status == api.StatusCommitted || txr.Status == api.StatusStaged
+				if err := ctx.Err(); err != nil && (i < total-1 || !complete) {
+					return stop(err)
+				}
+				return stop(runErr)
+			}
+			if err := ctx.Err(); err != nil {
+				// The shipped engine returns nil with an error only before
+				// capture. An injected engine may have mutated the host
+				// unless it reports a recovery hold. There is no new entry,
+				// so every prior pass precedes that possible change.
+				if _, shipped := r.engine.(*engine.Engine); !shipped && !errors.Is(runErr, api.ErrRecoverActive) {
+					lastChange = len(result.Outcomes)
+				}
+				return stop(err)
+			}
 			// A recover holds the store's exclusive lock — every remaining Run
 			// would fail identically, so abort the whole remediate with the
 			// transient error rather than erroring each rule in turn. Return the
 			// partial result so the caller can still see the rules that committed
 			// before the abort (they are durably persisted regardless).
 			if errors.Is(runErr, api.ErrRecoverActive) {
-				r.recheckPasses(ctx, transport, result, rechecks, lastChange, total)
-				return result, runErr
+				return stop(runErr)
 			}
 			result.Transactions = append(result.Transactions, erroredResult(rl, runErr, false))
 			result.Outcomes = append(result.Outcomes, errorOutcome(base, runErr.Error(), runErr))
@@ -472,7 +549,7 @@ func (r *Runner) remediate(ctx context.Context, transport api.Transport, rules [
 				Kind: progress.RuleChecked, RuleID: rl.ID,
 				Index: i + 1, Total: total, OK: false, Errored: true, Detail: runErr.Error(),
 			})
-			// The engine may have changed the host before it failed.
+			// An injected engine may fail after changing the host.
 			lastChange = len(result.Outcomes) - 1
 			continue
 		}
@@ -507,6 +584,13 @@ func (r *Runner) remediate(ctx context.Context, transport api.Transport, rules [
 		}
 		result.Outcomes = append(result.Outcomes, outcome)
 		r.emit(progressOf(rl.ID, i, total, outcome, txr))
+		// The transaction's own Status stays authoritative; the error says
+		// only that the run stopped. A last rule that committed or staged
+		// stopped nothing.
+		ended := txr.Status == api.StatusCommitted || txr.Status == api.StatusStaged
+		if err := ctx.Err(); err != nil && (i < total-1 || !ended) {
+			return stop(err)
+		}
 	}
 	r.recheckPasses(ctx, transport, result, rechecks, lastChange, total)
 	return result, nil
@@ -631,9 +715,9 @@ func (r *Runner) allErrored(rules []*api.Rule, err error) *api.ScanResult {
 // answer differs per call site and getting it wrong is not symmetric. Every
 // pre-execution failure — platform gate, implementation selection, a read-only
 // check error — leaves the host provably untouched, and reporting false there
-// tells a consumer a mutation happened when none did. A failure returned by
-// engine.Run is the opposite: it can follow a partial apply, so only the
-// engine knows, and this record must not claim otherwise.
+// tells a consumer a mutation happened when none did. A synthetic engine error
+// has no result to prove the host stayed unchanged. The shipped engine
+// returns Go errors before capture, but api.Engine does not require that.
 func erroredResult(rl *api.Rule, err error, hostUnchanged bool) api.TransactionResult {
 	return api.TransactionResult{
 		TransactionID: uuid.New(),

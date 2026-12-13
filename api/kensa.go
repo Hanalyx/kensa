@@ -329,17 +329,30 @@ type DetectedPlatform struct {
 // authoritative. Partial results record progress, not success, and give no
 // permission to replay the operation.
 //
-// During the rule loop, the shipped runner currently returns the result with
-// a nil error on cancellation or deadline expiry, so callers should inspect
-// transaction statuses. This known limit is tracked for a later release.
+// When the caller's context ends before every requested rule reaches its own
+// outcome, the call returns ctx.Err() itself, unwrapped: context.Canceled or
+// context.DeadlineExceeded. A context that has already ended or ends during
+// Connect gives a nil result and the exact context error before any Scanner
+// dispatch. After dispatch, the shipped runner follows this rule; a custom
+// Scanner's returned error is unchanged. A context that ends during host
+// detection gives a nil result. After that, the result keeps each transaction
+// the engine returned, with its Status and evidence. There is no entry
+// for a rule that never started. An initial rule check interrupted by the
+// context gives no verdict or entry, whatever it read. A canceled post-run
+// recheck keeps its earlier entry and revises its pass outcome.
+// Cancellation adds no error if the last rule committed or staged, or its
+// check found it compliant before the context ended. In these cases, the
+// call error is nil unless the engine returned a separate error with the
+// final transaction. The runner returns that error unchanged. A nil error
+// does not prove the context stayed live.
 //
 // Retry policy follows the error. For example, an [ErrRecoverActive] refusal
 // may be retried after recovery finishes. The partial result itself grants
 // no permission.
 //
 // A nil call error does not establish completion or restoration. Inspect each
-// transaction's Status, HostUnchanged, and Error. Cancellation or deadline
-// expiry during the rule loop can still return a result with a nil call error.
+// transaction's Status, HostUnchanged, and Error: each transaction's Status is
+// authoritative for that transaction, with or without an error.
 //
 // Transactions says what Kensa did for each rule; Outcomes says whether the
 // host is correct for it. Read Outcomes for the verdict. A transaction's
@@ -357,7 +370,11 @@ type RemediationResult struct {
 	// Only a pass is checked again. When a later rule may have changed the
 	// host, the runner re-runs the check of each pass decided before that
 	// rule, after the last rule, and revises a pass that no longer holds. A
-	// fail, error or skip reflects the host when its own rule ran.
+	// fail, error or skip reflects the host when its own rule ran. A run
+	// the context stops settles its passes the same way before it returns.
+	// Once the context has ended, no check runs again, and each such pass
+	// becomes an error that wraps ctx.Err(). So does a pass whose check the
+	// context ends while it runs again.
 	//
 	//   - pass: the rule's check passed before any change (the transaction
 	//     is AlreadyCompliant), or the remediation committed and
@@ -487,9 +504,22 @@ func scanWithOptionalOverrides(ctx context.Context, scanner ScannerBackend, tran
 // Backend errors are returned unchanged. A backend that returns neither a
 // result nor an error produces a nil result and a non-nil error.
 //
-// During the rule loop, the shipped runner currently returns the result with
-// a nil error on cancellation or deadline expiry, so callers should inspect
-// transaction statuses. This known limit is tracked for a later release.
+// When the caller's context ends before every requested rule reaches its own
+// outcome, the call returns ctx.Err() itself, unwrapped: context.Canceled or
+// context.DeadlineExceeded. A context that has already ended or ends during
+// Connect gives a nil result and the exact context error before any Scanner
+// dispatch. After dispatch, the shipped runner follows this rule; a custom
+// Scanner's returned error is unchanged. A context that ends during host
+// detection gives a nil result. After that, the result keeps each transaction
+// the engine returned, with its Status and evidence. There is no entry
+// for a rule that never started. An initial rule check interrupted by the
+// context gives no verdict or entry, whatever it read. A canceled post-run
+// recheck keeps its earlier entry and revises its pass outcome.
+// Cancellation adds no error if the last rule committed or staged, or its
+// check found it compliant before the context ended. In these cases, the
+// call error is nil unless the engine returned a separate error with the
+// final transaction. The runner returns that error unchanged. A nil error
+// does not prove the context stayed live.
 //
 // Retry policy follows the error. For example, an [ErrRecoverActive] refusal
 // may be retried after recovery finishes. The partial result itself grants
@@ -518,6 +548,9 @@ func scanWithOptionalOverrides(ctx context.Context, scanner ScannerBackend, tran
 // and runs nothing: such a Scanner's transactions could not record the
 // HostUUID, so their holds would match by host name alone.
 func (k *Kensa) Remediate(ctx context.Context, host HostConfig, rules []*Rule, opts ...RunOption) (*RemediationResult, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if k.config.Scanner == nil || k.config.TransportFactory == nil {
 		return nil, ErrNotYetImplemented
 	}
@@ -526,9 +559,15 @@ func (k *Kensa) Remediate(ctx context.Context, host HostConfig, rules []*Rule, o
 	}
 	transport, err := k.config.TransportFactory.Connect(ctx, host)
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
 		return nil, err
 	}
 	defer func() { _ = transport.Close() }()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
 	result, err := remediateDispatch(ctx, k.config.Scanner, transport, host, rules)
 	if result == nil {

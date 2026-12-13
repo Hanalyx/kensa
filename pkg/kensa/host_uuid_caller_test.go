@@ -119,7 +119,9 @@ func (f *callerFixture) unfinished(host api.HostConfig) uuid.UUID {
 	f.canceled.cancel = cancel
 	f.results[forwardCheck] = api.CommandResult{Stdout: "1"}
 	r, err := f.svc.Remediate(ctx, host, []*api.Rule{callerRule(f.canceled.Name())})
-	if err != nil || r == nil || len(r.Transactions) != 1 {
+	// The context ended during the only rule, which did not commit, so the
+	// call returns the context's error with the result.
+	if !errors.Is(err, context.Canceled) || r == nil || len(r.Transactions) != 1 {
 		f.t.Fatalf("remediate %s: %+v, %v", host.Hostname, r, err)
 	}
 	id := r.Transactions[0].TransactionID

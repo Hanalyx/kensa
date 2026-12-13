@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -394,11 +395,13 @@ func (e *recoverOnEngine) Run(_ context.Context, _ api.Transport, txn *api.Trans
 type sysctlHost struct {
 	fakeTransport
 	values map[string]string
+	reads  []string
 }
 
 func (h *sysctlHost) Run(ctx context.Context, cmd string) (*api.CommandResult, error) {
 	for k, v := range h.values {
 		if cmd == "sysctl -n '"+k+"'" {
+			h.reads = append(h.reads, k)
 			if v == "ERR" {
 				return nil, errors.New("induced read failure")
 			}
@@ -806,6 +809,151 @@ func TestRemediate_TextReportCountsARefusalInItsVerdict(t *testing.T) {
 					}
 				}
 			})
+		}
+	})
+}
+
+// An injected engine can report both a transaction and a call error.
+// The transaction may have invalidated an earlier pass.
+//
+// @spec remediation-outcome
+// @ac AC-09
+func TestRemediate_EngineResultWithError(t *testing.T) {
+	for _, tc := range []struct {
+		status api.TransactionStatus
+		ended  bool
+		more   bool
+	}{
+		{api.StatusRollbackFailed, false, false},
+		{api.StatusRollbackFailed, false, true},
+		{api.StatusRollbackFailed, true, false},
+		{api.StatusCommitted, true, false},
+		{api.StatusCommitted, true, true},
+		{api.StatusStaged, true, false},
+		{api.StatusStaged, true, true},
+	} {
+		t.Run(fmt.Sprintf("remediation-outcome/AC-09/%s/canceled=%t/more=%t", tc.status, tc.ended, tc.more), func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			host := &sysctlHost{values: map[string]string{"k.a": "0", "k.b": "2"}}
+			runErr := errors.New("engine failed after mutation")
+			env := &api.EvidenceEnvelope{}
+			eng := &scriptedEngine{host: host, script: map[string]func(*api.Transaction) (*api.TransactionResult, error){
+				"r-b": func(txn *api.Transaction) (*api.TransactionResult, error) {
+					host.values["k.a"] = "5"
+					env.TransactionID = txn.ID
+					if tc.ended {
+						cancel()
+					}
+					return &api.TransactionResult{TransactionID: txn.ID, Status: tc.status, Envelope: env}, runErr
+				},
+			}}
+			rules := []*api.Rule{setRule("r-a", "k.a", "0", nil), setRule("r-b", "k.b", "1", nil)}
+			if tc.more {
+				rules = append(rules, setRule("r-c", "k.c", "1", nil))
+				host.values["k.c"] = "2"
+				eng.script["r-c"] = func(*api.Transaction) (*api.TransactionResult, error) {
+					t.Fatal("dispatched another transaction after the engine error")
+					return nil, nil
+				}
+			}
+			res, err := scan.New(eng).Remediate(ctx, host, rules)
+			if tc.more && slices.Contains(host.reads, "k.c") {
+				t.Fatalf("checked the next rule after an engine error: %v", host.reads)
+			}
+			wantErr, wantPassRevision := runErr, api.ComplianceFail
+			if tc.ended {
+				wantPassRevision = api.ComplianceError
+				if tc.more || tc.status == api.StatusRollbackFailed {
+					wantErr = context.Canceled
+				}
+			}
+			if err != wantErr || res == nil || len(res.Transactions) != 2 || len(res.Outcomes) != 2 {
+				t.Fatalf("want two entries and %v, got %+v and %v", wantErr, res, err)
+			}
+			if tx := res.Transactions[1]; tx.Status != tc.status || tx.Envelope != env || tx.TransactionID != env.TransactionID {
+				t.Fatalf("lost transaction: %+v", tx)
+			}
+			if o := res.Outcomes[1]; o.Status != api.ComplianceError || !errors.Is(o.Err, runErr) {
+				t.Fatalf("lost engine error: %+v", o)
+			}
+			if o := res.Outcomes[0]; o.Status != wantPassRevision || (tc.ended && !errors.Is(o.Err, context.Canceled)) {
+				t.Fatalf("earlier pass not settled: %+v", o)
+			}
+		})
+	}
+}
+
+// A nil result alone does not establish that an injected engine refused
+// before mutation. A recovery hold does provide that guarantee.
+//
+// @spec remediation-outcome
+// @ac AC-09
+func TestRemediate_CanceledWithoutEngineResult(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		err    error
+		change bool
+	}{
+		{"ordinary-error", errors.New("failed after apply"), true},
+		{"wrapped-cancellation", fmt.Errorf("failed after apply: %w", context.Canceled), true},
+		{"recovery-hold", fmt.Errorf("refused: %w", api.ErrRecoverActive), false},
+	} {
+		t.Run("remediation-outcome/AC-09/"+tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			host := &sysctlHost{values: map[string]string{"k.a": "0", "k.b": "2"}}
+			eng := &scriptedEngine{host: host, script: map[string]func(*api.Transaction) (*api.TransactionResult, error){
+				"r-b": func(*api.Transaction) (*api.TransactionResult, error) {
+					if tc.change {
+						host.values["k.a"] = "5"
+					}
+					cancel()
+					return nil, tc.err
+				},
+			}}
+			rules := []*api.Rule{setRule("r-a", "k.a", "0", nil), setRule("r-b", "k.b", "1", nil)}
+			res, err := scan.New(eng).Remediate(ctx, host, rules)
+			if eng.runs != 1 || err != context.Canceled || res == nil || len(res.Transactions) != 1 || len(res.Outcomes) != 1 || res.Outcomes[0].RuleID != "r-a" {
+				t.Fatalf("want only r-a and context.Canceled after one engine call, got %+v and %v (%d calls)", res, err, eng.runs)
+			}
+			o := res.Outcomes[0]
+			if tc.change {
+				if o.Status != api.ComplianceError || !errors.Is(o.Err, context.Canceled) {
+					t.Fatalf("stale pass after mutation: k.a=%s, outcome %+v", host.values["k.a"], o)
+				}
+			} else if o.Status != api.CompliancePass || o.Err != nil {
+				t.Fatalf("recovery hold invalidated an earlier pass: %+v", o)
+			}
+		})
+	}
+}
+
+type cancelOnLockHost struct {
+	*sysctlHost
+	cancel context.CancelFunc
+}
+
+func (h *cancelOnLockHost) HostID() string {
+	h.cancel()
+	return "lock-host"
+}
+
+// Engine.Run samples HostID when acquiring the host lock. A directory
+// cannot be opened for writing as the subsequent recovery lock file.
+//
+// @spec remediation-outcome
+// @ac AC-09
+func TestRemediate_CanceledBeforeCapture(t *testing.T) {
+	t.Run("remediation-outcome/AC-09/lock-error", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		host := &cancelOnLockHost{&sysctlHost{values: map[string]string{"k.a": "0", "k.b": "2"}}, cancel}
+		eng := engine.New(engine.WithRecoverLock(t.TempDir()))
+		rules := []*api.Rule{setRule("r-a", "k.a", "0", nil), setRule("r-b", "k.b", "1", nil)}
+		res, err := scan.New(eng).Remediate(ctx, host, rules)
+		if err != context.Canceled || res == nil || len(res.Transactions) != 1 || len(res.Outcomes) != 1 || res.Outcomes[0].RuleID != "r-a" || res.Outcomes[0].Status != api.CompliancePass {
+			t.Fatalf("want earlier pass intact after lock failure and context.Canceled, got %+v and %v", res, err)
 		}
 	})
 }
