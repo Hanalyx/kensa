@@ -63,8 +63,7 @@ func TestCLIRemediateDetectsTheColdTargetBeforeAgentSetup(t *testing.T) {
 			}
 			target.failCapability = tc.capability
 			target.failOS = tc.os
-			installMarkRoutes(t, dir, target, target)
-			detectBeforeAgent = detectRemediationTarget
+			installMarkRoutesWithDetection(t, dir, target, target)
 			agent := installFakeAgent(t)
 			before := storeRows(t, dbPath)
 
@@ -151,8 +150,7 @@ func TestCLIRemediateColdTargetDetectionOrderAndBinding(t *testing.T) {
 			if tc.wrongTarget {
 				agentRoute = newMarkRoute(t, dir, "agent", *otherMachine())
 			}
-			installMarkRoutes(t, dir, plain, agentRoute)
-			detectBeforeAgent = detectRemediationTarget
+			installMarkRoutesWithDetection(t, dir, plain, agentRoute)
 			agent := installFakeAgent(t)
 			before := storeRows(t, dbPath)
 

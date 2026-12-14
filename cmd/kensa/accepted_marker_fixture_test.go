@@ -148,6 +148,14 @@ const standInHead = "#!/bin/sh\n" + sshtest.MasterShell + "kensa_master \"$@\"\n
 func installMarkRoutes(t *testing.T, dir string, plain, agent *markRoute) {
 	t.Helper()
 	withoutAgentDetection(t)
+	installMarkRoutesWithDetection(t, dir, plain, agent)
+}
+
+// installMarkRoutesWithDetection installs the same routes without replacing
+// detectBeforeAgent. D-17's tests use it so they exercise the production
+// initializer, including any accidental no-op assigned there.
+func installMarkRoutesWithDetection(t *testing.T, dir string, plain, agent *markRoute) {
+	t.Helper()
 	installShim(t, dir, standInHead+"case \"$*\" in *'/m-agent '*)\n"+agent.fragment()+";;\nesac\n"+plain.fragment())
 	if err := os.WriteFile(filepath.Join(dir, "scp"), []byte("#!/bin/sh\nprintf 'scp %s\\n' \"$*\" >> '"+agent.commands+"'\nexit 1\n"), 0o700); err != nil {
 		t.Fatal(err)
@@ -176,7 +184,7 @@ func installCountedRoute(t *testing.T, dir string, first *markRoute, n int, rest
 
 // Existing identity fixtures predate the cold-target detection phase and
 // use their command log to mean a command outside identity binding. Keep
-// those focused tests scoped. D-17's tests restore the production detector.
+// those focused tests scoped. D-17's tests use the detection-enabled helper.
 func withoutAgentDetection(t *testing.T) {
 	t.Helper()
 	original := detectBeforeAgent
