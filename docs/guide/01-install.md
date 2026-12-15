@@ -154,7 +154,7 @@ cron, packages, PAM) works as-is.
 
 ## Build from source
 
-For contributors and for customising the build. Requires Go 1.26.11+ (the
+For contributors and for customising the build. Requires Go 1.26.12+ (the
 version pinned in `go.mod`), GNU make, git:
 
 ```bash
