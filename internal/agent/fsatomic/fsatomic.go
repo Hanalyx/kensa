@@ -77,8 +77,9 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/Hanalyx/kensa/internal/agent/diagnostic"
 	"golang.org/x/sys/unix"
+
+	"github.com/Hanalyx/kensa/internal/agent/diagnostic"
 )
 
 // ErrAlreadyExists is returned by AtomicWrite when the target
