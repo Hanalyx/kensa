@@ -21,11 +21,8 @@
 // Acceptable for the deadman use case (one SignalFD per
 // agent process).
 //
-// **PR_SET_PDEATHSIG** is the kernel-side fallback for
-// parent-death detection when pidfd_open is unavailable
-// (kernel <5.3 or seccomp-blocked). SetParentDeathSignal
-// wraps it as a one-liner; D-005's startup path calls it
-// when pidfd.ProbeSupport returns a fallback sentinel.
+// SetParentDeathSignal exposes prctl separately. The agent watches for
+// reparenting so a parent exit cannot interrupt recovery.
 //
 // Spec: specs/deadman/signalfd.spec.yaml (D-003).
 package signalfd
@@ -252,21 +249,9 @@ func (s *SignalFD) Close() error {
 	return s.closeErr
 }
 
-// SetParentDeathSignal asks the kernel to deliver `sig` to
-// the current process when its parent terminates. This is
-// the fallback for parent-death detection when pidfd_open
-// is unavailable (kernel <5.3 or seccomp-blocked, per Q2.b
-// ratification).
-//
-// Common callers pass unix.SIGKILL — uncatchable, lossless.
-// The deadman won't get to run rollback under this path
-// (Q3.a accepted risk), but the agent doesn't linger on an
-// orphaned target.
-//
-// **Note on semantics.** PR_SET_PDEATHSIG is per-thread and
-// is reset on execve. The agent should call this once at
-// startup, before goroutine scheduling spawns additional
-// threads.
+// SetParentDeathSignal requests a signal when the creating parent thread
+// exits. The setting belongs to the calling Linux thread. A fatal signal can
+// bypass recovery, so the agent does not use this helper.
 func SetParentDeathSignal(sig unix.Signal) error {
 	if err := unix.Prctl(unix.PR_SET_PDEATHSIG, uintptr(sig), 0, 0, 0); err != nil {
 		return fmt.Errorf("signalfd: prctl(PR_SET_PDEATHSIG, %d): %w", sig, err)

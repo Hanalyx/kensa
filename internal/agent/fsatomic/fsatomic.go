@@ -78,6 +78,8 @@ import (
 	"sync"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/Hanalyx/kensa/internal/agent/diagnostic"
 )
 
 // ErrAlreadyExists is returned by AtomicWrite when the target
@@ -517,7 +519,7 @@ func supportsRenameExchange(parentFd int) bool {
 		errors.Is(err, unix.ENOTSUP):
 		supported = 2
 		warnRenameExchangeOnce.Do(func() {
-			fmt.Fprintln(os.Stderr, "kensa: fsatomic: RENAME_EXCHANGE unsupported on at least one mounted filesystem; using rename-into-place fallback (atomic at the syscall level but no symmetric swap)")
+			diagnostic.Println("kensa: fsatomic: RENAME_EXCHANGE unsupported on at least one mounted filesystem; using rename-into-place fallback (atomic at the syscall level but no symmetric swap)")
 		})
 	default:
 		// Inconclusive (EACCES, EBUSY, etc.). Conservative:

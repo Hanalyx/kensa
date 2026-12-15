@@ -102,10 +102,8 @@ func knownTypeNames() []string {
 	return out
 }
 
-// DefaultMaxMessageBytes is the default cap on a single frame
-// (header + payload). 16 MiB matches the L-008 stub policy so
-// L-008 → L-010 doesn't change the visible memory bound for
-// operators.
+// DefaultMaxMessageBytes limits the payload length in the frame header.
+// The five header bytes do not count toward this cap.
 const DefaultMaxMessageBytes uint32 = 16 * 1024 * 1024
 
 // FramingOptions configures encoder/decoder limits. Pass nil

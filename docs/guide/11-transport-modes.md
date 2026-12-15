@@ -202,6 +202,38 @@ Kensa refused to start the agent because it could not reuse the existing
 connection, and it will not build a replacement that ignores your settings. Run
 with `KENSA_NO_AGENT=1` to use the direct path.
 
+**"ownedexec: process ownership unavailable (...)"**
+The agent refused before admitting rule changes, because it could not make
+sure that stopping a command never signals an unrelated process. The target
+marker, agent install, and capture may already have run. The text in
+parentheses names the cause. For example, `pidfd_open: operation not
+permitted` means a security policy blocks that call. Run with
+`KENSA_NO_AGENT=1` to use the direct path.
+
+**"kensa agent: process ownership: subreaper fallback"**
+The startup probe found that `pidfd_open` is unavailable. An older kernel
+such as the one in RHEL 8 or a system filter can cause this. The notice
+identifies the fallback the agent selected. The agent still has to become
+a child subreaper before it can admit changes.
+
+The agent refuses to start a session if its parent process ID is 0 or 1.
+It checks for a change in parent process ID even while the input pipe
+remains open. When it detects that change, it closes admission and requests
+a stop for active changes. A pending rollback must wait for any running
+Capture to finish and for the agent to confirm that changes have stopped.
+If the agent cannot confirm completion, that wait can last indefinitely.
+A rollback already in progress can continue.
+
+The agent attempts this notice once per fallback session. A full stderr
+pipe can drop the notice or a later warning. To avoid changing shared
+descriptor flags, the agent reopens a pipe or terminal for nonblocking
+output. That open can fail even when the inherited descriptor is writable.
+Silence does not identify the mode or establish that commands have stopped.
+
+The notice cannot confirm that the timer was armed or that rollback
+succeeded. A direct `SIGKILL` to the agent prevents it from finishing
+recovery. Check the target state before retrying.
+
 **Agent bootstrap fails on a locked-down host**
 The target may forbid writing to `/var/cache`. Use `KENSA_NO_AGENT=1`.
 

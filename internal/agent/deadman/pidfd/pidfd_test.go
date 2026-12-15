@@ -4,17 +4,31 @@ import (
 	"context"
 	"errors"
 	"os/exec"
+	"syscall"
 	"testing"
 	"time"
 
 	"golang.org/x/sys/unix"
 )
 
-// TestPidfd_ProbeSupport: AC-01. On any test host the loop
-// runs on (modern Linux), ProbeSupport returns nil. The
-// ENOSYS branch is unreachable here; that path is verified
-// via inspection of the probe code rather than a mock.
-//
+// @spec deadman-pidfd
+// @ac AC-01
+func TestPidfd_ProbeErrors(t *testing.T) {
+	t.Log("// @spec deadman-pidfd")
+	t.Log("// @ac AC-01")
+	for _, tc := range []struct{ result, want error }{
+		{nil, nil},
+		{unix.ENOSYS, ErrKernelTooOld},
+		{unix.EPERM, ErrPidfdBlocked},
+		{unix.EACCES, ErrPidfdBlocked},
+		{unix.EMFILE, unix.EMFILE},
+	} {
+		if got := probeError(tc.result); !errors.Is(got, tc.want) {
+			t.Errorf("pidfd_open: %v, got %v, want %v", tc.result, got, tc.want)
+		}
+	}
+}
+
 // @spec deadman-pidfd
 // @ac AC-01
 func TestPidfd_ProbeSupport(t *testing.T) {
@@ -22,7 +36,7 @@ func TestPidfd_ProbeSupport(t *testing.T) {
 	t.Log("// @ac AC-01")
 	if err := ProbeSupport(); err != nil {
 		if errors.Is(err, ErrKernelTooOld) {
-			t.Skip("kernel < 5.3 — pidfd_open unsupported, skipping rest of suite")
+			t.Skip("pidfd_open returned ENOSYS")
 		}
 		t.Fatalf("ProbeSupport: %v", err)
 	}
@@ -44,8 +58,10 @@ func TestPidfd_FiresOnProcessExit(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
+		if cmd.ProcessState == nil {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		}
 	}()
 
 	p, err := Open(cmd.Process.Pid)
@@ -54,19 +70,35 @@ func TestPidfd_FiresOnProcessExit(t *testing.T) {
 	}
 	defer p.Close()
 
-	// Kill the child in a goroutine after a brief delay.
+	flags, err := unix.FcntlInt(uintptr(p.FD()), unix.F_GETFD, 0)
+	if err != nil || flags&unix.FD_CLOEXEC == 0 {
+		t.Fatalf("pidfd flags=%d, err=%v", flags, err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	sent := make(chan error, 1)
+	start := time.Now()
 	go func() {
 		time.Sleep(100 * time.Millisecond)
-		_ = cmd.Process.Kill()
+		sent <- cmd.Process.Signal(unix.SIGTERM)
 	}()
-
-	start := time.Now()
-	if err := p.Wait(context.Background()); err != nil {
-		t.Fatalf("Wait: %v", err)
-	}
+	waitErr := p.Wait(ctx)
 	elapsed := time.Since(start)
-	if elapsed > 500*time.Millisecond {
-		t.Errorf("Wait returned too late: %v (expected ~100-200ms)", elapsed)
+	if err := <-sent; err != nil {
+		t.Fatalf("SIGTERM: %v", err)
+	}
+	if waitErr != nil {
+		t.Fatalf("Wait: %v", waitErr)
+	}
+	if elapsed < 100*time.Millisecond || elapsed > 200*time.Millisecond {
+		t.Errorf("Wait returned after %v, expected 100–200ms", elapsed)
+	}
+	var exit *exec.ExitError
+	if err := cmd.Wait(); !errors.As(err, &exit) {
+		t.Fatalf("expected signal exit, got %v", err)
+	}
+	if status := exit.Sys().(syscall.WaitStatus); !status.Signaled() || status.Signal() != unix.SIGTERM {
+		t.Fatalf("expected child terminated by SIGTERM, got %v", exit)
 	}
 }
 
@@ -257,7 +289,12 @@ func TestPidfd_OpenNonExistentPID(t *testing.T) {
 // For now, the simpler smoke test: just call OpenParent
 // from this normal test process and assert no
 // ErrParentGone (test runner is a real parent).
+//
+// @spec deadman-pidfd
+// @ac AC-05
 func TestPidfd_OpenParent_NotGoneInNormalRun(t *testing.T) {
+	t.Log("// @spec deadman-pidfd")
+	t.Log("// @ac AC-05")
 	if err := ProbeSupport(); err != nil {
 		t.Skip("ProbeSupport failed:", err)
 	}

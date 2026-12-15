@@ -10,11 +10,11 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// TestSignalfd_DeliversSIGTERM locks AC-01.
+// TestSignalfd_DeliversSIGUSR1 locks AC-01.
 //
 // @spec deadman-signalfd
 // @ac AC-01
-func TestSignalfd_DeliversSIGTERM(t *testing.T) {
+func TestSignalfd_DeliversSIGUSR1(t *testing.T) {
 	t.Log("// @spec deadman-signalfd")
 	t.Log("// @ac AC-01")
 	// Use SIGUSR1 instead of SIGTERM to avoid disturbing
@@ -26,19 +26,23 @@ func TestSignalfd_DeliversSIGTERM(t *testing.T) {
 	}
 	defer s.Close()
 
-	// Raise the signal after a short delay.
+	sent := make(chan error, 1)
 	go func() {
 		time.Sleep(50 * time.Millisecond)
-		_ = syscall.Kill(syscall.Getpid(), syscall.SIGUSR1)
+		sent <- syscall.Kill(syscall.Getpid(), syscall.SIGUSR1)
 	}()
 
 	start := time.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), 1*time.Second)
 	defer cancel()
-	if err := s.Wait(ctx); err != nil {
-		t.Fatalf("Wait: %v", err)
-	}
+	err = s.Wait(ctx)
 	elapsed := time.Since(start)
+	if sendErr := <-sent; sendErr != nil {
+		t.Fatal(sendErr)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
 	if elapsed > 200*time.Millisecond {
 		t.Errorf("Wait returned too late: %v", elapsed)
 	}
@@ -101,7 +105,12 @@ func TestSignalfd_CloseIdempotent(t *testing.T) {
 // TestSignalfd_ConcurrentCloseDuringWait locks the close-
 // during-wait safety contract (same pattern as D-001
 // TestTimerfd_ConcurrentCloseDuringWait).
+//
+// @spec deadman-signalfd
+// @ac AC-02
 func TestSignalfd_ConcurrentCloseDuringWait(t *testing.T) {
+	t.Log("// @spec deadman-signalfd")
+	t.Log("// @ac AC-02")
 	s, err := New(unix.SIGUSR2)
 	if err != nil {
 		t.Fatal(err)
@@ -176,7 +185,12 @@ func TestPrctl_SetReturnsNoError(t *testing.T) {
 }
 
 // TestPrctl_AcceptsSIGUSR1: any valid signal works.
+//
+// @spec deadman-signalfd
+// @ac AC-04
 func TestPrctl_AcceptsSIGUSR1(t *testing.T) {
+	t.Log("// @spec deadman-signalfd")
+	t.Log("// @ac AC-04")
 	if err := SetParentDeathSignal(unix.SIGUSR1); err != nil {
 		t.Errorf("SetParentDeathSignal(SIGUSR1): %v", err)
 	}

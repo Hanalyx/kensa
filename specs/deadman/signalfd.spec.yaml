@@ -1,6 +1,6 @@
 spec:
     id: deadman-signalfd
-    version: 0.2.0
+    version: 0.3.0
     status: draft
     tier: 1
 
@@ -11,8 +11,7 @@ spec:
             LL Phase 3 deliverable D-003. Signal-delivery
             wrapper for the rebuilt agent-side deadman
             subsystem, plus the prctl(PR_SET_PDEATHSIG)
-            helper that complements pidfd (D-002) as the
-            fallback for kernels <5.3.
+            helper for explicit signal requests.
 
             **Mechanism.** A self-pipe and os/signal.Notify expose
             Go signal delivery as an epoll-readable descriptor. This
@@ -28,25 +27,9 @@ spec:
             invariant) — the "agent SIGKILL → no rollback"
             risk is per Q3.a ratification (2026-05-12).
 
-            **PR_SET_PDEATHSIG.** A kernel feature that
-            requests SIGKILL when the calling process's
-            parent dies. This is D-002's fallback path:
-            when pidfd_open is unavailable (kernel <5.3 OR
-            seccomp-blocked), the agent calls
-            SetParentDeathSignal(SIGKILL) at startup. If the
-            parent dies, the kernel SIGKILLs the agent. The
-            rollback won't run (SIGKILL is uncatchable), but
-            the agent doesn't linger on a target that's lost
-            its operator.
-
-            **Integration test deferred.** PR_SET_PDEATHSIG
-            requires fork+kill-parent semantics that are
-            non-trivial in a Go unit test. D-006's fuzz
-            harness provides full-process control and exercises
-            the end-to-end behavior. This deliverable ships a
-            smoke test that verifies SetParentDeathSignal
-            returns nil on a supported kernel (Linux ≥2.4.x,
-            so always).
+            The agent observes parent changes during the stdio session
+            and the deadman wait. It never requests a fatal parent-death
+            signal, which would prevent it from joining recovery.
 
     objective:
         summary: |
@@ -83,8 +66,8 @@ spec:
         - id: C-03
           description: |
               SetParentDeathSignal(sig) MUST accept any
-              valid Linux signal number. Default callers use
-              unix.SIGKILL (uncatchable, lossless).
+              valid Linux signal number. The agent MUST NOT
+              install a fatal parent-death signal.
           type: technical
           enforcement: error
         - id: C-04
@@ -126,45 +109,77 @@ spec:
     acceptance_criteria:
         - id: AC-01
           description: |
-              TestSignalfd_DeliversSIGTERM: New(SIGUSR1) and actual process
+              TestSignalfd_DeliversSIGUSR1: New(SIGUSR1) and actual process
               signal delivery make Wait return within 200ms.
+          inputs:
+              scenario: "SIGUSR1 subscription and delivery"
+          expected_output:
+              result: "Wait succeeds within 200ms"
           references_constraints: [C-02]
         - id: AC-02
           description: |
               TestSignalfd_ContextCancel returns ctx.Err() on cancellation.
               TestSignalfd_ConcurrentCloseDuringWait uses a syscall rendezvous
               and returns ErrClosed after concurrent closure begins.
+          inputs:
+              scenario: "canceled context or concurrent Close during Wait"
+          expected_output:
+              result: "context error or ErrClosed respectively"
           references_constraints: [C-05]
         - id: AC-03
           description: |
               TestSignalfd_CloseIdempotent verifies closed-state results.
               TestSignalFD_ConcurrentCloseCompletesTeardown verifies that all
               concurrent callers observe released descriptors on return.
+          inputs:
+              scenario: "repeated and simultaneous Close calls"
+          expected_output:
+              result: "both pipe ends released before return"
           references_constraints: [C-04, C-07]
         - id: AC-04
           description: |
               TestPrctl_SetReturnsNoError and TestPrctl_AcceptsSIGUSR1 verify
               accepted signal arguments. The end-to-end parent-death test
               remains outside this wrapper's scope.
+          inputs:
+              scenario: "SIGKILL, zero and SIGUSR1 helper arguments"
+          expected_output:
+              result: "kernel accepts each request"
           references_constraints: [C-03]
         - id: AC-05
           description: |
               TestSignalFD_LifetimeLease pauses real poll and drain operations
               and verifies ownership, completed closure and ErrClosed results.
+          inputs:
+              scenario: "Close during paused poll or drain"
+          expected_output:
+              result: "closure waits for descriptor release and Wait returns ErrClosed"
           references_constraints: [C-05]
         - id: AC-06
           description: |
               TestSignalFD_FullPipeDoesNotBlockPumpOrClose verifies pipe flags
               and completed teardown while the real pipe is full.
+          inputs:
+              scenario: "full nonblocking notification pipe"
+          expected_output:
+              result: "pump and Close complete"
           references_constraints: [C-01, C-06]
         - id: AC-07
           description: |
               TestSignalFD_SignalLifecycle uses isolated real processes to
               verify delivery, preservation of another subscriber, and restored
               default SIGTERM termination after the last subscriber closes.
+          inputs:
+              scenario: "multiple SIGTERM subscribers and successive closes"
+          expected_output:
+              result: "remaining subscriber receives SIGTERM then default termination resumes"
           references_constraints: [C-02, C-04]
         - id: AC-08
           description: |
               TestSignalFD_ClosedWaitDoesNotReadReusedDescriptor forces real
               descriptor reuse and verifies unrelated pipe bytes remain intact.
+          inputs:
+              scenario: "closed descriptor reused by an unrelated pipe"
+          expected_output:
+              result: "ErrClosed and unrelated bytes preserved"
           references_constraints: [C-05, C-07]

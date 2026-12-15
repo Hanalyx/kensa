@@ -52,8 +52,7 @@ const (
 	// (CLOCK_BOOTTIME deadline elapsed).
 	EventTimer
 
-	// EventParentDeath indicates a registered pidfd became
-	// readable (the watched process exited).
+	// EventParentDeath reports pidfd readiness or observed reparenting.
 	EventParentDeath
 
 	// EventSignal indicates a registered signalfd became
@@ -170,8 +169,18 @@ func (l *Loop) Register(fd int, kind EventKind) error {
 // case (fire rollback and exit) doesn't need persistent
 // dispatch.
 func (l *Loop) Run(ctx context.Context) (Event, error) {
+	return l.RunWatchingParent(ctx, nil)
+}
+
+// RunWatchingParent checks for reparenting before each bounded epoll wait.
+// A change can precede pidfd registration or occur without pidfd support.
+// FD is -1 when the observation came from the check.
+func (l *Loop) RunWatchingParent(ctx context.Context, gone func() bool) (Event, error) {
 	events := make([]unix.EpollEvent, 8)
 	for {
+		if gone != nil && gone() {
+			return Event{Kind: EventParentDeath, FD: -1}, nil
+		}
 		event, err := l.waitOnce(ctx, events)
 		if err != nil || event.Kind != EventUnknown {
 			return event, err

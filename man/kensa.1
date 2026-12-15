@@ -543,24 +543,19 @@ Framing v2 (Track L Phase 1, L\-010 production contract):
     4\-byte big\-endian unsigned length prefix
     N bytes of protobuf\-encoded payload (wirev1.Request /
       wirev1.Response from internal/agent/wirev1)
-  Default max frame size: 16 MiB (controller\-negotiable).
+  Maximum inbound payload size: 16 MiB.
 
-Today's behavior (L\-009 typed echo):
-  \-\-stdio  reads a frame, dispatches on the Request's typed
-           payload variant (Apply/Capture/Rollback/Heartbeat),
-           returns a matching Response variant with the same
-           correlation_id, exits 0 on clean stdin close.
-           Validates framing + protobuf + oneof variant
-           end\-to\-end.
+Agent behavior:
+  \-\-stdio  dispatches typed requests to the local agent and returns
+           responses with the same correlation_id. HeartbeatAck
+           preserves the request token. Apply, Capture and Rollback
+           invoke local handlers. Idle EOF exits 0. Outstanding work
+           and recovery must finish before exit.
   \-\-help   exits 0 with this disclosure.
-
-L\-011 replaces HandleEcho with the real handler dispatcher
-(routes ApplyRequest → file_permissions.Apply etc., backed by
-a local\-syscall Transport on the target host).
 
 Flags:
   \-h, \-\-help[=true|false]    show this help and exit
-      \-\-stdio[=true|false]   read framed Requests from stdin, return typed Responses on stdout (L\-009 typed echo; L\-011 swaps in real Engine dispatcher)
+      \-\-stdio[=true|false]   read framed Requests from stdin, return typed Responses on stdout
 .fi
 .PP
 .SS VERIFY

@@ -49,6 +49,7 @@ import (
 	"github.com/spf13/pflag"
 
 	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/agent/diagnostic"
 	"github.com/Hanalyx/kensa/internal/agent/dispatcher"
 	"github.com/Hanalyx/kensa/internal/detect"
 	"github.com/Hanalyx/kensa/internal/engine"
@@ -212,12 +213,6 @@ func runCLI(argv []string) int {
 		// C-048: per-rule drift between two stored sessions.
 		err = runDiff(ctx, dbPath, args)
 	case "agent":
-		// L-008 (agent-stdio-subcommand): --stdio runs the
-		// echo loop (read framed Request → mirror as Response).
-		// L-009 replaces the echo handler with the real Engine
-		// dispatcher. C-054's v1.0 placeholder behavior is
-		// superseded; the bare-invocation, --help, and --bogus
-		// contracts from cli-agent-placeholder are preserved.
 		err = runAgent(args)
 	case "verify":
 		// C-060: validate signed evidence envelope from disk
@@ -248,7 +243,11 @@ func runCLI(argv []string) int {
 		if cmd == "recover" {
 			err = engine.RouteStoreFault(err)
 		}
-		fmt.Fprintf(os.Stderr, "kensa %s: %v\n", cmd, err)
+		var sink io.Writer = os.Stderr
+		if cmd == "agent" {
+			sink = diagnostic.Stderr{}
+		}
+		fmt.Fprintf(sink, "kensa %s: %v\n", cmd, err)
 		// UsageError → exit 2 (GNU/POSIX: invocation was wrong).
 		// Anything else → exit 1 (something went wrong doing what
 		// you asked). pflag.ErrHelp is handled separately and would

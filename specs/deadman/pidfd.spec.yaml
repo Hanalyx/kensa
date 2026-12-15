@@ -1,6 +1,6 @@
 spec:
     id: deadman-pidfd
-    version: 0.1.0
+    version: 0.2.0
     status: draft
     tier: 1
 
@@ -24,27 +24,20 @@ spec:
                 won't let a child waitpid its parent.
               - `SIGCHLD` is for a parent watching children,
                 not vice-versa.
-              - `prctl(PR_SET_PDEATHSIG)`: kernel kills the
-                child when parent dies — but the signal
-                arrives mid-event-loop and may be missed if
-                the child is already in the kernel.
-              - Polling getppid() == 1 (reparented to init):
-                the classic approach, but a race window
-                exists where the parent has died but the
-                kernel hasn't reparented yet.
+              - A fatal parent-death signal interrupts recovery.
+              - Testing only for PID 1 misses adoption by a subreaper.
 
-            `pidfd_open(getppid(), 0)` opens a file descriptor
-            tied to the parent process's identity (not its
-            PID, which can be reused). The fd becomes
-            POLLIN-readable when the process exits. Race-free
-            with PID reuse and reparenting.
+            The parent can exit between `getppid()` and
+            `pidfd_open()`. Its PID may already name another
+            process when the descriptor is opened. Once bound,
+            the descriptor tracks that process across PID reuse
+            and becomes POLLIN-readable when it exits.
 
-            **Kernel floor.** pidfd_open requires kernel ≥ 5.3.
-            RHEL 8 ships 4.18, so the probe pattern is
-            necessary: ProbeSupport() returns ErrKernelTooOld
-            on older kernels; callers fall back to D-003's
-            prctl(PR_SET_PDEATHSIG, SIGKILL) for parent-death
-            detection.
+            The agent records its parent when it creates the Armer.
+            It checks for reparenting during admission, between epoll
+            waits and throughout the stdio session. This also covers
+            kernels without pidfd_open and a parent that exits during
+            descriptor setup.
 
             **API shape.** Mirrors the timerfd package:
               - `ProbeSupport() error` — package-level probe;
@@ -68,7 +61,7 @@ spec:
                 - "internal/agent/deadman/pidfd/pidfd.go: Pidfd type + Open/OpenParent/ProbeSupport"
                 - "internal/agent/deadman/pidfd/pidfd_test.go: tests via forked subprocess"
             excludes:
-                - "Fallback to prctl(PR_SET_PDEATHSIG) on older kernels (D-003)"
+                - "Session shutdown and recovery after parent loss (agent-stdio-subcommand)"
                 - "epoll integration (D-004)"
                 - "Live-host fuzz test for parent SIGSTOP / SIGKILL (D-006)"
 
@@ -84,18 +77,16 @@ spec:
               ProbeSupport() MUST distinguish three outcomes:
               ENOSYS → ErrKernelTooOld; EPERM/EACCES →
               ErrPidfdBlocked (seccomp / hardened container);
-              success → nil. Callers fall back to
-              prctl(PR_SET_PDEATHSIG) for both fallback
-              sentinels.
+              success → nil. Only ENOSYS allows the agent to try
+              subreaper command ownership. The agent MUST observe
+              reparenting without relying on a fatal signal.
           type: technical
           enforcement: error
         - id: C-03
           description: |
               Open(pid) MUST set FD_CLOEXEC via explicit fcntl
-              after pidfd_open. Linux kernels 5.10+ set it
-              implicitly but 5.3-5.9 do not — uniform behavior
-              across the supported kernel range requires the
-              explicit call.
+              after pidfd_open so rollback commands cannot
+              inherit the descriptor across exec.
           type: technical
           enforcement: error
         - id: C-04
@@ -103,8 +94,8 @@ spec:
               OpenParent() MUST return ErrParentGone when
               Getppid() returns 0 or 1 (process is init OR
               already reparented). Opening a pidfd on init
-              would wait forever; D-005 must treat this as
-              "parent already dead, fire rollback immediately".
+              would wait forever. The agent MUST refuse new work
+              on observed loss and wake existing recovery.
           type: technical
           enforcement: error
         - id: C-05
@@ -118,19 +109,26 @@ spec:
     acceptance_criteria:
         - id: AC-01
           description: |
-              TestPidfd_ProbeSupport: on kernel ≥ 5.3,
-              ProbeSupport returns nil. On older kernels,
-              returns ErrKernelTooOld. Sentinel mapping for
-              EPERM/EACCES → ErrPidfdBlocked verified via
-              code inspection (CI hosts can't trigger).
+              ProbeSupport returns nil on pidfd_open success,
+              ErrKernelTooOld on ENOSYS and ErrPidfdBlocked
+              on EPERM or EACCES. A policy can report ENOSYS
+              even when the kernel implements pidfd_open.
+          inputs:
+              scenario: "pidfd_open success, ENOSYS, EPERM or EACCES"
+          expected_output:
+              result: "nil, ErrKernelTooOld or ErrPidfdBlocked as applicable"
           references_constraints: [C-01, C-02]
         - id: AC-02
           description: |
               TestPidfd_FiresOnProcessExit: fork a child
               process (sleep N seconds), open pidfd on its
               pid, kill it via SIGTERM, assert Wait returns
-              within 200ms. Implicitly verifies FD_CLOEXEC
-              (the pidfd is a valid fd).
+              within 200ms. Check FD_CLOEXEC on the descriptor
+              and confirm the reaped child died from SIGTERM.
+          inputs:
+              scenario: "SIGTERM to the watched child"
+          expected_output:
+              result: "successful Wait within 200ms, SIGTERM exit status and FD_CLOEXEC set"
           references_constraints: [C-03]
         - id: AC-03
           description: |
@@ -138,6 +136,10 @@ spec:
               child processes, open pidfd on child A, kill
               child B (NOT child A). Assert Wait does NOT
               return within 1s.
+          inputs:
+              scenario: "two children with only the unwatched child killed"
+          expected_output:
+              result: "Wait returns DeadlineExceeded"
           references_constraints: [C-03]
         - id: AC-04
           description: |
@@ -145,11 +147,18 @@ spec:
               long-lived child, call Wait(ctx) with ctx
               canceled after 100ms; assert Wait returns
               ctx.Err() in <500ms.
+          inputs:
+              scenario: "cancel Wait on a live child"
+          expected_output:
+              result: "Wait returns DeadlineExceeded within 500ms"
           references_constraints: [C-05]
         - id: AC-05
           description: |
-              TestPidfd_CloseIdempotent + Wait/Open after
-              Close return ErrClosed.
-              TestPidfd_OpenParent_NotGoneInNormalRun
-              exercises the ErrParentGone sentinel path.
+              TestPidfd_CloseIdempotent closes a pidfd twice and
+              checks Wait and FD. TestPidfd_OpenParent_NotGoneInNormalRun
+              checks that the test runner remains visible.
+          inputs:
+              scenario: "repeated Close, subsequent Wait and FD, live parent lookup"
+          expected_output:
+              result: "two successful closes, ErrClosed, FD -1 and parent PID above 1"
           references_constraints: [C-04, C-06]

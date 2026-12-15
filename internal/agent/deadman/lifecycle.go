@@ -4,9 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"sync"
 
+	"github.com/Hanalyx/kensa/internal/agent/diagnostic"
 	"github.com/Hanalyx/kensa/internal/agent/ownedexec"
 )
 
@@ -36,7 +36,13 @@ func Default() *Armer { return defaultArmer }
 func (a *Armer) notifyLocked() { close(a.changed); a.changed = make(chan struct{}) }
 
 // Admitting reports whether the dispatcher can accept a new request.
-func (a *Armer) Admitting() bool { a.mu.Lock(); defer a.mu.Unlock(); return !a.closed }
+func (a *Armer) Admitting() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.admittingLocked()
+}
+
+func (a *Armer) admittingLocked() bool { return !a.closed && !a.ParentGone() }
 
 // Handling reports an admitted handler that can keep the frame loop busy.
 func (a *Armer) Handling() bool {
@@ -51,7 +57,7 @@ func (a *Armer) Handling() bool {
 func (a *Armer) BeginCapture() (context.Context, func(error), error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.closed {
+	if !a.admittingLocked() {
 		return nil, nil, ErrShuttingDown
 	}
 	if a.recovering > 0 {
@@ -72,7 +78,7 @@ func (a *Armer) BeginCapture() (context.Context, func(error), error) {
 				a.failures = append(a.failures, uncertainty)
 				a.notifyLocked()
 				a.mu.Unlock()
-				fmt.Fprintln(os.Stderr, "kensa agent: Capture native wait UNRESOLVED; retaining ownership")
+				diagnostic.Println("kensa agent: Capture native wait UNRESOLVED; retaining ownership")
 				return
 			}
 			delete(a.captures, operation)
@@ -89,7 +95,7 @@ func (a *Armer) BeginMutation() (context.Context, func(), error) {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.closed {
+	if !a.admittingLocked() {
 		return nil, nil, ErrShuttingDown
 	}
 	if a.recovering > 0 {
@@ -132,7 +138,7 @@ func (a *Armer) Cancel(txnID string) (bool, error) {
 // a clean commit-path cancel once its recovery commands have started.
 func (a *Armer) CancelState(txnID string) (wasActive, executionBegan bool, err error) {
 	a.mu.Lock()
-	if a.closed {
+	if !a.admittingLocked() {
 		a.mu.Unlock()
 		return false, false, ErrShuttingDown
 	}
@@ -202,7 +208,7 @@ func (a *Armer) Drain() error {
 		pendingCapture := len(a.captures) > 0
 		a.mu.Unlock()
 		if pendingCapture && !reportedCapture {
-			fmt.Fprintln(os.Stderr, "kensa agent: shutdown waiting for natural Capture completion; UNRESOLVED until joined")
+			diagnostic.Println("kensa agent: shutdown waiting for natural Capture completion; UNRESOLVED until joined")
 			reportedCapture = true
 		}
 		<-changed

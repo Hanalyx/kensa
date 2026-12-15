@@ -1,4 +1,4 @@
-.PHONY: help build test test-root lint comment-lint comment-lint-all cli-smoke spec-sync spec-parse spec-check spec-coverage spec-coverage-strict spec-ingest spec-graph spec-watch spec-doctor spec-explain manpage manpage-check proto proto-check vuln mod-tidy-check catalog catalog-check catalog-baseline docs-check docs-style docs-style-all docs-style-sync parity-containers parity-containers-quick roundtrip roundtrip-check roundtrip-baseline viewer hooks status clean
+.PHONY: help build test test-root test-no-pidfd lint comment-lint comment-lint-all cli-smoke spec-sync spec-parse spec-check spec-coverage spec-coverage-strict spec-ingest spec-graph spec-watch spec-doctor spec-explain manpage manpage-check proto proto-check vuln mod-tidy-check catalog catalog-check catalog-baseline docs-check docs-style docs-style-all docs-style-sync parity-containers parity-containers-quick roundtrip roundtrip-check roundtrip-baseline viewer hooks status clean
 
 help:
 	@echo "Kensa — common targets"
@@ -112,6 +112,14 @@ test-root: build
 		-e GOFLAGS=-buildvcs=false -e GOPROXY=off -e GOTOOLCHAIN=local -e CGO_ENABLED=0 \
 		-e KENSA_REQUIRE_AUGENRULES=1 \
 		$(ROOT_TEST_AUDIT_IMAGE) sh -c 'test "$$(id -u)" = 0 && /goroot/bin/go test -count=1 -skip "^TestInvoke_BuildsSudoArgv$$" $$(/goroot/bin/go list ./internal/... | grep -v "/internal/supplychain$$")'
+
+# test-no-pidfd runs the agent's process-ownership tests with pidfd_open
+# answering ENOSYS through a seccomp filter, as a RHEL 8 kernel does. The
+# agent then takes its subreaper fallback and Go's os.Process runs in PID mode.
+# The container is unprivileged, as the invoking user, with no network.
+# KENSA_OWNED_LIVE_NO_PIDFD=1 makes the live-kernel test require the fallback.
+test-no-pidfd:
+	bash scripts/test-no-pidfd.sh "$(ROOT_TEST_IMAGE)"
 
 # vuln runs govulncheck against the binary call graph. Track S S-005.
 #

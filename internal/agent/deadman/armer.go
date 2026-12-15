@@ -55,6 +55,7 @@ import (
 	"github.com/Hanalyx/kensa/internal/agent/deadman/pidfd"
 	"github.com/Hanalyx/kensa/internal/agent/deadman/signalfd"
 	"github.com/Hanalyx/kensa/internal/agent/deadman/timerfd"
+	"github.com/Hanalyx/kensa/internal/agent/diagnostic"
 	"github.com/Hanalyx/kensa/internal/agent/ownedexec"
 
 	"golang.org/x/sys/unix"
@@ -82,6 +83,7 @@ type armedJob struct {
 // with New(); call ArmDeadman / CancelDeadman from the wire-
 // dispatcher (server.go).
 type Armer struct {
+	parentPID      int
 	mu             sync.Mutex
 	active         map[string]*armedJob // txn_id → job
 	closed         bool
@@ -107,9 +109,16 @@ var defaultArmer = New()
 // HandleCancelDeadman.
 func New() *Armer {
 	return &Armer{
+		parentPID: os.Getppid(),
 		active:    make(map[string]*armedJob),
 		mutations: make(map[*mutation]struct{}), captures: make(map[*capture]struct{}), changed: make(chan struct{}), commandTimeout: 60 * time.Second,
 	}
+}
+
+// ParentGone compares the original parent with the current one. Linux can
+// reparent to a subreaper as well as init. No signal targets this numeric PID.
+func (a *Armer) ParentGone() bool {
+	return a.parentPID <= 1 || os.Getppid() != a.parentPID
 }
 
 // ArmDeadman spawns a watcher goroutine for the given
@@ -124,18 +133,15 @@ func New() *Armer {
 //
 // Failure modes:
 //   - txn_id already armed → ErrAlreadyArmed
-//   - timerfd_create / signalfd / pidfd_open syscall failure
+//   - timerfd_create / signalfd syscall failure
 //     → wrapped error
 //   - window <= 0 → wrapped ErrInvalidDuration from timerfd
 //
-// Command ownership first requires pidfd support for this agent. If that
-// prerequisite is unavailable, admission fails before mutation. Parent lookup
-// retains its existing best-effort behavior below.
-//
-// ErrParentGone from pidfd.OpenParent does NOT fail the Arm
-// either — the watcher proceeds with just timerfd + signalfd;
-// the engine should NOT have called ArmDeadman with no
-// parent visible, but if it did, we degrade gracefully.
+// Command ownership first requires process ownership for this agent: pidfds,
+// or the subreaper fallback where pidfd_open is absent. If neither is
+// available, admission fails before mutation.
+// The parent pidfd accelerates detection. The event loop also checks for
+// reparenting across setup and when the descriptor is unavailable.
 func (a *Armer) ArmDeadman(txnID string, window time.Duration, rollbackCommands []string) (int64, error) {
 	if window <= 0 {
 		return 0, fmt.Errorf("deadman: window must be positive: %v", window)
@@ -152,7 +158,7 @@ func (a *Armer) ArmDeadman(txnID string, window time.Duration, rollbackCommands 
 	// subsequent allocation fails, we delete the placeholder
 	// before returning.
 	a.mu.Lock()
-	if a.closed {
+	if !a.admittingLocked() {
 		a.mu.Unlock()
 		return 0, ErrShuttingDown
 	}
@@ -199,25 +205,11 @@ func (a *Armer) ArmDeadman(txnID string, window time.Duration, rollbackCommands 
 		return 0, fmt.Errorf("deadman: signalfd: %w", err)
 	}
 
-	// pidfd is best-effort. Both probe-failure AND
-	// ErrParentGone paths (P1-2 fix) fall back to prctl so
-	// the agent at least dies cleanly when the parent dies,
-	// even if we can't fire rollback under SIGKILL.
+	// Never install a fatal parent-death signal. It would interrupt the
+	// rollback commands even after the timer or shutdown had fired.
 	var parent *pidfd.Pidfd
-	if probeErr := pidfd.ProbeSupport(); probeErr == nil {
-		p, err := pidfd.OpenParent()
-		if err == nil {
-			parent = p
-		} else {
-			// ErrKernelTooOld / ErrPidfdBlocked / ErrParentGone
-			// all fall back to prctl. ErrParentGone is unusual
-			// — engine shouldn't arm if parent is already
-			// dead — but if it does, the prctl call is a
-			// defensive backstop.
-			_ = signalfd.SetParentDeathSignal(unix.SIGKILL)
-		}
-	} else {
-		_ = signalfd.SetParentDeathSignal(unix.SIGKILL)
+	if pidfd.ProbeSupport() == nil {
+		parent, _ = pidfd.OpenParent()
 	}
 
 	loop, err := eventloop.New()
@@ -276,7 +268,10 @@ func (a *Armer) watcherLoop(
 		job.wake()
 		a.finishJob(txnID, job, errors.Join(outcome, closeErr))
 	}()
-	_, waitErr := loop.Run(waitCtx)
+	event, waitErr := loop.RunWatchingParent(waitCtx, a.ParentGone)
+	if event.Kind == eventloop.EventParentDeath {
+		a.StartShutdown(nil)
+	}
 	a.mu.Lock()
 	if job.canceled {
 		a.mu.Unlock()
@@ -305,7 +300,7 @@ func (a *Armer) watcherLoop(
 		pendingCapture := len(a.captures) > 0
 		a.mu.Unlock()
 		if pendingCapture && !reportedCapture {
-			fmt.Fprintln(os.Stderr, "kensa agent: recovery waiting for natural Capture completion; UNRESOLVED until joined")
+			diagnostic.Println("kensa agent: recovery waiting for natural Capture completion; UNRESOLVED until joined")
 			reportedCapture = true
 		}
 		<-changed

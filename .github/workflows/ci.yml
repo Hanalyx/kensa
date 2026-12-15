@@ -396,6 +396,10 @@ jobs:
         with:
           go-version-file: go.mod
       - run: make test-root
+      # The agent's process-ownership tests again, with pidfd_open answering
+      # ENOSYS as on a RHEL 8 kernel, so the subreaper fallback and Go's
+      # PID-mode process handle run on every pull request.
+      - run: make test-no-pidfd
 
   lint:
     name: Lint

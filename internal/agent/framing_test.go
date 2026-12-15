@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -17,7 +18,11 @@ import (
 // @ac AC-01
 // @spec agent-framing-production
 // @ac AC-08
+// @spec agent-stdio-subcommand
+// @ac AC-01
 func TestFraming_Roundtrip(t *testing.T) {
+	t.Log("// @spec agent-stdio-subcommand")
+	t.Log("// @ac AC-01")
 	t.Run("agent-framing-production/AC-08", func(t *testing.T) {})
 	t.Run("agent-framing-production/AC-01", func(t *testing.T) {})
 	t.Log("// @spec agent-framing-production")
@@ -158,15 +163,28 @@ func TestFraming_ConfigurableMaxSize(t *testing.T) {
 // force make([]byte, 4 GB) and OOM the agent.
 // @spec agent-framing-production
 // @ac AC-04
+// @spec agent-stdio-subcommand
+// @ac AC-02
 func TestFraming_RejectsOversizedFrame(t *testing.T) {
+	t.Log("// @spec agent-stdio-subcommand")
+	t.Log("// @ac AC-02")
 	t.Run("agent-framing-production/AC-04", func(t *testing.T) {})
 	var buf bytes.Buffer
 	buf.WriteByte(byte(FramePayload))
 	var lenBuf [4]byte
-	binary.BigEndian.PutUint32(lenBuf[:], DefaultMaxMessageBytes+1)
+	const limit = 16 << 20
+	binary.BigEndian.PutUint32(lenBuf[:], limit+1)
 	buf.Write(lenBuf[:])
 
+	// TotalAlloc counts even a payload discarded before Read returns.
+	// Allow ample room for error formatting and unrelated runtime work.
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
 	_, _, err := Read(&buf, nil)
+	runtime.ReadMemStats(&after)
+	if allocated := after.TotalAlloc - before.TotalAlloc; allocated >= limit {
+		t.Errorf("allocated %d bytes before rejecting oversized frame", allocated)
+	}
 	if err == nil {
 		t.Fatal("expected ErrFrameTooLarge, got nil")
 	}
@@ -180,7 +198,11 @@ func TestFraming_RejectsOversizedFrame(t *testing.T) {
 // fragmentation (SSH transport with small TCP segments).
 // @spec agent-framing-production
 // @ac AC-05
+// @spec agent-stdio-subcommand
+// @ac AC-03
 func TestFraming_PartialReads(t *testing.T) {
+	t.Log("// @spec agent-stdio-subcommand")
+	t.Log("// @ac AC-03")
 	t.Run("agent-framing-production/AC-05", func(t *testing.T) {})
 	payload := []byte("hello, framed world")
 
@@ -223,7 +245,11 @@ func (r *oneByteReader) Read(p []byte) (int, error) {
 // returns io.ErrUnexpectedEOF.
 // @spec agent-framing-production
 // @ac AC-06
+// @spec agent-stdio-subcommand
+// @ac AC-04
 func TestFraming_EOFSemantics(t *testing.T) {
+	t.Log("// @spec agent-stdio-subcommand")
+	t.Log("// @ac AC-04")
 	t.Run("agent-framing-production/AC-06", func(t *testing.T) {})
 	t.Run("clean_eof_between_frames", func(t *testing.T) {
 		var buf bytes.Buffer

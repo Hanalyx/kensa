@@ -217,6 +217,9 @@ func TestRun_HappyPath(t *testing.T) {
 	if resp.GetCorrelationId() != req.GetCorrelationId() {
 		t.Errorf("correlation_id: got %d, want %d", resp.GetCorrelationId(), req.GetCorrelationId())
 	}
+	if resp.GetSchemaVersion() != 1 || resp.GetError() != nil {
+		t.Errorf("unexpected response: %v", &resp)
+	}
 	if _, ok := resp.GetPayload().(*wirev1.Response_ApplyResp); !ok {
 		t.Errorf("expected ApplyResp variant; got %T", resp.GetPayload())
 	}
@@ -421,15 +424,21 @@ func TestRun_PreCancelledContext(t *testing.T) {
 		CorrelationId: 1,
 		Payload:       &wirev1.Request_Heartbeat{Heartbeat: &wirev1.HeartbeatRequest{Token: 1}},
 	}
-	reqBytes, _ := proto.Marshal(req)
-	_ = Write(&stdin, FramePayload, reqBytes, nil)
+	reqBytes, err := proto.Marshal(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Write(&stdin, FramePayload, reqBytes, nil); err != nil {
+		t.Fatal(err)
+	}
+	before := stdin.Len()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
 	var stdout, stderr bytes.Buffer
 	start := time.Now()
-	err := Run(ctx, &stdin, &stdout, &stderr, HandleEcho)
+	err = Run(ctx, &stdin, &stdout, &stderr, HandleEcho)
 	elapsed := time.Since(start)
 
 	if !errors.Is(err, context.Canceled) {
@@ -438,7 +447,10 @@ func TestRun_PreCancelledContext(t *testing.T) {
 	if elapsed > 100*time.Millisecond {
 		t.Errorf("pre-canceled ctx should return immediately (within 100ms); took %v", elapsed)
 	}
+	if stdin.Len() != before {
+		t.Error("consumed input after cancellation")
+	}
 	if stdout.Len() != 0 {
-		t.Errorf("no frame should be echoed when ctx is pre-canceled; got %d bytes", stdout.Len())
+		t.Errorf("no response should be written when ctx is pre-canceled; got %d bytes", stdout.Len())
 	}
 }

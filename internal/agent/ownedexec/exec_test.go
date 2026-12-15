@@ -43,11 +43,15 @@ func TestOwnedEscapedChildBlocksContinuation(t *testing.T) {
 	if os.Getenv("KENSA_OWNED_CASE") == "1" {
 		return
 	}
-	cmd := exec.Command(os.Args[0], "-test.run=^TestOwnedIsolatedCase$", "-test.v")
-	cmd.Env = append(os.Environ(), "KENSA_OWNED_CASE=1")
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("isolated ownership control: %v\n%s", err, output)
+	// The subreaper fallback, used where pidfd_open is absent, must hold the
+	// same boundary.
+	for _, fallback := range []string{"0", "1"} {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestOwnedIsolatedCase$", "-test.v")
+		cmd.Env = append(os.Environ(), "KENSA_OWNED_CASE=1", "KENSA_OWNED_FALLBACK="+fallback)
+		output, err := cmd.CombinedOutput()
+		if err != nil || !strings.Contains(string(output), "--- PASS: TestOwnedIsolatedCase") {
+			t.Fatalf("isolated ownership control (fallback=%s): %v\n%s", fallback, err, output)
+		}
 	}
 }
 
@@ -55,6 +59,21 @@ func TestOwnedIsolatedCase(t *testing.T) {
 	if os.Getenv("KENSA_OWNED_CASE") != "1" {
 		return
 	}
+	if os.Getenv("KENSA_OWNED_FALLBACK") == "1" {
+		forceENOSYS()
+		defer func() {
+			if ownership() != modeSubreaper {
+				t.Errorf("escaped-child case ran in mode %v, not the subreaper fallback", ownership())
+			}
+		}()
+	}
+	escapedChildCase(t)
+}
+
+// escapedChildCase shows a detached, adopted writer holds Run's continuation
+// until it exits, so it cannot overwrite a later restoration.
+func escapedChildCase(t *testing.T) {
+	t.Helper()
 	dir := t.TempDir()
 	t.Setenv("KENSA_OWNED_DIR", dir)
 	t.Setenv("KENSA_OWNED_ROLE", "parent")

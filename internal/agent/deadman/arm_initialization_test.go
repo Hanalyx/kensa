@@ -4,6 +4,7 @@ package deadman
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"testing"
@@ -47,5 +48,36 @@ func TestRejectedFirstArmDoesNotInitializeOwnership(t *testing.T) {
 	}
 	if a.ActiveCount() != 0 {
 		t.Fatal("rejected Arm allocated a reservation")
+	}
+}
+
+// @spec agent-stdio-subcommand
+// @ac AC-09
+func TestParentLossBeforeAndDuringArm(t *testing.T) {
+	t.Log("// @spec agent-stdio-subcommand")
+	t.Log("// @ac AC-09")
+	for _, pid := range []int{0, 1, os.Getpid()} {
+		a := New()
+		a.parentPID = pid
+		if _, err := a.ArmDeadman("late", time.Minute, nil); !errors.Is(err, ErrShuttingDown) || a.ActiveCount() != 0 {
+			t.Fatalf("parent %d: late arm %v", pid, err)
+		}
+		if _, _, err := a.BeginMutation(); !errors.Is(err, ErrShuttingDown) {
+			t.Fatalf("parent %d: late mutation %v", pid, err)
+		}
+	}
+	a := New()
+	// Model reparenting after reservation but before opening the descriptor.
+	a.beforeAllocate = func() { a.parentPID = os.Getpid() }
+	marker := t.TempDir() + "/restored"
+	if _, err := a.ArmDeadman("reserved", time.Minute, []string{fmt.Sprintf("printf once >> %q", marker)}); err != nil {
+		t.Fatal(err)
+	}
+	waitFile(t, marker)
+	if err := joinDrain(t, a); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(marker); err != nil || string(data) != "once" {
+		t.Fatalf("reserved recovery: %q %v", data, err)
 	}
 }
