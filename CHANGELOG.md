@@ -290,6 +290,17 @@ any pair).
   before, stop all Kensa processes and take a consistent backup before you
   upgrade.
 
+- **Agent mode refuses to admit rule changes when `/proc` belongs to another PID
+  namespace, or when the kernel has no `/proc/<pid>/task/<tid>/children`.**
+  In either case the agent cannot read which processes it started, so it
+  could take unfinished command work for finished. The namespace is read
+  from `NSpid` in `/proc/self/status`. The refusal comes before any rule
+  change and names `KENSA_NO_AGENT=1`; the target marker, agent install, and
+  capture may already have run. The RHEL 8.10 and Rocky 8.10 kernels
+  checked have the child list. The agent also refuses rule changes if it
+  cannot read `/proc/self/status` or find an `NSpid` line there.
+  Set `KENSA_NO_AGENT=1` to use the direct path on such a host.
+
 - **`api.Kensa.Remediate` and `pkg/kensa.Service.RemediateWithProgress`
   return partial progress with an error.** Completed transactions and their
   evidence remain available, and every non-nil result carries the requested
@@ -884,6 +895,32 @@ any pair).
   restored, so `kensa rollback --start` stops there. When several steps fail,
   the error that `--start` and `--txn` report names the worst of the steps
   that were neither restored nor partly restored, rather than the first.
+
+- **Agent-mode remediation runs again on kernels without `pidfd_open`, such
+  as RHEL 8 and Rocky 8.** If the agent's initial `pidfd_open` probe
+  returns `ENOSYS`, the agent checks whether it can track commands as
+  their child subreaper. It refuses this mode if the SIGCHLD setting
+  allows the kernel to reap its children automatically. If the probe
+  returns another error, the agent refuses to admit rule changes and
+  names the cause and `KENSA_NO_AGENT=1`. The target marker, agent
+  installation and capture may already have run.
+  In fallback mode, the agent attempts one stderr notice per session,
+  `kensa agent: process ownership: subreaper fallback (...)`. The notice
+  can be lost if stderr is full or the agent cannot reopen an inherited
+  pipe or terminal, even when the original descriptor is writable.
+  Silence does not identify the mode.
+  The agent requests a stop through the command’s process handle. It signals
+  descendants only while they are its own unreaped children and their
+  start times match its records.
+  On RHEL 8.10 and Rocky 8.10 with kernel 4.18, we tested
+  `kernel-dmesg-restrict` twice per host. Agent mode changed the runtime
+  value from 0 to 1. In all four runs, `kensa rollback --start` restored
+  the runtime value to 0. On each host it removed a file created by the
+  rule in one run and restored an existing file byte for byte in the other.
+
+- **Agent mode repeats the child scan after every reap.** When the
+  agent collects an exited child, it scans again. It repeats the scan
+  until a scan finds no children.
 
 - **A remediation whose captured pre-state holds text that is not valid
   UTF-8 is refused before any change.** The transaction log cannot store such

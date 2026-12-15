@@ -3,11 +3,11 @@ package signalfd
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"os/signal"
 	"runtime"
-	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -25,6 +25,31 @@ func waitClosedFlag(t *testing.T, s *SignalFD) {
 		}
 		runtime.Gosched()
 	}
+}
+
+// Descriptor numbers can be reused as soon as Close releases them.
+// Both ends of an anonymous pipe share a device and inode.
+func pipeIdentity(t *testing.T, fd int) unix.Stat_t {
+	t.Helper()
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		t.Fatal(err)
+	}
+	return st
+}
+
+func checkPipeReleased(fd int, original *unix.Stat_t) error {
+	var now unix.Stat_t
+	if err := unix.Fstat(fd, &now); err != nil {
+		if errors.Is(err, unix.EBADF) {
+			return nil
+		}
+		return fmt.Errorf("stat fd %d: %w", fd, err)
+	}
+	if original.Dev == now.Dev && original.Ino == now.Ino {
+		return fmt.Errorf("fd %d still holds original pipe %d:%d", fd, now.Dev, now.Ino)
+	}
+	return nil
 }
 
 // @spec deadman-signalfd
@@ -54,6 +79,7 @@ func TestSignalFD_LifetimeLease(t *testing.T) {
 				s.forwardSignal()
 			}
 			fd := s.FD()
+			original := pipeIdentity(t, fd)
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
 			waited := make(chan error, 1)
@@ -70,8 +96,8 @@ func TestSignalFD_LifetimeLease(t *testing.T) {
 			closed := make(chan error, 1)
 			go func() { closed <- s.Close() }()
 			waitClosedFlag(t, s)
-			if _, err := unix.FcntlInt(uintptr(fd), unix.F_GETFD, 0); err != nil {
-				t.Errorf("descriptor closed while operation is paused: %v", err)
+			if now := pipeIdentity(t, fd); now.Dev != original.Dev || now.Ino != original.Ino {
+				t.Error("descriptor replaced while operation is paused")
 			}
 			unblock()
 			select {
@@ -90,8 +116,8 @@ func TestSignalFD_LifetimeLease(t *testing.T) {
 			case <-ctx.Done():
 				t.Fatal("Close stuck")
 			}
-			if _, err := unix.FcntlInt(uintptr(fd), unix.F_GETFD, 0); !errors.Is(err, unix.EBADF) {
-				t.Errorf("descriptor not released: %v", err)
+			if err := checkPipeReleased(fd, &original); err != nil {
+				t.Error(err)
 			}
 		})
 	}
@@ -102,6 +128,13 @@ func TestSignalFD_LifetimeLease(t *testing.T) {
 func TestSignalFD_ClosedWaitDoesNotReadReusedDescriptor(t *testing.T) {
 	t.Log("// @spec deadman-signalfd")
 	t.Log("// @ac AC-08")
+	// Reserve a separate pipe before the watched descriptor is allocated.
+	pipe := make([]int, 2)
+	if err := unix.Pipe2(pipe, unix.O_CLOEXEC|unix.O_NONBLOCK); err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(pipe[0])
+	defer unix.Close(pipe[1])
 	s, err := New(unix.SIGUSR1)
 	if err != nil {
 		t.Fatal(err)
@@ -110,16 +143,23 @@ func TestSignalFD_ClosedWaitDoesNotReadReusedDescriptor(t *testing.T) {
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	pipe := make([]int, 2)
-	if err := unix.Pipe2(pipe, unix.O_CLOEXEC|unix.O_NONBLOCK); err != nil {
-		t.Fatal(err)
-	}
-	defer unix.Close(pipe[1])
-	if pipe[0] != fd {
-		if err := unix.Dup3(pipe[0], fd, unix.O_CLOEXEC); err != nil {
+	// Duplicate only into a free slot. Never overwrite another fd owner.
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		reused, err := unix.FcntlInt(uintptr(pipe[0]), unix.F_DUPFD_CLOEXEC, fd)
+		if err != nil {
 			t.Fatal(err)
 		}
-		unix.Close(pipe[0])
+		if reused == fd {
+			break
+		}
+		if err := unix.Close(reused); err != nil {
+			t.Fatal(err)
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("fd %d remained busy", fd)
+		}
+		runtime.Gosched()
 	}
 	defer unix.Close(fd)
 	if _, err := unix.Write(pipe[1], []byte{42}); err != nil {
@@ -147,10 +187,15 @@ func TestSignalFD_ConcurrentCloseCompletesTeardown(t *testing.T) {
 		t.Fatal(err)
 	}
 	fd := s.FD()
+	original := pipeIdentity(t, fd)
 	start := make(chan struct{})
 	results := make(chan error, 16)
 	for range 16 {
-		go func() { <-start; results <- s.Close() }()
+		go func() {
+			<-start
+			err := s.Close()
+			results <- errors.Join(err, checkPipeReleased(fd, &original), checkPipeReleased(s.writeNum, &original))
+		}()
 	}
 	close(start)
 	for range 16 {
@@ -164,9 +209,6 @@ func TestSignalFD_ConcurrentCloseCompletesTeardown(t *testing.T) {
 		}
 		if s.FD() != -1 {
 			t.Fatal("Close returned before closure")
-		}
-		if _, err := unix.FcntlInt(uintptr(fd), unix.F_GETFD, 0); !errors.Is(err, unix.EBADF) {
-			t.Fatalf("Close returned before descriptor release: %v", err)
 		}
 	}
 }
@@ -224,79 +266,78 @@ func TestSignalFD_FullPipeDoesNotBlockPumpOrClose(t *testing.T) {
 func TestSignalFD_SignalLifecycle(t *testing.T) {
 	t.Log("// @spec deadman-signalfd")
 	t.Log("// @ac AC-07")
-	for _, mode := range []string{"other-subscriber", "default-disposition"} {
-		t.Run(mode, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestSignalFDSignalHelper$", "-test.v")
-			cmd.Env = append(os.Environ(), "KENSA_SIGNAL_LIFECYCLE="+mode)
-			output, err := cmd.CombinedOutput()
-			if mode == "other-subscriber" {
-				if err != nil || !strings.Contains(string(output), "other subscriber received signal") {
-					t.Fatalf("helper: %v %s", err, output)
-				}
-				return
-			}
-			var ee *exec.ExitError
-			if !errors.As(err, &ee) {
-				t.Fatalf("want signal exit: err=%v output=%s", err, output)
-			}
-			status, ok := ee.Sys().(syscall.WaitStatus)
-			if !ok || !status.Signaled() || status.Signal() != syscall.SIGTERM {
-				t.Fatalf("want SIGTERM exit: %v %s", err, output)
-			}
-		})
+	// A SIGTERM exit alone could mean the very first delivery killed
+	// the helper. Require each completed step before accepting that exit.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestSignalFDSignalHelper$")
+	cmd.Env = append(os.Environ(), "KENSA_SIGNAL_LIFECYCLE=successive-closes")
+	output, err := cmd.CombinedOutput()
+	t.Logf("SIGTERM helper:\n%s", output)
+	const progress = "initial delivery\nfirst closed\nremaining delivery\nlast closed\n"
+	if string(output) != progress {
+		t.Fatalf("incomplete SIGTERM lifecycle: got %q, want %q (exit: %v)", output, progress, err)
+	}
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) {
+		t.Fatalf("want signal exit after final Close: %v", err)
+	}
+	status, ok := ee.Sys().(syscall.WaitStatus)
+	if !ok || !status.Signaled() || status.Signal() != syscall.SIGTERM {
+		t.Fatalf("want SIGTERM exit after final Close: %v", err)
 	}
 }
 
 func TestSignalFDSignalHelper(t *testing.T) {
-	mode := os.Getenv("KENSA_SIGNAL_LIFECYCLE")
-	if mode == "" {
+	if os.Getenv("KENSA_SIGNAL_LIFECYCLE") != "successive-closes" {
 		return
 	}
-	sig := unix.SIGUSR1
-	if mode == "default-disposition" {
-		sig = unix.SIGTERM
-		signal.Reset(syscall.SIGTERM)
-	}
+	signal.Reset(syscall.SIGTERM)
 	other := make(chan os.Signal, 1)
-	if mode == "other-subscriber" {
-		signal.Notify(other, syscall.SIGUSR1)
-		defer signal.Stop(other)
-	}
-	s, err := New(sig)
+	signal.Notify(other, syscall.SIGTERM)
+	first, err := New(unix.SIGTERM)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := syscall.Kill(syscall.Getpid(), syscall.Signal(sig)); err != nil {
+	last, err := New(unix.SIGTERM)
+	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	if err := s.Wait(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if mode == "other-subscriber" {
+
+	deliver := func(subscribers ...*SignalFD) {
+		t.Helper()
+		if err := syscall.Kill(syscall.Getpid(), syscall.SIGTERM); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		for _, s := range subscribers {
+			if err := s.Wait(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
 		select {
 		case <-other:
 		case <-ctx.Done():
-			t.Fatal("other subscriber lost initial signal")
+			t.Fatal("independent subscriber missed SIGTERM")
 		}
 	}
-	if err := s.Close(); err != nil {
+
+	deliver(first, last)
+	fmt.Println("initial delivery")
+	if err := first.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := syscall.Kill(syscall.Getpid(), syscall.Signal(sig)); err != nil {
+	fmt.Println("first closed")
+	deliver(last)
+	fmt.Println("remaining delivery")
+	signal.Stop(other)
+	if err := last.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if mode == "other-subscriber" {
-		select {
-		case <-other:
-			t.Log("other subscriber received signal")
-		case <-ctx.Done():
-			t.Fatal("Close removed another subscriber")
-		}
-		return
+	fmt.Println("last closed")
+	if err := syscall.Kill(syscall.Getpid(), syscall.SIGTERM); err != nil {
+		t.Fatal(err)
 	}
-	select {} // Parent timeout fails if default termination was not restored.
+	select {} // The parent enforces a timeout if default termination was lost.
 }

@@ -276,6 +276,13 @@ func (c *Client) invoke(ctx context.Context, op, unit string) (*Response, error)
 		stdout, stderr, exitCode, err = execHelper(ctx, argv)
 	}
 	if err != nil {
+		if ownedexec.IsOwned(ctx) {
+			// Never replay a possibly started mutation via systemctl.
+			// Only a direct Start failure permits the shell fallback.
+			if _, failedStart := err.(*ownedexec.StartError); !failedStart {
+				return nil, fmt.Errorf("systemd: owned helper %s %s: %w", op, unit, err)
+			}
+		}
 		// Subprocess spawn / exec error (binary not found,
 		// permission denied launching sudo, etc.). Distinguish
 		// the "helper not installed" case for operator clarity.
@@ -390,6 +397,16 @@ func execHelper(ctx context.Context, argv []string) ([]byte, []byte, int, error)
 	if err := ownedexec.NativeError(ctx); err != nil {
 		return nil, nil, 0, err
 	}
+	if ownedexec.IsOwned(ctx) {
+		stdout, stderr, err := ownedexec.Run(ctx, argv[0], argv[1:]...)
+		// Only an ordinary exit is a protocol result. errors.As would
+		// discard cancellation or wait failures joined to an ExitError.
+		if exit, ok := err.(*exec.ExitError); ok && exit.Exited() {
+			return []byte(stdout), []byte(stderr), exit.ExitCode(), nil
+		}
+		return []byte(stdout), []byte(stderr), 0, err
+	}
+	// Capture retains its natural context and native wait ownership.
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout

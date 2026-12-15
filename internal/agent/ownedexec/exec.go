@@ -8,10 +8,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"os/exec"
 	"sync"
 	"time"
+
+	"github.com/Hanalyx/kensa/internal/agent/diagnostic"
 )
 
 type contextKey struct{}
@@ -48,6 +49,43 @@ func acquire(ctx context.Context, waiting func()) error {
 }
 func release() { <-execution }
 
+type mode int
+
+const (
+	modeUnset mode = iota
+	modePidfd
+	modeSubreaper
+)
+
+var (
+	probeOnce   sync.Once
+	probed      mode
+	probeNotice string
+	probeErr    error
+)
+
+// Probe selects the process-ownership mode once per agent process. It reads
+// kernel facts only; Prepare sets the subreaper bit when work is admitted. The
+// notice is non-empty only when the agent runs in the subreaper fallback.
+func Probe() (string, error) {
+	probeOnce.Do(func() { probed, probeNotice, probeErr = selectMode() })
+	return probeNotice, probeErr
+}
+
+// ownership is the mode Probe selected, or modeUnset before a successful Probe.
+func ownership() mode {
+	if _, err := Probe(); err != nil {
+		return modeUnset
+	}
+	return probed
+}
+
+// refusal names the cause and the direct-SSH escape. Agent mode refuses
+// before admitting work when it cannot bind signals to process identity.
+func refusal(cause error) error {
+	return fmt.Errorf("ownedexec: process ownership unavailable (%w); rerun with KENSA_NO_AGENT=1 to use direct SSH", cause)
+}
+
 var initialize sync.Once
 var initializeErr error
 
@@ -72,6 +110,14 @@ func Quiesce() error {
 	}
 	return quiesce()
 }
+
+// StartError identifies a failed Cmd.Start. Only this failure allows an
+// unavailable helper to be replaced by a different command. Accounting and
+// cancellation errors must not trigger another attempt at the mutation.
+type StartError struct{ Err error }
+
+func (e *StartError) Error() string { return e.Err.Error() }
+func (e *StartError) Unwrap() error { return e.Err }
 
 // Run executes one command, and does not return until its owned work settles.
 // Commands share this boundary so a timed-out predecessor cannot overlap the
@@ -111,28 +157,20 @@ func run(ctx context.Context, budget time.Duration, started, waiting func(), nam
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Start(); err != nil {
-		return "", "", err
+		return "", "", &StartError{Err: err}
 	}
 	if started != nil {
 		started()
 	}
-	root, err := bind(cmd.Process.Pid)
+	root, err := bindRoot(cmd.Process)
 	if err != nil {
 		// Start succeeded, so an accounting failure cannot release ownership.
-		fmt.Fprintln(os.Stderr, "kensa agent: unresolved command identity; joining owned work")
+		diagnostic.Println("kensa agent: unresolved command identity; joining owned work")
 		waitErr := cmd.Wait()
 		return stdout.String(), stderr.String(), errors.Join(err, waitErr, quiesce())
 	}
 	defer root.close()
-	finished := make(chan error, 1)
-	go func() { finished <- cmd.Wait() }()
-	var waitErr, stopErr error
-	select {
-	case waitErr = <-finished:
-	case <-ctx.Done():
-		stopErr = root.stopTree()
-		waitErr = <-finished
-	}
+	waitErr, stopErr := root.wait(ctx, cmd)
 	joinErr := quiesce()
 	if ctx.Err() == nil && stopErr == nil && joinErr == nil {
 		// Preserve ordinary command exit status separately from ownership failure.
@@ -141,19 +179,124 @@ func run(ctx context.Context, budget time.Duration, started, waiting func(), nam
 	return stdout.String(), stderr.String(), errors.Join(waitErr, ctx.Err(), stopErr, joinErr)
 }
 
+// wait returns command status separately from ownership errors.
+func (p *process) wait(ctx context.Context, cmd *exec.Cmd) (error, error) {
+	finished := make(chan error, 1)
+	if ownership() == modePidfd {
+		// A concurrent reap cannot redirect a pidfd signal.
+		go func() { finished <- cmd.Wait() }()
+		// Cmd.Wait includes copying output. Check the original pidfd for
+		// root exit without consuming status or starting another waiter.
+		// Keep cancellation active even after the diagnostic fires.
+		check := time.NewTicker(100 * time.Millisecond)
+		defer check.Stop()
+		var warning <-chan time.Time
+		var uncertainSince time.Time
+		for {
+			select {
+			case err := <-finished:
+				return err, nil
+			case <-ctx.Done():
+				stopErr := p.stopTree()
+				if warning == nil {
+					warning = time.After(time.Second)
+				}
+				return joinCommand(finished, warning), stopErr
+			case now := <-check.C:
+				exited, known := p.rootExited()
+				switch {
+				case exited:
+					check.Stop()
+					warning = time.After(time.Second)
+				case known:
+					uncertainSince = time.Time{}
+				case uncertainSince.IsZero():
+					// Retry interruptions and other poll faults on the next
+					// tick without blocking cancellation or assuming exit.
+					uncertainSince = now
+				case now.Sub(uncertainSince) >= time.Second:
+					check.Stop()
+					diagnostic.Println("kensa agent: UNRESOLVED pidfd observation; retaining lifetime until joined")
+				}
+			case <-warning:
+				warnUnresolvedJoin()
+			}
+		}
+	}
+
+	// A numeric root signal requires exclusive ownership of the reap.
+	// Only the non-reaping observer may overlap cancellation.
+	observed := make(chan error, 1)
+	go func() { observed <- p.observeExit() }()
+	var stopErr error
+	var warning <-chan time.Time
+	select {
+	case stopErr = <-observed:
+		warning = time.After(time.Second)
+	case <-ctx.Done():
+		stopErr = p.stopTree()
+		// A failed signal can leave the root alive and the observer
+		// blocked. Wait for it before allowing Cmd.Wait to reap.
+		warning = time.After(time.Second)
+		stopErr = errors.Join(stopErr, joinCommand(observed, warning))
+	}
+
+	// No signals from here on, even if observation failed or a descendant
+	// retains an output pipe after root exit. Keep the slot through EOF.
+	go func() { finished <- cmd.Wait() }()
+	return joinCommand(finished, warning), stopErr
+}
+
+func warnUnresolvedJoin() {
+	diagnostic.Println("kensa agent: UNRESOLVED command or output pipe; retaining lifetime until joined")
+}
+
+// Use the same one-shot timer through observation and output EOF. Once
+// consumed, the timer channel stays silent for the rest of the join.
+func joinCommand(finished <-chan error, warning <-chan time.Time) error {
+	select {
+	case err := <-finished:
+		return err
+	case <-warning:
+		warnUnresolvedJoin()
+		return <-finished
+	}
+}
+
 func quiesce() error {
+	return quiesceWith(reapChildren)
+}
+
+// A broken proc mount may keep polling alive indefinitely. Keep the first
+// and most recent error of each kind without growing a chain on every poll.
+type failureHistory struct {
+	first, latest error
+}
+
+func (h *failureHistory) record(err error) {
+	if h.first == nil {
+		h.first = err
+	} else {
+		h.latest = err
+	}
+}
+
+func quiesceWith(scan func(*failureHistory) (bool, bool, error)) error {
 	warned := false
-	var recorded error
+	// A reaped status cannot be recovered on a later scan. Keep it
+	// independently of errors reading proc or waiting for other children.
+	var children, scans failureHistory
 	for {
-		pending, err := reapChildren()
+		pending, live, err := scan(&children)
 		if err != nil {
-			recorded = errors.Join(recorded, err)
+			scans.record(err)
+		} else if !pending {
+			return errors.Join(children.first, children.latest, scans.first, scans.latest)
 		}
-		if err == nil && !pending {
-			return recorded
-		}
-		if !warned {
-			fmt.Fprintln(os.Stderr, "kensa agent: UNRESOLVED owned child/wait; retaining lifetime until quiescent")
+		// Warn only for a child still running or a scan that could not
+		// finish, not for a scan that merely reaped an exited child.
+		if live && !warned {
+			diagnostic.Println("kensa agent: UNRESOLVED owned child/wait; retaining lifetime until quiescent")
 			warned = true
 		}
 		time.Sleep(10 * time.Millisecond)

@@ -43,9 +43,6 @@ var knownStaleSpecTestRefs = map[string]bool{
 	"TestRemoteHandler_Apply":                   true,
 	// agent/cli-env-var (100% → rename; real test is TestDefaultWithEngineOptions_ExtraOptionsApplied)
 	"TestDefaultWithEngineOptions_AgentRouting": true,
-	// agent/stdio-subcommand (100% → renames)
-	"TestRunEcho_HappyPath":           true,
-	"TestRunEcho_PreCancelledContext": true,
 	// agent/bootstrap (83% → one rename + the one genuine MISSING-TEST gap)
 	"TestEnsureAgent_CacheMiss_PushesBinary": true,
 	"TestEnsureAgent_PushFailure":            true,

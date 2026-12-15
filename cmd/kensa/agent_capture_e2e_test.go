@@ -77,14 +77,7 @@ func TestAgentEOFWaitsForNaturalCaptureBeyondIdleGrace(t *testing.T) {
 	if _, err := p.c.ArmDeadman(p.ctx, "capture-eof", 60, commands); err != nil {
 		t.Fatal(err)
 	}
-	request, err := proto.Marshal(&wirev1.Request{SchemaVersion: 1, CorrelationId: 34567, Payload: &wirev1.Request_Capture{Capture: &wirev1.CaptureRequest{Mechanism: "capture_pipe_fixture"}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := agent.Write(p.input, agent.FramePayload, request, nil); err != nil {
-		t.Fatal(err)
-	}
-	recoveryStarted(t, p, filepath.Join(dir, "capture-started"))
+	startNativeCapture(t, p, dir)
 	if err := p.input.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -124,4 +117,16 @@ func TestAgentEOFWaitsForNaturalCaptureBeyondIdleGrace(t *testing.T) {
 		t.Fatalf("native Capture did not join naturally: %q %v", data, err)
 	}
 	assertCaptured(t, target)
+}
+
+func startNativeCapture(t *testing.T, p *recoveryProcess, dir string) {
+	t.Helper()
+	request, err := proto.Marshal(&wirev1.Request{SchemaVersion: 1, CorrelationId: 34567, Payload: &wirev1.Request_Capture{Capture: &wirev1.CaptureRequest{Mechanism: "capture_pipe_fixture"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := agent.Write(p.input, agent.FramePayload, request, nil); err != nil {
+		t.Fatal(err)
+	}
+	recoveryStarted(t, p, filepath.Join(dir, "capture-started"))
 }

@@ -1,18 +1,10 @@
-// End-to-end subprocess test for `kensa agent --stdio`.
-// Spawns the real built binary, pipes a framed Request to its
-// stdin, reads the echoed Response from its stdout, asserts
-// correlation_id + payload + clean exit code.
-//
-// In-process testing via runCLI() can't easily inject framed
-// bytes (the harness's stdin is the test runner's stdin). A
-// subprocess is the only way to exercise the full pipeline
-// — including os.Stdin/os.Stdout, signal handling, and the
-// CLI dispatch path.
+// Subprocess tests exercise the CLI with real stdin and stdout pipes.
 package main
 
 import (
 	"bytes"
 	"context"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -27,15 +19,7 @@ import (
 	"github.com/Hanalyx/kensa/internal/agent/wirev1"
 )
 
-// TestKensaAgent_StdioEndToEnd locks AC-07: spawn the kensa
-// binary in agent mode, write a framed wirev1.Request to its
-// stdin, read back the framed wirev1.Response from its stdout,
-// verify correlation_id is preserved and payload is echoed
-// verbatim. Close stdin → expect exit 0.
-//
-// Skipped when bin/kensa doesn't exist (e.g., during
-// `go test ./...` before `make build`). CI runs `make build`
-// before tests so the gate fires reliably there.
+// Verify a typed heartbeat reply before closing stdin and checking exit status.
 //
 // @spec agent-stdio-subcommand
 // @ac AC-07
@@ -45,7 +29,7 @@ func TestKensaAgent_StdioEndToEnd(t *testing.T) {
 	repoRoot := findRepoRootE2E(t)
 	binPath := filepath.Join(repoRoot, "bin", "kensa")
 	if !fileExists(binPath) {
-		t.Skipf("bin/kensa not built (run `make build`); skipping E2E echo test")
+		t.Skipf("bin/kensa not built (run `make build`); skipping E2E heartbeat test")
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -67,19 +51,33 @@ func TestKensaAgent_StdioEndToEnd(t *testing.T) {
 		t.Fatalf("Start: %v", err)
 	}
 
-	// Send a Heartbeat — the simplest typed roundtrip that
-	// the L-014 dispatcher accepts without needing valid
-	// handler params. (L-009 originally sent an
-	// ApplyRequest against HandleEcho which produced an
-	// empty ApplyResponse; post-L-014 the real dispatcher
-	// would error out for empty params. Heartbeat is the
-	// honest replacement here — schema-roundtrip
-	// validation of a typed variant.)
+	defer func() {
+		if cmd.ProcessState == nil {
+			cancel()
+			_ = cmd.Wait()
+		}
+	}()
+
+	// A second schema value distinguishes mirroring from a fixed response version.
+	checkAgentHeartbeat(t, stdin, stdout, 1)
+	checkAgentHeartbeat(t, stdin, stdout, 2)
+
+	// Close stdin → agent should see EOF and exit 0.
+	if err := stdin.Close(); err != nil {
+		t.Fatalf("close stdin: %v", err)
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Errorf("agent exited non-zero: %v; stderr=%q", err, stderr.String())
+	}
+}
+
+func checkAgentHeartbeat(t *testing.T, stdin io.Writer, stdout io.Reader, schema uint32) {
+	t.Helper()
 	req := &wirev1.Request{
-		SchemaVersion: 1,
+		SchemaVersion: schema,
 		CorrelationId: 0xdeadbeef,
 		Payload: &wirev1.Request_Heartbeat{
-			Heartbeat: &wirev1.HeartbeatRequest{Token: 0xdeadbeef},
+			Heartbeat: &wirev1.HeartbeatRequest{Token: 0x123456789abcdef0},
 		},
 	}
 	reqBytes, err := proto.Marshal(req)
@@ -92,7 +90,7 @@ func TestKensaAgent_StdioEndToEnd(t *testing.T) {
 
 	_, respBytes, err := agent.Read(stdout, nil)
 	if err != nil {
-		t.Fatalf("Read frame from subprocess stdout: %v; stderr=%q", err, stderr.String())
+		t.Fatalf("Read frame from subprocess stdout: %v", err)
 	}
 	var resp wirev1.Response
 	if err := proto.Unmarshal(respBytes, &resp); err != nil {
@@ -101,19 +99,35 @@ func TestKensaAgent_StdioEndToEnd(t *testing.T) {
 	if resp.GetCorrelationId() != req.GetCorrelationId() {
 		t.Errorf("correlation_id mismatch: got %d, want %d", resp.GetCorrelationId(), req.GetCorrelationId())
 	}
+	if resp.GetError() != nil {
+		t.Errorf("unexpected response error: %v", resp.GetError())
+	}
 	if _, ok := resp.GetPayload().(*wirev1.Response_HeartbeatAck); !ok {
 		t.Errorf("expected HeartbeatAck variant; got %T", resp.GetPayload())
 	}
-	if resp.GetSchemaVersion() != 1 {
-		t.Errorf("schema_version: got %d, want 1", resp.GetSchemaVersion())
+	if got, want := resp.GetHeartbeatAck().GetToken(), req.GetHeartbeat().GetToken(); got != want {
+		t.Errorf("heartbeat token: got %#x, want %#x", got, want)
 	}
+	if got, want := resp.GetSchemaVersion(), req.GetSchemaVersion(); got != want {
+		t.Errorf("schema_version: got %d, want %d", got, want)
+	}
+}
 
-	// Close stdin → agent should see EOF and exit 0.
-	if err := stdin.Close(); err != nil {
-		t.Fatalf("close stdin: %v", err)
+// Exercise the same binary fixture as make cli-smoke.
+//
+// @spec agent-stdio-subcommand
+// @ac AC-08
+func TestKensaAgent_StdioSmoke(t *testing.T) {
+	t.Log("// @spec agent-stdio-subcommand")
+	t.Log("// @ac AC-08")
+	root := findRepoRootE2E(t)
+	if !fileExists(filepath.Join(root, "bin", "kensa")) {
+		t.Skip("bin/kensa not built")
 	}
-	if err := cmd.Wait(); err != nil {
-		t.Errorf("agent exited non-zero: %v; stderr=%q", err, stderr.String())
+	cmd := exec.Command("bash", "scripts/cli-smoke-agent.sh")
+	cmd.Dir = root
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("heartbeat smoke: %v: %s", err, out)
 	}
 }
 
@@ -169,11 +183,8 @@ func TestKensaAgent_StdioRejectsTruncatedFrame(t *testing.T) {
 	}
 }
 
-// TestKensaAgent_TypedRequestsEcho locks L-009 AC-06: spawn the
-// real binary, pipe ALL four typed Request variants
-// (Apply/Capture/Rollback/Heartbeat) in order, verify each
-// produces the matching Response variant. End-to-end coverage
-// of the typed-payload dispatch contract.
+// Unknown mechanisms return errors for Apply, Capture and Rollback.
+// A subsequent heartbeat still receives a typed acknowledgment.
 //
 // @spec agent-wire-handler-schema
 // @ac AC-06
@@ -252,6 +263,9 @@ func TestKensaAgent_TypedRequestsEcho(t *testing.T) {
 				t.Errorf("response %d Error.Code: got %q, want %q", i, resp.GetError().GetCode(), "unknown_mechanism")
 			}
 		} else {
+			if resp.GetError() != nil {
+				t.Errorf("unexpected response error: %v", resp.GetError())
+			}
 			if _, ok := resp.GetPayload().(*wirev1.Response_HeartbeatAck); !ok {
 				t.Errorf("response %d: expected HeartbeatAck; got %T", i, resp.GetPayload())
 			}

@@ -342,11 +342,10 @@ func TestExit2_FromHelper_IsUsageError(t *testing.T) {
 	_, runner := fakeRunner(nil, stderr, 2, nil)
 	c := withRunner(HelperPath, runner)
 	_, err := c.Enable(context.Background(), "x")
-	if err == nil {
-		t.Fatal("exit 2 should produce an error")
-	}
-	if !strings.Contains(err.Error(), "must run as root") {
-		t.Errorf("error should include helper stderr; got %v", err)
+	// The malformed-output path also quotes stderr. Check the routing too.
+	const want = "systemd: helper rejected invocation (exit 2): kensa-systemd-helper: must run as root (EUID=1000)"
+	if err == nil || err.Error() != want || errors.Is(err, ErrHelperOutputMalformed) || errors.Is(err, ErrHelperUnavailable) {
+		t.Fatalf("wrong usage error: %v", err)
 	}
 }
 

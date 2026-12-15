@@ -13,11 +13,8 @@
 // can be reused) and the fd becomes POLLIN-readable when
 // the process exits.
 //
-// **Kernel floor.** pidfd_open requires kernel ≥ 5.3. RHEL 8
-// ships 4.18 — too old. Use ProbeSupport() to detect at
-// runtime; callers fall back to D-003's
-// prctl(PR_SET_PDEATHSIG, SIGKILL) for parent-death
-// detection on older kernels (Q2.b ratification, 2026-05-12).
+// ProbeSupport detects kernels without pidfd_open. The agent also checks
+// for reparenting so it can drain recovery without a parent descriptor.
 //
 // **Concurrency contract.**
 //   - ProbeSupport: safe to call from any goroutine; result
@@ -41,18 +38,15 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// ErrKernelTooOld is returned by ProbeSupport when the
-// running kernel doesn't support pidfd_open (kernel < 5.3,
-// detected via ENOSYS). Callers should fall back to
-// prctl(PR_SET_PDEATHSIG) via the D-003 signalfd package.
+// ErrKernelTooOld reports ENOSYS from pidfd_open. A filter can
+// produce the same result as a kernel without this syscall.
 var ErrKernelTooOld = errors.New("pidfd: pidfd_open unsupported on this kernel (requires ≥5.3)")
 
 // ErrPidfdBlocked is returned by ProbeSupport when the
 // kernel supports pidfd_open but a security policy (seccomp,
 // Docker default profile on older versions, hardened
 // containers) blocks the syscall — detected via EPERM or
-// EACCES. Callers should fall back to prctl as if the kernel
-// were too old.
+// EACCES. The agent refuses command ownership on either error.
 var ErrPidfdBlocked = errors.New("pidfd: pidfd_open blocked by security policy (seccomp/capabilities)")
 
 // ErrClosed is returned by methods on a Pidfd that has
@@ -86,23 +80,25 @@ var (
 func ProbeSupport() error {
 	probeOnce.Do(func() {
 		fd, err := unix.PidfdOpen(os.Getpid(), 0)
-		if err != nil {
-			switch {
-			case errors.Is(err, unix.ENOSYS):
-				probeResult = ErrKernelTooOld
-			case errors.Is(err, unix.EPERM), errors.Is(err, unix.EACCES):
-				// seccomp / hardened-container blocked the
-				// syscall; treat as fallback-equivalent.
-				probeResult = ErrPidfdBlocked
-			default:
-				probeResult = fmt.Errorf("pidfd: probe failed: %w", err)
-			}
-			return
+		if err == nil {
+			_ = unix.Close(fd)
 		}
-		_ = unix.Close(fd)
-		probeResult = nil
+		probeResult = probeError(err)
 	})
 	return probeResult
+}
+
+func probeError(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, unix.ENOSYS):
+		return ErrKernelTooOld
+	case errors.Is(err, unix.EPERM), errors.Is(err, unix.EACCES):
+		return ErrPidfdBlocked
+	default:
+		return fmt.Errorf("pidfd: probe failed: %w", err)
+	}
 }
 
 // Pidfd wraps a Linux pidfd_open(2) file descriptor.
@@ -124,11 +120,7 @@ type Pidfd struct {
 
 // Open opens a pidfd for the given PID.
 //
-// **CLOEXEC.** Linux kernels 5.10+ set close-on-exec
-// implicitly on pidfd_open. On kernels 5.3-5.9 the fd
-// inherits the default (no CLOEXEC). We always set
-// FD_CLOEXEC explicitly via fcntl after open so the
-// behavior is uniform across the supported kernel range.
+// Set FD_CLOEXEC explicitly so rollback commands cannot inherit the pidfd.
 //
 // Returns ErrKernelTooOld / ErrPidfdBlocked if the probe
 // indicated pidfd_open is unavailable. Returns a wrapped
@@ -141,8 +133,6 @@ func Open(pid int) (*Pidfd, error) {
 	if err != nil {
 		return nil, fmt.Errorf("pidfd: open pid %d: %w", pid, err)
 	}
-	// Explicit FD_CLOEXEC — kernel 5.3-5.9 doesn't set it
-	// automatically; D-005 may fork-exec rollback commands.
 	if _, err := unix.FcntlInt(uintptr(fd), unix.F_SETFD, unix.FD_CLOEXEC); err != nil {
 		_ = unix.Close(fd)
 		return nil, fmt.Errorf("pidfd: set CLOEXEC on fd: %w", err)

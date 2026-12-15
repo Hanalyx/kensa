@@ -8,101 +8,23 @@ spec:
         system: kensa
         feature: agent-stdio-subcommand
         description: |
-            LL Phase 1 deliverable L-008. Flips
-            `kensa agent --stdio` from the v1.0
-            exit-1-placeholder (cli-agent-placeholder
-            spec, shipped 2026-05-10 at 23b19c5) into a
-            live echo loop. This is the agent process's
-            first real I/O code path; L-009..L-013 add
-            the full protocol on top.
-
-            **Scope.** L-008 ships:
-
-            1. `internal/agent/framing.go` — 4-byte
-               big-endian length-prefix framing
-               (`Read(r io.Reader) ([]byte, error)` /
-               `Write(w io.Writer, payload []byte)
-               error`). Stub framing per L-007's
-               implementation note; L-010 supersedes
-               with the production contract (heartbeat
-               channel discrimination, max-size policy
-               negotiation, partial-read recovery).
-
-            2. `internal/agent/echo.go` — `RunEcho(ctx,
-               r, w, stderr)` reads frames, unmarshals
-               as `wirev1.Request`, builds a
-               `wirev1.Response` echoing the payload
-               and correlation_id back, writes a frame.
-               Exits cleanly on stdin EOF.
-
-            3. `cmd/kensa/agent.go` — runStdio() flips
-               from exit-1 placeholder to call
-               `agent.RunEcho(ctx, os.Stdin, os.Stdout,
-               os.Stderr)`. Exits 0 on EOF, 1 on
-               protocol/framing error.
-
-            **Why echo and not the full protocol?**
-            The handler-invocation message schema
-            (Apply/Capture/Rollback payloads) lands at
-            L-009. L-008's echo behavior validates the
-            framing + Request/Response round-trip
-            independently — when L-009's schema
-            changes break tests, the failure points at
-            the schema, not the framing.
-
-            **Stub framing replaced at L-010.** The
-            4-byte big-endian length prefix is good
-            enough for L-008's single-frame echo. L-010
-            adds:
-              - A frame-type discriminator byte so
-                heartbeats can travel on the same
-                channel as Request/Response.
-              - Configurable max-size policy (the
-                stub hard-codes 16 MiB).
-              - Backpressure / partial-read recovery
-                for slow consumers.
-            L-010 supersedes this spec's C-02; until
-            then, the stub framing is the production
-            contract.
-
-            **Supersedes cli-agent-placeholder C-02 /
-            AC-02.** The placeholder spec's "kensa
-            agent --stdio MUST exit 1 with planned-for-
-            v1.1 message" no longer holds post-L-008.
-            The placeholder spec stays in the corpus
-            as a historical record of what v1.0
-            shipped (C-01, C-03, C-04, C-05 — bare
-            invocation, --help text, --bogus rejection,
-            top-level help listing — are still
-            authoritative).
+            The controller sends framed wirev1 requests to the agent
+            over stdin. The agent writes typed responses on stdout.
+            This supersedes the historical cli-agent-placeholder
+            requirement for --stdio to exit 1.
 
     objective:
         summary: |
-            Add internal/agent/framing.go (Read +
-            Write, big-endian length prefix, 16 MiB
-            cap). Add internal/agent/echo.go (RunEcho
-            unmarshal-as-Request → mirror payload →
-            send Response). Flip cmd/kensa/agent.go
-            runStdio() from exit-1 placeholder to
-            call agent.RunEcho. Tests cover framing
-            edge cases + an end-to-end cli-process
-            test that spawns kensa agent --stdio, writes
-            a Request frame, reads the echoed Response.
+            Preserve framing, typed dispatch and shutdown ownership
+            through clean EOF, cancellation and protocol failures.
         scope:
             includes:
-                - "internal/agent/framing.go: Read, Write, MaxMessageBytes"
-                - "internal/agent/framing_test.go: roundtrip, partial reads, EOF, oversize reject, empty payload"
-                - "internal/agent/echo.go: RunEcho — read frame → unmarshal Request → build Response → write frame"
-                - "internal/agent/echo_test.go: echo loop unit tests with bytes.Buffer for stdin/stdout"
-                - "cmd/kensa/agent.go: runStdio dispatches to internal/agent.RunEcho"
-                - "cmd/kensa/agent_test.go: end-to-end subprocess test (spawn kensa agent --stdio, pipe frame, read echo)"
-                - "scripts/cli-smoke.sh: add scenarios for the live echo behavior"
+                - "internal/agent/framing.go and echo.go for framing and the Run loop"
+                - "cmd/kensa/agent.go for dispatch through server.HandlerFor and shutdown"
+                - "cmd/kensa/agent_e2e_test.go and scripts/cli-smoke.sh for subprocess checks"
+                - "internal/agent/deadman and ownedexec for recovery and process ownership"
             excludes:
-                - "Handler-invocation payload schema (Apply/Capture/Rollback): L-009"
-                - "Frame-type discriminator + heartbeat channel: L-010"
-                - "AgentTransport adapter on the controller side: L-011"
-                - "Version handshake call site: L-012 (this spec's RunEcho doesn't call ValidateSchemaVersion yet — the echo's job is framing, not protocol negotiation)"
-                - "Binary push + SHA cache: L-013"
+                - "Controller transport, binary installation and protocol schema design"
 
     constraints:
         - id: C-01
@@ -121,67 +43,37 @@ spec:
           enforcement: error
         - id: C-02
           description: |
-              The stub framing format MUST be a 4-byte
-              big-endian unsigned length prefix followed
-              by N bytes of payload. The decoder reads
-              the 4-byte length first, then reads exactly
-              N bytes. L-010 will add a frame-type
-              discriminator before the length, breaking
-              wire compatibility — L-008's stub framing
-              is INTERNAL and not promised across kensa
-              versions. Document this in
-              `internal/agent/framing.go`.
+              Each payload frame MUST start with type byte 0x01
+              followed by a four-byte big-endian unsigned length
+              and exactly that many protobuf bytes. Reject unknown
+              frame types per agent-framing-production.
           type: business
           enforcement: error
         - id: C-03
           description: |
-              The decoder MUST refuse to allocate a
-              buffer larger than 16 MiB. A peer sending
-              a length prefix of (e.g.) 4 GiB would
-              otherwise force `make([]byte, 4 GB)` and
-              exhaust agent memory. 16 MiB is L-010's
-              planned max; the stub uses the same cap so
-              L-008 → L-010 doesn't change the policy
-              under-the-hood.
+              The stdio decoder MUST reject payload lengths above
+              the default 16 MiB limit before allocating a buffer.
           type: business
           enforcement: error
         - id: C-04
           description: |
-              The echo response MUST preserve the
-              Request's correlation_id and copy the
-              payload bytes verbatim into Response.payload.
-              Response.schema_version MUST equal 1 (the
-              wirev1 current value). Response.error MUST
-              be nil for the echo path; framing errors
-              are surfaced via the return value of
-              RunEcho, not via in-band Response.error,
-              because L-008's contract is "echo or
-              terminate," not "respond with error
-              envelope."
+              A successful response MUST preserve the request's
+              correlation_id and schema_version, carry the corresponding typed
+              response and have no envelope error. HeartbeatAck MUST
+              preserve the request token. Dispatch failures can return
+              an error envelope. Framing errors MUST propagate from Run.
           type: business
           enforcement: error
         - id: C-05
           description: |
-              The echo loop MUST handle partial reads
-              from stdin: a single Read syscall may
-              return fewer bytes than requested. Use
-              `io.ReadFull` (or equivalent) for both the
-              length prefix and the payload. A peer that
-              writes a frame in two write() calls MUST
-              still be echoed correctly. Critical
-              because SSH connections fragment stdin
-              writes nondeterministically.
+              The decoder MUST assemble both header and payload
+              across partial reads, including one-byte fragments.
           type: business
           enforcement: error
         - id: C-06
           description: |
-              `RunEcho` MUST exit 0 (no error) when
-              stdin returns io.EOF cleanly between
-              frames. Returning EOF mid-frame (after
-              reading the length prefix but before
-              completing the payload read) MUST be an
-              error — that's a corrupted/truncated
-              message, not a clean shutdown.
+              Run MUST return nil at clean EOF between frames and
+              report an error for a truncated header or payload.
           type: business
           enforcement: error
         - id: C-07
@@ -225,6 +117,13 @@ spec:
               join and owned-resource teardown; an empty
               active map is insufficient. No new
               supervisor or overall abort timer is added.
+              An open, full stderr pipe MUST NOT block
+              recovery, joins or shutdown. Diagnostics are
+              best effort. A full or unavailable sink can drop a
+              message. Even a writable inherited pipe or terminal
+              can lose diagnostics if the agent cannot reopen it
+              privately for nonblocking output. Silence establishes
+              neither the selected mode nor quiescence.
           type: business
           enforcement: error
         - id: C-09
@@ -309,14 +208,55 @@ spec:
           type: business
           enforcement: error
 
+        - id: C-12
+          description: |
+              Owned-process signals MUST never reach a reused
+              PID. The ownership mode is probed once per agent
+              process. A working pidfd_open selects pidfd mode.
+              ENOSYS alone selects the subreaper fallback.
+              The following command sequencing applies to
+              ownedexec.Run and RunRecovery. When an owned
+              Apply or Rollback invokes the systemd helper, it
+              uses ownedexec.Run. Only a failure to start that
+              invocation permits fallback for that call.
+              Capture retains its native waits.
+              In subreaper mode the started command is signaled only
+              through its os.Process. Only a non-reaping
+              waitid may overlap cancellation. Reap the root
+              only after signaling ends. Report child waitid
+              failures and retain command and output joins
+              even if cancellation arrives after root exit.
+              Any other process is
+              signaled only while it is the agent's own unreaped
+              child, verified through its original process
+              directory with matching start time, including a
+              process whose leader thread exited while other
+              threads run. A descendant whose parent still lives
+              is never signaled directly. Every other pidfd_open
+              error refuses. Both modes refuse when /proc belongs
+              to another PID namespace (by NSpid) or has no child
+              list. The fallback also refuses when the kernel
+              would reap children itself or the waitid probe
+              with WEXITED and WNOWAIT for the agent's own PID
+              returns anything other than ECHILD. A refusal happens
+              before admission and names KENSA_NO_AGENT=1. A
+              reap never ends a quiescence scan; only a scan that
+              finds no child does. The agent attempts one fallback
+              notice per session on stderr, subject to C-08.
+              On a sink that accepts the write, the line is
+              "kensa agent: process ownership: subreaper fallback (pidfd_open unavailable: <error>)".
+          type: business
+          enforcement: error
+
     acceptance_criteria:
         - id: AC-01
           description: |
-              Framing roundtrip: Write(buf, p) followed
-              by Read(buf) returns p byte-for-byte for
-              p in {empty, 1 byte, 1 KiB, 1 MiB,
-              MaxMessageBytes-1}. Locked by
-              TestFraming_Roundtrip.
+              TestFraming_Roundtrip writes and reads payload frames
+              using the default limit and compares each byte.
+          inputs:
+              frames: [empty, one byte, 1 KiB, 1 MiB, DefaultMaxMessageBytes minus one]
+          expected_output:
+              decoded_payload: identical bytes for every frame
           references_constraints: [C-02, C-03]
           priority: critical
         - id: AC-02
@@ -325,6 +265,10 @@ spec:
               with an error, BEFORE allocating the
               buffer. Locked by
               TestFraming_RejectsOversizedFrame.
+          inputs:
+              length_prefix: more than 16 MiB
+          expected_output:
+              result: error before payload allocation
           references_constraints: [C-03]
           priority: critical
         - id: AC-03
@@ -334,6 +278,10 @@ spec:
               returns the frame in 1-byte chunks reads
               correctly. Locked by
               TestFraming_PartialReads.
+          inputs:
+              read_chunk_bytes: 1
+          expected_output:
+              decoded_payload: entire original frame
           references_constraints: [C-05]
           priority: critical
         - id: AC-04
@@ -343,45 +291,54 @@ spec:
               prefix read, before payload complete)
               returns io.ErrUnexpectedEOF. Locked by
               TestFraming_EOFSemantics.
+          inputs:
+              eof_positions: [between frames, inside payload]
+          expected_output:
+              read_errors: [io.EOF, io.ErrUnexpectedEOF]
           references_constraints: [C-06]
           priority: high
         - id: AC-05
           description: |
-              RunEcho reads a frame, echoes the Request
-              payload back as a Response with the same
-              correlation_id, exits 0 on clean stdin
-              close. Locked by TestRunEcho_HappyPath.
-          references_constraints: [C-01, C-04]
+              TestRun_HappyPath checks Run with HandleEcho.
+          inputs:
+              stdin: framed schema 1 ApplyRequest followed by clean EOF
+          expected_output:
+              response: schema 1 ApplyResp with matching correlation_id and no envelope error
+              result: Run returns nil
+          references_constraints: [C-01, C-04, C-06]
           priority: critical
         - id: AC-06
           description: |
-              RunEcho returns ctx.Err() when ctx is
-              already cancelled at the next
-              between-frames check. Locked by
-              TestRunEcho_PreCancelledContext. (The
-              mid-read preemption case is L-012's
-              responsibility via the explicit
-              shutdown-message type.)
+              TestRun_PreCancelledContext checks cancellation before
+              the first frame is read.
+          inputs:
+              context: cancelled with a complete heartbeat waiting on stdin
+          expected_output:
+              result: context.Canceled within 100 ms without consuming input or writing output
           references_constraints: [C-07]
           priority: high
         - id: AC-07
           description: |
-              End-to-end: spawn `kensa agent --stdio`
-              as a subprocess, write a Request frame to
-              its stdin, read back the Response frame
-              from its stdout, verify correlation_id +
-              payload echo, close stdin, observe exit 0.
-              Locked by TestKensaAgent_StdioEndToEnd.
-          references_constraints: [C-01, C-02, C-04, C-05, C-06]
+              TestKensaAgent_StdioEndToEnd reads each response from
+              the CLI subprocess before closing stdin.
+          inputs:
+              command: kensa agent --stdio
+              stdin: framed heartbeats with schema_version 1 and 2, each with a nonzero token distinct from its correlation_id
+          expected_output:
+              response: a HeartbeatAck for each request with matching schema_version, token and correlation_id and no envelope error
+              exit: 0 after clean EOF
+          references_constraints: [C-01, C-02, C-04, C-06]
           priority: critical
         - id: AC-08
           description: |
-              cli-smoke includes the live `kensa agent
-              --stdio` echo path. Run-time too short to
-              measurably slow the gate (single frame
-              roundtrip is sub-millisecond). Verified
-              during the merge workflow.
-          references_constraints: [C-01]
+              cli-smoke exercises empty stdin and a live heartbeat.
+              TestKensaAgent_StdioSmoke also runs the heartbeat fixture.
+          inputs:
+              gate: make cli-smoke
+              stdin: empty stream and a separate framed schema 1 heartbeat with correlation_id 42 and token 77
+          expected_output:
+              result: both agents exit 0 and the heartbeat returns exactly one schema 1 HeartbeatAck with correlation_id 42 and token 77
+          references_constraints: [C-01, C-02, C-04]
           priority: medium
         - id: AC-09
           description: |
@@ -400,6 +357,13 @@ spec:
               predecessor/mutation control detects missing
               Capture accounting. Direct helper calls with
               untracked children remain outside that proof.
+              With stderr full and undrained across parent
+              loss and Capture completion, restoration and
+              agent exit still complete.
+          inputs:
+              schedule: EOF or parent death during admitted work and recovery, including Capture with full stderr
+          expected_output:
+              result: join admitted work before restoration, preserve the Capture caller wait status and exit after recovery even with full stderr
           references_constraints: [C-01, C-07, C-08, C-09, C-11]
           priority: critical
         - id: AC-10
@@ -411,6 +375,10 @@ spec:
               Accepted pre-shutdown cancellation stops later
               commands and joins cleanup. Interrupted started
               recovery is failed/aborted, not clean cancel.
+          inputs:
+              schedule: cancellation and duplicate triggers around shutdown
+          expected_output:
+              result: one owner and no late admission, interrupted recovery fails
           references_constraints: [C-08, C-09, C-10]
           priority: critical
         - id: AC-11
@@ -424,6 +392,10 @@ spec:
               A timed-out command with surviving/unknown
               mutating work prevents any later command;
               ordinary continuation begins only after join.
+          inputs:
+              faults: [timeout with unknown children, teardown failure, earlier protocol error]
+          expected_output:
+              result: retain ownership until join and preserve failures on exit
           references_constraints: [C-07, C-08, C-09]
           priority: critical
         - id: AC-12
@@ -432,7 +404,65 @@ spec:
               truncated-frame and idle SIGTERM behavior
               remains covered. Recovery has no 500ms exit
               exemption while an obligation remains.
+          inputs:
+              events: [idle EOF, between-frame cancellation, truncated frame, idle SIGTERM, pending recovery]
+          expected_output:
+              result: preserve idle and frame handling and wait past 500 ms for pending recovery
           references_constraints: [C-01, C-06, C-07, C-09]
           priority: high
+        - id: AC-13
+          description: |
+              Forced ENOSYS selects the fallback with one probe
+              and no pidfd signal. Every other errno, a /proc of
+              another PID namespace, with an unreadable status or
+              without a child list (both modes), a failed
+              subreaper setting, and each failed fallback
+              precondition refuses and names KENSA_NO_AGENT=1. A canceled
+              nested tree, and one holding a member whose leader
+              thread exited while other threads run, is stopped
+              in both modes. In pidfd mode, signals target
+              descriptors bound to each captured process,
+              including the root. In the fallback, only
+              os.Process signals the root. The root remains
+              unreaped throughout the stop. A successful self
+              probe followed by child waitid failure reports
+              the error. An adopted writer holding a command
+              pipe after root exit retains ownership through
+              final output and reap. Other members
+              must be the agent's own unreaped children
+              verified through the original process directories
+              with matching start times before signaling. An
+              adopted replacement with the same PID and tick is
+              joined without signaling.
+              A killed member whose PID disappears or
+              changes identity before the agent reaps it, a
+              member whose identity cannot be read, and an adopted
+              descendant that exits non-zero are reported as
+              errors. A scan that reaps a child is
+              followed by another scan, so a child reparented
+              during the scan is seen. A reap-only scan attempts
+              no UNRESOLVED warning. A child still running triggers
+              one warning attempt per quiescence loop. In the
+              normal pipe fixture, with room and successful reopen
+              and write, observe one fallback notice at startup in
+              fallback mode and a warning on a live-child scan in
+              either mode. C-08 permits loss on a full pipe or
+              denied reopen without releasing ownership.
+              The escaped-child join (AC-11) is shown in both
+              modes. Owned systemd helper calls use the same
+              queue, preserve ordinary exit results and report
+              cancellation and adopted-child failures without
+              retrying via the shell. A missing helper still
+              permits fallback. An incomplete scan of the agent's
+              tasks cannot establish quiescence. Repeated
+              failures retain bounded error history until
+              an error-free scan finds no children.
+          inputs:
+              cases: [pidfd success, ENOSYS, failed prerequisite, nested cancellation, child waitid failure, inherited output pipe, PID reuse, incomplete scan, adopted child failure]
+          expected_output:
+              result: bind pidfds on success, verify fallback prerequisites on ENOSYS, refuse failed prerequisites, retain the root through signaling and join output, prevent reused PID signals, report lost ownership and wait for a clean empty scan
+              diagnostics: one fallback notice and a live-child warning on a receiving pipe with room and a successful reopen, no warning for a reap-only scan, no dependence on delivery
+          references_constraints: [C-08, C-12]
+          priority: critical
 
-    tags: [agent, stdio, framing, echo, ll-phase-1, l-008]
+    tags: [agent, stdio, framing, dispatch, recovery]

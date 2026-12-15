@@ -16,6 +16,8 @@ import (
 
 	"github.com/Hanalyx/kensa/internal/agent"
 	"github.com/Hanalyx/kensa/internal/agent/deadman"
+	"github.com/Hanalyx/kensa/internal/agent/diagnostic"
+	"github.com/Hanalyx/kensa/internal/agent/ownedexec"
 	"github.com/Hanalyx/kensa/internal/agent/server"
 )
 
@@ -27,19 +29,7 @@ import (
 // process exit promptly. Standard production pattern.
 const shutdownGracePeriod = 500 * time.Millisecond
 
-// runAgent dispatches `kensa agent`. At L-008 the --stdio mode
-// flips from the v1.0 exit-1 placeholder (C-054, shipped
-// 2026-05-10) to a live echo loop: read framed wirev1.Request
-// messages from stdin, mirror them as Response, write back. The
-// echo behavior validates the framing + protobuf roundtrip
-// independently of the handler-invocation schema (which lands at
-// L-009).
-//
-// `kensa agent` (no flags) still exits 2 with a usage error
-// pointing at --stdio or --help (cli-agent-placeholder C-01,
-// preserved). `kensa agent --help` still discloses the planned
-// wire-protocol direction (cli-agent-placeholder C-03,
-// preserved).
+// runAgent serves typed requests on stdio and drains admitted work on shutdown.
 func runAgent(args []string) error {
 	args = rewriteLegacyLongForm(args, map[string]bool{
 		"stdio": true,
@@ -54,7 +44,7 @@ func runAgent(args []string) error {
 		stdio    bool
 	)
 	fs.BoolVarP(&showHelp, "help", ShortHelp, false, "show this help and exit")
-	fs.BoolVar(&stdio, "stdio", false, "read framed Requests from stdin, return typed Responses on stdout (L-009 typed echo; L-011 swaps in real Engine dispatcher)")
+	fs.BoolVar(&stdio, "stdio", false, "read framed Requests from stdin, return typed Responses on stdout")
 
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, pflag.ErrHelp) {
@@ -81,6 +71,14 @@ func runAgent(args []string) error {
 	signal.Notify(brokenPipe, syscall.SIGPIPE)
 	defer signal.Stop(brokenPipe)
 	armer := deadman.Default()
+	if armer.ParentGone() {
+		return fmt.Errorf("agent: no live session parent")
+	}
+	// Report the ownership fallback once per session. A refusal is reported by
+	// each mutation it blocks, so a capture-only session stays quiet.
+	if notice, err := ownedexec.Probe(); err == nil && notice != "" {
+		diagnostic.Println("kensa agent: " + notice)
+	}
 	finished := make(chan error, 1)
 	loopReturned := make(chan struct{})
 	// A busy admitted handler cannot read stdin EOF itself. Observe pipe HUP
@@ -98,6 +96,13 @@ func runAgent(args []string) error {
 			case <-loopReturned:
 				return
 			case <-ticker.C:
+			}
+			// The protocol may still be open through another process. Observe
+			// reparenting even during an idle read or an executing rollback.
+			if armer.ParentGone() {
+				armer.StartShutdown(nil)
+				cancel()
+				return
 			}
 			if !armer.Handling() {
 				continue
@@ -120,7 +125,7 @@ func runAgent(args []string) error {
 	}()
 	defer func() { cancel(); <-pipeWatcherDone }()
 	go func() {
-		err := agent.Run(ctx, os.Stdin, os.Stdout, os.Stderr, server.HandlerFor(armer))
+		err := agent.Run(ctx, os.Stdin, os.Stdout, diagnostic.Stderr{}, server.HandlerFor(armer))
 		if err != context.Canceled {
 			armer.RecordError(err)
 		}
@@ -150,10 +155,6 @@ func runAgent(args []string) error {
 }
 
 // printAgentUsage describes the agent's wire-protocol surface.
-// L-008 ships an echo loop (read frame → mirror payload → write
-// frame) that L-009+ replaces with the real handler dispatcher.
-// The framing format (4-byte big-endian length prefix) is a STUB
-// per L-008; L-010 supersedes with the production contract.
 func printAgentUsage(w io.Writer, fs *pflag.FlagSet) {
 	fmt.Fprintf(w, `Usage: kensa agent --stdio
 
@@ -177,20 +178,15 @@ Framing v2 (Track L Phase 1, L-010 production contract):
     4-byte big-endian unsigned length prefix
     N bytes of protobuf-encoded payload (wirev1.Request /
       wirev1.Response from internal/agent/wirev1)
-  Default max frame size: 16 MiB (controller-negotiable).
+  Maximum inbound payload size: 16 MiB.
 
-Today's behavior (L-009 typed echo):
-  --stdio  reads a frame, dispatches on the Request's typed
-           payload variant (Apply/Capture/Rollback/Heartbeat),
-           returns a matching Response variant with the same
-           correlation_id, exits 0 on clean stdin close.
-           Validates framing + protobuf + oneof variant
-           end-to-end.
+Agent behavior:
+  --stdio  dispatches typed requests to the local agent and returns
+           responses with the same correlation_id. HeartbeatAck
+           preserves the request token. Apply, Capture and Rollback
+           invoke local handlers. Idle EOF exits 0. Outstanding work
+           and recovery must finish before exit.
   --help   exits 0 with this disclosure.
-
-L-011 replaces HandleEcho with the real handler dispatcher
-(routes ApplyRequest → file_permissions.Apply etc., backed by
-a local-syscall Transport on the target host).
 
 Flags:
 %s`, fs.FlagUsages())
