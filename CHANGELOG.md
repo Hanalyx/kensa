@@ -1297,9 +1297,9 @@ any pair).
 
 ### Security
 
-- **Go 1.26.11.** The binaries are built with Go 1.26.11, which fixes
-  GO-2026-6859, a vulnerability in the standard library `net/http` package
-  found in Go 1.26.10. Building from source needs Go 1.26.11 or later.
+- **Go 1.26.12.** Building from source requires Go 1.26.12 or later.
+  CI and release builds use the version in `go.mod`. This update includes
+  the earlier Go 1.26.11 fix for GO-2026-6859 in `net/http`.
 
 ## v0.13.0 (2026-11-08)
 
