@@ -40,13 +40,13 @@ spec:
           enforcement: error
         - id: C-02
           description: |
-              Capture MUST record pkg_installed (bool) and prior_version
+              For name requests, Capture MUST record pkg_installed (bool) and prior_version
               (string, empty when not installed) via `rpm -q`.
           type: security
           enforcement: error
         - id: C-03
           description: |
-              Rollback MUST remove the package with `dnf remove -y` when
+              For name requests, Rollback MUST run `dnf remove -y` when
               pkg_installed=false (package was absent at capture time).
               When pkg_installed=true, rollback is a no-op (package was
               already there; the rule did not install it).
@@ -55,11 +55,11 @@ spec:
 
         - id: C-04
           description: |
-              A rule may restrict package_present installation to confirmed
-              RHEL-family systems via rhel_name. Its apt_present alternative
-              can require an existing package with preinstalled_name. Each
-              restricted key replaces name. Never install through an
-              ambiguous request or an unconfirmed platform.
+              For package_present and apt_present, preinstalled_name replaces
+              name. Reject ambiguous requests. For a restricted request, Capture
+              MUST store only preinstalled_name in the data, Apply MUST refuse
+              and Rollback MUST succeed without changing the host. None of
+              these operations may issue a transport command.
           type: security
           enforcement: error
 
@@ -122,15 +122,19 @@ spec:
 
         - id: AC-07
           description: |
-              The shipped rsyslog prerequisite refuses automatic installation
-              on Ubuntu even when capability selection uses the RPM fallback.
+              Both implementations of the shipped rsyslog prerequisite
+              require prior provisioning, including during recovery.
           inputs:
               rule: rsyslog-installed
               platforms: [ubuntu, unknown, rocky]
               capabilities: [apt, no-apt, unknown]
+              query_responses: [empty, diagnostic, absent]
+              apply_states: [nil, captured, pkg_installed false]
           expected_output:
-              ubuntu_or_unknown: ErrRefused and no package manager write
-              rocky_default: one dnf install for rsyslog
+              journal_data_after_json_round_trip: {preinstalled_name: rsyslog}
+              apply: ErrRefused mentioning rsyslog
+              recovery: successful no-op
+              transport_commands: 0
           references_constraints: [C-04]
           priority: critical
         - id: AC-08
@@ -142,7 +146,7 @@ spec:
               variants: [name only, both keys, empty restricted name, boolean restricted name]
           expected_output:
               ordinary: one install command for rsyslog
-              invalid: error and zero transport commands
+              invalid: Capture and Apply return errors with zero transport commands
           references_constraints: [C-01, C-04]
           priority: critical
 

@@ -55,4 +55,4 @@ implementations:
     state: present
   remediation:
     mechanism: package_present
-    rhel_name: rsyslog
+    preinstalled_name: rsyslog

@@ -93,6 +93,14 @@ func (h *Handler) Capture(ctx context.Context, transport api.Transport, p api.Pa
 	if err != nil {
 		return nil, err
 	}
+	// Older recovery code requires name before removal. Omit that target
+	// and all package state because restricted Apply cannot mutate the host.
+	if pr.Preinstalled {
+		return &api.PreState{
+			Mechanism: mechanism, Capturable: true, CapturedAt: time.Now().UTC(),
+			Data: map[string]any{"preinstalled_name": pr.Name},
+		}, nil
+	}
 	// dpkg -l exits 0 even when the package is not found; grep for '^ii' to
 	// confirm the package is properly installed (not just partially configured).
 	// -a: without it, in a UTF-8 locale grep treats a line holding bytes that
@@ -130,6 +138,9 @@ func (h *Handler) Capture(ctx context.Context, transport api.Transport, p api.Pa
 // capture holds a name, an installed flag, and a version string, so there
 // is no file body to elide here.
 func (h *Handler) DescribePreState(pre *api.PreState) string {
+	if name := prestate.Field(pre.Data, "preinstalled_name", ""); name != "" {
+		return name + " requires prior provisioning"
+	}
 	name := prestate.Field(pre.Data, "name", "package")
 	installed, known := prestate.Bool(pre.Data, "pkg_installed")
 	switch {
@@ -148,6 +159,11 @@ func (h *Handler) DescribePreState(pre *api.PreState) string {
 func (h *Handler) Rollback(ctx context.Context, transport api.Transport, pre *api.PreState) (*api.RollbackResult, error) {
 	if pre == nil || pre.Data == nil {
 		return nil, errors.New("apt_present: rollback called with nil pre-state")
+	}
+	if _, restricted := pre.Data["preinstalled_name"]; restricted {
+		return &api.RollbackResult{
+			Success: true, Detail: mechanism + ": no installation permitted", ExecutedAt: time.Now().UTC(),
+		}, nil
 	}
 	name, _ := pre.Data["name"].(string)
 	if name == "" {

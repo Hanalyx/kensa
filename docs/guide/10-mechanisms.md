@@ -90,17 +90,18 @@ currently targets RHEL; running it against Ubuntu skips the RHEL-only rules.
 
 ### Package prerequisites
 
-The shipped `rsyslog-installed` rule checks Ubuntu 22.04 and later. On
-Ubuntu, install rsyslog through your provisioning process before running
-dependent rules. Kensa refuses automatic installation because removing
-the package can leave configuration files and dependencies behind.
+On RHEL-family hosts and Ubuntu 22.04 and later, provision rsyslog before
+running rules that depend on `rsyslog-installed`. The shipped rule checks
+for the package and refuses to install it if missing. Kensa cannot restore
+the previous dependency and configuration state from its package capture.
+Removing rsyslog alone can leave those changes behind.
 
-For `apt_present`, use `preinstalled_name` in place of `name` to require
-an existing package. A passing check needs no change. If the handler
-receives an apply request, it refuses before installation. For
-`package_present`, use `rhel_name` in place of `name` to allow installation
-only on a confirmed RHEL-family host. Each handler rejects a request
-that includes both names. Existing rules using `name` keep their behavior.
+For either `apt_present` or `package_present`, use `preinstalled_name` in
+place of `name` to require an existing package. A passing check needs no
+change. The handler records the prerequisite, refuses any apply request
+and leaves the package untouched during recovery. Both handlers reject
+requests that include both keys. Rules using `name` alone keep their
+existing behavior.
 
 ## Authentication and policy
 

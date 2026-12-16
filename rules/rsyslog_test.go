@@ -58,14 +58,10 @@ func TestRsyslogPrerequisite(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		key := "rhel_name"
-		if apt {
-			key = "preinstalled_name"
-		}
 		if _, ok := impl.Remediation.Params["name"]; ok {
 			t.Fatal("restricted remediation carries unrestricted name")
 		}
-		if impl.Check.Method != "package_state" || impl.Check.Params["name"] != "rsyslog" || impl.Check.Params["state"] != "present" || impl.Remediation.Mechanism != want || impl.Remediation.Params[key] != "rsyslog" {
+		if impl.Check.Method != "package_state" || impl.Check.Params["name"] != "rsyslog" || impl.Check.Params["state"] != "present" || impl.Remediation.Mechanism != want || impl.Remediation.Params["preinstalled_name"] != "rsyslog" {
 			t.Errorf("apt=%v: unexpected implementation %+v", apt, impl)
 		}
 	}
