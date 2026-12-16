@@ -165,18 +165,23 @@ selecting a policy. The policy files are under `access-control/`.
 - System policy uses `ssh-crypto-policy.yml`.
 - Explicit directives use `ssh-ciphers-fips.yml` and `ssh-macs-fips.yml` together.
 
-Keep mutually exclusive alternatives separate. Confirm the applicable
-authority before remediation. Include prerequisites explicitly because
+These choices cover distinct STIG controls. Passing one does not satisfy
+the others. Confirm the applicable policy before remediation. Kensa cannot
+roll back the `command_exec` step in `ssh-crypto-policy`. See
+[nontransactional mechanisms](10-mechanisms.md).
+
+Include prerequisites explicitly because
 `depends_on` orders rules already selected. Check that any further
 filters retain those prerequisites.
 
 Record the selected IDs, omitted controls and their applicability decisions.
 For example, the desktop check above leaves every other framework rule
-unassessed. Review manual checks separately, including
-`gdm-xwayland-disabled` where applicable. Verify the detected GDM capability
-before choosing `gdm-xdmcp-disabled`. It has a manual path with GDM and
-package removal alternatives without it. A successful subset establishes
-only the outcomes reported for that subset.
+unassessed.
+
+Kensa checks `gdm-xwayland-disabled` automatically, but remediation is
+manual. For `gdm-xdmcp-disabled`, verify the detected GDM capability.
+With GDM, Kensa checks the setting automatically and remediation is manual.
+Without GDM, the rule selects package removal instead.
 
 ### Rule variables
 
