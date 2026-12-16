@@ -40,7 +40,32 @@ env:
   SYFT_SHA256: 'd654f678b709eb53c393d38519d5ed7d2e57205529404018614cfefa0fb2b5ca'  # pragma: allowlist secret
 
 jobs:
+  release-evidence:
+    name: Verify main CI and unsigned snapshot
+    outputs:
+      observation: ${{ steps.verify.outputs.observation }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout release revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Assert no Git credential persisted
+        run: ./scripts/assert-no-git-credentials.sh
+      - name: Require successful main checks and verified snapshot for this revision
+        id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/release_evidence.py
+
   release:
+    needs: release-evidence
+    permissions:
+      contents: write
+      actions: read
     name: Build, sign, publish
     runs-on: ubuntu-latest
     steps:
@@ -127,6 +152,14 @@ jobs:
           printf '%s' "$GPG_PRIVATE_KEY" > "$key_path"
           chmod 0600 "$key_path"
           echo "GPG_PRIVATE_KEY_PATH=$key_path" >> "$GITHUB_ENV"
+
+      # This last observation is the release cutoff. The release owner
+      # must serialize reruns until publication and stop on replacement.
+      - name: Revalidate both CI attempts immediately before signing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERIFIED_OBSERVATION: ${{ needs.release-evidence.outputs.observation }}
+        run: python3 -B scripts/release_evidence.py --revalidate
 
       - name: GoReleaser release
         env:

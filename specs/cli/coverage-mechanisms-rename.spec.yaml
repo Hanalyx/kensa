@@ -1,221 +1,146 @@
 spec:
     id: cli-coverage-mechanisms-rename
-    version: 0.1.0
+    version: 0.2.0
     status: deprecated
-    # The behavior this spec governs no longer ships, so most of its acceptance
-    # criteria cannot have live tests: the alias, the repurpose warning and the
-    # suppression knob were all removed on 2026-09-08. Annotating current tests
-    # against them would be false traceability, which is what the annotation
-    # gate exists to prevent. Two ACs describe behavior kensa still has (AC-01
-    # the mechanism listing, AC-04 mechanisms emitting no deprecation noise) and
-    # keep their real tests, so 2 of 8 is the honest figure rather than a
-    # waiver. cli-coverage-command-finalization carries the current contract.
-    #
-    # Note for a future editor: 0 here reads as unset, because the field is an
-    # integer and Specter cannot tell an explicit zero from an absent value. The
-    # threshold has to be the measured number.
-    coverage_threshold: 25
     tier: 3
 
     context:
         system: kensa
         feature: cli-coverage-mechanisms-rename
         description: |
+            C-044 temporarily made coverage an alias for mechanisms. AC-02
+            and AC-08 required identical listings. AC-03 and AC-05 described
+            the v0.2 warning and its suppression. AC-06 described transitional
+            help. The founder closed that transition on 2026-09-08.
+            cli-coverage-command-finalization is the governing contract.
 
-            SUPERSEDED, 2026-09-08. The rename transition this specification
-            governs is finished. `kensa coverage` now always reports framework
-            coverage and `kensa mechanisms` is the only mechanism listing; the
-            alias, the repurpose warning, and KENSA_NO_REPURPOSE_WARNINGS are
-            gone from the runtime. The current contract is
-            cli-coverage-command-finalization. The deprecation-window
-            acceptance criteria below describe behavior that no longer ships
-            and are kept as the record of what was promised during the
-            transition.
-
-            CLI Phase 4 deliverable C-044. Renames `kensa
-            coverage` to `kensa mechanisms` and starts a
-            deprecation cycle on the old name. Both
-            subcommands accept the same flags and produce
-            the same output during the deprecation window;
-            the old name emits a stderr warning pointing at
-            the new one. C-045 then repurposes `kensa
-            coverage` for framework control coverage
-            reporting (Python kensa's coverage semantics).
-
-            The rename matters because the current `kensa
-            coverage` outputs handler-mechanism listings
-            (capturable / non-capturable), which is closer
-            to "what tools does the engine support" than
-            "how much of a compliance framework do my rules
-            cover." Operators looking at the word `coverage`
-            expect the latter (every framework-mapping CLI
-            convention since the early audit-tool era uses
-            `coverage` for framework-control %). C-044
-            frees the name without forcing a hard break.
-
-            Deprecation contract matches C-020's --format
-            pattern: warning to stderr, suppressed by
-            KENSA_NO_DEPRECATION_WARNINGS=1. Removal target:
-            v0.2. The exit code is unchanged (0 for success,
-            2 for bad usage); a warning is informational, it
-            doesn't fail the run.
+            This ID stays deprecated. Its criteria now check the completed
+            migration under the original IDs, including the listing and help
+            guarantees retained from AC-01, AC-04 and AC-07. See the 0.1.0
+            specification in Git at 4b63e62a for the original expectations.
 
     objective:
         summary: |
-            Add `case "mechanisms":` dispatch in the main
-            switch routing to the same handler used by
-            `coverage`. Rename runCoverage →
-            runMechanisms; have the `coverage` arm call
-            runMechanisms after emitting a deprecation
-            warning via a new warnDeprecatedSubcommand
-            helper. printUsage advertises `mechanisms` as
-            the canonical command and lists `coverage` as
-            (deprecated). Help text on either subcommand
-            documents the rename.
+            Protect callers from receiving a mechanism listing when they
+            requested a framework report.
         scope:
             includes:
-                - "case \"mechanisms\" dispatch in cmd/kensa/main.go"
-                - "runMechanisms (rename of runCoverage; same body)"
-                - "warnDeprecatedSubcommand helper, parallel to warnDeprecatedFlag"
-                - "case \"coverage\" emits warning then calls runMechanisms"
-                - "printUsage update: mechanisms canonical, coverage marked deprecated"
-                - "Help text on `kensa coverage --help` discloses the rename"
-                - "cli-smoke: both subcommands exit 0; coverage emits the warning to stderr; mechanisms does not"
-                - "KENSA_NO_DEPRECATION_WARNINGS=1 silences the warning"
+                - "Command selection, diagnostics and help"
+                - "Distinct successful listings and reports"
             excludes:
-                - "C-045's framework-coverage report (this deliverable only frees the name)"
-                - "Removing `kensa coverage` entirely: NOT in scope; that's v0.2 cleanup"
-                - "Aliasing other deprecated subcommand names: only `coverage` is in scope"
-                - "Localized warning text: English-only; matches existing warnDeprecatedFlag"
+                - "Framework computation and the general flag deprecation policy"
 
     constraints:
         - id: C-01
-          description: |
-              `kensa coverage` MUST continue to work for
-              one minor version (v0.1.x). Removal is v0.2.
-              Operators using the name today MUST get the
-              same output during the deprecation window.
+          description: "Only mechanisms lists registered handlers. Coverage requires a framework."
           type: business
           enforcement: error
         - id: C-02
-          description: |
-              `kensa coverage` MUST emit a stderr warning
-              that conveys (a) the v0.2 semantic flip
-              (NOT removal), (b) the migration target
-              `kensa mechanisms`, and (c) the version
-              target `v0.2`. The warning text MUST use
-              "change meaning" or "repurpose" — NOT
-              "deprecated/removed" — to avoid the
-              feature-is-going-away misread that would
-              cause operators to fail to migrate before
-              v0.2 produces silently-different output.
-              Stderr (not stdout) so the warning doesn't
-              corrupt parseable output. Suppressed only
-              by KENSA_NO_REPURPOSE_WARNINGS=1 (NOT by
-              KENSA_NO_DEPRECATION_WARNINGS=1 — the two
-              knobs are decoupled so a stale flag-warning
-              silence cannot mask the semantic-flip
-              signal).
+          description: "Coverage emits no transition warning. The expired warning control has no effect."
           type: business
           enforcement: error
         - id: C-03
-          description: |
-              `kensa mechanisms` MUST NOT emit any
-              deprecation warning. The new name is the
-              canonical surface; nothing about it is
-              deprecated.
+          description: "The canonical mechanisms listing emits no warning."
           type: business
           enforcement: error
         - id: C-04
-          description: |
-              Both subcommands MUST produce identical
-              stdout body output. The output format is
-              the same; only the warning differs.
+          description: "The two commands have separate help and distinct successful output."
           type: business
           enforcement: error
         - id: C-05
-          description: |
-              `kensa --help` MUST advertise `mechanisms`
-              as the canonical command and tag `coverage`
-              as (deprecated). Operators reading the
-              top-level help must not be steered toward
-              the deprecated name.
+          description: "Top-level help describes the purpose of each command exactly once."
           type: business
           enforcement: error
 
     acceptance_criteria:
         - id: AC-01
-          description: |
-              `kensa mechanisms` exits 0 and writes the
-              mechanism listing to stdout. Locked by
-              TestRunMechanisms_Basic.
+          description: "Print the registered mechanism listing."
+          inputs:
+              argv: [mechanisms]
+          expected_output:
+              exit_code: 0
+              stdout_contains: ["Registered mechanisms", "file_permissions"]
           references_constraints: [C-01, C-04]
           priority: critical
         - id: AC-02
-          description: |
-              `kensa coverage` exits 0 and writes the
-              same mechanism listing to stdout. SUPERSEDED 2026-09-08:
-              its test was removed with the behavior it
-              locked; see
-              cli-coverage-command-finalization.
+          description: "Reject missing frameworks without a listing fallback."
+          inputs:
+              invocations: [[coverage], [coverage, --format, json], [coverage, --quiet]]
+          expected_output:
+              every_exit_code: 2
+              every_stdout: ""
+              every_stderr_contains: [--framework, required]
           references_constraints: [C-01]
           priority: critical
         - id: AC-03
-          description: |
-              `kensa coverage` writes a stderr warning
-              containing "v0.2", "mechanisms", and a
-              semantic-flip phrase ("change meaning" or
-              "repurpose"). The warning MUST NOT contain
-              "removed". SUPERSEDED 2026-09-08:
-              its test was removed with the behavior it
-              locked; see
-              cli-coverage-command-finalization.
+          description: "Report the missing framework without the retired transition message."
+          inputs:
+              argv: [coverage]
+              environment_unset: [KENSA_NO_REPURPOSE_WARNINGS, KENSA_NO_DEPRECATION_WARNINGS]
+          expected_output:
+              exit_code: 2
+              stdout: ""
+              stderr_contains: [--framework, required]
+              stderr_excludes: [v0.2, mechanisms, repurpose, change meaning, deprecated]
           references_constraints: [C-02]
           priority: critical
         - id: AC-04
-          description: |
-              `kensa mechanisms` writes nothing
-              deprecation-related to stderr. Locked by
-              TestRunMechanisms_NoWarning.
+          description: "Emit no warning when listing mechanisms."
+          inputs:
+              argv: [mechanisms]
+              environment_unset: [KENSA_NO_REPURPOSE_WARNINGS, KENSA_NO_DEPRECATION_WARNINGS]
+          expected_output:
+              exit_code: 0
+              stderr: ""
           references_constraints: [C-03]
           priority: high
         - id: AC-05
-          description: |
-              KENSA_NO_REPURPOSE_WARNINGS=1 silences the
-              repurpose warning;
-              KENSA_NO_DEPRECATION_WARNINGS=1 does NOT
-              silence it (the two knobs are decoupled).
-              SUPERSEDED 2026-09-08: no repurpose warning
-              exists, so nothing suppresses one. Both tests
-              were removed with the behavior. See
-              cli-coverage-command-finalization AC-06.
+          description: "Keep the missing-framework response identical across warning settings."
+          inputs:
+              argv: [coverage]
+              KENSA_NO_REPURPOSE_WARNINGS: [unset, "1", "true"]
+          expected_output:
+              every_exit_code: 2
+              every_stdout: ""
+              every_stderr_contains: [--framework, required]
+              stderr_across_invocations: byte-identical
           references_constraints: [C-02]
           priority: high
         - id: AC-06
-          description: |
-              `kensa --help` lists `mechanisms` as
-              canonical and `coverage` as (deprecated).
-              SUPERSEDED 2026-09-08:
-              its test was removed with the behavior it
-              locked; see
-              cli-coverage-command-finalization.
+          description: "Document the two separate commands in top-level help."
+          inputs:
+              argv: [--help]
+          expected_output:
+              exit_code: 0
+              stderr: ""
+              unique_rows:
+                  mechanisms: "List registered handler mechanisms"
+                  coverage: "Report framework control coverage (requires --framework)"
           references_constraints: [C-05]
           priority: medium
         - id: AC-07
-          description: |
-              Both subcommands accept `--help` and `-h`
-              and exit 0. Locked by existing exit-code
-              test corpus +
-              TestRunMechanisms_HelpExitsZero.
+          description: "Print command-specific usage for both help flags."
+          inputs:
+              invocations: [[mechanisms, --help], [mechanisms, -h], [coverage, --help], [coverage, -h]]
+          expected_output:
+              every_exit_code: 0
+              every_stderr: ""
+              mechanisms_stdout_contains: "Usage: kensa mechanisms "
+              coverage_stdout_contains: "Usage: kensa coverage "
           references_constraints: [C-01, C-04]
           priority: high
         - id: AC-08
-          description: |
-              Live verification: `bin/kensa mechanisms`
-              and `bin/kensa coverage` produce identical
-              stdout; coverage emits a warning to stderr;
-              mechanisms does not. Verified during the
-              C-044 merge workflow.
+          description: "Run both commands through the built CLI and check their separate output."
+          inputs:
+              invocations: [[mechanisms], [coverage, --framework, cis_rhel9, --rules-dir, rules, --format, json]]
+              rules: "Repository rule corpus"
+          expected_output:
+              every_exit_code: 0
+              every_stderr: ""
+              mechanisms_stdout_contains: ["Registered mechanisms", "file_permissions"]
+              coverage_json_framework: cis_rhel9
+              coverage_controls_mapped_minimum: 1
+              coverage_stdout_excludes: ["Registered mechanisms"]
           references_constraints: [C-01, C-02, C-03, C-04]
           priority: critical
 

@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
-	"syscall"
 	"testing"
 )
 
@@ -254,33 +253,5 @@ func TestCheckDestinationFollowsADanglingLinkAsCreateWould(t *testing.T) {
 	}
 	if _, err := os.Stat("/dev/shm/kensa-validate"); !os.IsNotExist(err) {
 		t.Errorf("the check created /dev/shm/kensa-validate (stat err %v)", err)
-	}
-}
-
-// TestCheckDestinationHonorsAnACLGrant: a new file in a directory this
-// account may write only through an access ACL entry is accepted, as open
-// accepts it, also where the faccessat2 system call is unavailable. It needs
-// such a directory, owned by another account, named by KENSA_TEST_ACL_DIR.
-//
-// @spec output-validate
-// @ac AC-05
-func TestCheckDestinationHonorsAnACLGrant(t *testing.T) {
-	t.Log("// @spec output-validate\n// @ac AC-05")
-	dir := os.Getenv("KENSA_TEST_ACL_DIR")
-	if dir == "" {
-		t.Skip("KENSA_TEST_ACL_DIR names no directory writable only through an ACL")
-	}
-	fi, err := os.Stat(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// With an ACL, the group mode bits show the ACL mask, not the owning
-	// group's access, so only the owner and the other bits are checked.
-	if st, ok := fi.Sys().(*syscall.Stat_t); !ok || int(st.Uid) == os.Geteuid() || fi.Mode().Perm()&0o002 != 0 {
-		t.Fatalf("%s must belong to another account and give others no write (mode %v)", dir, fi.Mode())
-	}
-	agreesWithCreate(t, "a new file in a directory writable through an ACL", filepath.Join(dir, "new.json"))
-	if err := CheckDestination(filepath.Join(dir, "new.json")); err != nil {
-		t.Errorf("refused: %v", err)
 	}
 }

@@ -184,18 +184,114 @@ func TestRunVerify_MalformedJSON(t *testing.T) {
 	}
 }
 
-// TestRunVerify_HelpExitsZero.
+// TestRunVerify_HelpExitsZero checks the published acceptance policy
+// against both help forms, the generated manual and the operator guide.
+//
 // @spec cli-verify-subcommand
+// @ac AC-08
 func TestRunVerify_HelpExitsZero(t *testing.T) {
-
-	for _, argv := range [][]string{
-		{"verify", "--help"},
-		{"verify", "-h"},
-	} {
-		got := runCLI(argv)
-		if got != 0 {
-			t.Errorf("runCLI(%v) = %d, want 0", argv, got)
+	t.Log("// @spec cli-verify-subcommand\n// @ac AC-08")
+	read := func(path string) string {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join("..", "..", path))
+		if err != nil {
+			t.Fatal(err)
 		}
+		return strings.Join(strings.Fields(string(b)), " ")
+	}
+	requireText := func(source, text string, phrases ...string) {
+		t.Helper()
+		for _, phrase := range phrases {
+			if !strings.Contains(text, phrase) {
+				t.Errorf("%s omits %q", source, phrase)
+			}
+		}
+	}
+	checkPolicy := func(source, text string) {
+		t.Helper()
+		requireText(source, text, "0 signature is valid and accepted by CLI policy",
+			"1 invalid/unverified signature or policy rejection (including v1 by default)",
+			"2 usage error", "--accept-legacy-v1", legacyV1Warning,
+			"v2 authenticates rollback results", "accepted describes CLI policy",
+			"Upgrade verifiers before producers", "jq -r .accepted",
+			"Kensa signs committed remediation records", "Stored scan records are unsigned",
+			"a signing failure can leave an unsigned error record",
+			"Recovery and error records can also be signed")
+	}
+	for _, flag := range []string{"--help", "-h"} {
+		code, out, stderr := runCLIAll(t, "verify", flag)
+		if code != 0 || stderr != "" {
+			t.Fatalf("verify %s exited %d: %s", flag, code, stderr)
+		}
+		checkPolicy(flag, strings.Join(strings.Fields(out), " "))
+	}
+	checkPolicy("man/kensa.1", strings.ReplaceAll(read("man/kensa.1"), "\\-", "-"))
+	guide := read("docs/guide/09-reference.md")
+	requireText("verify reference", guide, legacyV1Warning, "--accept-legacy-v1",
+		"| Valid v2 | true | true | true | 0 |", "| Valid v1, default | true | false | false | 1 |",
+		"| Valid v1, explicit legacy flag | true | true | false | 0 |",
+		"jq -e .accepted", "verifiers before enabling their v2 producers",
+		"Kensa signs committed remediation records", "Scans saved by `check --store` are unsigned",
+		"a signing failure can leave an unsigned error record",
+		"Recovery records can carry a signature", "The decision alone cannot tell you whether a signature exists")
+	requireText("integration guide", read("docs/guide/07-integration.md"),
+		"scan document is **unsigned** by design", "remediation counterpart, rendering a signed")
+	for shell, script := range map[string]string{"bash": bashCompletion(), "zsh": zshCompletion(), "fish": fishCompletion()} {
+		requireText(shell, script, legacyV1Warning, "Upgrade verifiers before producers",
+			"v2 authenticates rollback results", "Exit 0 means accepted, 1 means unverified or rejected, 2 means usage error")
+		found := false
+		for _, line := range strings.Split(script, "\n") {
+			if !strings.HasPrefix(line, "#") && strings.Contains(line, "verify") && strings.Contains(line, "accept-legacy-v1") {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("%s completion omits the verify legacy acceptance flag", shell)
+		}
+	}
+}
+
+// A transaction decision cannot substitute for checking a signature.
+// A signed error or recovery record can be verified even when an unsigned
+// record with the same decision cannot.
+func TestVerifySignedAndUnsignedDecisions(t *testing.T) {
+	for _, decision := range []api.TransactionStatus{api.StatusCommitted, api.StatusErrored, api.StatusRecovered} {
+		t.Run(string(decision), func(t *testing.T) {
+			trust, path, _ := makeVerifyFixtureFor(t, decision)
+			code, out, stderr := runCLIAll(t, "verify", path, "--trust-dir", trust, "--format", "json")
+			var result struct{ Valid, Accepted bool }
+			if code != 0 || json.Unmarshal([]byte(out), &result) != nil || !result.Valid || !result.Accepted {
+				t.Fatalf("signed %s: exit %d, stdout %q, stderr %q", decision, code, out, stderr)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var env api.EvidenceEnvelope
+			if err = json.Unmarshal(data, &env); err != nil {
+				t.Fatal(err)
+			}
+			env.Signature = []byte{}
+			env.SigningKeyID = ""
+			data, err = json.Marshal(env)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = os.WriteFile(path, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			want := "empty signing_key_id"
+			if decision != api.StatusCommitted {
+				want = "unsigned " + string(decision) + " transaction"
+			}
+			for _, extra := range [][]string{nil, {"--accept-legacy-v1"}} {
+				code, out, stderr = runCLIAll(t, append([]string{"verify", path, "--trust-dir", trust, "--format", "json"}, extra...)...)
+				if code != 1 || out != "" || !strings.Contains(stderr, want) {
+					t.Fatalf("unsigned %s: exit %d, stdout %q, stderr %q", decision, code, out, stderr)
+				}
+			}
+		})
 	}
 }
 

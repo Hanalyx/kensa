@@ -1,6 +1,6 @@
 spec:
     id: agent-bootstrap
-    version: 0.1.0
+    version: 0.2.0
     status: draft
     tier: 2
 
@@ -29,20 +29,10 @@ spec:
                 target without conflict (each in its own
                 hash-named file).
 
-            **Cache layout.**
-            `$HOME/.cache/kensa/agent-<sha>` where `<sha>`
-            is the lower-hex SHA-256 of the local binary.
-            User-home location avoids requiring write
-            access to system paths; root SSH users get
-            `/root/.cache/kensa/agent-<sha>`.
-
-            **Path resolution.** EnsureAgent uses
-            `transport.Run("printf '%s' \"$HOME\"")` to
-            resolve the target's $HOME at runtime. This is
-            ONE extra command per session and avoids
-            assumptions about target shell behavior (some
-            non-bash shells don't expand `~` in argv
-            consistently).
+            **Cache layout.** Upload to the staging directory /var/tmp
+            and install into the root-owned system cache /var/cache/kensa.
+            The staged and final names include the binary SHA-256. The
+            controller invokes only the verified absolute cache path.
 
             **Out of scope.**
               - Bandwidth-aware push (rsync-style delta):
@@ -62,6 +52,11 @@ spec:
                 idempotent; the Put will overwrite (same
                 bytes either way since SHA is identical).
                 Acceptable trade-off; documented in code.
+
+            Merge verification is independent of product coverage. The
+            Post-merge verification job on main requires the full Go suite
+            with live settings unset, CLI smoke, proto-check and strict
+            Specter coverage on the delivered revision.
 
     objective:
         summary: |
@@ -105,13 +100,8 @@ spec:
           enforcement: error
         - id: C-03
           description: |
-              Cache path MUST be
-              `$HOME/.cache/kensa/agent-<sha>` where
-              $HOME is the TARGET's home (resolved via
-              `transport.Run("printf '%s' \"$HOME\"")`).
-              Hardcoding `/root/.cache` or `~/.cache`
-              produces wrong paths for non-root SSH users
-              or non-bash target shells.
+              Use the absolute system cache path /var/cache/kensa/agent-<sha>
+              for the final executable rather than resolving a user home.
           type: business
           enforcement: error
         - id: C-04
@@ -126,14 +116,10 @@ spec:
           enforcement: error
         - id: C-05
           description: |
-              On cache miss, EnsureAgent MUST: (1) ensure
-              the cache directory exists via `mkdir -p
-              $HOME/.cache/kensa`; (2) Put localBinaryPath
-              to cachePath with mode 0755; (3) verify the
-              target file is executable via a final
-              `test -x` check before returning. Any step
-              that fails returns a wrapped error with the
-              failing command's stderr included.
+              After a miss, ensure the system cache directory exists, stage
+              the binary under /var/tmp, install it with mode 0755 and
+              check that the final cache entry is executable. A failed
+              stage, installation or probe must return an error and no path.
           type: business
           enforcement: error
         - id: C-06
@@ -142,9 +128,7 @@ spec:
               (starts with `/`) so the controller can
               invoke it via `ssh <host> <remotePath> agent
               --stdio` without depending on PATH or shell
-              expansion. (`$HOME/.cache/kensa/agent-<sha>`
-              becomes `/home/operator/.cache/kensa/agent-...`
-              etc. after the $HOME expansion step.)
+              expansion.
           type: business
           enforcement: error
 
@@ -154,6 +138,10 @@ spec:
               EnsureAgent with a cache-hit fake transport
               returns the cachePath without invoking Put.
               Locked by `TestEnsureAgent_CacheHit`.
+          inputs:
+              fixture: local fixture and an executable cache hit
+          expected_output:
+              result: returns the digest-addressed path without uploading
           references_constraints: [C-04]
           priority: critical
         - id: AC-02
@@ -161,7 +149,11 @@ spec:
               EnsureAgent with a cache-miss fake transport
               invokes mkdir, Put, and final-test-x; returns
               the cachePath. Locked by
-              `TestEnsureAgent_CacheMiss_PushesBinary`.
+              `TestEnsureAgent_CacheMiss_StageThenInstall`.
+          inputs:
+              fixture: cache miss followed by successful staging, installation and executable check
+          expected_output:
+              result: one staged upload followed by installation and a verified cache path
           references_constraints: [C-05]
           priority: critical
         - id: AC-03
@@ -169,6 +161,10 @@ spec:
               SHA-256 of a known fixture binary equals the
               expected lower-hex string. Locked by
               `TestSHA256Hex`.
+          inputs:
+              fixture: fixture file with known contents
+          expected_output:
+              result: lowercase hexadecimal SHA-256 matching the fixture digest
           references_constraints: [C-01, C-02]
           priority: high
         - id: AC-04
@@ -176,21 +172,35 @@ spec:
               EnsureAgent surfaces a transport.Put error
               with the local path + remote path + the
               wrapped underlying error. Locked by
-              `TestEnsureAgent_PushFailure`.
+              `TestEnsureAgent_PutFailure`.
+          inputs:
+              fixture: cache miss with a staging upload error
+          expected_output:
+              result: wrapped error identifies the local file, remote stage path and underlying cause
           references_constraints: [C-05]
           priority: high
         - id: AC-05
           description: |
               The returned remotePath is absolute. Locked
               by `TestEnsureAgent_AbsolutePath`.
+          inputs:
+              fixture: cache hit for a known local binary
+          expected_output:
+              result: absolute /var/cache/kensa/agent-<sha> path for the binary digest
           references_constraints: [C-06]
           priority: medium
         - id: AC-06
           description: |
-              `go test ./...` passes; cli-smoke, specter
-              strict, make proto-check all green.
-              Verified during merge.
-          references_constraints: [C-01, C-02, C-03, C-04, C-05, C-06]
+              EnsureAgent refuses to return a path when the final executable
+              check fails after staging and installation succeeded.
+          inputs:
+              binary: known local fixture
+              transport: cache miss, successful upload and installation, failed final executable probe
+          expected_output:
+              path: ""
+              error: identifies the installed path and reports that it is not executable
+              observations: one upload, one install and a final probe against the installed path
+          references_constraints: [C-03, C-05]
           priority: critical
 
     tags: [agent, bootstrap, binary-push, ssh, ll-phase-1, l-013]

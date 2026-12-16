@@ -136,16 +136,16 @@ path.
 
 ## Quality discipline
 
-Every component has a `.spec.yaml` under `specs/` with acceptance criteria that
-map to Go tests. The strict-coverage gate (`make spec-coverage-strict`) enforces
-tier-specific thresholds:
+Kensa requires 100% acceptance criterion coverage for every spec in tiers
+1, 2 and 3. Run `make spec-sync` to check spec structure and test annotations.
 
-- **Tier 1** (engine, handlers, deadman): 100% acceptance-criterion-to-test
-- **Tier 2** (checks, transport, API): 80%
-- **Tier 3** (CLI, formatters): 50%
+The GitHub Actions job `spec-coverage-strict` runs `make spec-coverage-loopback`
+on Linux with Docker. It runs the Go suite, adds live parity and ACL results
+from a disposable container, then runs `specter coverage --strict`.
+The offline target `make spec-coverage-strict` omits those fixtures and
+reports incomplete coverage.
 
-A divergence between spec and code in Tier 1 is an atomicity violation. Run
-`make spec-sync` for the full pipeline.
+A divergence between spec and code in Tier 1 is an atomicity violation.
 
 ## Security
 

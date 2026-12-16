@@ -167,6 +167,28 @@ spec:
               would mask rotation history complications.
           type: business
           enforcement: error
+        - id: C-08
+          description: |
+              Release gate. The release-snapshot job runs the pinned historical
+              verifier and packaged CLI matrix. Before signing, release-evidence
+              requires their verified bundle and successful post-merge checks
+              for the same main commit. Retain the rollout record separately.
+
+              A v0.12.0 verifier rejects a valid v2 fixture as an
+              unknown version. Before release, run the CLI matrix
+              against the extracted candidate artifact, retaining
+              exact exit, stdout and stderr evidence. Retain full
+              go test ./..., strict spec-coverage, actual-diff and
+              sibling review evidence. The planned
+              v0.13.0 is breaking pre-1.0. Test and upgrade each affected
+              integration verifier before its v2 producer is enabled. Complete
+              notice timing, migration guidance, known consumer dispositions and
+              an explicit founder disposition of unknown-consumer uncertainty
+              before separately authorized publication. These are rollout and
+              publication gates, not blanket isolated-development prerequisites.
+              v1.0.0 requires explicit founder acceptance of product stability.
+          type: business
+          enforcement: error
 
     acceptance_criteria:
         - id: AC-01
@@ -180,6 +202,8 @@ spec:
               stderr, even under --quiet, this exact warning:
               Legacy v1 signature is valid; rollback results are not authenticated.
               The flag never alters API VerifyResult.Valid.
+          inputs: {envelopes: [signed-v1, signed-v2], trust: matching-public-key, modes: [default, --accept-legacy-v1, --quiet]}
+          expected_output: {v2_exit: 0, v1_default_exit: 1, v1_opt_in_exit: 0, v1_warning: stderr}
           references_constraints: [C-01, C-02, C-03, C-07]
           priority: critical
         - id: AC-02
@@ -190,6 +214,8 @@ spec:
               v1 exits 1 by default, or 0 with explicit legacy acceptance and
               the mandatory limitation warning. Do not claim raw JSON byte
               integrity for inputs normalized to identical canonical content.
+          inputs: {edits: [signed-content, rollback-only], schema: [v1, v2]}
+          expected_output: {signed_edit_exit: 1, v2_rollback_edit_exit: 1, v1_rollback_edit_valid: true}
           references_constraints: [C-01]
           priority: critical
         - id: AC-03
@@ -198,6 +224,8 @@ spec:
               has no matching .pub for the envelope's
               signing_key_id exits 1. Locked by
               TestRunVerify_MissingKey.
+          inputs: {envelope: signed-v2, trust_dir: empty}
+          expected_output: {exit: 1}
           references_constraints: [C-01, C-02]
           priority: critical
         - id: AC-04
@@ -205,6 +233,8 @@ spec:
               Bad invocation (no file, missing file,
               malformed JSON, bad flag) exits 2.
               Locked by TestRunVerify_UsageErrors.
+          inputs: {argv: [no-file, missing-file, malformed-json, unknown-flag]}
+          expected_output: {exit: 2}
           references_constraints: [C-01]
           priority: high
         - id: AC-05
@@ -213,6 +243,8 @@ spec:
               `engine.New()` default produces real
               Ed25519 signatures. Locked by
               TestEngine_DefaultSignerIsReal.
+          inputs: {constructor: engine.New, signer: default}
+          expected_output: {signature: Ed25519, noopSigner: absent}
           references_constraints: [C-04]
           priority: critical
         - id: AC-06
@@ -223,6 +255,8 @@ spec:
               then verify with the matching PEM public key. Unset-key behavior
               remains ephemeral signing. Intentionally unsigned scan and failure
               records remain unsigned; do not add scan signing to satisfy this test.
+          inputs: {KENSA_SIGNING_KEY: matching-private-PEM, transport: fixture}
+          expected_output: {matching_public_key_valid: true, unsigned_records: [scan, failure]}
           references_constraints: [C-05]
           priority: high
         - id: AC-07
@@ -236,6 +270,8 @@ spec:
               Retain exit/stdout/stderr and unchanged historical-row evidence.
               This proves signing and persistence, not host restoration. Any
               execution or restoration change invalidates the exception.
+          inputs: {keygen: kensa-keygen, transport: fixture, store: SQLite, export: reopened-row}
+          expected_output: {verify_exit: 0, historical_rows_changed: 0}
           references_constraints: [C-01, C-02, C-05]
           priority: critical
         - id: AC-08
@@ -246,6 +282,8 @@ spec:
               legacy warning, exit statuses and verifier-before-producer migration.
               Published CLI guidance using .valid alone to decide acceptance is
               updated before v0.13.0 publication. Historical evidence stays intact.
+          inputs: {surfaces: [help, completion, manpage, guide]}
+          expected_output: {required: [v1-warning, v2-policy, exit-codes, verifier-first], acceptance_field: accepted}
           references_constraints: [C-06]
           priority: medium
 
@@ -262,6 +300,8 @@ spec:
               quiet mode and include it in JSON warnings whenever a
               JSON body is emitted; quiet may suppress the body.
               Preserve existing key warnings.
+          inputs: {formats: [text, json, quiet], envelopes: [v1-default, v1-opt-in, v2-default]}
+          expected_output: {valid: [true, true, true], accepted: [false, true, true], rollback_results_authenticated: [false, false, true]}
           references_constraints: [C-01, C-07]
           priority: critical
         - id: AC-10
@@ -275,24 +315,20 @@ spec:
               legacy signature before cryptographic verification succeeds.
               Repeated verification gives the same result and leaves the record
               and store unchanged.
+          inputs: {flag: --accept-legacy-v1, cases: [invalid-signature, missing-key, malformed-key-id, unknown-schema, unsigned, malformed-json]}
+          expected_output: {exits: [1, 1, 1, 1, 1, 2], authenticated: false, legacy_valid_warning: false}
           references_constraints: [C-01, C-02]
           priority: critical
         - id: AC-11
           description: |
-              A v0.12.0 verifier rejects a valid v2 fixture as an
-              unknown version. Before release, run the CLI matrix
-              against the extracted candidate artifact, retaining
-              exact exit, stdout and stderr evidence. Retain full
-              go test ./..., strict spec-coverage, actual-diff and
-              sibling review evidence. The planned
-              v0.13.0 is breaking pre-1.0. Test and upgrade each affected
-              integration verifier before its v2 producer is enabled. Complete
-              notice timing, migration guidance, known consumer dispositions and
-              an explicit founder disposition of unknown-consumer uncertainty
-              before separately authorized publication. These are rollout and
-              publication gates, not blanket isolated-development prerequisites.
-              v1.0.0 requires explicit founder acceptance of product stability.
-          references_constraints: [C-01]
+              Before merge, exercise the current verifier with signed v1 and
+              v2 vectors in migration order. Only explicit legacy opt-in
+              accepts v1. Both v1 cases warn and leave rollback results
+              unauthenticated. Verify unchanged inputs. C-08 separately
+              requires released verifier and extracted artifact evidence.
+          inputs: {command: kensa verify, ordered_vectors: [v1-default, v1-opt-in, v2-default], trust: shared-public-key}
+          expected_output: {exits: [1, 0, 0], valid: [true, true, true], accepted: [false, true, true], rollback_results_authenticated: [false, false, true], v1_warnings: 2, input_changes: 0}
+          references_constraints: [C-01, C-08]
           priority: critical
 
     tags: [cli, verify, signing, evidence, phase-5b, c-060]

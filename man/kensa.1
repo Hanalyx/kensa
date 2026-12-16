@@ -598,7 +598,11 @@ requires \-\-accept\-legacy\-v1 and always warns on stderr, even under \-\-quiet
 JSON valid describes cryptographic validity; accepted describes CLI policy.
 rollback_results_authenticated is true only for a verified v2 record.
 Upgrade verifiers before producers: older verifiers reject v2. New
-production envelopes use v2, including paths that remain unsigned.
+production envelopes use v2. Kensa signs committed remediation records.
+Stored scan records are unsigned. An early failure before apply
+or a signing failure can leave an unsigned error record. Recovery and
+error records can also be signed. Check the signature and acceptance
+policy even when the transaction status looks familiar.
 Keep historical evidence unchanged. A signature does not prove restoration.
 
 CRITICAL FAILURE MODES (exit 1, not 2):

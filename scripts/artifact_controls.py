@@ -1,10 +1,10 @@
 """Check packaged numeric behavior, binary metadata and corpus contents."""
-import argparse,base64,copy,hashlib,importlib.util,io,json,os,stat,subprocess,tarfile,tomllib
+import argparse,base64,copy,hashlib,importlib.util,json,os,stat,subprocess,tomllib
 from pathlib import Path
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
-from candidate_checks import check_numeric_signature, check_sudoers
+from candidate_checks import RPM_QUERY_FORMAT, check_numeric_signature, check_deb_sudoers, check_rpm_sudoers, corpus_payload
 
 def main():
     if not __debug__:
@@ -64,17 +64,14 @@ def main():
        metadata.append({'artifact':archive.name,'binary':name,'version':run,'program_headers':elf,'elf_header':header})
       if archive.suffix=='.deb':
        raw=subprocess.check_output(['dpkg-deb','--fsys-tarfile',str(archive)],env=env)
-       with tarfile.open(fileobj=io.BytesIO(raw)) as t:m=t.getmember('./etc/sudoers.d/kensa-systemd-helper');check_sudoers(m.mode, m.uid, m.gid, True)
-       raw=subprocess.check_output(['dpkg-deb','--ctrl-tarfile',str(archive)],env=env)
-       with tarfile.open(fileobj=io.BytesIO(raw)) as t:assert '/etc/sudoers.d/kensa-systemd-helper' in t.extractfile('./conffiles').read().decode().splitlines()
-       entry['sudoers']='0440 uid/gid 0; conffile'
+       control=subprocess.check_output(['dpkg-deb','--ctrl-tarfile',str(archive)],env=env)
+       entry['sudoers']=check_deb_sudoers(raw, control)
       elif archive.suffix=='.rpm':
-       run=call(['rpm','-qp','--queryformat','[%{FILENAMES}\t%{FILEMODES}\t%{FILEUSERNAME}\t%{FILEGROUPNAME}\t%{FILEFLAGS}\n]',archive]);assert run['exit']==0,run
-       row=next(s.split('\t') for s in run['stdout'].splitlines() if s.startswith('/etc/sudoers.d/kensa-systemd-helper\t'))
-       check_sudoers(int(row[1]), row[2], row[3], bool(int(row[4])&1))
+       run=call(['rpm','-qp','--queryformat',RPM_QUERY_FORMAT,archive]);assert run['exit']==0,run
+       check_rpm_sudoers(run['stdout'])
        entry['sudoers_query']=run
      # Actual rule payloads must match the committed candidate corpus.
-     corpus=root/'rules' if archive.name.endswith('_with-rules.tar.gz') else root/'usr/share/kensa/rules' if archive.name.startswith('kensa-rules_') else None
+     corpus=corpus_payload(root,archive,source)
      if corpus:
       expected={str(p.relative_to(source/'rules')):sha(p) for p in (source/'rules').rglob('*.yml')};expected['README.md']=sha(source/'rules/README.md')
       # The version marker ships with the corpus and must equal VERSION. Both are trimmed of ASCII whitespace

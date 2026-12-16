@@ -675,12 +675,20 @@ kensa diff <id1> <id2> --format json       # programmatic output
 
 ## verify
 
-The policy below is planned for **v0.13.0, a breaking pre-1.0 release**.
+The policy below applies to **v0.13.0, a breaking pre-1.0 release**.
 Released v0.12.0 accepts valid v1 signatures; it cannot verify v2.
 
 Verify the Ed25519 signature on a kensa evidence-envelope JSON file. The
 public key is looked up by the envelope's `signing_key_id` in a trust
 directory (a directory of `.pub` files produced by `kensa-keygen`).
+
+Kensa signs committed remediation records. Scans saved by `check --store`
+are unsigned, even when the stored status is `committed`. An early failure
+before apply or a signing failure can leave an unsigned error record.
+Recovery records can carry a signature. Check the signature and acceptance
+policy for error records too. The decision alone cannot tell you whether
+a signature exists. An unsigned
+record exits `1` even with `--accept-legacy-v1`.
 
 ```
 kensa verify <evidence-file> [flags]

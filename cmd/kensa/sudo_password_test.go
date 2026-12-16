@@ -116,9 +116,10 @@ func TestResolveSudoPasswordFor_RequiresSudo(t *testing.T) {
 }
 
 // @spec cli-sudo-password-flag
-// @ac AC-08
+// @ac AC-11
 func TestBuildRollbackHostCfg_SudoPassword(t *testing.T) {
-	t.Run("cli-sudo-password-flag/AC-08", func(t *testing.T) {})
+	t.Log("// @spec cli-sudo-password-flag\n// @ac AC-11")
+	t.Setenv(sudoPasswordEnv, "")
 	newFS := func() *pflag.FlagSet {
 		fs := pflag.NewFlagSet("rollback", pflag.ContinueOnError)
 		registerStrictHostKeysFlag(fs)
@@ -142,9 +143,14 @@ func TestBuildRollbackHostCfg_SudoPassword(t *testing.T) {
 }
 
 // @spec cli-sudo-password-flag
-// @ac AC-08
+// @ac AC-09
 func TestInventorySudoPassword(t *testing.T) {
+	t.Log("// @spec cli-sudo-password-flag\n// @ac AC-09")
 	t.Setenv(sudoPasswordEnv, "fleetpw")
+	code, out, stderr := runCLIAll(t, "check", "--rules-dir", makeCoverageCorpus(t), "--inventory", t.TempDir()+"/absent.yml", "--sudo", "--sudo-password=inline-fixture")
+	if code != 2 || out != "" || !strings.Contains(stderr, "--sudo-password is not allowed with --inventory; set "+sudoPasswordEnv) || strings.Contains(stderr, "inline-fixture") {
+		t.Fatalf("expected inventory usage error directing callers to the environment without echoing the flag value (exit %d)", code)
+	}
 	if got := inventorySudoPassword(false); got != "" {
 		t.Errorf("inventory sudo password must be empty when sudo is off; got %q", got)
 	}

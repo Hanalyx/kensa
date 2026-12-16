@@ -9,6 +9,7 @@ import unittest
 import warnings
 import zipfile
 
+from candidate_checks import RPM_QUERY_FORMAT
 from artifact_inventory import sha
 from candidate_bundle import binding_for, matrix_evidence_paths, seal_bundle, unpack_verified_zip, verify_bundle
 from verify_candidate_artifacts import retain_matrix_evidence
@@ -82,9 +83,26 @@ class CandidateBundleTests(unittest.TestCase):
         self.write(old, {'binary_sha256': pin['binary_sha256'], 'runs': old_runs})
         self.summary['published_verifier_evidence_sha256'] = sha(old)
         self.write(self.results / 'artifact-matrix-summary.json', self.summary)
+        metadata = []
+        for name in names:
+            if name.startswith('kensa-rules_') or name.endswith('_with-rules.tar.gz'):
+                metadata.append(dict(artifact=name, corpus_files=100, corpus_version='0.13.0',
+                                     corpus_matches_candidate=True))
+                if name.endswith('.tar.gz'):
+                    metadata.append(dict(artifact=name, binary='kensa'))
+                continue
+            if not name.startswith('kensa_'):
+                continue
+            path = '/etc/sudoers.d/kensa-systemd-helper'
+            if name.endswith('.deb'):
+                metadata.append(dict(artifact=name, sudoers=dict(path=path, mode=0o440, uid=0, gid=0, conffile=True)))
+            if name.endswith('.rpm'):
+                query = dict(argv=['rpm', '-qp', '--queryformat', RPM_QUERY_FORMAT, name], exit=0,
+                             stdout=f'{path}\t{0o100440}\troot\troot\t1\n')
+                metadata.append(dict(artifact=name, sudoers_query=query))
         self.write(self.results / 'additional-controls/results.json',
                    {'status': 'passed', 'numeric_cli': ['synthetic'], 'independent_numeric': ['synthetic'],
-                    'artifact_metadata': ['synthetic']})
+                    'artifact_metadata': metadata})
         self.write(self.results / 'input-provenance.json', {'inputs': {'pins': {'legacy': pin}}})
         self.write(self.results / 'validation.json', {'status': 'passed', 'binding': self.binding, 'artifact_hashes': hashes})
         for name in ('artifact-matrix.log', 'artifact-controls.log'):(self.results / name).write_text('unit fixture\n')
@@ -297,6 +315,72 @@ class CandidateBundleTests(unittest.TestCase):
         self.unseal();self.mutate_published_record(lambda r: r['runs'][1]['argv'].__setitem__(2, '/other/v1-valid.json'))
         with self.assertRaisesRegex(ValueError, 'published verifier response binding'):seal_bundle(self.bundle)
 
+
+    def test_corpus_sealing_and_readback_require_all_four_extraction_records(self):
+        path = self.results / 'additional-controls/results.json'
+        data = json.loads(path.read_text())
+        rows = data['artifact_metadata']
+        self.assertEqual(sum('corpus_files' in row for row in rows), 4)
+        manifest_path = self.bundle / 'MANIFEST.json'
+        manifest = json.loads(manifest_path.read_text())
+        for index, original in enumerate(rows):
+            if 'corpus_files' not in original:
+                continue
+            others = rows[:index] + rows[index+1:]
+            variants = {'missing': others, 'duplicate': rows + [original],
+                        'unexpected': rows + [dict(original, artifact=self.names[0])]}
+            for key, value in [('artifact', '/foreign/' + original['artifact']),
+                               ('artifact', self.names[0]), ('corpus_version', self.version),
+                               ('corpus_version', '0.12.0'), ('corpus_files', 0), ('corpus_files', -1),
+                               ('corpus_files', True), ('corpus_files', 101), ('binary', 'kensa'),
+                               ('corpus_matches_candidate', False), ('corpus_matches_candidate', 1)]:
+                variants[(key, repr(value))] = others + [dict(original, **{key: value})]
+            for key in ('corpus_version', 'corpus_files', 'corpus_matches_candidate'):
+                variants['missing ' + key] = others + [{k: v for k, v in original.items() if k != key}]
+            for label, changed in variants.items():
+                with self.subTest(artifact=original['artifact'], change=label):
+                    self.write(path, dict(data, artifact_metadata=changed))
+                    self.unseal()
+                    with self.assertRaisesRegex(ValueError, 'corpus'):
+                        seal_bundle(self.bundle)
+                    # A self-consistent outer manifest must not mask a bad result.
+                    manifest['files'][str(path.relative_to(self.bundle))] = {
+                        'sha256': sha(path), 'bytes': path.stat().st_size}
+                    self.write(manifest_path, manifest)
+                    with self.assertRaisesRegex(ValueError, 'corpus'):
+                        verify_bundle(self.bundle, self.expected)
+
+    def test_missing_package_metadata(self):
+        self.unseal()
+        path = self.results / 'additional-controls/results.json'
+        data = json.loads(path.read_text())
+        data['artifact_metadata'] = [r for r in data['artifact_metadata'] if 'sudoers' not in r]
+        self.write(path, data)
+        with self.assertRaisesRegex(ValueError, 'package metadata'):
+            seal_bundle(self.bundle)
+
+    def test_incorrect_package_metadata(self):
+        self.unseal()
+        path = self.results / 'additional-controls/results.json'
+        data = json.loads(path.read_text())
+        deb = next(row['sudoers'] for row in data['artifact_metadata'] if 'sudoers' in row)
+        deb['mode'] = 0o640
+        self.write(path, data)
+        with self.assertRaisesRegex(ValueError, 'invalid DEB fragment evidence'):
+            seal_bundle(self.bundle)
+        deb['mode'] = 0o440
+        rpm = next(row['sudoers_query'] for row in data['artifact_metadata'] if 'sudoers_query' in row)
+        argv = rpm['argv']
+        for wrong in [argv[:3] + ['format', argv[-1]], argv[:-1] + ['extra', argv[-1]], argv[:3] + [argv[-1]]]:
+            rpm['argv'] = wrong
+            self.write(path, data)
+            with self.subTest(argv=wrong), self.assertRaisesRegex(ValueError, 'invalid RPM query evidence'):
+                seal_bundle(self.bundle)
+        rpm['argv'] = argv
+        rpm['argv'][-1] = 'another.rpm'
+        self.write(path, data)
+        with self.assertRaisesRegex(ValueError, 'invalid RPM query evidence'):
+            seal_bundle(self.bundle)
 
     def test_unsafe_zip_path(self):
         with zipfile.ZipFile(self.archive, 'a') as z:z.writestr('../outside', b'bad')

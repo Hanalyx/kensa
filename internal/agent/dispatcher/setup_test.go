@@ -285,9 +285,9 @@ func TestDefaultSSHCommand_SuppressesBanner(t *testing.T) {
 // placed in argv.
 //
 // @spec cli-sudo-password-flag
-// @ac AC-03
+// @ac AC-10
 func TestDefaultSSHCommand_SudoPasswordWrap(t *testing.T) {
-	t.Run("cli-sudo-password-flag/AC-03", func(t *testing.T) {})
+	t.Log("// @spec cli-sudo-password-flag\n// @ac AC-10")
 
 	// No password → `sudo -n`.
 	noPw := defaultSSHCommand(context.Background(), "/run/kensa-test.sock", "owadmin", "host-x", "/var/cache/kensa/agent-abc", true, "")
@@ -299,7 +299,7 @@ func TestDefaultSSHCommand_SudoPasswordWrap(t *testing.T) {
 	const pw = "s3cr3t-agent-pw"
 	withPw := defaultSSHCommand(context.Background(), "/run/kensa-test.sock", "owadmin", "host-x", "/var/cache/kensa/agent-abc", true, pw)
 	joined := strings.Join(withPw.Args, " ")
-	if !strings.Contains(joined, "sudo -S -p ''") {
+	if !strings.Contains(joined, "sudo -S -p ''") || strings.Contains(joined, "sudo -n") {
 		t.Errorf("password sudo spawn should use `sudo -S -p ''` (literal '' so the empty prompt survives the remote shell); got %q", joined)
 	}
 	for _, a := range withPw.Args {

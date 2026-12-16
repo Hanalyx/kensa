@@ -8,6 +8,7 @@ import stat
 import tomllib
 import zipfile
 
+from candidate_checks import RPM_QUERY_FORMAT, FRAGMENT, check_rpm_sudoers
 from artifact_inventory import sha, verify_checksum_inventory
 
 REQUIRED_RESULTS = {'artifact-manifest.json', 'artifact-matrix-summary.json',
@@ -141,6 +142,28 @@ def validate_matrix_records(results, artifacts, summary, payload_hashes, version
             require('unknown schema_version' in run['stderr'], 'published verifier v2 rejection mismatch')
 
 
+def validate_corpus_records(metadata, expected, binding):
+    """Check retained extraction results against the verified payload inventory."""
+    suffix = '-SNAPSHOT-' + binding['candidate_sha'][:7]
+    version = binding['snapshot_version'].removesuffix(suffix)
+    require(version and version + suffix == binding['snapshot_version'], 'invalid corpus snapshot binding')
+    names = {name for name in expected
+             if name.startswith('kensa-rules_') or name.endswith('_with-rules.tar.gz')}
+    fields = {'corpus_version', 'corpus_files', 'corpus_matches_candidate'}
+    records = [row for row in metadata if fields.intersection(row)
+               or (row['artifact'] in names and 'binary' not in row)]
+    require(len(records) == len(names) == 4 and {row['artifact'] for row in records} == names,
+            'missing, unexpected or duplicate corpus evidence')
+    counts = set()
+    for row in records:
+        count = row.get('corpus_files')
+        require('binary' not in row and row.get('corpus_version') == version
+                and row.get('corpus_matches_candidate') is True and type(count) is int and count > 0,
+                'invalid corpus evidence for ' + row['artifact'])
+        counts.add(count)
+    require(len(counts) == 1, 'inconsistent corpus file counts')
+
+
 def validate_results(root, binding):
     results = root / 'results'
     require(all((results / name).is_file() for name in REQUIRED_RESULTS), 'missing verification results')
@@ -172,6 +195,22 @@ def validate_results(root, binding):
     controls = json.loads((results / 'additional-controls/results.json').read_text())
     require(controls['status'] == 'passed' and controls['numeric_cli'] and
             controls['independent_numeric'] and controls['artifact_metadata'], 'missing numeric/metadata evidence')
+
+    validate_corpus_records(controls['artifact_metadata'], expected, binding)
+    packages = {name for name in cli_names if name.endswith(('.rpm', '.deb'))}
+    records = [row for row in controls['artifact_metadata'] if row['artifact'] in packages and 'binary' not in row]
+    require(len(records) == len(packages) == 4 and {row['artifact'] for row in records} == packages,
+            'missing or duplicate package metadata')
+    for row in records:
+        if row['artifact'].endswith('.deb'):
+            require(row.get('sudoers') == dict(path=FRAGMENT, mode=0o440, uid=0, gid=0, conffile=True),
+                    'invalid DEB fragment evidence')
+        else:
+            query = row['sudoers_query']
+            require(query['exit'] == 0 and len(query['argv']) == 5
+                    and query['argv'][:4] == ['rpm', '-qp', '--queryformat', RPM_QUERY_FORMAT]
+                    and Path(query['argv'][-1]).name == row['artifact'], 'invalid RPM query evidence')
+            check_rpm_sudoers(query['stdout'])
 
 
 def seal_bundle(root):

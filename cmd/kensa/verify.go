@@ -103,11 +103,9 @@ func runVerify(args []string) error {
 		return WrapUsageError("read envelope", err)
 	}
 
-	// Unsigned-by-design records: an errored or recovered transaction is
-	// recorded in the log for audit but is NOT signed (engine-transaction
-	// C-06). Report that honestly instead of the generic "empty
-	// signing_key_id" path, so an operator is told why there is nothing to
-	// verify rather than being left to infer tampering.
+	// An unsigned error or recovery record has no signature to check.
+	// The decision alone does not identify unsigned records. Recovery and
+	// replacement error envelopes can also carry valid signatures.
 	if len(envelope.Signature) == 0 &&
 		(envelope.Decision == api.StatusErrored || envelope.Decision == api.StatusRecovered) {
 		return fmt.Errorf(
@@ -324,7 +322,11 @@ requires --accept-legacy-v1 and always warns on stderr, even under --quiet:
 JSON valid describes cryptographic validity; accepted describes CLI policy.
 rollback_results_authenticated is true only for a verified v2 record.
 Upgrade verifiers before producers: older verifiers reject v2. New
-production envelopes use v2, including paths that remain unsigned.
+production envelopes use v2. Kensa signs committed remediation records.
+Stored scan records are unsigned. An early failure before apply
+or a signing failure can leave an unsigned error record. Recovery and
+error records can also be signed. Check the signature and acceptance
+policy even when the transaction status looks familiar.
 Keep historical evidence unchanged. A signature does not prove restoration.
 
 CRITICAL FAILURE MODES (exit 1, not 2):

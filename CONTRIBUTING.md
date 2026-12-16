@@ -22,7 +22,8 @@ safe-harbor terms.
 make build           # canonical build of all five binaries into bin/
 make test            # build first, then unit tests; live tests skip without opt-in
 golangci-lint run     # lint (CI pins the version)
-make spec-sync        # spec + coverage gate (see "Spec before code")
+make spec-sync        # check spec structure and test annotations
+make spec-coverage-loopback  # full strict coverage gate on Linux with Docker
 ```
 
 `make test` runs `make build` first so subprocess tests use a freshly built
@@ -109,9 +110,11 @@ tests enforce it; the code satisfies the tests.
 the code diverges from the spec, fix the code. If the spec is wrong, update the
 spec first, and that needs approval before the implementation changes.
 
-Run `make spec-sync` before every PR. A PR that reduces spec coverage below its
-tier threshold blocks at CI. A new test must carry its `@spec`/`@ac` annotations,
-or the coverage gate fails.
+Run `make spec-sync` before every PR. CI requires 100% acceptance criterion
+coverage for each spec in all three tiers. Annotate tests with `@spec` and
+`@ac`. To reproduce the coverage gate, run `make spec-coverage-loopback`.
+The offline target `make spec-coverage-strict` leaves live parity and ACL
+criteria uncovered.
 
 ## Two-reviewer review for rollback handlers
 

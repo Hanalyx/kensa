@@ -1,6 +1,6 @@
 spec:
     id: pkg-corpus-identity
-    version: 0.4.0
+    version: 0.5.0
     status: draft
     tier: 2
 
@@ -202,11 +202,22 @@ spec:
           type: technical
           enforcement: error
 
+        - id: C-12
+          description: |
+              Release snapshot verification must check real extracted
+              kensa-rules RPM and DEB markers under /usr/share/kensa/rules
+              and the with-rules tarball marker under rules/ against VERSION.
+              Reader fixtures alone cannot satisfy release acceptance.
+          type: technical
+          enforcement: error
+
     acceptance_criteria:
         - id: AC-01
           description: |
               On a packaged install the result reports the kensa-rules
               package version and states that it is declared.
+          inputs: {fixture: "packaged directory with marker"}
+          expected_output: {result: "declared package version"}
           references_constraints: [C-01, C-06]
           priority: critical
 
@@ -215,6 +226,8 @@ spec:
               On a source checkout with no marker the result reports an
               empty version, a non-empty digest, and states that the digest
               is computed. It does not error.
+          inputs: {fixture: "rule directory without marker"}
+          expected_output: {result: "computed digest and empty version"}
           references_constraints: [C-05, C-04]
           priority: critical
 
@@ -224,6 +237,8 @@ spec:
               resolution yields no corpus directory. The result says so
               rather than reporting an empty digest as though the corpus
               were empty.
+          inputs: {fixture: "positional paths only"}
+          expected_output: {result: "no corpus directory"}
           references_constraints: [C-01]
           priority: high
 
@@ -231,6 +246,8 @@ spec:
           description: |
               The digest is stable across repeated reads of an unchanged
               corpus, and changes when any rule file's content changes.
+          inputs: {fixture: "unchanged directory then changed rule bytes"}
+          expected_output: {result: "stable then changed digest"}
           references_constraints: [C-02]
           priority: critical
 
@@ -239,6 +256,8 @@ spec:
               The digest changes when a rule file is renamed or moved
               between category directories, with its content unchanged.
               This is the case a content-only digest misses.
+          inputs: {fixture: "unchanged rule moved between directories"}
+          expected_output: {result: "changed digest"}
           references_constraints: [C-02]
           priority: critical
 
@@ -248,18 +267,19 @@ spec:
               the corpus directory, including the version marker itself. A
               corpus with a marker and the same corpus without one digest
               identically.
+          inputs: {fixture: "add marker or other non-rule file"}
+          expected_output: {result: "unchanged digest"}
           references_constraints: [C-03]
           priority: critical
 
         - id: AC-07
           description: |
-              A built rpm and a built deb both carry the marker at
-              /usr/share/kensa/rules, equal to VERSION, and the with-rules
-              tarball carries it at rules/. Checked against extracted
-              artifacts, not against the packaging config or the staged
-              tree: scripts/artifact_controls.py checks each extracted
-              payload in the release snapshot job.
-          references_constraints: [C-06, C-07]
+              Test the release reader on all three extracted layouts with
+              matching, missing and mismatched markers. The separate C-12
+              release gate requires the built payloads.
+          inputs: {fixture: "RPM, DEB and with-rules extraction layouts with matching, missing and wrong markers"}
+          expected_output: {result: "reader accepts only the matching marker and VERSION"}
+          references_constraints: [C-06, C-07, C-12]
           priority: high
 
         - id: AC-08
@@ -269,6 +289,8 @@ spec:
               through the embedded corpus, and the module cache directory
               holds the marker file byte for byte, so a consumer that
               copies the corpus out of the cache receives it.
+          inputs: {fixture: "module consumer in isolated cache"}
+          expected_output: {result: "embedded and cached marker match source"}
           references_constraints: [C-06]
           priority: critical
 
@@ -282,12 +304,16 @@ spec:
               fails. For values of printable ASCII and whitespace, the gate
               passes exactly when DescribeCorpus reads a marker equal to
               VERSION.
+          inputs: {fixture: "mismatched versions, internal and surrounding whitespace, invalid bytes"}
+          expected_output: {result: "accept matching values with surrounding whitespace only"}
           references_constraints: [C-08]
           priority: high
 
         - id: AC-10
           description: |
               The public api/ surface is unchanged by this feature.
+          inputs: {fixture: "public api source against feature baseline"}
+          expected_output: {result: "no public surface change"}
           references_constraints: [C-09]
           priority: critical
 
@@ -297,6 +323,8 @@ spec:
               Digest and Source as DescribeCorpus over the same corpus on
               disk, and the embedded corpus digests the same as the rule
               files it was built from. A nil tree is an error.
+          inputs: {fixture: "directory, embedded tree and nil FS"}
+          expected_output: {result: "equal identity for equivalent trees and error for nil"}
           references_constraints: [C-02, C-03]
           priority: high
 
@@ -305,6 +333,8 @@ spec:
               For one directory, LoadRules loads one more rule when an
               extra rule path is passed, and DescribeCorpus returns the
               same result with and without that path.
+          inputs: {fixture: "directory with optional additional rule path"}
+          expected_output: {result: "one more rule and unchanged identity"}
           references_constraints: [C-10]
           priority: high
 
@@ -313,7 +343,9 @@ spec:
               The staged tree that both packages install carries the
               marker, and DescribeCorpus reports it as declared at
               VERSION. This checks staging, not the built artifacts
-              (AC-07).
+              (C-12).
+          inputs: {fixture: "staged rules directory"}
+          expected_output: {result: "declared VERSION"}
           references_constraints: [C-06, C-07]
           priority: medium
 
@@ -323,6 +355,8 @@ spec:
               without rule paths, and so is the same tree through
               DescribeCorpusFS. LoadRules refuses that directory alone and
               loads the rule path when one is passed.
+          inputs: {fixture: "marker-only directory and optional rule path"}
+          expected_output: {result: "identity error and load only explicit rule"}
           references_constraints: [C-11]
           priority: high
 
@@ -332,6 +366,8 @@ spec:
               DescribeCorpus and for LoadRules. With the trailing slash,
               DescribeCorpus returns the same result as DescribeCorpusFS
               over the link and as DescribeCorpus over the target.
+          inputs: {fixture: "symlinked directory with and without trailing slash"}
+          expected_output: {result: "target identity with slash and error without"}
           references_constraints: [C-11]
           priority: high
 

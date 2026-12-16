@@ -8,6 +8,8 @@ import (
 	"context"
 	"strings"
 	"testing"
+
+	"github.com/Hanalyx/kensa/api"
 )
 
 // @spec cli-sudo-password-flag
@@ -94,7 +96,7 @@ func TestSudoPasswordRejected(t *testing.T) {
 // @spec cli-sudo-password-flag
 // @ac AC-05
 func TestConnect_SudoPasswordRequiresSudo(t *testing.T) {
-	t.Run("cli-sudo-password-flag/AC-05", func(t *testing.T) {})
+	t.Log("// @spec cli-sudo-password-flag\n// @ac AC-05")
 	// The guard fires before any connection attempt, so this is a
 	// pure unit check with no network.
 	_, err := Connect(context.Background(), Config{
@@ -107,5 +109,19 @@ func TestConnect_SudoPasswordRequiresSudo(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "SudoPassword set without Sudo") {
 		t.Errorf("error should explain the Sudo dependency; got %v", err)
+	}
+}
+
+// The factory must forward the value to Connect's preflight guard, even
+// when the caller forgot to enable sudo. No executable is available here.
+//
+// @spec cli-sudo-password-flag
+// @ac AC-04
+func TestFactoryForwardsSudoPassword(t *testing.T) {
+	t.Log("// @spec cli-sudo-password-flag\n// @ac AC-04")
+	t.Setenv("PATH", t.TempDir())
+	_, err := (Factory{}).Connect(t.Context(), api.HostConfig{Hostname: "unused.invalid", SudoPassword: "test-only"})
+	if err == nil || !strings.Contains(err.Error(), "SudoPassword set without Sudo") {
+		t.Fatalf("factory did not reach the sudo configuration guard: %v", err)
 	}
 }

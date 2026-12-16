@@ -129,6 +129,15 @@ spec:
               operator-facing limit.
           type: security
           enforcement: error
+        - id: C-07
+          description: |
+              Release gate. Before signing, release-evidence verifies the
+              release-snapshot bundle for the same main commit, including
+              DEB and RPM fragment records for amd64 and arm64.
+
+              The built rpm AND deb ship /etc/sudoers.d/kensa-systemd-helper at mode 0440 owned by root:root and flagged as a config/conffile. Verified in CI's release-snapshot job by extracting the artifacts (dpkg-deb / rpm), NOT by the Go test suite.
+          type: business
+          enforcement: error
 
     acceptance_criteria:
         - id: AC-01
@@ -137,35 +146,55 @@ spec:
               contains the exact rule
               "%kensa ALL=(root) NOPASSWD: /usr/libexec/kensa-systemd-helper"
               and no other runnable sudoers rule.
+          inputs: {file: packaging/sudoers-kensa-systemd-helper}
+          expected_output: {runnable_rules: 1, group: '%kensa', run_as: root, command: /usr/libexec/kensa-systemd-helper}
           references_constraints: [C-01]
           priority: critical
         - id: AC-02
           description: The sudoers fragment passes `visudo -c -f` syntax validation (skipped only when visudo is unavailable on the test host).
+          inputs: {argv: [visudo, -c, -f, packaging/sudoers-kensa-systemd-helper]}
+          expected_output: {exit: 0, skip_only: visudo-unavailable}
           references_constraints: [C-01, C-02]
           priority: high
         - id: AC-03
           description: With no kensa line in the GROUP_FILE (local group absent), postinst invokes groupadd with "--system kensa" exactly once and exits 0.
+          inputs: {GROUP_FILE: local-kensa-absent}
+          expected_output: {groupadd: [--system, kensa], calls: 1, exit: 0}
           references_constraints: [C-03]
           priority: critical
         - id: AC-04
           description: With a kensa line present in the GROUP_FILE (local group present), postinst does NOT invoke groupadd and exits 0 — idempotent.
+          inputs: {GROUP_FILE: local-kensa-present}
+          expected_output: {groupadd_calls: 0, exit: 0}
           references_constraints: [C-03]
           priority: critical
         - id: AC-05
           description: The postinst script source references no user-to-group tool (usermod, gpasswd, adduser) and no `-aG` flag — verified by grep of the script text — so install never adds a member.
+          inputs: {script: packaging/postinst.sh, forbidden: [usermod, gpasswd, adduser, -aG]}
+          expected_output: {matches: 0}
           references_constraints: [C-04]
           priority: critical
         - id: AC-06
           description: The postinst script source references no network-fetching tool (curl, wget, nc, ssh, git, dnf, apt) in any non-comment line — verified by grep.
+          inputs: {script: packaging/postinst.sh, forbidden: [curl, wget, nc, ssh, git, dnf, apt]}
+          expected_output: {noncomment_matches: 0}
           references_constraints: [C-05]
           priority: high
         - id: AC-07
           description: When the local GROUP_FILE has no kensa line but a same-named group could exist remotely (the LDAP/NIS/SSSD case), postinst still invokes groupadd "--system kensa" — i.e. it does not defer to a remote group. Verified with a GROUP_FILE that omits kensa.
+          inputs: {GROUP_FILE: local-kensa-absent, directory_group: kensa}
+          expected_output: {groupadd: [--system, kensa], calls: 1, exit: 0}
           references_constraints: [C-06]
           priority: critical
         - id: AC-08
-          description: The built rpm AND deb ship /etc/sudoers.d/kensa-systemd-helper at mode 0440 owned by root:root and flagged as a config/conffile. Verified in CI's release-snapshot job by extracting the artifacts (dpkg-deb / rpm), NOT by the Go test suite.
-          references_constraints: [C-02]
+          description: |
+              Before merge, check the package recipe and exercise the production
+              DEB and RPM metadata readers with synthetic records. Require one
+              regular root-owned config fragment with group root and mode 0440.
+              C-07 retains the independent built-package requirement.
+          inputs: {recipe: .goreleaser.yaml, streams: [deb-files, deb-control, rpm-query], variants: [valid, missing, duplicate, symlink, wrong-mode, wrong-owner, wrong-group, non-config]}
+          expected_output: {path: /etc/sudoers.d/kensa-systemd-helper, mode: '0440', owner: root, group: root, config: true, accepted_variants: [valid]}
+          references_constraints: [C-02, C-07]
           priority: high
 
     depends_on: []

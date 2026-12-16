@@ -1,6 +1,6 @@
 spec:
     id: cli-framework-coverage
-    version: 0.1.0
+    version: 0.2.0
     status: draft
     tier: 3
 
@@ -8,321 +8,237 @@ spec:
         system: kensa
         feature: cli-framework-coverage
         description: |
+            C-045 introduced framework reports during the C-044 alias period.
+            On 2026-09-08 cli-coverage-command-finalization superseded the
+            conditional dispatch, mandatory directory for all frameworks,
+            repurpose warnings and alias help in C-01, C-02, C-08 and C-09.
+            AC-03, AC-06, AC-11 and AC-12 now check the finalized behavior.
+            The computation and report semantics remain draft.
 
-            PARTIALLY SUPERSEDED, 2026-09-08, by the approved specification
-            cli-coverage-command-finalization. Exactly these clauses no longer
-            describe the runtime:
-
-              - scope bullet "cmd/kensa/main.go dispatch: hasFrameworkFlag
-                pre-check; routes to runCoverageReport when --framework is on
-                argv" — every coverage invocation now routes to the report.
-              - scope bullet "--rules-dir REQUIRED for the new path" —
-                --rules-dir is conditional; a framework with an embedded
-                objective catalog does not need it.
-              - scope bullet "Suppress C-044 repurpose warning when --framework
-                is on argv" — no warning exists on any path.
-              - C-01, insofar as it requires both flags unconditionally.
-              - C-02, the repurpose-warning rule.
-              - C-08 and C-09, the warning and alias-help rules.
-              - AC-03, whose missing-rules-dir statement is unqualified.
-              - AC-06, AC-11 and AC-12, the expired warning and alias behavior.
-
-            Their replacements are cli-coverage-command-finalization AC-01
-            (dispatch), AC-02 (one help surface), AC-04 (the conditional rules
-            directory, both directions) and AC-06 (the removed warning).
-
-            Everything else here — the computation, the report shape, the
-            determinism and output requirements — remains DRAFT and is NOT
-            approved by that specification.
-
-            CLI Phase 4 deliverable C-045. Repurposes the
-            `kensa coverage` name (whose previous mechanism-
-            listing semantics moved to `kensa mechanisms`
-            in C-044) for framework control coverage
-            reporting. Today the new behavior is opt-in via
-            `--framework`; without it `kensa coverage`
-            remains the C-044 deprecation alias and emits
-            the repurpose warning. In v0.2 the no-flag case
-            will flip too, completing the rename promised
-            in C-044's CHANGELOG.
-
-            Coverage means: for a given framework (e.g.
-            `cis_rhel9`), enumerate the distinct controls
-            referenced by rules in the corpus and the rules
-            that map to each. The output is operator-
-            auditable proof of "which controls do my rules
-            cover" — the input to compliance dashboards
-            without requiring a database round-trip.
-
-            **Denominator policy.** A "212 / 318 covered
-            (66.7%)" reading would require an external
-            control catalog (CIS publishes RHEL9
-            benchmarks; NIST 800-53 has a defined set;
-            STIG has STIG-IDs). kensa has no such
-            catalog at v1.0. C-045 ships numerator-only
-            (controls mapped + per-control rules); the
-            denominator-percentage form is a future
-            deliverable that needs a catalog data source.
-            The text and JSON outputs are designed to be
-            forward-compatible: adding `controls_total`
-            later is additive.
-
-            **Why `--framework` is required (no default).**
-            Aggregating across frameworks would mix CIS
-            decimal IDs (5.1.12), NIST AC-codes (AC-1),
-            and STIG V-IDs (V-257974) in one column. The
-            output would be unreadable. Forcing the
-            operator to pick a framework keeps each report
-            single-axis and machine-parseable.
+            AC-09 originally described a 540-rule release snapshot on one
+            workstation. The same check now uses the repository corpus and
+            compares the built CLI report with its current rule files.
+            Git revision 4b63e62a retains the original 0.1.0 criteria.
 
     objective:
         summary: |
-            Add internal/coverage/ package with
-            ComputeReport (rules → CoverageReport)
-            and CoverageReport / ControlCoverage types.
-            Wire `kensa coverage --framework FRAMEWORK
-            --rules-dir DIR` dispatch in cmd/kensa/main.go:
-            when --framework is set, runCoverageReport
-            handles it; otherwise falls through to the
-            C-044 deprecation alias path. Text output
-            sorted by control_id natural-order; JSON
-            output via the existing -o json mechanism.
+            Report which controls a single framework's rules reference.
+            Corpus reports give a numerator. A framework with a bundled
+            objective catalog can also report a denominator.
         scope:
             includes:
-                - "internal/coverage/coverage.go: CoverageReport / ControlCoverage / ComputeReport"
-                - "cmd/kensa/coverage_report.go: runCoverageReport + writeCoverageText"
-                - "cmd/kensa/main.go dispatch: hasFrameworkFlag pre-check; routes to runCoverageReport when --framework is on argv"
-                - "Validation: --framework required for the new path; empty/unknown framework rejected with usage error listing available IDs"
-                - "Text output: header + 'controls mapped: N' + per-control table (control_id | rule_count | rules)"
-                - "JSON output: -o json or -f json emits structured CoverageReport"
-                - "--rules-dir REQUIRED for the new path (no default rule-dir bundled in binary; M7 follow-up)"
-                - "Suppress C-044 repurpose warning when --framework is on argv (operator already using new behavior)"
+                - "Framework selection and conditional corpus loading"
+                - "Deterministic control and rule counts, text and JSON reports"
+                - "Usage errors and help"
             excludes:
-                - "Denominator-based coverage % (212/318): out of scope; needs external control catalog"
-                - "Multi-framework aggregate output: out of scope; would mix incompatible ID shapes"
-                - "Control-name lookup (CIS title for 5.1.12): out of scope; corpus references carry IDs only"
-                - "Per-control compliance status (passed/failed counts): out of scope; this is corpus coverage, not run results — that's `kensa history --aggregate by_framework_control`"
-                - "Adding --framework to `kensa mechanisms`: rejected as usage error; mechanisms is the listing surface, not the coverage surface"
+                - "Multi-framework aggregation and per-host compliance verdicts"
+                - "Objective catalog calculations, governed by cli-nist-800-171-denominator"
 
     constraints:
         - id: C-01
           description: |
-              `kensa coverage --framework FRAMEWORK` MUST
-              require both --framework AND --rules-dir.
-              Empty values rejected with usage error
-              listing available frameworks (when corpus
-              is loadable).
+              Require a framework. A corpus-based report needs a rules
+              directory. An embedded objective catalog works without one.
           type: business
           enforcement: error
         - id: C-02
-          description: |
-              When --framework is on argv, the C-044
-              repurpose warning MUST be suppressed —
-              the operator is already using the new
-              behavior, so warning them about a future
-              flip is noise.
+          description: "Successful coverage reports emit no transition warning."
           type: business
           enforcement: error
         - id: C-03
-          description: |
-              ComputeReport MUST be deterministic across
-              runs: ordered controls (by control_id
-              natural sort), ordered rule lists (by rule
-              ID), stable counts. Operators using the
-              JSON output for diff-based dashboards must
-              not see spurious changes.
+          description: "Sort controls by control ID and the rules under each control by rule ID."
           type: technical
           enforcement: error
         - id: C-04
-          description: |
-              Distinct (framework_id, control_id) pairs
-              counted exactly once even if multiple rules
-              map to the same control. The Rules slice
-              under each ControlCoverage lists every rule
-              that maps; ControlsMapped is the count of
-              distinct control_ids.
+          description: "Count each control once and include every distinct referencing rule under it."
           type: business
           enforcement: error
         - id: C-05
-          description: |
-              `kensa mechanisms --framework FOO` MUST be
-              rejected with a usage error pointing the
-              operator at `kensa coverage`. The
-              mechanisms surface is the listing
-              command, not the coverage command.
+          description: "Reject framework selection on mechanisms and direct callers to kensa coverage."
           type: business
           enforcement: error
         - id: C-06
-          description: |
-              JSON output shape MUST be forward-
-              compatible: adding `controls_total` (the
-              denominator catalog field, future
-              deliverable) MUST NOT break existing
-              consumers. Achieved by snake_case field
-              names and additive additions.
+          description: "Use stable snake_case JSON fields for the corpus report. Future extensions must be additive."
           type: technical
           enforcement: error
         - id: C-07
-          description: |
-              Text output labels MUST disambiguate
-              numerator-only semantics. "controls with
-              rules" not "controls mapped" (avoids
-              reading the numerator as a coverage %);
-              "rules referencing FRAMEWORK" not "rules
-              matching" (avoids reading "matching" as
-              "passed compliance"). Help text MUST
-              disclose the numerator-only nature
-              prominently.
+          description: "Explain numerator-only coverage in text and help. Distinguish rules referencing a framework from controls with rules."
           type: business
           enforcement: error
         - id: C-08
-          description: |
-              `kensa coverage --framework FOO --help`
-              MUST emit the C-044 repurpose warning to
-              stderr (operators reading docs are the
-              audience that most needs to see the
-              upcoming v0.2 flip). The warning suppresses
-              ONLY when --framework is set AND --help is
-              not — i.e., when actually running the
-              report.
+          description: "Help with a framework emits no repurpose warning and requires no corpus."
           type: business
           enforcement: error
         - id: C-09
-          description: |
-              `kensa coverage --help` (no --framework)
-              MUST advertise the v0.2 surface so
-              operators using the alias path can
-              discover the new --framework report
-              without already knowing about it.
+          description: "All coverage help forms describe the same report and flags."
           type: business
           enforcement: error
         - id: C-10
-          description: |
-              --format value MUST be validated against
-              {text, json}. Silently rendering text on
-              "yaml" / "JSON" / "" hides typos and
-              breaks operators who pipe to JSON-
-              expecting tools.
+          description: "Accept only text and json as format names."
           type: business
           enforcement: error
 
     acceptance_criteria:
         - id: AC-01
-          description: |
-              `kensa coverage --framework cis_rhel9
-              --rules-dir DIR` exits 0 and prints a
-              non-empty coverage report when DIR
-              contains rules with cis_rhel9 references.
-              Locked by TestComputeReport_Basic.
+          description: "Show a text report for a referenced CIS control."
+          inputs:
+              argv: [coverage, --framework, cis_rhel9, --rules-dir, DIR]
+              DIR: "Three rules, two citing CIS RHEL 9 section 5.1.12"
+          expected_output:
+              exit_code: 0
+              stderr: ""
+              stdout_contains: ["kensa coverage --framework cis_rhel9", "5.1.12"]
           references_constraints: [C-01, C-04]
           priority: critical
         - id: AC-02
-          description: |
-              Empty/unknown framework rejected with usage
-              error listing available frameworks. Locked
-              by TestRunCoverageReport_UnknownFramework.
+          description: "Reject an unknown framework and list available alternatives."
+          inputs:
+              argv: [coverage, --framework, bogus_v999, --rules-dir, DIR]
+              DIR: "Rules referencing cis_rhel9 and nist_800_53"
+          expected_output:
+              exit_code: 2
+              stdout: ""
+              stderr_contains: [bogus_v999, cis_rhel9, nist_800_53]
           references_constraints: [C-01]
           priority: critical
         - id: AC-03
-          description: |
-              Missing --rules-dir rejected as usage
-              error. Locked by
-              TestRunCoverageReport_MissingRulesDir.
+          description: "Require a directory only for frameworks read from the corpus."
+          inputs:
+              invocations: [[coverage, --framework, cis_rhel9], [coverage, --framework, nist_800_171, --format, json]]
+          expected_output:
+              cis_rhel9: {exit_code: 2, stdout: "", stderr_contains: [--rules-dir, required]}
+              nist_800_171: {exit_code: 0, stderr: "", framework: nist_800_171, revision: r2}
           references_constraints: [C-01]
           priority: high
         - id: AC-04
-          description: |
-              Output is deterministic — control IDs
-              sorted, rules per control sorted. Locked
-              by TestComputeReport_Deterministic.
+          description: "Return stable sorted controls and rule lists across repeated computations."
+          inputs:
+              framework: nist_800_53
+              rules: {z-rule: [AC-3, AC-1, AC-2], a-rule: [AC-1, AC-2], m-rule: [AC-1]}
+              repetitions: 3
+          expected_output:
+              control_ids: [AC-1, AC-2, AC-3]
+              ordered_rules: [[a-rule, m-rule, z-rule], [a-rule, z-rule], [z-rule]]
           references_constraints: [C-03]
           priority: high
         - id: AC-05
-          description: |
-              Distinct controls counted; multiple rules
-              mapping the same control deduplicate at
-              control level but list every rule. Locked
-              by TestComputeReport_DedupesControls.
+          description: "Count a shared control once and retain all its rules."
+          inputs:
+              framework: nist_800_53
+              rules: {r1: [AC-1], r2: [AC-1], r3: [AC-1]}
+          expected_output:
+              controls_mapped: 1
+              controls: [{control_id: AC-1, rule_count: 3, rules: [r1, r2, r3]}]
           references_constraints: [C-04]
           priority: critical
         - id: AC-06
-          description: |
-              C-044 repurpose warning suppressed when
-              --framework is set; emitted otherwise.
-              SUPERSEDED 2026-09-08: no warning exists on
-              any path, so nothing suppresses one. Both
-              tests were removed with the behavior. See
-              cli-coverage-command-finalization AC-06.
+          description: "Print the report without a transition warning in either format."
+          inputs:
+              argv: [coverage, --framework, cis_rhel9, --rules-dir, DIR, --format, FORMAT]
+              DIR: "Three rules, two citing section 5.1.12"
+              FORMAT: [text, json]
+              environment_unset: [KENSA_NO_REPURPOSE_WARNINGS]
+          expected_output:
+              every_exit_code: 0
+              every_stderr: ""
+              every_stdout_contains: [cis_rhel9, "5.1.12"]
           references_constraints: [C-02]
           priority: high
         - id: AC-07
-          description: |
-              `kensa mechanisms --framework foo` exits 2
-              with usage error pointing at
-              `kensa coverage`. Locked by
-              TestRunMechanisms_FrameworkRejected.
+          description: "Reject framework flags on the mechanism listing."
+          inputs:
+              argv: [mechanisms, --framework, cis_rhel9]
+          expected_output:
+              exit_code: 2
+              stdout: ""
+              stderr_contains: [--framework, kensa coverage]
           references_constraints: [C-05]
           priority: high
         - id: AC-08
-          description: |
-              JSON output via -o json emits a parseable
-              CoverageReport with snake_case fields.
-              Locked by
-              TestRunCoverageReport_JSONShape.
+          description: "Produce machine-readable JSON with snake_case keys."
+          inputs:
+              argv: [coverage, --framework, nist_800_53, --rules-dir, DIR, --format, json]
+              DIR: "Three rules, rule-a cites AC-1 and rule-c cites AC-2"
+          expected_output:
+              exit_code: 0
+              stderr: ""
+              json: {framework: nist_800_53, rules_scanned: 3, rules_matching: 2, controls_mapped: 2}
+              control_ids: [AC-1, AC-2]
+              control_fields: [control_id, rule_count, rules]
           references_constraints: [C-06]
           priority: high
         - id: AC-09
-          description: |
-              Live verification: `bin/kensa coverage
-              --framework cis_rhel9 --rules-dir
-              /home/rracine/hanalyx/kensa/rules` produces
-              a coverage report against the 540-rule
-              corpus. Verified during the C-045 merge
-              workflow.
+          description: "Check the built CLI against the current repository corpus."
+          inputs:
+              argv: [coverage, --framework, cis_rhel9, --rules-dir, rules, --format, json]
+              rules: "All repository .yml rule files, including nested directories"
+          expected_output:
+              exit_code: 0
+              stderr: ""
+              framework: cis_rhel9
+              rules_scanned: "Number of .yml rule files"
+              rules_matching: "Distinct rule IDs with a CIS RHEL 9 section"
+              controls: "Every CIS RHEL 9 section and its complete sorted list of referencing rule IDs"
           references_constraints: [C-01, C-04]
           priority: critical
         - id: AC-10
-          description: |
-              Text output uses "controls with rules"
-              and "rules referencing FRAMEWORK"; help
-              and text both disclose "numerator only".
-              Locked by TestRunCoverageReport_Basic.
+          description: "Disclose numerator-only semantics in text and help."
+          inputs:
+              invocations: [[coverage, --framework, cis_rhel9, --rules-dir, DIR], [coverage, --help]]
+              DIR: "Three rules, two citing the same CIS RHEL 9 section"
+          expected_output:
+              every_exit_code: 0
+              every_stderr: ""
+              report_contains: ["rules referencing cis_rhel9: 2", "controls with rules:       1", "numerator only"]
+              help_contains_case_insensitive: "numerator only"
           references_constraints: [C-07]
           priority: high
         - id: AC-11
-          description: |
-              `kensa coverage --framework FOO --help`
-              emits the C-044 repurpose warning to
-              stderr; running the report (no --help)
-              suppresses it. SUPERSEDED 2026-09-08: no
-              warning is emitted on any path. Both tests
-              were removed with the behavior. See
-              cli-coverage-command-finalization AC-02
-              and AC-06.
+          description: "Request framework help without a directory or transition warning."
+          inputs:
+              invocations: [[coverage, --framework, cis_rhel9, --help], [coverage, --framework, cis_rhel9, -h]]
+          expected_output:
+              every_exit_code: 0
+              every_stderr: ""
+              every_stdout_contains: ["Usage: kensa coverage", --framework, --rules-dir]
           references_constraints: [C-08]
           priority: high
         - id: AC-12
-          description: |
-              `kensa coverage --help` (no --framework)
-              advertises the new --framework surface.
-              SUPERSEDED 2026-09-08: there is one help
-              surface and no alias to advertise past. Its
-              test was removed with the behavior. See
-              cli-coverage-command-finalization AC-02.
+          description: "Expose a single help surface regardless of framework selection."
+          inputs:
+              invocations: [[coverage, --help], [coverage, -h], [coverage, --framework, cis_rhel9, --help]]
+          expected_output:
+              every_exit_code: 0
+              every_stderr: ""
+              stdout_across_invocations: byte-identical
+              flags: [--format, --framework, --from-scan, --full, --help, --quiet, --rules-dir]
+              stdout_excludes: ["Registered mechanisms", "alias for", "v0.2"]
           references_constraints: [C-09]
           priority: medium
         - id: AC-13
-          description: |
-              `kensa coverage --framework cis_rhel9
-              --rules-dir DIR --format yaml` exits 2.
-              Locked by TestRunCoverageReport_BadFormat.
+          description: "Reject an invalid output format before printing a report."
+          inputs:
+              argv: [coverage, --framework, cis_rhel9, --rules-dir, DIR, --format, FORMAT]
+              DIR: "Three rules with CIS RHEL 9 references"
+              FORMAT: [yaml, JSON, ""]
+          expected_output:
+              every_exit_code: 2
+              every_stdout: ""
+              every_stderr_contains: [--format, text, json]
           references_constraints: [C-10]
           priority: medium
         - id: AC-14
-          description: |
-              `--full` lists all rule IDs per control
-              (no truncation footer). Locked by
-              TestRunCoverageReport_FullFlag.
+          description: "Show all rule IDs with --full and truncate the default listing after three."
+          inputs:
+              argv: [coverage, --framework, cis_rhel9, --rules-dir, DIR]
+              DIR: "Four rules named rule-a through rule-d cite section 5.1.12"
+              variants: [[], [--full]]
+          expected_output:
+              every_exit_code: 0
+              every_stderr: ""
+              default_contains: "rule-a, rule-b, rule-c, +1 more"
+              full_contains: "rule-a, rule-b, rule-c, rule-d"
+              full_excludes: ["+1 more", "truncated"]
           references_constraints: [C-04]
           priority: low
 

@@ -71,29 +71,26 @@ references:
 
 // @spec cli-framework-coverage
 // @ac AC-01
+// @ac AC-10
 func TestRunCoverageReport_Basic(t *testing.T) {
-	t.Run("cli-framework-coverage/AC-01", func(t *testing.T) {})
 	dir := makeCoverageCorpus(t)
-	stdout, _ := captureRunCLI(
-		[]string{"coverage", "--framework", "cis_rhel9", "--rules-dir", dir},
-		t,
-	)
-	if !strings.Contains(stdout, "kensa coverage --framework cis_rhel9") {
-		t.Errorf("missing header in stdout:\n%s", stdout)
-	}
-	// Reworded label per peer review: "controls with rules" not
-	// "controls mapped" (avoids reading a numerator as a coverage %).
-	if !strings.Contains(stdout, "controls with rules:       1") {
-		t.Errorf("expected 'controls with rules: 1'; got:\n%s", stdout)
-	}
-	if !strings.Contains(stdout, "5.1.12") {
-		t.Errorf("expected control 5.1.12 in output:\n%s", stdout)
-	}
-	// "numerator only" disclaimer must appear so operators don't
-	// misread the count as a percentage denominator.
-	if !strings.Contains(stdout, "numerator only") {
-		t.Errorf("expected 'numerator only' disclaimer; got:\n%s", stdout)
-	}
+	code, stdout, stderr := runCLIAll(t, "coverage", "--framework", "cis_rhel9", "--rules-dir", dir)
+	t.Run("cli-framework-coverage/AC-01", func(t *testing.T) {
+		if code != 0 || stderr != "" || !strings.Contains(stdout, "kensa coverage --framework cis_rhel9") || !strings.Contains(stdout, "5.1.12") {
+			t.Fatalf("expected cis_rhel9 report with control 5.1.12, exit %d, stdout %q, stderr %q", code, stdout, stderr)
+		}
+	})
+	t.Run("cli-framework-coverage/AC-10", func(t *testing.T) {
+		for _, want := range []string{"rules referencing cis_rhel9: 2", "controls with rules:       1", "numerator only"} {
+			if !strings.Contains(stdout, want) {
+				t.Errorf("report missing %q: %s", want, stdout)
+			}
+		}
+		code, help, stderr := runCLIAll(t, "coverage", "--help")
+		if code != 0 || stderr != "" || !strings.Contains(strings.ToLower(help), "numerator only") {
+			t.Fatalf("expected numerator-only disclaimer in help, exit %d, stdout %q, stderr %q", code, help, stderr)
+		}
+	})
 }
 
 // TestRunCoverageReport_UnknownFramework locks AC-02. The error
@@ -102,19 +99,19 @@ func TestRunCoverageReport_Basic(t *testing.T) {
 // @spec cli-framework-coverage
 // @ac AC-02
 func TestRunCoverageReport_UnknownFramework(t *testing.T) {
-	t.Run("cli-framework-coverage/AC-02", func(t *testing.T) {})
+	t.Log("// @spec cli-framework-coverage\n// @ac AC-02")
 	dir := makeCoverageCorpus(t)
-	_, stderr := captureRunCLI(
-		[]string{"coverage", "--framework", "bogus_v999", "--rules-dir", dir},
-		t,
-	)
+	exit, stdout, stderr := runCov(t, "coverage", "--framework", "bogus_v999", "--rules-dir", dir)
+	if stdout != "" {
+		t.Errorf("unexpected report %q", stdout)
+	}
 	if !strings.Contains(stderr, "cis_rhel9") || !strings.Contains(stderr, "nist_800_53") {
 		t.Errorf("error message should list available frameworks; got:\n%s", stderr)
 	}
 	if !strings.Contains(stderr, "bogus_v999") {
 		t.Errorf("error message should echo the bad framework; got:\n%s", stderr)
 	}
-	exit := runCLI([]string{"coverage", "--framework", "bogus_v999", "--rules-dir", dir})
+
 	if exit != 2 {
 		t.Errorf("unknown framework should exit 2; got %d", exit)
 	}
@@ -126,51 +123,67 @@ func TestRunCoverageReport_UnknownFramework(t *testing.T) {
 // @spec cli-framework-coverage
 // @ac AC-13
 func TestRunCoverageReport_BadFormat(t *testing.T) {
-	t.Run("cli-framework-coverage/AC-13", func(t *testing.T) {})
+	t.Log("// @spec cli-framework-coverage\n// @ac AC-13")
 	dir := makeCoverageCorpus(t)
-	exit := runCLI([]string{"coverage", "--framework", "cis_rhel9", "--rules-dir", dir, "--format", "yaml"})
-	if exit != 2 {
-		t.Errorf("unknown --format should exit 2; got %d", exit)
+	for _, format := range []string{"yaml", "JSON", ""} {
+		code, out, stderr := runCov(t, "coverage", "--framework", "cis_rhel9", "--rules-dir", dir, "--format", format)
+		if code != 2 || out != "" || !strings.Contains(stderr, "--format") || !strings.Contains(stderr, "'text' or 'json'") {
+			t.Errorf("format %q: exit=%d stdout=%q stderr=%q", format, code, out, stderr)
+		}
 	}
 }
 
-// TestRunCoverageReport_FullFlag locks the --full audit-mode
-// escape hatch — without --full, rule IDs truncate to 3 + "+N
-// more"; with --full, all IDs render.
 // @spec cli-framework-coverage
 // @ac AC-14
 func TestRunCoverageReport_FullFlag(t *testing.T) {
-	t.Run("cli-framework-coverage/AC-14", func(t *testing.T) {})
+	t.Log("// @spec cli-framework-coverage\n// @ac AC-14")
 	dir := makeCoverageCorpus(t)
-	// Default: rule-a + rule-b both map cis_rhel9 5.1.12; only 2
-	// rules so no truncation either way. Use nist_800_53 with
-	// rule-a + rule-c (2 rules, no truncation either) — neither
-	// dimension exercises >3 rules in our minimal corpus. So
-	// this test asserts only that --full doesn't break the
-	// happy path; the truncate-with-+N path is unit-tested in
-	// internal/coverage indirectly via Rules sort order.
-	stdout, _ := captureRunCLI(
-		[]string{"coverage", "--framework", "cis_rhel9", "--rules-dir", dir, "--full"},
-		t,
-	)
-	if !strings.Contains(stdout, "rule-a") || !strings.Contains(stdout, "rule-b") {
-		t.Errorf("--full should list all rule IDs; got:\n%s", stdout)
+	rule, err := os.ReadFile(filepath.Join(dir, "rule-b.yml"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if strings.Contains(stdout, "+0 more") || strings.Contains(stdout, "truncated") {
-		t.Errorf("--full should NOT print the truncation footer; got:\n%s", stdout)
+	for _, id := range []string{"rule-c", "rule-d"} {
+		if err := os.WriteFile(filepath.Join(dir, id+".yml"), []byte(strings.Replace(string(rule), "rule-b", id, 1)), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	args := []string{"coverage", "--framework", "cis_rhel9", "--rules-dir", dir}
+	code, out, stderr := runCov(t, args...)
+	if code != 0 || stderr != "" || !strings.Contains(out, "rule-a, rule-b, rule-c, +1 more") || strings.Contains(out, "rule-d") {
+		t.Fatalf("default: exit=%d stdout=%q stderr=%q", code, out, stderr)
+	}
+	code, out, stderr = runCov(t, append(args, "--full")...)
+	if code != 0 || stderr != "" || !strings.Contains(out, "rule-a, rule-b, rule-c, rule-d") || strings.Contains(out, "+1 more") || strings.Contains(out, "truncated") {
+		t.Fatalf("--full: exit=%d stdout=%q stderr=%q", code, out, stderr)
 	}
 }
 
 // @spec cli-framework-coverage
 // @ac AC-03
-// @spec cli-coverage-command-finalization
-// @ac AC-04
 func TestRunCoverageReport_MissingRulesDir(t *testing.T) {
-	t.Run("cli-framework-coverage/AC-03", func(t *testing.T) {})
-	t.Run("cli-coverage-command-finalization/AC-04", func(t *testing.T) {})
-	exit := runCLI([]string{"coverage", "--framework", "cis_rhel9"})
-	if exit != 2 {
-		t.Errorf("missing --rules-dir should exit 2; got %d", exit)
+	t.Log("// @spec cli-framework-coverage\n// @ac AC-03")
+	code, out, stderr := runCov(t, "coverage", "--framework", "cis_rhel9")
+	if code != 2 || out != "" || !strings.Contains(stderr, "--rules-dir") || !strings.Contains(stderr, "required") {
+		t.Fatalf("corpus report: exit=%d stdout=%q stderr=%q", code, out, stderr)
+	}
+	code, out, stderr = runCov(t, "coverage", "--framework", "nist_800_171", "--format", "json")
+	var got struct{ Framework, Revision string }
+	if code != 0 || stderr != "" || json.Unmarshal([]byte(out), &got) != nil || got.Framework != "nist_800_171" || got.Revision != "r2" {
+		t.Fatalf("embedded report: exit=%d stderr=%q result=%+v", code, stderr, got)
+	}
+}
+
+// @spec cli-framework-coverage
+// @ac AC-06
+func TestRunCoverageReport_NoTransitionWarning(t *testing.T) {
+	t.Log("// @spec cli-framework-coverage\n// @ac AC-06")
+	unsetCoverageWarning(t, "KENSA_NO_REPURPOSE_WARNINGS")
+	dir := makeCoverageCorpus(t)
+	for _, format := range []string{"text", "json"} {
+		code, out, stderr := runCov(t, "coverage", "--framework", "cis_rhel9", "--rules-dir", dir, "--format", format)
+		if code != 0 || stderr != "" || !strings.Contains(out, "cis_rhel9") || !strings.Contains(out, "5.1.12") {
+			t.Fatalf("format %s: exit=%d stdout=%q stderr=%q", format, code, out, stderr)
+		}
 	}
 }
 
@@ -193,12 +206,12 @@ func TestRunCoverageReport_MissingFramework(t *testing.T) {
 // @spec cli-framework-coverage
 // @ac AC-08
 func TestRunCoverageReport_JSONShape(t *testing.T) {
-	t.Run("cli-framework-coverage/AC-08", func(t *testing.T) {})
+	t.Log("// @spec cli-framework-coverage\n// @ac AC-08")
 	dir := makeCoverageCorpus(t)
-	stdout, _ := captureRunCLI(
-		[]string{"coverage", "--framework", "nist_800_53", "--rules-dir", dir, "--format", "json"},
-		t,
-	)
+	code, stdout, stderr := runCov(t, "coverage", "--framework", "nist_800_53", "--rules-dir", dir, "--format", "json")
+	if code != 0 || stderr != "" {
+		t.Fatalf("exit=%d stderr=%q", code, stderr)
+	}
 	var got coverage.CoverageReport
 	if err := json.Unmarshal([]byte(stdout), &got); err != nil {
 		t.Fatalf("json unmarshal: %v\nstdout was:\n%s", err, stdout)
@@ -206,35 +219,28 @@ func TestRunCoverageReport_JSONShape(t *testing.T) {
 	if got.Framework != "nist_800_53" {
 		t.Errorf("Framework: got %q", got.Framework)
 	}
-	if got.ControlsMapped != 2 { // AC-1 + AC-2
+	if got.RulesScanned != 3 || got.RulesMatching != 2 || len(got.Controls) != 2 || got.Controls[0].ControlID != "AC-1" || got.Controls[1].ControlID != "AC-2" {
+		t.Errorf("unexpected report %+v", got)
+	}
+	if got.ControlsMapped != 2 {
 		t.Errorf("ControlsMapped: got %d want 2", got.ControlsMapped)
 	}
 	// Snake_case JSON shape: walk the raw bytes for evidence the
 	// fields aren't PascalCase (would break JSON consumers).
-	for _, expected := range []string{"\"framework\":", "\"rules_scanned\":", "\"controls_mapped\":", "\"control_id\":"} {
+	for _, expected := range []string{"\"framework\":", "\"rules_scanned\":", "\"controls_mapped\":", "\"control_id\":", "\"rules_matching\":", "\"rule_count\":", "\"rules\":"} {
 		if !strings.Contains(stdout, expected) {
 			t.Errorf("expected JSON field %q in:\n%s", expected, stdout)
 		}
 	}
 }
 
-// TestRunMechanisms_FrameworkRejected locks AC-07 / C-05 —
-// `kensa mechanisms --framework foo` is a usage error.
-// TestRunMechanisms_FrameworkRejected covers two criteria that say the same
-// thing from different sides: cli-framework-coverage AC-07, that
-// `kensa mechanisms --framework foo` exits 2 pointing at `kensa coverage`, and
-// cli-coverage-command-finalization AC-05, that mechanisms stays narrow and
-// rejects the flag now that coverage is the only framework surface.
 // @spec cli-framework-coverage
 // @ac AC-07
-// @spec cli-coverage-command-finalization
-// @ac AC-05
 func TestRunMechanisms_FrameworkRejected(t *testing.T) {
-	t.Run("cli-framework-coverage/AC-07", func(t *testing.T) {})
-	t.Run("cli-coverage-command-finalization/AC-05", func(t *testing.T) {})
-	exit := runCLI([]string{"mechanisms", "--framework", "cis_rhel9"})
-	if exit != 2 {
-		t.Errorf("kensa mechanisms --framework should exit 2; got %d", exit)
+	t.Log("// @spec cli-framework-coverage\n// @ac AC-07")
+	code, out, stderr := runCov(t, "mechanisms", "--framework", "cis_rhel9")
+	if code != 2 || out != "" || !strings.Contains(stderr, "--framework") || !strings.Contains(stderr, "kensa coverage") {
+		t.Fatalf("exit=%d stdout=%q stderr=%q", code, out, stderr)
 	}
 }
 
@@ -277,16 +283,21 @@ func TestHasFrameworkFlag(t *testing.T) {
 	}
 }
 
-// TestRunCoverage_HelpIsOneSurfaceOnStdout locks AC-02: every help invocation
+// TestRunCoverage_HelpIsOneSurfaceOnStdout locks AC-12: every help invocation
 // reaches the same coverage help, on stdout, with nothing on stderr.
 //
 // This replaces two tests of the expired transition, which required a v0.2
 // repurpose warning on stderr and an "AVAILABLE TODAY" pointer in an alias
 // help body. Both described a surface that no longer exists.
-// @spec cli-coverage-command-finalization
-// @ac AC-02
+// @spec cli-framework-coverage
+// @ac AC-12
 func TestRunCoverage_HelpIsOneSurfaceOnStdout(t *testing.T) {
-	t.Run("cli-coverage-command-finalization/AC-02", func(t *testing.T) {})
+	t.Log("// @spec cli-framework-coverage\n// @ac AC-12")
+	assertCoverageHelp(t)
+}
+
+func assertCoverageHelp(t *testing.T) {
+	t.Helper()
 	// captureRunCLI drops the exit code; AC-02 requires exit 0 on all three,
 	// so this uses the variant that returns it.
 	longCode, long, longErr := runCLIAll(t, "coverage", "--help")
@@ -328,18 +339,19 @@ func TestRunCoverage_HelpIsOneSurfaceOnStdout(t *testing.T) {
 	assertApprovedCoverageFlags(t, "coverage --help", long)
 }
 
-// TestRunCoverageReport_HelpExitsZero locks the help path.
+// @spec cli-framework-coverage
+// @ac AC-11
 // @spec cli-coverage-command-finalization
 // @ac AC-02
 func TestRunCoverageReport_HelpExitsZero(t *testing.T) {
-	t.Run("cli-coverage-command-finalization/AC-02", func(t *testing.T) {})
-	for _, argv := range [][]string{
-		{"coverage", "--framework", "cis_rhel9", "--help"},
-		{"coverage", "--framework", "cis_rhel9", "-h"},
-	} {
-		got := runCLI(argv)
-		if got != 0 {
-			t.Errorf("runCLI(%v) = %d, want 0", argv, got)
+	t.Run("cli-coverage-command-finalization/AC-02", assertCoverageHelp)
+	t.Run("cli-framework-coverage/AC-11", func(t *testing.T) {
+		unsetCoverageWarning(t, "KENSA_NO_REPURPOSE_WARNINGS")
+		for _, flag := range []string{"--help", "-h"} {
+			code, out, stderr := runCov(t, "coverage", "--framework", "cis_rhel9", flag)
+			if code != 0 || stderr != "" || !strings.Contains(out, "Usage: kensa coverage") || !strings.Contains(out, "--framework") || !strings.Contains(out, "--rules-dir") {
+				t.Errorf("%s: exit=%d stdout=%q stderr=%q", flag, code, out, stderr)
+			}
 		}
-	}
+	})
 }
