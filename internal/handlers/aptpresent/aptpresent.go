@@ -20,21 +20,30 @@ const mechanism = "apt_present"
 
 var errMissingName = errors.New("apt_present: params missing required 'name'")
 
-type params struct{ Name string }
+type params struct {
+	Name         string
+	Preinstalled bool
+}
 
 func decodeParams(p api.Params) (*params, error) {
 	if p == nil {
 		return nil, errMissingName
 	}
 	v, ok := p["name"]
-	if !ok {
+	alt, restricted := p["preinstalled_name"]
+	if restricted {
+		if ok {
+			return nil, errors.New(mechanism + ": choose only one package name")
+		}
+		v = alt
+	} else if !ok {
 		return nil, errMissingName
 	}
 	name, ok := v.(string)
 	if !ok || name == "" {
 		return nil, errMissingName
 	}
-	return &params{Name: name}, nil
+	return &params{Name: name, Preinstalled: restricted}, nil
 }
 
 // Handler implements the apt_present mechanism.
@@ -54,6 +63,12 @@ func (h *Handler) Apply(ctx context.Context, transport api.Transport, p api.Para
 	pr, err := decodeParams(p)
 	if err != nil {
 		return nil, err
+	}
+	// A fresh package install can add dependencies and configuration that
+	// removing the package leaves behind. Capture records neither. The
+	// scanner already handles an installed package as a check-only success.
+	if pr.Preinstalled {
+		return nil, fmt.Errorf("apt_present: %s must be preinstalled because installation can leave dependencies and configuration behind: %w", pr.Name, api.ErrRefused)
 	}
 	cmd := fmt.Sprintf("DEBIAN_FRONTEND=noninteractive apt-get install -y %s", shellEscape(pr.Name))
 	res, err := transport.Run(ctx, cmd)

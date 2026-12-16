@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/detect"
 	"github.com/Hanalyx/kensa/internal/prestate"
 )
 
@@ -21,7 +22,8 @@ const mechanism = "package_present"
 // Params is the decoded parameter struct for package_present.
 type Params struct {
 	// Name is the RPM package name (e.g. "aide", "auditd"). Required.
-	Name string
+	Name     string
+	RHELOnly bool
 }
 
 // errMissingName is returned when params lacks the required name.
@@ -33,14 +35,20 @@ func decodeParams(p api.Params) (*Params, error) {
 		return nil, errMissingName
 	}
 	v, ok := p["name"]
-	if !ok {
+	alt, restricted := p["rhel_name"]
+	if restricted {
+		if ok {
+			return nil, errors.New(mechanism + ": choose only one package name")
+		}
+		v = alt
+	} else if !ok {
 		return nil, errMissingName
 	}
 	name, ok := v.(string)
 	if !ok || name == "" {
 		return nil, errMissingName
 	}
-	return &Params{Name: name}, nil
+	return &Params{Name: name, RHELOnly: restricted}, nil
 }
 
 // Handler implements the package_present mechanism.
@@ -61,6 +69,17 @@ func (h *Handler) Apply(ctx context.Context, transport api.Transport, params api
 	p, err := decodeParams(params)
 	if err != nil {
 		return nil, err
+	}
+	// The default implementation is also selected by the planner and
+	// when apt capability is unknown. Neither establishes an RPM platform.
+	if p.RHELOnly {
+		host, err := detect.DetectOS(ctx, transport)
+		if err != nil {
+			return nil, fmt.Errorf("package_present: cannot identify platform for %s: %w", p.Name, err)
+		}
+		if host.Family == "" || !detect.AppliesTo([]api.Platform{{Family: "rhel", Derivatives: true}}, host) {
+			return nil, fmt.Errorf("package_present: %s installation requires a confirmed RHEL-family platform: %w", p.Name, api.ErrRefused)
+		}
 	}
 	cmd := fmt.Sprintf("dnf install -y %s", shellEscape(p.Name))
 	res, err := transport.Run(ctx, cmd)

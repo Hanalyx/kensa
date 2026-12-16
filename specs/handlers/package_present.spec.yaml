@@ -1,6 +1,6 @@
 spec:
     id: handler-package-present
-    version: 0.1.0
+    version: 0.2.0
     status: draft
     tier: 1
 
@@ -34,7 +34,7 @@ spec:
     constraints:
         - id: C-01
           description: |
-              Apply MUST use `dnf install -y <package>`. Idempotent:
+              For an unrestricted name, Apply MUST use `dnf install -y <package>`. Idempotent:
               installing an already-installed package is a no-op.
           type: technical
           enforcement: error
@@ -53,42 +53,90 @@ spec:
           type: security
           enforcement: error
 
+        - id: C-04
+          description: |
+              A rule may restrict package_present installation to confirmed
+              RHEL-family systems via rhel_name. Its apt_present alternative
+              can require an existing package with preinstalled_name. Each
+              restricted key replaces name. Never install through an
+              ambiguous request or an unconfirmed platform.
+          type: security
+          enforcement: error
+
     acceptance_criteria:
         - id: AC-01
           description: |
               Apply with name="aide" runs `dnf install -y aide` and
               reports Success.
+          inputs: {request: "Apply package_present with name aide"}
+          expected_output: {result: "One dnf install call for aide and Success true"}
           references_constraints: [C-01]
           priority: critical
         - id: AC-02
           description: |
               Apply is idempotent.
+          inputs: {request: "Apply the same aide request three times"}
+          expected_output: {result: "Each request returns Success true"}
           references_constraints: [C-01]
           priority: high
         - id: AC-03
           description: |
               Capture records pkg_installed=true and a non-empty
               prior_version when the package is installed.
+          inputs: {request: "Capture an installed aide package with its RPM version"}
+          expected_output: {result: "pkg_installed true and prior_version containing the installed version"}
           references_constraints: [C-02]
           priority: critical
         - id: AC-04
           description: |
               Capture records pkg_installed=false and empty prior_version
               when the package is not installed.
+          inputs: {request: "Capture an absent aide package"}
+          expected_output: {result: "pkg_installed false and prior_version empty"}
           references_constraints: [C-02]
           priority: critical
         - id: AC-05
           description: |
               Rollback with pkg_installed=false runs `dnf remove -y
               <name>` to reverse the installation.
+          inputs: {request: "Rollback aide with pkg_installed false"}
+          expected_output: {result: "One dnf remove call for aide"}
           references_constraints: [C-03]
           priority: critical
         - id: AC-06
           description: |
               Rollback with pkg_installed=true is a no-op (package was
               already present; zero transport calls).
+          inputs: {request: "Rollback aide with pkg_installed true"}
+          expected_output: {result: "Success true with zero transport calls"}
           references_constraints: [C-03]
           priority: high
+
+        - id: AC-07
+          description: |
+              The shipped rsyslog prerequisite refuses automatic installation
+              on Ubuntu even when capability selection uses the RPM fallback.
+          inputs:
+              rule: rsyslog-installed
+              platforms: [ubuntu, unknown, rocky]
+              capabilities: [apt, no-apt, unknown]
+          expected_output:
+              ubuntu_or_unknown: ErrRefused and no package manager write
+              rocky_default: one dnf install for rsyslog
+          references_constraints: [C-04]
+          priority: critical
+        - id: AC-08
+          description: |
+              Both mechanisms preserve ordinary name requests and reject
+              ambiguous names and invalid restricted values.
+          inputs:
+              mechanisms: [apt_present, package_present]
+              variants: [name only, both keys, empty restricted name, boolean restricted name]
+          expected_output:
+              ordinary: one install command for rsyslog
+              invalid: error and zero transport commands
+          references_constraints: [C-01, C-04]
+          priority: critical
 
     depends_on:
         - spec_id: handler-interface
