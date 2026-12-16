@@ -133,6 +133,51 @@ kensa check -H rhel9-host.example.com -s critical -s high -r ./rules
 kensa check -H rhel9-host.example.com -f cis-rhel9 --control cis_rhel9:5.1.12 -r ./rules
 ```
 
+### When a framework selects conflicting rules
+
+A framework can include controls for different host roles. Kensa reports
+conflicts during a scan. By default, remediation refuses a conflicting
+selection before connecting to the host, even if a later capability
+check would skip one rule.
+
+Select a reviewed subset with one `--rule FILE` per file. Use the paths
+below relative to the installed rules directory or the repository's
+`rules/` directory. Leave out `--rules-dir` and positional files to avoid
+adding unrelated rules. A control filter can match several rules.
+
+| Framework | Server where policy requires GDM removal | Desktop using GDM, example control |
+|---|---|---|
+| CIS RHEL 8, 9 and 10 | `services/gdm-removed.yml` | `services/gdm-disable-user-list.yml` |
+| STIG RHEL 8 | `services/gdm-removed.yml` | `services/gdm-disable-user-list.yml` |
+| STIG RHEL 10 | `services/gdm-removed.yml` | `services/gdm-smartcard-removal-lock.yml` |
+
+For example, preview the desktop selection with a scan from the repository
+root. This example checks one setting.
+
+```bash
+kensa check -H desktop.example.com --rule rules/services/gdm-disable-user-list.yml
+```
+
+For STIG RHEL 10, review which policy governs SSH cryptography separately.
+Include `services/pkg-openssh-server-present.yml` as a prerequisite if
+selecting a policy. The policy files are under `access-control/`.
+
+- System policy uses `ssh-crypto-policy.yml`.
+- Explicit directives use `ssh-ciphers-fips.yml` and `ssh-macs-fips.yml` together.
+
+Keep mutually exclusive alternatives separate. Confirm the applicable
+authority before remediation. Include prerequisites explicitly because
+`depends_on` orders rules already selected. Check that any further
+filters retain those prerequisites.
+
+Record the selected IDs, omitted controls and their applicability decisions.
+For example, the desktop check above leaves every other framework rule
+unassessed. Review manual checks separately, including
+`gdm-xwayland-disabled` where applicable. Verify the detected GDM capability
+before choosing `gdm-xdmcp-disabled`. It has a manual path with GDM and
+package removal alternatives without it. A successful subset establishes
+only the outcomes reported for that subset.
+
 ### Rule variables
 
 Some rules carry `{{ var }}` placeholders (for example a faillock
