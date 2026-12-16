@@ -2,8 +2,12 @@ package pkgstatetest
 
 import (
 	"context"
+	"strings"
 	"testing"
 )
+
+// missingTool stands for the shell's own "command not found" message.
+const missingTool = "\x00missing tool"
 
 // The stand-ins print what the real tools printed for the same query and
 // state. Each expected result below is copied from a run of the real tool
@@ -11,6 +15,8 @@ import (
 // and dpkg 1.22.6 on Ubuntu 24.04, with LC_ALL=C. Where the two rpm
 // versions differ only in the wording of an error, the stand-in prints the
 // rpm 4.14.3 wording; the stream and exit status are the same on both.
+// A missing tool is reported by the shell, so its message depends on which
+// shell /bin/sh is: missingTool lists the dash and bash wordings.
 func TestStandInsMatchTheMeasuredTools(t *testing.T) {
 	bash := RPM{"bash", "5.1.8", "9.el9", "x86_64"}
 	deb := func(ab string) Deb { return Deb{Abbrev: ab, Package: "hostname", Version: "3.23+nmu2ubuntu2"} }
@@ -36,7 +42,7 @@ func TestStandInsMatchTheMeasuredTools(t *testing.T) {
 		{"rpm unreadable database", Host{DB: DBUnreadable, RPMs: []RPM{bash}}, "rpm -q bash", 1, "package bash is not installed",
 			"error: cannot open Packages index using db5 - Permission denied (13)\nerror: cannot open Packages database in /var/lib/rpm"},
 		{"rpm missing database", Host{DB: DBMissing, RPMs: []RPM{bash}}, "rpm -q bash", 1, "package bash is not installed", ""},
-		{"rpm missing", Host{NoRPM: true}, "rpm -q bash", 127, "", "/bin/sh: 1: rpm: not found"},
+		{"rpm missing", Host{NoRPM: true}, "rpm -q bash", 127, "", missingTool},
 
 		{"dpkg-query installed", Host{Debs: []Deb{deb("ii ")}}, `dpkg-query -W -f='${db:Status-Abbrev}|${Package}|${Version}\n' -- hostname`, 0, "ii |hostname|3.23+nmu2ubuntu2", ""},
 		{"dpkg-query unknown", Host{}, `dpkg-query -W -f='${db:Status-Abbrev}\n' -- nosuchpkg`, 1, "", "dpkg-query: no packages found matching nosuchpkg"},
@@ -50,7 +56,7 @@ func TestStandInsMatchTheMeasuredTools(t *testing.T) {
 			"dpkg-query: error: parsing file '/var/lib/dpkg/status' near line 0:\n newline in field name 'garbage'"},
 		{"dpkg-query unreadable", Host{DB: DBUnreadable}, `dpkg-query -W -f='${db:Status-Abbrev}\n' -- bash`, 2, "",
 			"dpkg-query: error: failed to open package info file '/var/lib/dpkg/status' for reading: Permission denied"},
-		{"dpkg-query missing", Host{NoDpkg: true}, "dpkg-query -W -- bash", 127, "", "/bin/sh: 1: dpkg-query: not found"},
+		{"dpkg-query missing", Host{NoDpkg: true}, "dpkg-query -W -- bash", 127, "", missingTool},
 		{"dpkg -l unknown", Host{}, "dpkg -l nosuchpkg", 1, "", "dpkg-query: no packages found matching nosuchpkg"},
 		{"dpkg -l held row", Host{Debs: []Deb{deb("hi ")}}, "dpkg -l hostname | grep -a '^h'", 0, "hi  hostname       3.23+nmu2ubuntu2 amd64        stand-in package", ""},
 	}
@@ -60,7 +66,13 @@ func TestStandInsMatchTheMeasuredTools(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if res.ExitCode != c.exit || res.Stdout != c.stdout || res.Stderr != c.stderr {
+			stderrOK := res.Stderr == c.stderr
+			if c.stderr == missingTool {
+				tool := strings.Fields(c.cmd)[0]
+				stderrOK = res.Stderr == "/bin/sh: 1: "+tool+": not found" ||
+					res.Stderr == "/bin/sh: line 1: "+tool+": command not found"
+			}
+			if res.ExitCode != c.exit || res.Stdout != c.stdout || !stderrOK {
 				t.Fatalf("got exit %d stdout %q stderr %q\nwant exit %d stdout %q stderr %q",
 					res.ExitCode, res.Stdout, res.Stderr, c.exit, c.stdout, c.stderr)
 			}
