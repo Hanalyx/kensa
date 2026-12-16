@@ -8,6 +8,7 @@ import (
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/engine"
 	"github.com/Hanalyx/kensa/internal/handlers/packagepresent"
+	"github.com/Hanalyx/kensa/internal/pkgstate/pkgstatetest"
 )
 
 // @spec handler-package-present
@@ -52,10 +53,10 @@ func TestApply_AC02_IsIdempotent(t *testing.T) {
 func TestCapture_AC03_RecordsInstalledPackage(t *testing.T) {
 	t.Log("// @spec handler-package-present")
 	t.Log("// @ac AC-03")
-	tp := engine.NewFakeTransport()
-	tp.Results["rpm -q 'aide' 2>&1 || true"] = &api.CommandResult{
-		Stdout: "aide-0.16-14.el9.x86_64\n",
-	}
+	tp := pkgstatetest.New(t, pkgstatetest.Host{NoDpkg: true, RPMs: []pkgstatetest.RPM{
+		{Name: "rpm", Version: "4.16.1.3", Release: "39.el9", Arch: "x86_64"},
+		{Name: "aide", Version: "0.16", Release: "14.el9", Arch: "x86_64"},
+	}})
 	h := packagepresent.New()
 	pre, err := h.Capture(context.Background(), tp, api.Params{"name": "aide"})
 	if err != nil {
@@ -64,8 +65,8 @@ func TestCapture_AC03_RecordsInstalledPackage(t *testing.T) {
 	if pre.Data["pkg_installed"] != true {
 		t.Errorf("pkg_installed=%v, want true", pre.Data["pkg_installed"])
 	}
-	if pre.Data["prior_version"] == "" {
-		t.Error("expected non-empty prior_version")
+	if pre.Data["prior_version"] != "aide-0.16-14.el9.x86_64" {
+		t.Errorf("prior_version=%v, want aide-0.16-14.el9.x86_64", pre.Data["prior_version"])
 	}
 }
 
@@ -74,10 +75,7 @@ func TestCapture_AC03_RecordsInstalledPackage(t *testing.T) {
 func TestCapture_AC04_RecordsNotInstalledPackage(t *testing.T) {
 	t.Log("// @spec handler-package-present")
 	t.Log("// @ac AC-04")
-	tp := engine.NewFakeTransport()
-	tp.Results["rpm -q 'telnet' 2>&1 || true"] = &api.CommandResult{
-		Stdout: "package telnet is not installed\n",
-	}
+	tp := pkgstatetest.New(t, pkgstatetest.Host{NoDpkg: true, RPMs: []pkgstatetest.RPM{{Name: "rpm", Version: "4.16.1.3", Release: "39.el9", Arch: "x86_64"}}})
 	h := packagepresent.New()
 	pre, err := h.Capture(context.Background(), tp, api.Params{"name": "telnet"})
 	if err != nil {

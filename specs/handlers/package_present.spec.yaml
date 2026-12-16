@@ -1,6 +1,6 @@
 spec:
     id: handler-package-present
-    version: 0.2.0
+    version: 0.3.0
     status: draft
     tier: 1
 
@@ -13,7 +13,10 @@ spec:
             its version. Rollback removes the package when it was absent
             before apply. If the package was already present at capture
             time, rollback is a no-op (the rule was satisfied, not the
-            cause of the installation).
+            cause of the installation). Capture records a state only when
+            the package database answered for that exact name; otherwise
+            the transaction stops before any change. apt_present follows
+            the same rules with dpkg-query and apt-get.
         related_specs:
             - handler-interface
             - handler-package-absent
@@ -25,7 +28,7 @@ spec:
         scope:
             includes:
                 - dnf install -y (apply)
-                - rpm -q for capture
+                - rpm -q for capture (dpkg-query for apt_present)
                 - dnf remove -y for rollback (absent-at-capture case)
             excludes:
                 - Version pinning (install installs latest available)
@@ -69,6 +72,28 @@ spec:
               must pass before Kensa processes its dependents. External
               references do not expand the selection.
           type: technical
+          enforcement: error
+
+        - id: C-06
+          description: |
+              For name requests, package_present and apt_present Capture MUST
+              record a state only when the package database answered for that
+              exact name: rpm lists the package (installed) or prints only
+              "package NAME is not installed" with exit 1 (not installed),
+              after rpm has listed itself; dpkg-query reports the package
+              installed with selection install, or not installed or with only
+              configuration files, or prints only "no packages found
+              matching NAME" with exit 1, after dpkg-query has listed dpkg as
+              installed. Every other outcome MUST return
+              api.ErrCaptureIncomplete so no apply step runs: a missing tool,
+              a database error or an unreadable or empty database, a held or
+              partly installed package, one marked for reinstallation or with
+              its removal selected, more than one entry for the name, any
+              other output, and a name that is a pattern, path, option or
+              expression, which is refused before any command is sent.
+              Diagnostics the transport writes to its own stderr do not
+              affect the answer.
+          type: security
           enforcement: error
 
     acceptance_criteria:
@@ -166,6 +191,37 @@ spec:
               canceled: context error and partial result without the dependent
               unrelated: runs unless canceled
           references_constraints: [C-05]
+          priority: critical
+
+        - id: AC-10
+          description: |
+              package_present and apt_present Capture record installed or not
+              installed only for a definite database answer and refuse every
+              other answer with api.ErrCaptureIncomplete, sending no command
+              that changes packages and no command at all for a refused name.
+          inputs:
+              mechanisms: [package_present, apt_present]
+              rpm_answers: [installed, installed by name.arch, two versions installed, not installed, corrupt database, unreadable database, database missing, rpm missing, no output]
+              dpkg_answers: [ii, arch-qualified ii, unknown, rc, un, pn, hi, hn, iU, iF, iHR, iiR, iW, ri, two entries, corrupt database, unreadable database, empty database, dpkg-query missing, no output]
+              names: [glob, path, option, provides expression]
+              layouts: [missing markers, output after the end, malformed exit status, shell exit not zero, transport stderr warning]
+          expected_output:
+              recorded: installed with version for ii and for rpm package lines, not installed for rpm not-installed, dpkg unknown, rc, un and pn
+              refused: api.ErrCaptureIncomplete for every other answer, layout and name
+              commands: none that changes packages; none sent for a refused name
+          references_constraints: [C-02, C-06]
+          priority: critical
+        - id: AC-11
+          description: |
+              Through the engine, a package_present or apt_present step whose
+              Capture has no definite answer ends before any install command,
+              with the host unchanged.
+          inputs:
+              steps: [package_present with a corrupt rpm database, package_present with a missing rpm database, package_present with a glob name, apt_present with a corrupt dpkg database, apt_present with an unpacked package]
+          expected_output:
+              status: not committed, HostUnchanged true, error wrapping api.ErrCaptureIncomplete
+              commands: no dnf, yum, apt-get, apt, rpm or dpkg command that changes packages
+          references_constraints: [C-06]
           priority: critical
 
     depends_on:

@@ -40,6 +40,7 @@ import (
 	"github.com/Hanalyx/kensa/internal/handlers/pammodulearg"
 	"github.com/Hanalyx/kensa/internal/handlers/pammoduleconfigure"
 	"github.com/Hanalyx/kensa/internal/handlers/sysctlset"
+	"github.com/Hanalyx/kensa/internal/pkgstate/pkgstatetest"
 	"github.com/Hanalyx/kensa/internal/prestatecheck"
 	"github.com/Hanalyx/kensa/internal/store"
 )
@@ -490,11 +491,13 @@ func TestAStoreThatRefusesThePreStateStopsTheTransactionBeforeApply(t *testing.T
 	}
 }
 
-// Capture's text tools keep a line holding bytes that are not valid UTF-8.
-// In a UTF-8 locale grep without -a treats such output as binary and prints
-// nothing, so apt_present and apt_absent recorded an installed package as
-// not installed. The handler's own dpkg pipeline runs on a dpkg -l listing
-// whose description holds such bytes.
+// A package description holding bytes that are not valid UTF-8 does not
+// change what apt Capture records. An earlier capture piped a dpkg -l
+// listing through grep, which in a UTF-8 locale treats such a line as
+// binary and prints nothing, so apt_present and apt_absent recorded an
+// installed package as not installed. The handler's own command runs
+// through a real shell, for a caller in a UTF-8 locale, on a dpkg database
+// whose entry for the package has such a description.
 //
 // @spec engine-transaction
 // @ac AC-57
@@ -502,11 +505,10 @@ func TestAptCaptureKeepsALineThatIsNotUTF8(t *testing.T) {
 	t.Log("// @spec engine-transaction\n// @ac AC-57")
 	for _, h := range []api.CaptureHandler{aptpresent.New(), aptabsent.New()} {
 		t.Run(h.(api.Handler).Name(), func(t *testing.T) {
-			dir := t.TempDir()
-			listing := filepath.Join(dir, "dpkg-l")
-			writeTarget(t, listing, "ii  kensa-pkg  1.0-1  amd64  caf"+"\xe0"+" description\n")
-			shell := &guardedShell{tr: local.New(), locale: utf8Locale,
-				rewrite: map[string]string{"dpkg -l 'kensa-pkg'": "cat '" + listing + "'"}}
+			shell := pkgstatetest.New(t, pkgstatetest.Host{NoRPM: true, Locale: utf8Locale, Debs: []pkgstatetest.Deb{
+				{Abbrev: "ii ", Package: "dpkg", Version: "1.22.6ubuntu6"},
+				{Abbrev: "ii ", Package: "kensa-pkg", Version: "1.0-1", Summary: "caf" + "\xe0" + " description"},
+			}})
 			pre, err := h.Capture(context.Background(), shell, api.Params{"name": "kensa-pkg"})
 			if err != nil {
 				t.Fatal(err)

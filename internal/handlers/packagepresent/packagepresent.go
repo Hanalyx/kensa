@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/pkgstate"
 	"github.com/Hanalyx/kensa/internal/prestate"
 )
 
@@ -89,8 +90,10 @@ func (h *Handler) Apply(ctx context.Context, transport api.Transport, params api
 	}, nil
 }
 
-// Capture records pkg_installed and prior_version via `rpm -q`.
+// Capture records pkg_installed and prior_version from the rpm database.
 // A not-installed package is a valid capture result (pkg_installed=false).
+// A name rpm -q cannot resolve as dnf does, or an rpm answer that is not
+// definite, returns api.ErrCaptureIncomplete; see package pkgstate.
 func (h *Handler) Capture(ctx context.Context, transport api.Transport, params api.Params) (*api.PreState, error) {
 	p, err := decodeParams(params)
 	if err != nil {
@@ -105,18 +108,17 @@ func (h *Handler) Capture(ctx context.Context, transport api.Transport, params a
 		}, nil
 	}
 
-	// rpm -q exits 0 when installed (prints "name-version-release.arch"),
-	// exits 1 when not installed (prints "package not installed").
-	res, err := transport.Run(ctx, fmt.Sprintf("rpm -q %s 2>&1 || true", shellEscape(p.Name)))
+	cmd, err := pkgstate.RPMQuery(p.Name)
+	if err != nil {
+		return nil, fmt.Errorf("package_present: %w", err)
+	}
+	res, err := transport.Run(ctx, cmd)
 	if err != nil {
 		return nil, fmt.Errorf("package_present: capture transport error: %w", err)
 	}
-
-	stdout := strings.TrimSpace(res.Stdout)
-	installed := !strings.Contains(stdout, "not installed") && stdout != ""
-	version := ""
-	if installed {
-		version = stdout
+	st, err := pkgstate.ParseRPM(p.Name, res)
+	if err != nil {
+		return nil, fmt.Errorf("package_present: %w", err)
 	}
 
 	return &api.PreState{
@@ -125,8 +127,8 @@ func (h *Handler) Capture(ctx context.Context, transport api.Transport, params a
 		CapturedAt: time.Now().UTC(),
 		Data: map[string]interface{}{
 			"name":          p.Name,
-			"pkg_installed": installed,
-			"prior_version": version,
+			"pkg_installed": st.Installed,
+			"prior_version": st.Version,
 		},
 	}, nil
 }

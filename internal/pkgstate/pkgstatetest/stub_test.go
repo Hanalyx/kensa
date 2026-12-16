@@ -1,0 +1,69 @@
+package pkgstatetest
+
+import (
+	"context"
+	"testing"
+)
+
+// The stand-ins print what the real tools printed for the same query and
+// state. Each expected result below is copied from a run of the real tool
+// in a disposable container: rpm 4.14.3 on Rocky 8, rpm 4.16.1.3 on Rocky 9
+// and dpkg 1.22.6 on Ubuntu 24.04, with LC_ALL=C. Where the two rpm
+// versions differ only in the wording of an error, the stand-in prints the
+// rpm 4.14.3 wording; the stream and exit status are the same on both.
+func TestStandInsMatchTheMeasuredTools(t *testing.T) {
+	bash := RPM{"bash", "5.1.8", "9.el9", "x86_64"}
+	deb := func(ab string) Deb { return Deb{Abbrev: ab, Package: "hostname", Version: "3.23+nmu2ubuntu2"} }
+	cases := []struct {
+		name   string
+		host   Host
+		cmd    string
+		exit   int
+		stdout string
+		stderr string
+	}{
+		{"rpm installed", Host{RPMs: []RPM{bash}}, "rpm -q bash", 0, "bash-5.1.8-9.el9.x86_64", ""},
+		{"rpm installed by name.arch", Host{RPMs: []RPM{bash}}, "rpm -q bash.x86_64", 0, "bash-5.1.8-9.el9.x86_64", ""},
+		{"rpm not installed", Host{RPMs: []RPM{bash}}, "rpm -q nosuchpkg", 1, "package nosuchpkg is not installed", ""},
+		{"rpm two names", Host{RPMs: []RPM{bash}}, "rpm -q bash nosuchpkg", 1, "bash-5.1.8-9.el9.x86_64\npackage nosuchpkg is not installed", ""},
+		{"rpm glob is literal", Host{RPMs: []RPM{bash}}, "rpm -q 'bas*'", 1, "package bas* is not installed", ""},
+		{"rpm option-like name after --", Host{}, "rpm -q -- -x", 1, "package -x is not installed", ""},
+		{"rpm unknown option", Host{}, "rpm -q -x", 1, "", "rpm: -x: unknown option"},
+		{"rpm queryformat", Host{RPMs: []RPM{bash}}, `rpm -q --qf '%{NAME}|%{VERSION}-%{RELEASE}.%{ARCH}\n' bash`, 0, "bash|5.1.8-9.el9.x86_64", ""},
+		{"rpm queryformat not installed", Host{}, `rpm -q --qf '%{NAME}\n' nosuchpkg`, 1, "package nosuchpkg is not installed", ""},
+		{"rpm corrupt database", Host{DB: DBCorrupt, RPMs: []RPM{bash}}, "rpm -q bash", 1, "package bash is not installed",
+			"error: rpmdb: BDB0196 Encrypted checksum: no encryption key specified\nerror: cannot open Packages index using db5 - Input/output error (5)\nerror: cannot open Packages database in /var/lib/rpm"},
+		{"rpm unreadable database", Host{DB: DBUnreadable, RPMs: []RPM{bash}}, "rpm -q bash", 1, "package bash is not installed",
+			"error: cannot open Packages index using db5 - Permission denied (13)\nerror: cannot open Packages database in /var/lib/rpm"},
+		{"rpm missing database", Host{DB: DBMissing, RPMs: []RPM{bash}}, "rpm -q bash", 1, "package bash is not installed", ""},
+		{"rpm missing", Host{NoRPM: true}, "rpm -q bash", 127, "", "/bin/sh: 1: rpm: not found"},
+
+		{"dpkg-query installed", Host{Debs: []Deb{deb("ii ")}}, `dpkg-query -W -f='${db:Status-Abbrev}|${Package}|${Version}\n' -- hostname`, 0, "ii |hostname|3.23+nmu2ubuntu2", ""},
+		{"dpkg-query unknown", Host{}, `dpkg-query -W -f='${db:Status-Abbrev}\n' -- nosuchpkg`, 1, "", "dpkg-query: no packages found matching nosuchpkg"},
+		{"dpkg-query option-like name", Host{}, `dpkg-query -W -f='${Package}\n' -- -x`, 1, "", "dpkg-query: no packages found matching -x"},
+		{"dpkg-query arch-qualified", Host{Debs: []Deb{deb("ii ")}}, `dpkg-query -W -f='${db:Status-Abbrev}|${Package}\n' -- hostname:amd64`, 0, "ii |hostname", ""},
+		{"dpkg-query held", Host{Debs: []Deb{deb("hi ")}}, `dpkg-query -W -f='${db:Status-Abbrev}\n' -- hostname`, 0, "hi ", ""},
+		{"dpkg-query config-files", Host{Debs: []Deb{deb("rc ")}}, `dpkg-query -W -f='${db:Status-Abbrev}\n' -- hostname`, 0, "rc ", ""},
+		{"dpkg-query half-configured", Host{Debs: []Deb{deb("iF ")}}, `dpkg-query -W -f='${db:Status-Abbrev}\n' -- hostname`, 0, "iF ", ""},
+		{"dpkg-query reinstall required", Host{Debs: []Deb{deb("iHR")}}, `dpkg-query -W -f='${db:Status-Abbrev}\n' -- hostname`, 0, "iHR", ""},
+		{"dpkg-query corrupt", Host{DB: DBCorrupt, Debs: []Deb{deb("ii ")}}, `dpkg-query -W -f='${db:Status-Abbrev}\n' -- hostname`, 2, "",
+			"dpkg-query: error: parsing file '/var/lib/dpkg/status' near line 0:\n newline in field name 'garbage'"},
+		{"dpkg-query unreadable", Host{DB: DBUnreadable}, `dpkg-query -W -f='${db:Status-Abbrev}\n' -- bash`, 2, "",
+			"dpkg-query: error: failed to open package info file '/var/lib/dpkg/status' for reading: Permission denied"},
+		{"dpkg-query missing", Host{NoDpkg: true}, "dpkg-query -W -- bash", 127, "", "/bin/sh: 1: dpkg-query: not found"},
+		{"dpkg -l unknown", Host{}, "dpkg -l nosuchpkg", 1, "", "dpkg-query: no packages found matching nosuchpkg"},
+		{"dpkg -l held row", Host{Debs: []Deb{deb("hi ")}}, "dpkg -l hostname | grep -a '^h'", 0, "hi  hostname       3.23+nmu2ubuntu2 amd64        stand-in package", ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			res, err := New(t, c.host).Run(context.Background(), c.cmd)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.ExitCode != c.exit || res.Stdout != c.stdout || res.Stderr != c.stderr {
+				t.Fatalf("got exit %d stdout %q stderr %q\nwant exit %d stdout %q stderr %q",
+					res.ExitCode, res.Stdout, res.Stderr, c.exit, c.stdout, c.stderr)
+			}
+		})
+	}
+}
