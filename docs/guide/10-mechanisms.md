@@ -90,7 +90,7 @@ currently targets RHEL; running it against Ubuntu skips the RHEL-only rules.
 
 Before a package change, Kensa asks `rpm` or `dpkg-query` whether the named
 package is installed. If the package database gives no clear answer, Kensa
-refuses the change before touching the host. This covers a missing tool, a
+refuses before changing any package. This covers a missing tool, a
 database it cannot read, and a package that `dpkg` holds or left partly
 installed. It also covers a name `rpm` or `dpkg-query` would not match
 literally, such as a wildcard like `xorg-x11-server*` or a file path.

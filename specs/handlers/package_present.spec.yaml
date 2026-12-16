@@ -201,7 +201,7 @@ spec:
               that changes packages and no command at all for a refused name.
           inputs:
               mechanisms: [package_present, apt_present]
-              rpm_answers: [installed, installed by name.arch, two versions installed, not installed, corrupt database, unreadable database, database missing, rpm missing, no output]
+              rpm_answers: [installed, installed by name.arch, two versions installed, not installed, corrupt database, unreadable database, empty database, rpm missing, no output]
               dpkg_answers: [ii, arch-qualified ii, unknown, rc, un, pn, hi, hn, iU, iF, iHR, iiR, iW, ri, two entries, corrupt database, unreadable database, empty database, dpkg-query missing, no output]
               names: [glob, path, option, provides expression]
               layouts: [missing markers, output after the end, malformed exit status, shell exit not zero, transport stderr warning]
@@ -217,7 +217,7 @@ spec:
               Capture has no definite answer ends before any install command,
               with the host unchanged.
           inputs:
-              steps: [package_present with a corrupt rpm database, package_present with a missing rpm database, package_present with a glob name, apt_present with a corrupt dpkg database, apt_present with an unpacked package]
+              steps: [package_present with a corrupt rpm database, package_present with an empty rpm database, package_present with a glob name, apt_present with a corrupt dpkg database, apt_present with an unpacked package]
           expected_output:
               status: not committed, HostUnchanged true, error wrapping api.ErrCaptureIncomplete
               commands: no dnf, yum, apt-get, apt, rpm or dpkg command that changes packages

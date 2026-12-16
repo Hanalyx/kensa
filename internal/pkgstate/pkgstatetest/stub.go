@@ -34,10 +34,12 @@ const (
 	// DBUnreadable is a database the caller may not read. rpm behaves as
 	// for DBCorrupt; dpkg-query reports the open failure and exits 2.
 	DBUnreadable DB = "unreadable"
-	// DBMissing is an rpm database directory that does not exist: rpm
-	// prints "package NAME is not installed", nothing on stderr, exit 1.
-	// For dpkg it is a status database holding no packages.
-	DBMissing DB = "missing"
+	// DBEmpty is a database holding no packages: rpm prints "package NAME
+	// is not installed", nothing on stderr, exit 1. A missing rpm database
+	// reads the same, because rpm run as root recreates it empty at the
+	// first query; that query writes to the host. For dpkg it is a status
+	// database holding no packages.
+	DBEmpty DB = "empty"
 )
 
 // RPM is one installed rpm package.

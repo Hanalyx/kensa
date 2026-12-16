@@ -71,7 +71,7 @@ var rpmCases = []captureCase{
 	{"corrupt database, package installed", rpmHost(pkgstatetest.DBCorrupt, aide), "aide", refuse, false},
 	{"corrupt database, package absent", rpmHost(pkgstatetest.DBCorrupt), "aide", refuse, false},
 	{"unreadable database", rpmHost(pkgstatetest.DBUnreadable, aide), "aide", refuse, false},
-	{"database missing", rpmHost(pkgstatetest.DBMissing, aide), "aide", refuse, false},
+	{"empty database", rpmHost(pkgstatetest.DBEmpty, aide), "aide", refuse, false},
 	{"rpm missing", pkgstatetest.Host{NoRPM: true, NoDpkg: true}, "aide", refuse, false},
 	{"glob name", rpmHost(pkgstatetest.DBOK, aide), "aid*", refuse, true},
 	{"path name", rpmHost(pkgstatetest.DBOK, aide), "/usr/sbin/aide", refuse, true},
@@ -100,7 +100,7 @@ var dpkgCases = []captureCase{
 	{"two architectures", debHost(pkgstatetest.DBOK, aideDeb("ii "), aideDeb("ii ")), "aide", refuse, false},
 	{"corrupt database", debHost(pkgstatetest.DBCorrupt, aideDeb("ii ")), "aide", refuse, false},
 	{"unreadable database", debHost(pkgstatetest.DBUnreadable, aideDeb("ii ")), "aide", refuse, false},
-	{"empty database", pkgstatetest.Host{DB: pkgstatetest.DBMissing, NoRPM: true}, "aide", refuse, false},
+	{"empty database", pkgstatetest.Host{DB: pkgstatetest.DBEmpty, NoRPM: true}, "aide", refuse, false},
 	{"dpkg-query missing", pkgstatetest.Host{NoRPM: true, NoDpkg: true}, "aide", refuse, false},
 	{"glob name", debHost(pkgstatetest.DBOK, aideDeb("ii ")), "aid*", refuse, true},
 	{"path name", debHost(pkgstatetest.DBOK), "/usr/bin/aide", refuse, true},
@@ -250,7 +250,7 @@ func TestPresentStopsBeforeInstallWithoutADefiniteAnswer(t *testing.T) {
 	t.Log("// @spec handler-package-present\n// @ac AC-11")
 	runEngineRefusals(t, []engineCase{
 		{"package_present", packagepresent.New(), rpmHost(pkgstatetest.DBCorrupt, aide), "aide"},
-		{"package_present", packagepresent.New(), rpmHost(pkgstatetest.DBMissing), "aide"},
+		{"package_present", packagepresent.New(), rpmHost(pkgstatetest.DBEmpty), "aide"},
 		{"package_present", packagepresent.New(), rpmHost(pkgstatetest.DBOK), "aid*"},
 		{"apt_present", aptpresent.New(), debHost(pkgstatetest.DBCorrupt), "aide"},
 		{"apt_present", aptpresent.New(), debHost(pkgstatetest.DBOK, aideDeb("iU ")), "aide"},

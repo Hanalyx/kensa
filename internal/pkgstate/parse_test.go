@@ -100,6 +100,8 @@ func TestParseDpkgReadsOnlyTheExpectedLayout(t *testing.T) {
 	runParse(t, pkgstate.ParseDpkg, []parseCase{
 		{name: "installed", res: ok(debOut(debDB, "0", debAide, "0")), installed: true, version: "0.18.6-2build2"},
 		{name: "unknown", res: ok(debOut(debDB, "0", debNo, "1"))},
+		{name: "ssh warning on the transport's stderr is ignored", res: &api.CommandResult{Stdout: debOut(debDB, "0", debAide, "0"),
+			Stderr: "** WARNING: connection is not using a post-quantum key exchange algorithm."}, installed: true, version: "0.18.6-2build2"},
 		{name: "dpkg itself held", res: ok(debOut("kensa-db hi ", "0", debNo, "1"))},
 		{name: "nil result", res: nil, refuse: true},
 		{name: "shell exit not zero", res: &api.CommandResult{ExitCode: 255, Stdout: debOut(debDB, "0", debNo, "1")}, refuse: true},

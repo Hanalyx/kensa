@@ -41,7 +41,7 @@ func TestStandInsMatchTheMeasuredTools(t *testing.T) {
 			"error: rpmdb: BDB0196 Encrypted checksum: no encryption key specified\nerror: cannot open Packages index using db5 - Input/output error (5)\nerror: cannot open Packages database in /var/lib/rpm"},
 		{"rpm unreadable database", Host{DB: DBUnreadable, RPMs: []RPM{bash}}, "rpm -q bash", 1, "package bash is not installed",
 			"error: cannot open Packages index using db5 - Permission denied (13)\nerror: cannot open Packages database in /var/lib/rpm"},
-		{"rpm missing database", Host{DB: DBMissing, RPMs: []RPM{bash}}, "rpm -q bash", 1, "package bash is not installed", ""},
+		{"rpm empty database", Host{DB: DBEmpty, RPMs: []RPM{bash}}, "rpm -q bash", 1, "package bash is not installed", ""},
 		{"rpm missing", Host{NoRPM: true}, "rpm -q bash", 127, "", missingTool},
 
 		{"dpkg-query installed", Host{Debs: []Deb{deb("ii ")}}, `dpkg-query -W -f='${db:Status-Abbrev}|${Package}|${Version}\n' -- hostname`, 0, "ii |hostname|3.23+nmu2ubuntu2", ""},
