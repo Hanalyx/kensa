@@ -150,3 +150,47 @@ func TestSkippedOrStagedPrerequisite(t *testing.T) {
 		}
 	}
 }
+
+// TestInitialNonPassPreventsReads distinguishes an unattempted dependent
+// from one that probed the host but never reached the engine.
+// @spec handler-package-present
+// @ac AC-09
+func TestInitialNonPassPreventsReads(t *testing.T) {
+	for _, mode := range []string{"refused", "errored", "skipped", "staged"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Log("// @spec handler-package-present\n// @ac AC-09")
+			parent, child, leaf := minimalRule("parent"), minimalRule("child"), minimalRule("leaf")
+			child.DependsOn = []string{parent.ID}
+			leaf.DependsOn = []string{child.ID}
+			child.Implementations[0].Check.Params["key"] = "test.child"
+			leaf.Implementations[0].Check.Params["key"] = "test.leaf"
+			expectedRuns := 1
+			status := api.StatusRefused
+			switch mode {
+			case "errored":
+				status = api.StatusErrored
+			case "staged":
+				status = api.StatusStaged
+			case "skipped":
+				expectedRuns = 0
+				parent.Implementations[0].Default = false
+				parent.Implementations[0].When = "a_capability_this_host_does_not_have"
+			}
+			tr := &prerequisiteTransport{reads: map[string]int{}}
+			eng := &fakeEngine{result: &api.TransactionResult{Status: status, HostUnchanged: status != api.StatusStaged}}
+			result, err := scan.New(eng).Remediate(context.Background(), tr, []*api.Rule{parent, child, leaf})
+			if err != nil || eng.runs != expectedRuns || len(result.Transactions) != 3 {
+				t.Fatalf("runs %d result %+v err %v", eng.runs, result, err)
+			}
+			for i, key := range []string{"test.child", "test.leaf"} {
+				if n := tr.reads["sysctl -n '"+key+"'"]; n != 0 {
+					t.Errorf("blocked %s read %d times", key, n)
+				}
+				tx := result.Transactions[i+1]
+				if tx.Status != api.StatusErrored || !tx.HostUnchanged {
+					t.Errorf("unexpected transaction for %s: %+v", key, tx)
+				}
+			}
+		})
+	}
+}
