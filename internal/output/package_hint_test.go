@@ -1,8 +1,9 @@
 package output
 
 import (
-	"github.com/Hanalyx/kensa/api"
 	"testing"
+
+	"github.com/Hanalyx/kensa/api"
 )
 
 func TestRestrictedPackageHints(t *testing.T) {

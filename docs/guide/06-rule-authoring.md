@@ -332,10 +332,11 @@ line is the one reported, because it is the one an operator recognizes.
 
 `depends_on` lists rule IDs that must be satisfied first (for example, a
 firewall-backend rule `depends_on: [service-enable-firewalld]`).
-Include each prerequisite in the selection. Kensa orders selected rules
-and reports an error for a dependent if its earlier prerequisite did
-not pass during remediation. Filters can exclude a prerequisite. Kensa
-does not add excluded rules automatically.
+Include each prerequisite in the selection. The CLI orders selected
+rules. When using the Go API, supply the rules in dependency order.
+The runner processes the supplied order and reports an error for a
+dependent if an earlier prerequisite did not pass during remediation.
+It cannot enforce a prerequisite supplied later or excluded by a filter.
 `conflicts_with` marks mutually exclusive rules and `supersedes` records rule
 IDs this one replaces. All three are optional ID lists.
 
