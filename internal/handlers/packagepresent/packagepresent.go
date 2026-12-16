@@ -63,6 +63,22 @@ func (h *Handler) Name() string { return mechanism }
 // Capturable reports true.
 func (h *Handler) Capturable() bool { return true }
 
+// checkPlatform runs before capture as well as apply. In particular,
+// a missing rpm command on Ubuntu cannot supply installed-version evidence.
+func (p Params) checkPlatform(ctx context.Context, transport api.Transport) error {
+	if !p.RHELOnly {
+		return nil
+	}
+	host, err := detect.DetectOS(ctx, transport)
+	if err != nil {
+		return fmt.Errorf("package_present: cannot confirm platform for %s: %w: %w", p.Name, err, api.ErrRefused)
+	}
+	if host.Family == "" || !detect.AppliesTo([]api.Platform{{Family: "rhel", Derivatives: true}}, host) {
+		return fmt.Errorf("package_present: %s installation requires a confirmed RHEL-family platform: %w", p.Name, api.ErrRefused)
+	}
+	return nil
+}
+
 // Apply installs the package with `dnf install -y`. Idempotent: dnf
 // install of an already-installed package exits 0 with no change.
 func (h *Handler) Apply(ctx context.Context, transport api.Transport, params api.Params, _ *api.PreState) (*api.StepResult, error) {
@@ -70,16 +86,8 @@ func (h *Handler) Apply(ctx context.Context, transport api.Transport, params api
 	if err != nil {
 		return nil, err
 	}
-	// The default implementation is also selected by the planner and
-	// when apt capability is unknown. Neither establishes an RPM platform.
-	if p.RHELOnly {
-		host, err := detect.DetectOS(ctx, transport)
-		if err != nil {
-			return nil, fmt.Errorf("package_present: cannot identify platform for %s: %w", p.Name, err)
-		}
-		if host.Family == "" || !detect.AppliesTo([]api.Platform{{Family: "rhel", Derivatives: true}}, host) {
-			return nil, fmt.Errorf("package_present: %s installation requires a confirmed RHEL-family platform: %w", p.Name, api.ErrRefused)
-		}
+	if err := p.checkPlatform(ctx, transport); err != nil {
+		return nil, err
 	}
 	cmd := fmt.Sprintf("dnf install -y %s", shellEscape(p.Name))
 	res, err := transport.Run(ctx, cmd)
@@ -103,6 +111,9 @@ func (h *Handler) Apply(ctx context.Context, transport api.Transport, params api
 func (h *Handler) Capture(ctx context.Context, transport api.Transport, params api.Params) (*api.PreState, error) {
 	p, err := decodeParams(params)
 	if err != nil {
+		return nil, err
+	}
+	if err := p.checkPlatform(ctx, transport); err != nil {
 		return nil, err
 	}
 	// rpm -q exits 0 when installed (prints "name-version-release.arch"),

@@ -432,6 +432,12 @@ func synthesizeStep(mechanism string, params api.Params) string {
 			return fmt.Sprintf("rm -f %s", path)
 		}
 	case "package_present", "apt_present", "dnf_present":
+		if name := get("preinstalled_name"); mechanism == "apt_present" && name != "" {
+			return "provision package " + name + " before remediation"
+		}
+		if name := get("rhel_name"); mechanism == "package_present" && name != "" {
+			return "install package " + name + " on RHEL-family systems only"
+		}
 		if name := get("name"); name != "" {
 			return fmt.Sprintf("install package %s", name)
 		}

@@ -101,3 +101,23 @@ func TestPackageInstallCompatibility(t *testing.T) {
 		})
 	}
 }
+
+func TestRestrictedRPMRequiresPlatformEvidence(t *testing.T) {
+	for _, release := range []api.CommandResult{{ExitCode: 1}, {Stdout: "ID=ubuntu"}, {Stdout: ""}} {
+		tp := engine.NewFakeTransport()
+		tp.Results[detect.OSReleaseCommand] = &release
+		h := packagepresent.New()
+		p := api.Params{"rhel_name": "rsyslog"}
+		if pre, err := h.Capture(context.Background(), tp, p); pre != nil || err == nil {
+			t.Fatalf("unconfirmed RPM capture: %+v, %v", pre, err)
+		}
+		if step, err := h.Apply(context.Background(), tp, p, nil); step != nil || !errors.Is(err, api.ErrRefused) {
+			t.Fatalf("unconfirmed RPM apply: %+v, %v", step, err)
+		}
+		for _, cmd := range tp.Runs {
+			if cmd != detect.OSReleaseCommand {
+				t.Fatalf("unexpected command %q", cmd)
+			}
+		}
+	}
+}

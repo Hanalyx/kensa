@@ -63,6 +63,14 @@ spec:
           type: security
           enforcement: error
 
+        - id: C-05
+          description: |
+              In an ordered remediation batch an earlier selected prerequisite
+              must pass before Kensa processes its dependents. External
+              references do not expand the selection.
+          type: technical
+          enforcement: error
+
     acceptance_criteria:
         - id: AC-01
           description: |
@@ -136,6 +144,19 @@ spec:
               ordinary: one install command for rsyslog
               invalid: error and zero transport commands
           references_constraints: [C-01, C-04]
+          priority: critical
+
+        - id: AC-09
+          description: |
+              A refused or errored prerequisite blocks its direct and indirect
+              dependents. An unrelated rule still runs.
+          inputs:
+              ordered_rules: [required, direct, indirect, unrelated]
+              prerequisite_result: [refused, errored]
+          expected_output:
+              engine_calls: [required, unrelated]
+              dependent_transactions: errored with HostUnchanged and prerequisite ID
+          references_constraints: [C-05]
           priority: critical
 
     depends_on:

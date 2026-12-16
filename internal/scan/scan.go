@@ -366,9 +366,15 @@ func (r *Runner) remediate(ctx context.Context, transport api.Transport, rules [
 		r.recheckPasses(ctx, transport, result, rechecks, lastChange, total)
 		return result, err
 	}
+	// Keep earlier results aligned with the selected inputs. A dependency
+	// outside this request does not cause Kensa to select additional rules.
+	previous := make(map[string]int, len(rules))
 	for i, rl := range rules {
 		if err := ctx.Err(); err != nil {
 			return stop(err)
+		}
+		if i > 0 {
+			previous[rules[i-1].ID] = i - 1
 		}
 		base := api.RuleOutcome{RuleID: rl.ID, Severity: rl.Severity, FrameworkRefs: mappings.RefsFromReferences(rl.References)}
 
@@ -384,6 +390,24 @@ func (r *Runner) remediate(ctx context.Context, transport api.Transport, rules [
 				Kind: progress.RuleChecked, RuleID: rl.ID,
 				Index: i + 1, Total: total, OK: false, Skipped: true, Detail: detail,
 			})
+			continue
+		}
+
+		// Do not start a dependent transaction after its selected prerequisite
+		// failed or was refused. An unattempted step is an error, not a handler refusal.
+		var unmet string
+		for _, dep := range rl.DependsOn {
+			if idx, ok := previous[dep]; ok && result.Outcomes[idx].Status != api.CompliancePass {
+				unmet = dep
+				break
+			}
+		}
+		if unmet != "" {
+			err := fmt.Errorf("prerequisite %s did not pass", unmet)
+			result.Transactions = append(result.Transactions, erroredResult(rl, err, true))
+			outcome := errorOutcome(base, err.Error(), err)
+			result.Outcomes = append(result.Outcomes, outcome)
+			r.emit(progressOf(rl.ID, i, total, outcome, nil))
 			continue
 		}
 
