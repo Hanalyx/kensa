@@ -545,12 +545,14 @@ Releases up to v0.13.0 record no timers for an interrupted transaction, so
 recovery cannot cancel them: they stay armed after recovery and can still
 fire later and revert the host, including new work done since. Before
 upgrading, recover interrupted transactions with the old binary, or let
-their timers fire first. Opening a store that still holds one refuses the
-upgrade, changes nothing, and names each transaction; run the earlier
-release's `kensa recover` against each host, then open the store with
-this release. (When the store holds a WAL that was never checkpointed,
-closing it folds that WAL into the main file: the file's bytes change, its
-contents do not.)
+their timers fire first. If the store still holds an interrupted transaction,
+Kensa refuses the upgrade and leaves the store contents unchanged. The error
+reports the total number of interrupted transactions, lists up to five
+transaction IDs with their hosts and gives the count of any others.
+Run the earlier release's `kensa recover` against each affected host, then
+open the store with this release. (When the store holds a WAL that was
+never checkpointed, closing it folds that WAL into the main file. The file's
+bytes change while its contents stay the same.)
 
 That refusal covers the whole store: one such transaction on one host
 refuses every command against the store, for every host, until it is
