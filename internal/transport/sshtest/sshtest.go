@@ -20,7 +20,7 @@ import (
 // Holder is the script of the process that stands in for a master: given
 // the master's arguments after its name, it waits, and on SIGTERM it ends
 // its sleep too, so no process outlives the master it stands for.
-const Holder = `trap "kill \$c 2>/dev/null; exit 0" TERM; sleep 60 & c=$!; wait $c`
+const Holder = `trap "kill \$c 2>/dev/null; wait \$c; exit 0" TERM; sleep 60 & c=$!; wait $c`
 
 // MasterShell defines kensa_master, a shell function a stand-in script
 // calls first with its arguments. For a master (-fN) it forks a process

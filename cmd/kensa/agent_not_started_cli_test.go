@@ -20,6 +20,9 @@ import (
 // @ac AC-31
 func TestCLIRecoverRefusesWhenAgentModeDidNotStartTheAgent(t *testing.T) {
 	t.Log("// @spec target-identity\n// @ac AC-31")
+	if !inFixtureOwner(t) {
+		return
+	}
 	ctx := context.Background()
 	dbPath, paths, _, _ := interruptedFixture(t, []*api.TargetIdentity{cliFixtureIdentity()}, false)
 	dir := filepath.Dir(dbPath)
