@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 )
 
 // Holder is the script of the process that stands in for a master: given
@@ -22,11 +23,25 @@ import (
 // its sleep too, so no process outlives the master it stands for.
 const Holder = `trap "kill \$c 2>/dev/null; wait \$c; exit 0" TERM; sleep 60 & c=$!; wait $c`
 
+// SockEnv names the environment variable that gives PublishingHolder the
+// path where it records its pid.
+const SockEnv = "KENSA_TEST_MASTER_SOCK"
+
+// PublishingHolder is Holder whose first action records its own pid at the
+// path in SockEnv: written to a temporary name, then renamed, so a reader
+// sees the whole pid or none. A process can run this only after its exec
+// has finished, so the pid is never published while the process's command
+// line can still read empty. A parent's $! or a started child's pid can be
+// read during that window, and Connect's single scan for the master then
+// finds no process with the master's arguments and refuses it.
+const PublishingHolder = `echo $$ > "$` + SockEnv + `.$$" && mv -f -- "$` + SockEnv + `.$$" "$` + SockEnv + `" || exit 1; ` + Holder
+
 // MasterShell defines kensa_master, a shell function a stand-in script
-// calls first with its arguments. For a master (-fN) it forks a process
-// with the master's arguments, records its pid at the ControlPath and exits
-// 0; it answers -O check and -O exit as ssh does; for any other call it
-// returns, with $sock set to the ControlPath.
+// calls first with its arguments. For a master (-fN) it starts a
+// PublishingHolder with the master's arguments, waits until that process
+// has recorded its own pid at the ControlPath, and exits 0 (255 if none is
+// recorded within about 30 s); it answers -O check and -O exit as ssh does;
+// for any other call it returns, with $sock set to the ControlPath.
 const MasterShell = `
 kensa_master() {
   sock=; for a do case "$a" in ControlPath=*) sock=${a#ControlPath=};; esac; done
@@ -39,7 +54,8 @@ kensa_master() {
       exit 0;;
   esac
   if [ "$1" = -fN ]; then
-    sh -c '` + Holder + `' ssh-master "$@" </dev/null >/dev/null 2>&1 & echo $! > "$sock"; exit 0
+    ` + SockEnv + `=$sock sh -c '` + PublishingHolder + `' ssh-master "$@" </dev/null >/dev/null 2>&1 &
+    n=0; until [ -s "$sock" ]; do [ "$n" -lt 3000 ] || exit 255; n=$((n+1)); sleep 0.01; done; exit 0
   fi
 }
 `
@@ -54,21 +70,35 @@ func ControlPath(args []string) string {
 	return ""
 }
 
-// StartMaster forks a process whose command line is the master's args and
-// records its pid at the ControlPath, as ssh -fN leaves a master behind. It
-// returns the exit code for the stand-in.
+// StartMaster starts a PublishingHolder whose command line is the master's
+// args, as ssh -fN leaves a master behind, and returns once that process
+// has recorded its own pid at the ControlPath. Start can return while the
+// child's exec is still finishing, so the pid is not written from here. It
+// returns the exit code for the stand-in: 255 if the holder ends or records
+// no pid within about 30 s.
 func StartMaster(args []string) int {
 	sock := ControlPath(args)
-	cmd := exec.Command("sh", append([]string{"-c", Holder, "ssh-master"}, args...)...)
+	cmd := exec.Command("sh", append([]string{"-c", PublishingHolder, "ssh-master"}, args...)...)
+	cmd.Env = append(os.Environ(), SockEnv+"="+sock)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
 		return 255
 	}
-	if err := os.WriteFile(sock, []byte(strconv.Itoa(cmd.Process.Pid)), 0o600); err != nil {
-		return 255
+	pid := cmd.Process.Pid
+	want := strconv.Itoa(pid)
+	for range 3000 {
+		if b, err := os.ReadFile(sock); err == nil && strings.TrimSpace(string(b)) == want {
+			_ = cmd.Process.Release()
+			return 0
+		}
+		var ws syscall.WaitStatus
+		if done, _ := syscall.Wait4(pid, &ws, syscall.WNOHANG, nil); done == pid {
+			return 255
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 	_ = cmd.Process.Release()
-	return 0
+	return 255
 }
 
 // Control answers ssh -O check and -O exit for the master at the
