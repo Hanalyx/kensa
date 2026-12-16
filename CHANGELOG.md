@@ -720,10 +720,12 @@ any pair).
   transactions were prepared (existing journal entries take their
   insertion order, and a recorded transaction whose entry is already gone
   is marked as recorded before the upgrade), and an old-reader guard,
-  without rewriting signed history. The migration refuses, changing
-  none of its contents, a store that holds transactions interrupted under
-  an earlier release, and names them: run the earlier release's kensa
-  recover against each host first. (When the store holds a WAL that was
+  without rewriting signed history. If a store holds transactions interrupted
+  under an earlier release, the migration refuses to proceed and leaves the
+  contents unchanged. The error reports the total, lists up to five transaction
+  IDs with their hosts and gives the count of any others. Run the earlier
+  release's kensa recover against each affected host first.
+  (When the store holds a WAL that was
   never checkpointed, closing it folds that WAL into the main file, so the
   file's bytes change while its contents do not.) The refusal covers the
   whole store: one such transaction on one host refuses every command
