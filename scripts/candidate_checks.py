@@ -1,8 +1,12 @@
 """Assertions shared by packaged CLI, numeric and metadata validation."""
 import base64
 import copy
+import io
 import json
+import stat
+import tarfile
 
+RPM_QUERY_FORMAT = '[%{FILENAMES}\t%{FILEMODES}\t%{FILEUSERNAME}\t%{FILEGROUPNAME}\t%{FILEFLAGS}\n]'
 WARNING = 'Legacy v1 signature is valid; rollback results are not authenticated.'
 # These failures return before verify.go constructs its result body.
 EARLY_ERRORS = {'unsigned-errored', 'unsigned-recovered', 'empty-key-id',
@@ -53,6 +57,50 @@ def check_numeric_signature(entry, verifier):
 
 
 def check_sudoers(mode, owner, group, is_config):
-    assert mode & 0o7777 == 0o440, mode
-    assert owner in (0, 'root') and group in (0, 'root'), (owner, group)
-    assert is_config, 'sudoers fragment must be a config file'
+    if mode & 0o7777 != 0o440 or owner not in (0, 'root') or group not in (0, 'root') or not is_config:
+        raise AssertionError('expected 0440 root:root config file')
+
+
+FRAGMENT = '/etc/sudoers.d/kensa-systemd-helper'
+
+
+def one_regular(archive, path):
+    entries = [m for m in archive if '/' + m.name.removeprefix('./').lstrip('/') == path]
+    if len(entries) != 1 or not entries[0].isreg():
+        raise ValueError('expected one regular file: ' + path)
+    return entries[0]
+
+
+def check_deb_sudoers(files, control):
+    with tarfile.open(fileobj=io.BytesIO(files)) as archive:
+        item = one_regular(archive, FRAGMENT)
+    with tarfile.open(fileobj=io.BytesIO(control)) as archive:
+        conf = archive.extractfile(one_regular(archive, '/conffiles')).read().decode().splitlines()
+    check_sudoers(item.mode, item.uid, item.gid, conf.count(FRAGMENT) == 1)
+    return dict(path=FRAGMENT, mode=item.mode, uid=item.uid, gid=item.gid, conffile=True)
+
+
+def check_rpm_sudoers(output):
+    rows = [line.split('\t') for line in output.splitlines() if line.partition('\t')[0] == FRAGMENT]
+    if len(rows) != 1 or len(rows[0]) != 5 or not stat.S_ISREG(int(rows[0][1])):
+        raise ValueError('expected one regular RPM fragment')
+    _, mode, user, group, flags = rows[0]
+    if int(flags) < 0 or int(flags) & 64:  # RPMFILE_GHOST carries no payload.
+        raise ValueError('invalid RPM file flags')
+    check_sudoers(int(mode), user, group, int(flags) & 1)
+
+
+def corpus_payload(root, archive, source):
+    """Return the extracted corpus after comparing its marker to VERSION."""
+    if archive.name.endswith('_with-rules.tar.gz'):
+        corpus = root / 'rules'
+    elif archive.name.startswith('kensa-rules_'):
+        corpus = root / 'usr/share/kensa/rules'
+    else:
+        return None
+    marker = (corpus / '.corpus-version').read_bytes()
+    if marker != (source / 'rules/.corpus-version').read_bytes():
+        raise ValueError('packaged corpus marker differs from source')
+    if marker.strip() != (source / 'VERSION').read_bytes().strip():
+        raise ValueError('packaged corpus marker differs from VERSION')
+    return corpus

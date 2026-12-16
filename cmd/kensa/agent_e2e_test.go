@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -518,4 +519,45 @@ func findRepoRootE2E(t *testing.T) string {
 func fileExists(p string) bool {
 	info, err := os.Stat(p)
 	return err == nil && !info.IsDir()
+}
+
+// @spec cli-agent-placeholder
+// @ac AC-02
+func TestAgentEmptyInput(t *testing.T) {
+	t.Log("// @spec cli-agent-placeholder")
+	t.Log("// @ac AC-02")
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, filepath.Join(findRepoRootE2E(t), "bin", "kensa"), "agent", "--stdio")
+	if out, err := cmd.CombinedOutput(); err != nil || len(out) != 0 {
+		t.Fatalf("empty input: %v, output %q", err, out)
+	}
+}
+
+// @spec cli-agent-placeholder
+// @ac AC-06
+func TestAgentSmokeMatrix(t *testing.T) {
+	t.Log("// @spec cli-agent-placeholder")
+	t.Log("// @ac AC-06")
+	root := findRepoRootE2E(t)
+	for _, tc := range []struct {
+		arg  string
+		exit int
+		text string
+	}{{"--help", 0, "length-prefixed"}, {"-h", 0, "length-prefixed"}, {"", 2, "--stdio"}, {"--bogus", 2, "bogus"}} {
+		args := []string{"agent"}
+		if tc.arg != "" {
+			args = append(args, tc.arg)
+		}
+		cmd := exec.CommandContext(t.Context(), filepath.Join(root, "bin", "kensa"), args...)
+		out, err := cmd.CombinedOutput()
+		if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != tc.exit || !strings.Contains(string(out), tc.text) {
+			t.Fatalf("%v: %v, output %q", args, err, out)
+		}
+	}
+	cmd := exec.CommandContext(t.Context(), "bash", "scripts/cli-smoke-agent.sh")
+	cmd.Dir = root
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("heartbeat: %v: %s", err, out)
+	}
 }

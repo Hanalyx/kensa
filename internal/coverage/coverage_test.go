@@ -1,7 +1,7 @@
 package coverage
 
 import (
-	"sort"
+	"slices"
 	"testing"
 
 	"github.com/Hanalyx/kensa/api"
@@ -83,21 +83,25 @@ func TestComputeReport_FilterByFramework(t *testing.T) {
 // TestComputeReport_DedupesControls: multiple rules referencing
 // the same control yield one ControlCoverage row with both rules
 // listed.
+//
+// @spec cli-framework-coverage
+// @ac AC-05
 func TestComputeReport_DedupesControls(t *testing.T) {
+	t.Log("// @spec cli-framework-coverage\n// @ac AC-05")
 	rules := []*api.Rule{
 		makeRule("r1", map[string]any{"nist_800_53": []any{"AC-1"}}),
 		makeRule("r2", map[string]any{"nist_800_53": []any{"AC-1"}}),
 		makeRule("r3", map[string]any{"nist_800_53": []any{"AC-1"}}),
 	}
 	got := ComputeReport("nist_800_53", rules)
-	if got.ControlsMapped != 1 {
-		t.Errorf("ControlsMapped: got %d want 1", got.ControlsMapped)
+	if got.ControlsMapped != 1 || len(got.Controls) != 1 || got.Controls[0].ControlID != "AC-1" {
+		t.Fatalf("expected exactly one AC-1 control, got %+v", got)
 	}
 	if got.Controls[0].RuleCount != 3 {
 		t.Errorf("RuleCount: got %d want 3", got.Controls[0].RuleCount)
 	}
-	if !sort.StringsAreSorted(got.Controls[0].Rules) {
-		t.Errorf("Rules slice not sorted: %v", got.Controls[0].Rules)
+	if !slices.Equal(got.Controls[0].Rules, []string{"r1", "r2", "r3"}) {
+		t.Errorf("expected all three distinct rule IDs, got %v", got.Controls[0].Rules)
 	}
 }
 
@@ -134,7 +138,11 @@ func TestComputeReport_NoMatchingFramework(t *testing.T) {
 // TestComputeReport_Deterministic: control IDs sorted; rules
 // per control sorted. Run the same input twice and compare
 // every order-sensitive slice.
+//
+// @spec cli-framework-coverage
+// @ac AC-04
 func TestComputeReport_Deterministic(t *testing.T) {
+	t.Log("// @spec cli-framework-coverage\n// @ac AC-04")
 	rules := []*api.Rule{
 		makeRule("z-rule", map[string]any{"nist_800_53": []any{"AC-3", "AC-1", "AC-2"}}),
 		makeRule("a-rule", map[string]any{"nist_800_53": []any{"AC-1", "AC-2"}}),
@@ -148,13 +156,12 @@ func TestComputeReport_Deterministic(t *testing.T) {
 			ids = append(ids, c.ControlID)
 		}
 		if !equalStrings(ids, want) {
-			t.Errorf("iter %d: control order: got %v want %v", i, ids, want)
+			t.Fatalf("iter %d: control order: got %v want %v", i, ids, want)
 		}
-		// AC-1 has 3 rules — must be sorted alphabetically.
-		ac1 := got.Controls[0]
-		want1 := []string{"a-rule", "m-rule", "z-rule"}
-		if !equalStrings(ac1.Rules, want1) {
-			t.Errorf("iter %d: AC-1 rules order: got %v want %v", i, ac1.Rules, want1)
+		for j, rules := range [][]string{{"a-rule", "m-rule", "z-rule"}, {"a-rule", "z-rule"}, {"z-rule"}} {
+			if !slices.Equal(got.Controls[j].Rules, rules) {
+				t.Errorf("iter %d: %s rules order: got %v want %v", i, want[j], got.Controls[j].Rules, rules)
+			}
 		}
 	}
 }

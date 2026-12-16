@@ -1,6 +1,6 @@
 spec:
     id: output-validate
-    version: 0.1.0
+    version: 0.2.0
     status: draft
     tier: 2
 
@@ -66,6 +66,8 @@ spec:
               "output[0] (format)". An unknown format wraps ErrUnknownFormat.
               No values validate to no specs. Locked by
               TestValidateForChecksEachSpecAgainstItsPayload.
+          inputs: {fixture: "scan, remediation and caps writers including unsupported and unknown formats"}
+          expected_output: {result: "accept supported combinations and report the corresponding error for refused formats"}
           references_constraints: [C-01]
           priority: high
         - id: AC-02
@@ -77,6 +79,8 @@ spec:
               accepted. The new file is not created and the existing files
               are unchanged. Locked by
               TestValidateForChecksADestinationWithoutTouchingIt.
+          inputs: {fixture: "writable paths, missing parents, protected trees and unwritable files"}
+          expected_output: {result: "accept writable regular destinations without creating or changing files"}
           references_constraints: [C-02]
           priority: high
         - id: AC-03
@@ -85,6 +89,8 @@ spec:
               remediation results; csv, json, jsonl, oscal, pdf, text for scan
               results; json, text for caps. Locked by
               TestWritersForListsEachPayloadsWriters.
+          inputs: {fixture: "remediation, scan and caps payloads"}
+          expected_output: {result: "exact ordered writer lists given above"}
           references_constraints: [C-03]
           priority: medium
         - id: AC-04
@@ -98,6 +104,8 @@ spec:
               refused; links to a name under /dev, absolute or relative, are
               refused. Locked by
               TestCheckDestinationFollowsADanglingLinkAsCreateWould.
+          inputs: {fixture: "absolute, relative and chained dangling links to writable and invalid targets"}
+          expected_output: {result: "agree with creation on permitted targets and refuse protected paths"}
           references_constraints: [C-02]
           priority: high
         - id: AC-05
@@ -105,8 +113,11 @@ spec:
               A new file in a directory owned by another account, writable by
               this account only through an access ACL entry, is accepted, as
               os.Create writes it, with the faccessat2 system call blocked.
-              Locked by TestCheckDestinationHonorsAnACLGrant, which runs where
-              KENSA_TEST_ACL_DIR names such a directory.
+              TestCheckDestinationHonorsAnACLGrant checks ordinary access.
+              TestCheckDestinationACLGrantENOSYS separately requires ENOSYS
+              and supplies the coverage outcome for this criterion.
+          inputs: {fixture: "non-root user with only a named ACL grant on another account’s directory and faccessat2 returning ENOSYS"}
+          expected_output: {result: "accept the destination and confirm os.Create succeeds even with the syscall unavailable"}
           references_constraints: [C-02]
           priority: high
 

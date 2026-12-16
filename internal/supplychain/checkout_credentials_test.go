@@ -59,8 +59,9 @@ type wfStep struct {
 type wfDoc struct {
 	Permissions map[string]string `yaml:"permissions"`
 	Jobs        map[string]struct {
-		Name  string   `yaml:"name"`
-		Steps []wfStep `yaml:"steps"`
+		Permissions map[string]string `yaml:"permissions"`
+		Name        string            `yaml:"name"`
+		Steps       []wfStep          `yaml:"steps"`
 	} `yaml:"jobs"`
 }
 
@@ -72,6 +73,7 @@ type approvedShape struct {
 	perWorkflow    map[string]int
 	fetchDepthZero map[string][]string // workflow -> job names that must carry fetch-depth: 0
 	permissions    map[string]map[string]string
+	jobPermissions map[string]map[string]map[string]string
 	assertions     int
 	requiredInput  map[string]any
 	placement      string
@@ -93,8 +95,9 @@ func loadApprovedShape(t *testing.T) approvedShape {
 					PreservedInputs struct {
 						FetchDepthZeroJobs map[string][]string `yaml:"fetch_depth_zero_jobs"`
 					} `yaml:"preserved_inputs"`
-					WorkflowPermissions map[string]map[string]string `yaml:"workflow_permissions"`
-					RequiredInput       map[string]any               `yaml:"required_input"`
+					JobPermissions      map[string]map[string]map[string]string `yaml:"job_permissions"`
+					WorkflowPermissions map[string]map[string]string            `yaml:"workflow_permissions"`
+					RequiredInput       map[string]any                          `yaml:"required_input"`
 					Assertion           struct {
 						Script    string `yaml:"script"`
 						Count     int    `yaml:"count"`
@@ -124,6 +127,7 @@ func loadApprovedShape(t *testing.T) approvedShape {
 			},
 			fetchDepthZero: in.PreservedInputs.FetchDepthZeroJobs,
 			permissions:    in.WorkflowPermissions,
+			jobPermissions: in.JobPermissions,
 			assertions:     in.Assertion.Count,
 			requiredInput:  in.RequiredInput,
 			placement:      in.Assertion.Placement,
@@ -216,7 +220,15 @@ func TestCheckoutCredentials_Declared(t *testing.T) {
 			t.Errorf("%s: permissions are %v, spec approves %v", wf, doc.Permissions, wantPerms)
 		}
 
+		for jobName := range want.jobPermissions[wf] {
+			if _, ok := doc.Jobs[jobName]; !ok {
+				t.Errorf("%s: missing job %q with explicit permissions", wf, jobName)
+			}
+		}
 		for jobName, job := range doc.Jobs {
+			if overrides := want.jobPermissions[wf][jobName]; !reflect.DeepEqual(job.Permissions, overrides) {
+				t.Errorf("%s job %s: permission overrides are %v, spec approves %v", wf, jobName, job.Permissions, overrides)
+			}
 			for i, st := range job.Steps {
 				if !strings.Contains(st.Uses, "actions/checkout@") {
 					continue

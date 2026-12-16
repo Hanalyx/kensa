@@ -1,4 +1,4 @@
-.PHONY: help build test test-root test-no-pidfd lint comment-lint comment-lint-all cli-smoke spec-sync spec-parse spec-check spec-coverage spec-coverage-strict spec-ingest spec-graph spec-watch spec-doctor spec-explain manpage manpage-check proto proto-check vuln mod-tidy-check catalog catalog-check catalog-baseline docs-check docs-style docs-style-all docs-style-sync parity-containers parity-containers-quick roundtrip roundtrip-check roundtrip-baseline viewer hooks status clean
+.PHONY: help build test test-root test-no-pidfd lint comment-lint comment-lint-all cli-smoke spec-sync spec-parse spec-check spec-coverage spec-coverage-strict spec-coverage-loopback spec-ingest spec-graph spec-watch spec-doctor spec-explain manpage manpage-check proto proto-check vuln mod-tidy-check catalog catalog-check catalog-baseline docs-check docs-style docs-style-all docs-style-sync parity-containers parity-containers-quick roundtrip roundtrip-check roundtrip-baseline viewer hooks status clean
 
 help:
 	@echo "Kensa — common targets"
@@ -9,11 +9,12 @@ help:
 	@echo "  lint            Run golangci-lint"
 	@echo ""
 	@echo "  spec-doctor     Pre-flight health check (run first when onboarding)"
-	@echo "  spec-sync       Run the full Specter pipeline (parse + resolve + check + coverage)"
+	@echo "  spec-sync       Check spec structure and test annotations"
 	@echo "  spec-parse      Parse and validate .spec.yaml files"
 	@echo "  spec-check      Type-check across the spec graph (use STRICT=1 for warnings-as-errors)"
 	@echo "  spec-coverage   Generate spec-to-test traceability matrix"
-	@echo "  spec-coverage-strict  Enforce tier-threshold coverage (P-012 CI gate)"
+	@echo "  spec-coverage-strict  Offline strict check. Missing live parity and ACL controls fail coverage"
+	@echo "  spec-coverage-loopback  Full P-012 CI gate with disposable Docker parity and ACL controls"
 	@echo "  spec-ingest     Re-run go test + ingest results into .specter-results.json"
 	@echo "  spec-graph      Output dependency graph (FORMAT=dot or FORMAT=mermaid)"
 	@echo "  spec-watch      Re-run sync on file changes (development loop)"
@@ -251,19 +252,17 @@ endif
 spec-coverage:
 	specter coverage --tests 'tests/**/*_test.go'
 
-# spec-ingest: regenerate .specter-results.json from a fresh
-# `go test -json` run. Required before spec-coverage-strict so
-# the gate sees the current pass/fail state.
-spec-ingest: build
-	@go test ./... -json > go-test.json 2>&1 || true
-	@specter ingest --go-test go-test.json --output .specter-results.json
+# The driver holds a checkout lock from build through strict evaluation
+# and cleanup. P-012 requires 100% coverage in all three tiers.
+spec-ingest:
+	@scripts/strict-coverage.sh
 
-# spec-coverage-strict: the P-012 CI gate. Enforces tier-specific
-# thresholds (tier1: 100%, tier2: 80%, tier3: 50%) per
-# specter.yaml. Fails the build if any spec is below its tier's
-# threshold. Runs spec-ingest first so the gate sees fresh results.
-spec-coverage-strict: spec-ingest
-	specter coverage --strict
+spec-coverage-strict:
+	scripts/strict-coverage.sh --strict
+
+# Explicit opt-in. The offline target leaves real-host criteria uncovered.
+spec-coverage-loopback:
+	scripts/strict-coverage.sh --loopback
 
 spec-graph:
 ifeq ($(FORMAT),mermaid)

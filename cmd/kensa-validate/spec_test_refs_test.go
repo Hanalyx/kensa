@@ -27,9 +27,8 @@ import (
 // ratchet below FAILS if a ledger entry is no longer unresolved, so the ledger
 // can only shrink. Goal: empty.
 //
-// Provenance: spec-prose drift audit, 2026-06-15. Of the 12 affected specs, 11
-// are at 100% AC coverage (their entries are pure renames); agent-bootstrap is
-// at 83% and holds the one genuine missing-test gap.
+// The 2026-06-15 spec-prose drift audit identified 12 affected specs.
+// The agent-bootstrap references now resolve to the staging and upload tests.
 var knownStaleSpecTestRefs = map[string]bool{
 	// agent/handler-ports-umbrella (100% covered → renames)
 	"TestAgentApply_CronJob":            true,
@@ -43,9 +42,6 @@ var knownStaleSpecTestRefs = map[string]bool{
 	"TestRemoteHandler_Apply":                   true,
 	// agent/cli-env-var (100% → rename; real test is TestDefaultWithEngineOptions_ExtraOptionsApplied)
 	"TestDefaultWithEngineOptions_AgentRouting": true,
-	// agent/bootstrap (83% → one rename + the one genuine MISSING-TEST gap)
-	"TestEnsureAgent_CacheMiss_PushesBinary": true,
-	"TestEnsureAgent_PushFailure":            true,
 	// cli/manpage (100% → renames; real tests are TestEscapeRoffLine / TestSubcommandList*)
 	"TestEscapeRoff":                       true,
 	"TestGenManpage_AllSubcommandsCovered": true,
@@ -59,7 +55,6 @@ var knownStaleSpecTestRefs = map[string]bool{
 	// remaining cli + deadman (100% → renames)
 	"TestDeprecation_FormatFlag_ShortFormFires": true,
 	"TestEventLoop_Close":                       true,
-	"TestRunAgent_StdioExitsRuntime":            true,
 	"TestRunHistory_PruneNoForceNonTTY":         true,
 }
 

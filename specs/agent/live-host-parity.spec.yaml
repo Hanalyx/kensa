@@ -1,6 +1,6 @@
 spec:
     id: agent-live-host-parity
-    version: 0.1.0
+    version: 0.2.0
     status: draft
     tier: 2
 
@@ -43,24 +43,15 @@ spec:
                 produces RemediationResult identical to
                 direct-SSH path
 
-            **What "identical" means.** RemediationResult
-            equality is checked field-by-field via a
-            normalize-then-compare helper that:
-              - Zeros out time.Time fields (CapturedAt,
-                ExecutedAt, etc.) — they will differ.
-              - Zeros out TransactionID and StepResult
-                durations.
-              - Compares everything else (mechanism,
-                params echo, Success, Detail, file mode
-                changed on disk).
-            Documented in the test file's comment header.
+            Both runs use one temporary evidence signer. Verify each signed
+            envelope and host binding before comparing the payloads. Ignore
+            run-specific timestamps, UUIDs and their signatures. Compare all
+            other fields, including the actual operations and state.
 
-            **What L-014c is NOT.** Not a CI gate for the
-            v1.1 release — gating on KENSA_TEST_SSH_HOST
-            means the test only runs when the founder
-            (or CI with a wired test host) sets it. The
-            test ships as code; whether it RUNS is the
-            operator's choice.
+            Post-merge verification on main independently requires the full
+            Go suite with live settings unset, CLI smoke, proto-check and
+            strict Specter coverage. CI opts only this parity test into an
+            isolated loopback target. Ordinary developer runs remain opt-in.
 
     objective:
         summary: |
@@ -76,7 +67,6 @@ spec:
             excludes:
                 - "Auto-discovery of test hosts: operator sets env vars explicitly"
                 - "Parity tests for the 18 system-state handlers: separate sweep deliverable, requires a target with sudo + apt + systemd + SELinux configured for safe destructive testing"
-                - "CI integration of the test: future deliverable when a CI-wired test host exists"
 
     constraints:
         - id: C-01
@@ -94,7 +84,7 @@ spec:
         - id: C-02
           description: |
               When run with the env vars set, the test
-              MUST execute TWO remediate invocations
+              MUST execute two remediation sequences
               against the same host:
                 1. agent-mode default (unset KENSA_NO_AGENT) (agent-mode path)
                 2. direct-SSH opt-out (KENSA_NO_AGENT=1) (direct-SSH path,
@@ -128,40 +118,71 @@ spec:
     acceptance_criteria:
         - id: AC-01
           description: |
-              `go test ./cmd/kensa/...` without
-              KENSA_TEST_SSH_HOST passes with the test
-              skipped (skip message visible in -v output).
+              Missing opt-in skips live work with a clear diagnostic.
+          inputs:
+              environment: host missing or agent mode absent or not equal to "1"
+          expected_output:
+              result: skip naming both required variables before any host operation
           references_constraints: [C-01]
           priority: critical
         - id: AC-02
           description: |
-              When env vars set against a valid host, both
-              remediate invocations succeed and the
-              normalized RemediationResults compare equal.
-              Locked by `TestLiveAgentMode_FilePermissionsParity`.
+              TestLiveAgentMode_FilePermissionsParity compares both successful
+              remediation results after checking the signed evidence.
+          inputs:
+              target: one operator-owned fixture on an explicitly selected test host
+              modes: [agent, direct]
+          expected_output:
+              transactions: distinct successful transactions for the same file_permissions rule
+              comparison: normalized results equal
           references_constraints: [C-02]
           priority: critical
         - id: AC-03
           description: |
-              Target file lives under $HOME on the target.
-              The test asserts this before running, fails
-              loudly if not.
+              Check the resolved target before remediation.
+          inputs:
+              path: fresh temporary file in the operator home
+          expected_output:
+              location: regular file owned by the login directly under its physical home
+              other_paths: reject before remediation
           references_constraints: [C-03]
           priority: high
         - id: AC-04
           description: |
-              Test cleanup runs via t.Cleanup, removes
-              the target file on the host. Verified by
-              the test asserting no leftover after a
-              normal run.
+              Verify fixture removal, with a cleanup callback on early exits.
+          inputs:
+              path: the temporary file created for this test
+          expected_output:
+              after_cleanup: neither a file nor a symlink remains at the fixture path
           references_constraints: [C-04]
           priority: medium
         - id: AC-05
           description: |
-              `go test ./...` (with env vars unset) and
-              cli-smoke + specter strict all green
-              post-merge. Verified during merge.
-          references_constraints: [C-01]
+              A signed remediation envelope must bind the target host before
+              normalization for parity comparison.
+          inputs:
+              envelope_versions: [v1, v2]
+              control: original signed envelope and copy differing only in host ID
+          expected_output:
+              original: verifies with the signing key
+              different_host: signature rejected
+          references_constraints: [C-02]
+          priority: critical
+        - id: AC-06
+          description: |
+              Verify the complete file mode round trip independently in agent
+              and direct modes. Roll back the original committed transaction.
+          inputs:
+              initial_mode: "0644"
+              required_mode: "0600"
+              commands: [check, remediate, check, remediate, rollback, check]
+          expected_output:
+              checks: [fail, pass, fail]
+              repeat: check-only result with unchanged file and no additional stored transaction
+              history: original UUID moves from committed to rolled_back
+              restoration: original bytes, identity, owner, mode, link count, mtime and extended attributes
+              ctime: may change on apply and rollback only
+          references_constraints: [C-02, C-03, C-04]
           priority: critical
 
     tags: [agent, live-host, parity, e2e, ll-phase-1, l-014c]

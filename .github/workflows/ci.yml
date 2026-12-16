@@ -4,12 +4,8 @@ on:
   # A pull_request run is the merge gate: it runs the full suite and it is what
   # the branch ruleset's required checks are evaluated against.
   #
-  # A push run happens after the squash merge. Measured over the last 100 runs,
-  # 39 of 40 push runs re-tested a tree a pull_request run had ALREADY tested
-  # byte for byte, because squashing an up-to-date branch reproduces the tree it
-  # was tested with. Comparing commit SHAs hides this (the squash mints a new
-  # one); comparing trees shows it. So the push run is now a small canary rather
-  # than a second full suite. See the per-job `if:` conditions below.
+  # Verify the delivered SHA independently after a squash merge, including
+  # the full suite, generated protocol, CLI smoke and strict coverage gates.
   push:
     branches: [main]
   pull_request:
@@ -102,9 +98,7 @@ jobs:
     # reliable per P-012's CI validation.
     name: Spec Sync
     runs-on: ubuntu-latest
-    # Merge gate. Runs on a pull request, and by hand. Skipped on the
-    # post-merge push, which would re-test an identical tree.
-    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    if: github.event_name != 'schedule'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -221,11 +215,8 @@ jobs:
           if-no-files-found: ignore
 
   spec-coverage-strict:
-    # P-012 deliverable: enforce tier-threshold coverage as a CI gate.
-    # Tier 1 (atomicity-critical) requires 100% AC coverage; Tier 2
-    # (apply-path / agent / rule-store) requires 80%; Tier 3 (CLI /
-    # output formatters) requires 50%. Per the
-    # `settings.strictness: threshold` mode in specter.yaml.
+    # P-012 requires 100% acceptance criterion coverage for every spec
+    # across all three tiers, as configured in specter.yaml.
     #
     # Runs after spec-sync (which validates spec structure) and unit
     # (which produces fresh test results). We re-run go test ./... here
@@ -235,9 +226,7 @@ jobs:
     # go-test.json across jobs.
     name: Spec Coverage (strict)
     runs-on: ubuntu-latest
-    # Merge gate. Runs on a pull request, and by hand. Skipped on the
-    # post-merge push, which would re-test an identical tree.
-    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    if: github.event_name != 'schedule'
     needs: [spec-sync, unit]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -308,33 +297,47 @@ jobs:
           echo "protoc-gen-go pinned by go.mod: $V"
           go install "google.golang.org/protobuf/cmd/protoc-gen-go@$V"
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
-      # Build bin/kensa before running tests — some tests in
-      # internal/agent/dispatcher/setup_test.go skip when
-      # bin/kensa isn't present (they exercise a local-stub
-      # OpenAgent path that exec's the real binary). Skipped tests
-      # don't count toward coverage, so the agent-cli-env-var spec
-      # drops below its Tier 2 80% threshold without this step.
-      - name: Build kensa binary
-        run: make build
-      - name: Run spec-coverage-strict
-        run: make spec-coverage-strict
-      - name: Upload .specter-results.json on failure
-        if: failure()
+      # The Make target builds bin/kensa, collects fresh test outcomes
+      # and runs specter coverage --strict with the installed release.
+      - name: Verify full suite and opt-in disposable loopback parity
+        id: strict
+        run: make spec-coverage-loopback
+      - name: Summarize failed coverage without exporting raw test output
+        if: failure() && steps.strict.outcome == 'failure'
+        run: |
+          python3 -I - <<'PY' > "$RUNNER_TEMP/specter-failure.json"
+          import json
+          from pathlib import Path
+
+          events = Path("go-test.json")
+          summary = {"go_events_present": events.is_file(),
+                     "results_present": Path(".specter-results.json").is_file(),
+                     "pass": 0, "fail": 0, "skip": 0, "invalid": 0}
+          if events.is_file():
+              with events.open("rb") as stream:
+                  for line in stream:
+                      try:
+                          action = json.loads(line)["Action"]
+                      except (ValueError, TypeError, KeyError):
+                          summary["invalid"] += 1
+                          continue
+                      if action in ("pass", "fail", "skip"):
+                          summary[action] += 1
+          print(json.dumps(summary))
+          PY
+      - name: Upload strict coverage failure summary
+        if: failure() && steps.strict.outcome == 'failure'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: specter-results
-          path: .specter-results.json
-          if-no-files-found: warn
+          name: specter-failure
+          path: ${{ runner.temp }}/specter-failure.json
+          if-no-files-found: error
 
   unit:
     # Independent of spec-sync during the Specter-install-TBD window.
     # Once Specter is installable in CI, restore `needs: spec-sync`.
     name: Unit Tests
     runs-on: ubuntu-latest
-    # Canary: also runs on the post-merge push. Two pull requests that each
-    # pass alone can still break main together, and squashing a STALE branch
-    # produces a tree no pull_request run ever saw. These two are the cheapest
-    # pair that catches that, so the push run keeps them and drops the rest.
     if: github.event_name != 'schedule'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -666,9 +669,7 @@ jobs:
     # before they reach operators. Fast (~5s) and network-free.
     name: CLI Smoke Tests
     runs-on: ubuntu-latest
-    # Merge gate. Runs on a pull request, and by hand. Skipped on the
-    # post-merge push, which would re-test an identical tree.
-    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    if: github.event_name != 'schedule'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -682,6 +683,23 @@ jobs:
         run: make build
       - name: Run cli-smoke.sh
         run: make cli-smoke
+
+  post-merge-verification:
+    name: Post-merge verification
+    runs-on: ubuntu-latest
+    needs: [unit, cli-smoke, spec-coverage-strict]
+    if: always() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    steps:
+      - name: Require every merged-revision gate to succeed
+        env:
+          UNIT_AND_PROTO: ${{ needs.unit.result }}
+          CLI_SMOKE: ${{ needs.cli-smoke.result }}
+          STRICT: ${{ needs.spec-coverage-strict.result }}
+        run: |
+          echo "Verifying delivered revision $GITHUB_SHA"
+          test "$UNIT_AND_PROTO" = success
+          test "$CLI_SMOKE" = success
+          test "$STRICT" = success
 
   build-portability-alpine:
     # Deliverable L-005: proves the static
