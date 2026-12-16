@@ -484,8 +484,12 @@ func scanWithOptionalOverrides(ctx context.Context, scanner ScannerBackend, tran
 	return sw.ScanWithOverrides(ctx, transport, rules, overrides)
 }
 
-// Remediate runs full transactions for every rule whose check fails
-// during the scan phase and returns a [RemediationResult].
+// Remediate returns a [RemediationResult] in caller order. With the shipped
+// scanner, put selected prerequisites before their dependents. Only earlier
+// rules in this request count toward DependsOn. The scanner rechecks stale
+// passes along the dependency chain after possible host changes. If a
+// prerequisite lacks a current pass, the dependent receives an unchanged
+// errored transaction without running its check or remediation.
 //
 // When [Config.Scanner] implements [ScannerWithTarget], every transaction
 // carries host.Hostname as its HostID, host.FleetID as its FleetID and

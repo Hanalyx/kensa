@@ -148,14 +148,19 @@ spec:
 
         - id: AC-09
           description: |
-              A refused or errored prerequisite blocks its direct and indirect
-              dependents. An unrelated rule still runs.
+              Direct and indirect dependents require a current pass after
+              intervening host changes. An unrelated rule still runs unless
+              the caller cancels.
           inputs:
               ordered_rules: [required, direct, indirect, unrelated]
-              prerequisite_result: [refused, errored]
+              prerequisite_result: [refused, errored, skipped, staged]
+              intervening_change: after required or after a passing direct dependent
+              prerequisite_recheck: [fail, error, pass, canceled]
           expected_output:
-              engine_calls: [required, unrelated]
-              dependent_transactions: errored with HostUnchanged and prerequisite ID
+              blocked: no dependent check or apply, errored transaction with HostUnchanged and prerequisite ID
+              current_pass: dependent runs
+              canceled: context error and partial result without the dependent
+              unrelated: runs unless canceled
           references_constraints: [C-05]
           priority: critical
 
