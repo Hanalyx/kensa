@@ -332,6 +332,13 @@ line is the one reported, because it is the one an operator recognizes.
 
 `depends_on` lists rule IDs that must be satisfied first (for example, a
 firewall-backend rule `depends_on: [service-enable-firewalld]`).
+Include each prerequisite in the selection. The CLI orders selected
+rules. When using the Go API, supply the rules in dependency order.
+During remediation the runner skips rules outside the host platform
+before checking dependencies. For a rule that applies to the host,
+a failed prerequisite check stops that rule and produces an error.
+The runner rechecks earlier passes after possible host changes.
+It cannot enforce a prerequisite supplied later or excluded by a filter.
 `conflicts_with` marks mutually exclusive rules and `supersedes` records rule
 IDs this one replaces. All three are optional ID lists.
 

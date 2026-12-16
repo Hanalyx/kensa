@@ -21,7 +21,8 @@ const mechanism = "package_present"
 // Params is the decoded parameter struct for package_present.
 type Params struct {
 	// Name is the RPM package name (e.g. "aide", "auditd"). Required.
-	Name string
+	Name         string
+	Preinstalled bool
 }
 
 // errMissingName is returned when params lacks the required name.
@@ -33,14 +34,20 @@ func decodeParams(p api.Params) (*Params, error) {
 		return nil, errMissingName
 	}
 	v, ok := p["name"]
-	if !ok {
+	alt, restricted := p["preinstalled_name"]
+	if restricted {
+		if ok {
+			return nil, errors.New(mechanism + ": choose only one package name")
+		}
+		v = alt
+	} else if !ok {
 		return nil, errMissingName
 	}
 	name, ok := v.(string)
 	if !ok || name == "" {
 		return nil, errMissingName
 	}
-	return &Params{Name: name}, nil
+	return &Params{Name: name, Preinstalled: restricted}, nil
 }
 
 // Handler implements the package_present mechanism.
@@ -61,6 +68,9 @@ func (h *Handler) Apply(ctx context.Context, transport api.Transport, params api
 	p, err := decodeParams(params)
 	if err != nil {
 		return nil, err
+	}
+	if p.Preinstalled {
+		return nil, fmt.Errorf("package_present: %s must be preinstalled because installation can leave dependencies and configuration behind: %w", p.Name, api.ErrRefused)
 	}
 	cmd := fmt.Sprintf("dnf install -y %s", shellEscape(p.Name))
 	res, err := transport.Run(ctx, cmd)
@@ -86,6 +96,15 @@ func (h *Handler) Capture(ctx context.Context, transport api.Transport, params a
 	if err != nil {
 		return nil, err
 	}
+	// Older recovery code requires name before removal. Omit that target
+	// and all package state because restricted Apply cannot mutate the host.
+	if p.Preinstalled {
+		return &api.PreState{
+			Mechanism: mechanism, Capturable: true, CapturedAt: time.Now().UTC(),
+			Data: map[string]any{"preinstalled_name": p.Name},
+		}, nil
+	}
+
 	// rpm -q exits 0 when installed (prints "name-version-release.arch"),
 	// exits 1 when not installed (prints "package not installed").
 	res, err := transport.Run(ctx, fmt.Sprintf("rpm -q %s 2>&1 || true", shellEscape(p.Name)))
@@ -116,6 +135,9 @@ func (h *Handler) Capture(ctx context.Context, transport api.Transport, params a
 // capture holds a name, an installed flag, and a version string, so there
 // is no file body to elide here.
 func (h *Handler) DescribePreState(pre *api.PreState) string {
+	if name := prestate.Field(pre.Data, "preinstalled_name", ""); name != "" {
+		return name + " requires prior provisioning"
+	}
 	name := prestate.Field(pre.Data, "name", "package")
 	installed, known := prestate.Bool(pre.Data, "pkg_installed")
 	switch {
@@ -136,6 +158,11 @@ func (h *Handler) DescribePreState(pre *api.PreState) string {
 func (h *Handler) Rollback(ctx context.Context, transport api.Transport, pre *api.PreState) (*api.RollbackResult, error) {
 	if pre == nil || pre.Data == nil {
 		return nil, errors.New("package_present: rollback called with nil pre-state")
+	}
+	if _, restricted := pre.Data["preinstalled_name"]; restricted {
+		return &api.RollbackResult{
+			Success: true, Detail: mechanism + ": no installation permitted", ExecutedAt: time.Now().UTC(),
+		}, nil
 	}
 	name, _ := pre.Data["name"].(string)
 	if name == "" {

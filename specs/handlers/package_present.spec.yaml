@@ -1,6 +1,6 @@
 spec:
     id: handler-package-present
-    version: 0.1.0
+    version: 0.2.0
     status: draft
     tier: 1
 
@@ -34,23 +34,41 @@ spec:
     constraints:
         - id: C-01
           description: |
-              Apply MUST use `dnf install -y <package>`. Idempotent:
+              For an unrestricted name, Apply MUST use `dnf install -y <package>`. Idempotent:
               installing an already-installed package is a no-op.
           type: technical
           enforcement: error
         - id: C-02
           description: |
-              Capture MUST record pkg_installed (bool) and prior_version
+              For name requests, Capture MUST record pkg_installed (bool) and prior_version
               (string, empty when not installed) via `rpm -q`.
           type: security
           enforcement: error
         - id: C-03
           description: |
-              Rollback MUST remove the package with `dnf remove -y` when
+              For name requests, Rollback MUST run `dnf remove -y` when
               pkg_installed=false (package was absent at capture time).
               When pkg_installed=true, rollback is a no-op (package was
               already there; the rule did not install it).
           type: security
+          enforcement: error
+
+        - id: C-04
+          description: |
+              For package_present and apt_present, preinstalled_name replaces
+              name. Reject ambiguous requests. For a restricted request, Capture
+              MUST store only preinstalled_name in the data, Apply MUST refuse
+              and Rollback MUST succeed without changing the host. None of
+              these operations may issue a transport command.
+          type: security
+          enforcement: error
+
+        - id: C-05
+          description: |
+              In an ordered remediation batch an earlier selected prerequisite
+              must pass before Kensa processes its dependents. External
+              references do not expand the selection.
+          type: technical
           enforcement: error
 
     acceptance_criteria:
@@ -58,37 +76,97 @@ spec:
           description: |
               Apply with name="aide" runs `dnf install -y aide` and
               reports Success.
+          inputs: {request: "Apply package_present with name aide"}
+          expected_output: {result: "One dnf install call for aide and Success true"}
           references_constraints: [C-01]
           priority: critical
         - id: AC-02
           description: |
               Apply is idempotent.
+          inputs: {request: "Apply the same aide request three times"}
+          expected_output: {result: "Each request returns Success true"}
           references_constraints: [C-01]
           priority: high
         - id: AC-03
           description: |
               Capture records pkg_installed=true and a non-empty
               prior_version when the package is installed.
+          inputs: {request: "Capture an installed aide package with its RPM version"}
+          expected_output: {result: "pkg_installed true and prior_version containing the installed version"}
           references_constraints: [C-02]
           priority: critical
         - id: AC-04
           description: |
               Capture records pkg_installed=false and empty prior_version
               when the package is not installed.
+          inputs: {request: "Capture an absent aide package"}
+          expected_output: {result: "pkg_installed false and prior_version empty"}
           references_constraints: [C-02]
           priority: critical
         - id: AC-05
           description: |
               Rollback with pkg_installed=false runs `dnf remove -y
               <name>` to reverse the installation.
+          inputs: {request: "Rollback aide with pkg_installed false"}
+          expected_output: {result: "One dnf remove call for aide"}
           references_constraints: [C-03]
           priority: critical
         - id: AC-06
           description: |
               Rollback with pkg_installed=true is a no-op (package was
               already present; zero transport calls).
+          inputs: {request: "Rollback aide with pkg_installed true"}
+          expected_output: {result: "Success true with zero transport calls"}
           references_constraints: [C-03]
           priority: high
+
+        - id: AC-07
+          description: |
+              Both implementations of the shipped rsyslog prerequisite
+              require prior provisioning, including during recovery.
+          inputs:
+              rule: rsyslog-installed
+              platforms: [ubuntu, unknown, rocky]
+              capabilities: [apt, no-apt, unknown]
+              query_responses: [empty, diagnostic, absent]
+              apply_states: [nil, captured, pkg_installed false]
+          expected_output:
+              journal_data_after_json_round_trip: {preinstalled_name: rsyslog}
+              apply: ErrRefused mentioning rsyslog
+              recovery: successful no-op
+              transport_commands: 0
+          references_constraints: [C-04]
+          priority: critical
+        - id: AC-08
+          description: |
+              Both mechanisms preserve ordinary name requests and reject
+              ambiguous names and invalid restricted values.
+          inputs:
+              mechanisms: [apt_present, package_present]
+              variants: [name only, both keys, empty restricted name, boolean restricted name]
+          expected_output:
+              ordinary: one install command for rsyslog
+              invalid: Capture and Apply return errors with zero transport commands
+          references_constraints: [C-01, C-04]
+          priority: critical
+
+        - id: AC-09
+          description: |
+              Direct and indirect dependents require a current pass after
+              intervening host changes. An unrelated rule still runs unless
+              the caller cancels.
+          inputs:
+              ordered_rules: [required, direct, indirect, unrelated]
+              prerequisite_result: [refused, errored, skipped, staged]
+              intervening_change: after required or after a passing direct dependent
+              prerequisite_recheck: [fail, error, pass, canceled]
+          expected_output:
+              blocked: no dependent check or apply, errored transaction with HostUnchanged and prerequisite ID
+              current_pass: dependent runs
+              canceled: context error and partial result without the dependent
+              unrelated: runs unless canceled
+          references_constraints: [C-05]
+          priority: critical
 
     depends_on:
         - spec_id: handler-interface

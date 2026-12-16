@@ -35,7 +35,7 @@ type Contract struct {
 // api.Params, so they are intentionally absent here.
 var Contracts = map[string]Contract{
 	"apt_absent":                {Required: []string{"name"}},
-	"apt_present":               {Required: []string{"name"}},
+	"apt_present":               {OneOf: [][]string{{"name", "preinstalled_name"}}},
 	"audit_rule_set":            {Required: []string{"rule"}, Optional: []string{"persist_file", "persist_only"}},
 	"authselect_feature_enable": {Required: []string{"feature"}},
 	"command_exec":              {Required: []string{"run"}, Optional: []string{"unless"}},
@@ -58,7 +58,7 @@ var Contracts = map[string]Contract{
 	"manual":                {Optional: []string{"note"}},
 	"mount_option_set":      {Required: []string{"mount_point", "options"}},
 	"package_absent":        {Required: []string{"name"}},
-	"package_present":       {Required: []string{"name"}},
+	"package_present":       {OneOf: [][]string{{"name", "preinstalled_name"}}},
 	"pam_module_arg":        {Required: []string{"module", "action", "arg", "files"}, Optional: []string{"type", "arg_regex"}},
 	"pam_module_configure":  {Required: []string{"service", "module", "type", "control"}, Optional: []string{"args"}},
 	"selinux_boolean_set":   {Required: []string{"name", "value"}, Optional: []string{"persistent"}},
@@ -128,6 +128,9 @@ func ValidateParams(mech string, keys []string) []string {
 	}
 
 	var problems []string
+	if (mech == "apt_present" || mech == "package_present") && have["preinstalled_name"] && have["name"] {
+		problems = append(problems, "choose only one package name")
+	}
 	for _, k := range c.Required {
 		if !have[k] {
 			problems = append(problems, "missing required param "+quote(k))

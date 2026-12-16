@@ -294,6 +294,51 @@ func (r *Runner) RemediateForTarget(ctx context.Context, transport api.Transport
 	return r.remediate(ctx, transport, rules, target.Capabilities, hostID, target.FleetID, target.HostUUID)
 }
 
+// prerequisite records the selected check for a pass and the last host
+// change through which its entire dependency chain was known to pass.
+type prerequisite struct {
+	parents        []int
+	chk            api.Check
+	checkedThrough int
+}
+
+// checkParents validates only the selected ancestors needed for this rule.
+// Even a verified commit can invalidate its own parents. Cache successful
+// walks until another possible change. Final outcome settling stays separate
+// because subsequent transactions may change the host again.
+func (p *prerequisite) checkParents(ctx context.Context, transport api.Transport, nodes []prerequisite, outcomes []api.RuleOutcome, lastChange int) error {
+	for _, idx := range p.parents {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		outcome := outcomes[idx]
+		if outcome.Status != api.CompliancePass {
+			return fmt.Errorf("prerequisite %s did not pass", outcome.RuleID)
+		}
+		parent := &nodes[idx]
+		if parent.checkedThrough >= lastChange {
+			continue
+		}
+		if err := parent.checkParents(ctx, transport, nodes, outcomes, lastChange); err != nil {
+			return err
+		}
+		if idx < lastChange {
+			res, err := check.Run(ctx, transport, parent.chk)
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if err != nil {
+				return fmt.Errorf("prerequisite %s recheck: %w", outcome.RuleID, err)
+			}
+			if !res.Passed {
+				return fmt.Errorf("prerequisite %s did not pass recheck", outcome.RuleID)
+			}
+		}
+		parent.checkedThrough = lastChange
+	}
+	return nil
+}
+
 // remediate is the shared body of every remediation entry point. hostID,
 // fleetID and hostUUID are stamped on each transaction before the engine
 // runs it.
@@ -366,9 +411,16 @@ func (r *Runner) remediate(ctx context.Context, transport api.Transport, rules [
 		r.recheckPasses(ctx, transport, result, rechecks, lastChange, total)
 		return result, err
 	}
+	// Keep earlier results aligned with the selected inputs. A dependency
+	// outside this request does not cause Kensa to select additional rules.
+	previous := make(map[string]int, len(rules))
+	prerequisites := make([]prerequisite, total)
 	for i, rl := range rules {
 		if err := ctx.Err(); err != nil {
 			return stop(err)
+		}
+		if i > 0 {
+			previous[rules[i-1].ID] = i - 1
 		}
 		base := api.RuleOutcome{RuleID: rl.ID, Severity: rl.Severity, FrameworkRefs: mappings.RefsFromReferences(rl.References)}
 
@@ -384,6 +436,27 @@ func (r *Runner) remediate(ctx context.Context, transport api.Transport, rules [
 				Kind: progress.RuleChecked, RuleID: rl.ID,
 				Index: i + 1, Total: total, OK: false, Skipped: true, Detail: detail,
 			})
+			continue
+		}
+
+		// Resolve only earlier selections. Saving indices here also keeps
+		// later occurrences of an ID from changing an earlier rule's parents.
+		node := &prerequisites[i]
+		node.checkedThrough = lastChange
+		for _, dep := range rl.DependsOn {
+			if idx, ok := previous[dep]; ok {
+				node.parents = append(node.parents, idx)
+			}
+		}
+		err := node.checkParents(ctx, transport, prerequisites, result.Outcomes, lastChange)
+		if ctx.Err() != nil {
+			return stop(ctx.Err())
+		}
+		if err != nil {
+			result.Transactions = append(result.Transactions, erroredResult(rl, err, true))
+			outcome := errorOutcome(base, err.Error(), err)
+			result.Outcomes = append(result.Outcomes, outcome)
+			r.emit(progressOf(rl.ID, i, total, outcome, nil))
 			continue
 		}
 
@@ -493,7 +566,8 @@ func (r *Runner) remediate(ctx context.Context, transport api.Transport, rules [
 			pass.Status = api.CompliancePass
 			pass.Detail = "already in desired state"
 			pass.Evidence = checkRes.Evidence
-			rechecks = append(rechecks, passRecheck{index: len(result.Outcomes), chk: impl.Check})
+			node.chk = impl.Check
+			rechecks = append(rechecks, passRecheck{index: i, chk: impl.Check})
 			result.Outcomes = append(result.Outcomes, pass)
 			r.emit(progress.Update{
 				Kind: progress.RuleChecked, RuleID: rl.ID,
@@ -580,7 +654,8 @@ func (r *Runner) remediate(ctx context.Context, transport api.Transport, rules [
 		preFailed := checkErr == nil && !passed
 		outcome := transactionOutcome(base, txr, preFailed, detail, checkRes.Evidence)
 		if outcome.Status == api.CompliancePass {
-			rechecks = append(rechecks, passRecheck{index: len(result.Outcomes), chk: impl.Check})
+			node.chk = impl.Check
+			rechecks = append(rechecks, passRecheck{index: i, chk: impl.Check})
 		}
 		result.Outcomes = append(result.Outcomes, outcome)
 		r.emit(progressOf(rl.ID, i, total, outcome, txr))

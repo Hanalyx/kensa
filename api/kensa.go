@@ -77,7 +77,7 @@ type Config struct {
 type ScannerBackend interface {
 	// Scan checks every rule against the host reachable via transport.
 	Scan(ctx context.Context, transport Transport, rules []*Rule) (*ScanResult, error)
-	// Remediate checks every rule and runs transactions for failing ones.
+	// Remediate evaluates selected rules and reports per-rule outcomes.
 	Remediate(ctx context.Context, transport Transport, rules []*Rule) (*RemediationResult, error)
 }
 
@@ -484,8 +484,14 @@ func scanWithOptionalOverrides(ctx context.Context, scanner ScannerBackend, tran
 	return sw.ScanWithOverrides(ctx, transport, rules, overrides)
 }
 
-// Remediate runs full transactions for every rule whose check fails
-// during the scan phase and returns a [RemediationResult].
+// Remediate returns a [RemediationResult] in caller order. With the shipped
+// scanner, put selected prerequisites before their dependents. Only earlier
+// rules in this request count toward DependsOn. The scanner rechecks stale
+// passes along the dependency chain after possible host changes.
+// Platform filtering comes first. An ineligible dependent is skipped.
+// For an eligible dependent, a failed prerequisite gate produces an
+// error outcome and an unchanged errored transaction without running
+// the dependent check or remediation. Cancellation stops the batch.
 //
 // When [Config.Scanner] implements [ScannerWithTarget], every transaction
 // carries host.Hostname as its HostID, host.FleetID as its FleetID and

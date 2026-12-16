@@ -88,6 +88,21 @@ currently targets RHEL; running it against Ubuntu skips the RHEL-only rules.
 | `apt_present` | Installs a package with `apt` | Debian, Ubuntu | Best-effort. Rollback removes the package. |
 | `apt_absent` | Removes a package with `apt` | Debian, Ubuntu | Best-effort. Rollback reinstalls; the version may differ. |
 
+### Package prerequisites
+
+On RHEL-family hosts and Ubuntu 22.04 and later, provision rsyslog before
+running rules that depend on `rsyslog-installed`. The shipped rule checks
+for the package and refuses to install it if missing. Kensa cannot restore
+the previous dependency and configuration state from its package capture.
+Removing rsyslog alone can leave those changes behind.
+
+For either `apt_present` or `package_present`, use `preinstalled_name` in
+place of `name` to require an existing package. A passing check needs no
+change. The handler records the prerequisite, refuses any apply request
+and leaves the package untouched during recovery. Both handlers reject
+requests that include both keys. Rules using `name` alone keep their
+existing behavior.
+
 ## Authentication and policy
 
 | Mechanism | What it changes | Runs on | Reversal |

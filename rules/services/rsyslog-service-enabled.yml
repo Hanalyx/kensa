@@ -15,7 +15,7 @@ tags:
 - logging
 - rsyslog
 depends_on:
-- pkg-rsyslog-present
+- rsyslog-installed
 references:
   cis:
     rhel9:
