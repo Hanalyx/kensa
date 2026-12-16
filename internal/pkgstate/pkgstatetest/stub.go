@@ -42,14 +42,20 @@ const (
 	DBEmpty DB = "empty"
 )
 
-// RPM is one installed rpm package.
-type RPM struct{ Name, Version, Release, Arch string }
+// RPM is one installed rpm package. Provides lists the capabilities it
+// provides besides its own name, such as "mailx" for s-nail on EL10; each
+// is a plain name without spaces or commas.
+type RPM struct {
+	Name, Version, Release, Arch string
+	Provides                     []string
+}
 
 // Deb is one dpkg status entry. Abbrev is the three-character
 // ${db:Status-Abbrev}, such as "ii ", "hi ", "rc ", "iU " or "iHR".
-// Summary is the description's first line; it may hold any bytes but
-// newline and "|".
-type Deb struct{ Abbrev, Package, Version, Summary string }
+// Provides is the ${Provides} field as dpkg-query prints it, such as
+// "telnet, telnet-client". Summary is the description's first line; it may
+// hold any bytes but newline and "|".
+type Deb struct{ Abbrev, Package, Version, Provides, Summary string }
 
 // Host is the package state of one stand-in host.
 type Host struct {
@@ -105,14 +111,14 @@ func New(t *testing.T, host Host) *Shell {
 func (s *Shell) env() []string {
 	var rpms, debs []string
 	for _, r := range s.host.RPMs {
-		rpms = append(rpms, strings.Join([]string{r.Name, r.Version, r.Release, r.Arch}, "|"))
+		rpms = append(rpms, strings.Join([]string{r.Name, r.Version, r.Release, r.Arch, strings.Join(r.Provides, ",")}, "|"))
 	}
 	for _, d := range s.host.Debs {
 		summary := d.Summary
 		if summary == "" {
 			summary = "stand-in package"
 		}
-		debs = append(debs, strings.Join([]string{strings.ReplaceAll(d.Abbrev, " ", "_"), d.Package, d.Version, summary}, "|"))
+		debs = append(debs, strings.Join([]string{strings.ReplaceAll(d.Abbrev, " ", "_"), d.Package, d.Version, d.Provides, summary}, "|"))
 	}
 	env := []string{
 		"PATH=" + s.dir,
@@ -124,6 +130,21 @@ func (s *Shell) env() []string {
 		env = append(env, "LC_ALL="+s.host.Locale)
 	}
 	return env
+}
+
+// UseInProcess puts the stand-ins first on this process's PATH and exports
+// the host's state, until the test ends, so a real Kensa transport that
+// runs sh from PATH, such as the agent's local transport, reaches them.
+// The test must not run in parallel.
+func (s *Shell) UseInProcess(t *testing.T) {
+	t.Helper()
+	for _, kv := range s.env() {
+		k, v, _ := strings.Cut(kv, "=")
+		if k == "PATH" {
+			v += string(os.PathListSeparator) + os.Getenv("PATH")
+		}
+		t.Setenv(k, v)
+	}
 }
 
 // Run runs cmd and returns its streams and exit status as a transport would.
@@ -172,12 +193,14 @@ func (s *Shell) ControlChannelSensitive() bool { return false }
 // Close does nothing.
 func (s *Shell) Close() error { return nil }
 
-// rpmScript stands in for `rpm -q [--qf FORMAT] [--] NAME...`.
+// rpmScript stands in for `rpm -q [--whatprovides] [--qf FORMAT] [--] NAME...`.
 const rpmScript = `#!/bin/sh
 fmt=''
+prov=0
 while [ $# -gt 0 ]; do
   case $1 in
     -q) shift ;;
+    --whatprovides) prov=1; shift ;;
     --qf|--queryformat) fmt=$2; shift 2 ;;
     --) shift; break ;;
     -*) echo "rpm: $1: unknown option" >&2; exit 1 ;;
@@ -198,11 +221,18 @@ for name in "$@"; do
   hit=0
   if [ "$KENSA_STUB_DB" = ok ]; then
     for rec in $KENSA_STUB_RPMS; do
-      n=${rec%%|*}; rest=${rec#*|}; v=${rest%%|*}; rest=${rest#*|}; r=${rest%%|*}; a=${rest#*|}
-      case $name in
-        "$n"|"$n.$a"|"$n-$v"|"$n-$v-$r"|"$n-$v-$r.$a") ;;
-        *) continue ;;
-      esac
+      n=${rec%%|*}; rest=${rec#*|}; v=${rest%%|*}; rest=${rest#*|}; r=${rest%%|*}; rest=${rest#*|}; a=${rest%%|*}; pv=${rest#*|}
+      if [ $prov = 1 ]; then
+        case ",$n,$pv," in
+          *",$name,"*) ;;
+          *) continue ;;
+        esac
+      else
+        case $name in
+          "$n"|"$n.$a"|"$n-$v"|"$n-$v-$r"|"$n-$v-$r.$a") ;;
+          *) continue ;;
+        esac
+      fi
       hit=1
       if [ -n "$fmt" ]; then
         line=$(printf '%s' "$fmt" | /bin/sed -e "s#%{NAME}#$n#g" -e "s#%{VERSION}#$v#g" -e "s#%{RELEASE}#$r#g" -e "s#%{ARCH}#$a#g")
@@ -213,7 +243,11 @@ for name in "$@"; do
     done
   fi
   if [ $hit = 0 ]; then
-    echo "package $name is not installed"
+    if [ $prov = 1 ]; then
+      echo "no package provides $name"
+    else
+      echo "package $name is not installed"
+    fi
     miss=$((miss + 1))
   fi
 done
@@ -242,18 +276,36 @@ case $KENSA_STUB_DB in
     echo "dpkg-query: error: failed to open package info file '/var/lib/dpkg/status' for reading: Permission denied" >&2
     exit 2 ;;
 esac
+show() {
+  ab=$(printf '%s' "$ab" | /bin/sed 's/_/ /g')
+  line=$(printf '%s' "$fmt" | /bin/sed -e "s#\\\${db:Status-Abbrev}#$ab#g" -e "s#\\\${Package}#$p#g" -e "s#\\\${Version}#$v#g" -e "s#\\\${Provides}#$pv#g" -e "s#\\\${binary:Summary}#$sum#g")
+  printf '%b' "$line"
+}
+split() {
+  ab=${rec%%|*}; rest=${rec#*|}; p=${rest%%|*}; rest=${rest#*|}; v=${rest%%|*}; rest=${rest#*|}; pv=${rest%%|*}; sum=${rest#*|}
+}
+if [ $# = 0 ]; then
+  # No name lists every package in the database.
+  if [ "$KENSA_STUB_DB" = ok ] && [ -n "$KENSA_STUB_DEBS" ]; then
+    while IFS= read -r rec; do
+      split
+      show
+    done <<END
+$KENSA_STUB_DEBS
+END
+  fi
+  exit 0
+fi
 rc=0
 for name in "$@"; do
   pkg=${name%%:*}
   hit=0
   if [ "$KENSA_STUB_DB" = ok ] && [ -n "$KENSA_STUB_DEBS" ]; then
     while IFS= read -r rec; do
-      ab=${rec%%|*}; rest=${rec#*|}; p=${rest%%|*}; rest=${rest#*|}; v=${rest%%|*}; sum=${rest#*|}
+      split
       [ "$p" = "$pkg" ] || continue
       hit=1
-      ab=$(printf '%s' "$ab" | /bin/sed 's/_/ /g')
-      line=$(printf '%s' "$fmt" | /bin/sed -e "s#\\\${db:Status-Abbrev}#$ab#g" -e "s#\\\${Package}#$p#g" -e "s#\\\${Version}#$v#g" -e "s#\\\${binary:Summary}#$sum#g")
-      printf '%b' "$line"
+      show
     done <<END
 $KENSA_STUB_DEBS
 END
@@ -285,7 +337,7 @@ for name in "$@"; do
   hit=0
   if [ "$KENSA_STUB_DB" = ok ] && [ -n "$KENSA_STUB_DEBS" ]; then
     while IFS= read -r rec; do
-      ab=${rec%%|*}; rest=${rec#*|}; p=${rest%%|*}; rest=${rest#*|}; v=${rest%%|*}; sum=${rest#*|}
+      ab=${rec%%|*}; rest=${rec#*|}; p=${rest%%|*}; rest=${rest#*|}; v=${rest%%|*}; rest=${rest#*|}; sum=${rest#*|}
       [ "$p" = "${name%%:*}" ] || continue
       hit=1
       ab=$(printf '%s' "$ab" | /bin/sed 's/_/ /g')

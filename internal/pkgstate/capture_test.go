@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/agent/transport/local"
 	"github.com/Hanalyx/kensa/internal/engine"
 	"github.com/Hanalyx/kensa/internal/handler"
 	"github.com/Hanalyx/kensa/internal/handlers/aptabsent"
@@ -46,7 +47,20 @@ var (
 	kernelA  = pkgstatetest.RPM{Name: "kernel", Version: "5.14.0", Release: "70.el9", Arch: "x86_64"}
 	kernelB  = pkgstatetest.RPM{Name: "kernel", Version: "5.14.0", Release: "162.el9", Arch: "x86_64"}
 	dpkgSelf = pkgstatetest.Deb{Abbrev: "ii ", Package: "dpkg", Version: "1.22.6ubuntu6"}
+
+	// sNail and inetTelnet provide another package's name, as measured on
+	// Rocky 10 (s-nail provides mailx) and Ubuntu 24.04 (inetutils-telnet
+	// provides telnet). aideNG stands for a second package that provides a
+	// name which is also installed under that name.
+	sNail      = pkgstatetest.RPM{Name: "s-nail", Version: "14.9.24", Release: "12.el10", Arch: "x86_64", Provides: []string{"mailx", "/usr/bin/mailx"}}
+	aideNG     = pkgstatetest.RPM{Name: "aide-ng", Version: "1.0", Release: "1.el9", Arch: "x86_64", Provides: []string{"aide"}}
+	inetTelnet = pkgstatetest.Deb{Abbrev: "ii ", Package: "inetutils-telnet", Version: "2:2.5-3ubuntu4", Provides: "telnet, telnet-client"}
 )
+
+// providerDeb is a package in the given state that provides aide.
+func providerDeb(abbrev string) pkgstatetest.Deb {
+	return pkgstatetest.Deb{Abbrev: abbrev, Package: "aide-ng", Version: "1.0", Provides: "aide (= 1.0), aide-common"}
+}
 
 func rpmHost(db pkgstatetest.DB, pkgs ...pkgstatetest.RPM) pkgstatetest.Host {
 	return pkgstatetest.Host{DB: db, NoDpkg: true, RPMs: append([]pkgstatetest.RPM{rpmSelf}, pkgs...)}
@@ -77,6 +91,9 @@ var rpmCases = []captureCase{
 	{"path name", rpmHost(pkgstatetest.DBOK, aide), "/usr/sbin/aide", refuse, true},
 	{"option-like name", rpmHost(pkgstatetest.DBOK), "-x", refuse, true},
 	{"provides expression", rpmHost(pkgstatetest.DBOK), "aide >= 0.16", refuse, true},
+	{"only another installed package provides the name", rpmHost(pkgstatetest.DBOK, sNail), "mailx", refuse, false},
+	{"installed, another package also provides the name", rpmHost(pkgstatetest.DBOK, aide, aideNG), "aide", outcome{installed: true, version: "aide-0.16-100.el9.x86_64"}, false},
+	{"a provider of another name is not a provider", rpmHost(pkgstatetest.DBOK, sNail), "aide", outcome{}, false},
 }
 
 // dpkgCases is the dpkg half: installed means selection install, status
@@ -105,6 +122,14 @@ var dpkgCases = []captureCase{
 	{"glob name", debHost(pkgstatetest.DBOK, aideDeb("ii ")), "aid*", refuse, true},
 	{"path name", debHost(pkgstatetest.DBOK), "/usr/bin/aide", refuse, true},
 	{"option-like name", debHost(pkgstatetest.DBOK), "-x", refuse, true},
+	{"only another installed package provides the name", debHost(pkgstatetest.DBOK, inetTelnet), "telnet", refuse, false},
+	{"provided name, arch-qualified", debHost(pkgstatetest.DBOK, inetTelnet), "telnet:amd64", refuse, false},
+	{"config files remain, another package provides the name", debHost(pkgstatetest.DBOK, aideDeb("rc "), providerDeb("ii ")), "aide", refuse, false},
+	{"held provider", debHost(pkgstatetest.DBOK, providerDeb("hi ")), "aide", refuse, false},
+	{"unpacked provider", debHost(pkgstatetest.DBOK, providerDeb("iU ")), "aide", refuse, false},
+	{"provider removed, config files remain", debHost(pkgstatetest.DBOK, providerDeb("rc ")), "aide", outcome{}, false},
+	{"installed, another package also provides the name", debHost(pkgstatetest.DBOK, aideDeb("ii "), providerDeb("ii ")), "aide", outcome{installed: true, version: "0.18.6-2build2"}, false},
+	{"a provides entry that only starts with the name", debHost(pkgstatetest.DBOK, inetTelnet), "telnet-c", outcome{}, false},
 }
 
 // mutating reports whether cmd could change a host's packages.
@@ -194,6 +219,48 @@ func TestAbsentCaptureRecordsOnlyADefiniteAnswer(t *testing.T) {
 	})
 }
 
+// Kensa's transports strip the trailing newline the query's last echo
+// prints, and the stand-in shell strips it the same way. This test runs the
+// queries through the agent's own local transport instead, with the
+// stand-ins first on PATH, so a definite answer and a provider refusal are
+// proven on a real transport's output too.
+//
+// @spec handler-package-present
+// @ac AC-10
+func TestCaptureReadsTheAgentLocalTransport(t *testing.T) {
+	t.Log("// @spec handler-package-present\n// @ac AC-10")
+	cases := []struct {
+		handler string
+		h       api.CaptureHandler
+		c       captureCase
+	}{
+		{"package_present", packagepresent.New(), rpmCases[0]},
+		{"package_absent", packageabsent.New(), rpmCases[3]},
+		{"package_present", packagepresent.New(), captureCase{"provided name", rpmHost(pkgstatetest.DBOK, sNail), "mailx", refuse, false}},
+		{"apt_present", aptpresent.New(), dpkgCases[0]},
+		{"apt_absent", aptabsent.New(), dpkgCases[2]},
+		{"apt_absent", aptabsent.New(), captureCase{"provided name", debHost(pkgstatetest.DBOK, inetTelnet), "telnet", refuse, false}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.handler+"/"+tc.c.name, func(t *testing.T) {
+			pkgstatetest.New(t, tc.c.host).UseInProcess(t)
+			pre, err := tc.h.Capture(context.Background(), local.New(), api.Params{"name": tc.c.pkg})
+			if tc.c.want.refuse {
+				if !errors.Is(err, api.ErrCaptureIncomplete) {
+					t.Fatalf("Capture recorded %+v (err %v); want api.ErrCaptureIncomplete", data(pre), err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Capture: %v", err)
+			}
+			if pre.Data["pkg_installed"] != tc.c.want.installed || pre.Data["prior_version"] != tc.c.want.version {
+				t.Fatalf("Capture recorded %+v; want installed %v version %q", pre.Data, tc.c.want.installed, tc.c.want.version)
+			}
+		})
+	}
+}
+
 // engineCase drives one handler through the engine on a host whose package
 // database gives no definite answer.
 type engineCase struct {
@@ -254,6 +321,8 @@ func TestPresentStopsBeforeInstallWithoutADefiniteAnswer(t *testing.T) {
 		{"package_present", packagepresent.New(), rpmHost(pkgstatetest.DBOK), "aid*"},
 		{"apt_present", aptpresent.New(), debHost(pkgstatetest.DBCorrupt), "aide"},
 		{"apt_present", aptpresent.New(), debHost(pkgstatetest.DBOK, aideDeb("iU ")), "aide"},
+		{"package_present", packagepresent.New(), rpmHost(pkgstatetest.DBOK, sNail), "mailx"},
+		{"apt_present", aptpresent.New(), debHost(pkgstatetest.DBOK, inetTelnet), "telnet"},
 	})
 }
 
@@ -267,5 +336,7 @@ func TestAbsentStopsBeforeRemoveWithoutADefiniteAnswer(t *testing.T) {
 		{"package_absent", packageabsent.New(), rpmHost(pkgstatetest.DBOK, aide), "xorg-x11-server*"},
 		{"apt_absent", aptabsent.New(), debHost(pkgstatetest.DBOK, aideDeb("hi ")), "aide"},
 		{"apt_absent", aptabsent.New(), debHost(pkgstatetest.DBUnreadable, aideDeb("ii ")), "aide"},
+		{"package_absent", packageabsent.New(), rpmHost(pkgstatetest.DBOK, sNail), "mailx"},
+		{"apt_absent", aptabsent.New(), debHost(pkgstatetest.DBOK, inetTelnet), "telnet"},
 	})
 }

@@ -66,15 +66,11 @@ spec:
         - id: C-05
           description: |
               package_absent and apt_absent Capture MUST record a state only
-              when the package database answered for that exact name, by
-              the same rules as handler-package-present C-06. Every other
-              outcome MUST return api.ErrCaptureIncomplete so no apply step
-              runs: a missing tool, a database error or an unreadable or
-              empty database, a held or partly installed package, one marked
-              for reinstallation or with its removal selected, more than one
-              entry for the name, any other output, and a name that is a
-              pattern, path, option or expression, which is refused before
-              any command is sent.
+              when the package database answered for that exact name, by the
+              ordered list of handler-package-present C-06: the same names,
+              layouts, database, provides, rpm and dpkg rules, in the same
+              order. Every outcome that list refuses MUST return
+              api.ErrCaptureIncomplete so no apply step runs.
           type: security
           enforcement: error
 
@@ -134,7 +130,7 @@ spec:
               that changes packages and no command at all for a refused name.
           inputs:
               mechanisms: [package_absent, apt_absent]
-              answers: the rpm and dpkg answers, names and layouts of handler-package-present AC-10
+              answers: the rpm and dpkg answers, names, provides cases and layouts of handler-package-present AC-10
           expected_output:
               recorded: installed with version, or not installed, as in handler-package-present AC-10
               refused: api.ErrCaptureIncomplete for every other answer, layout and name
@@ -143,13 +139,16 @@ spec:
           priority: critical
         - id: AC-08
           description: |
-              Through the engine, a package_absent or apt_absent step whose
-              Capture has no definite answer ends before any remove command,
-              with the host unchanged.
+              Through the engine running the handler in process, a
+              package_absent or apt_absent step whose Capture has no definite
+              answer ends before any remove command, with the host unchanged.
+              Through the agent the refusal reaches the engine as an agent
+              handler error carrying the same text; that path is shown by a
+              live run, not by this criterion's test.
           inputs:
-              steps: [package_absent with a corrupt rpm database, package_absent without rpm, package_absent with the glob name xorg-x11-server*, apt_absent with a held package, apt_absent with an unreadable dpkg database]
+              steps: [package_absent with a corrupt rpm database, package_absent without rpm, package_absent with the glob name xorg-x11-server*, apt_absent with a held package, apt_absent with an unreadable dpkg database, package_absent for mailx with only s-nail providing it, apt_absent for telnet with only inetutils-telnet providing it]
           expected_output:
-              status: not committed, HostUnchanged true, error wrapping api.ErrCaptureIncomplete
+              status: not committed, HostUnchanged true, error wrapping api.ErrCaptureIncomplete (in process)
               commands: no dnf, yum, apt-get, apt, rpm or dpkg command that changes packages
           references_constraints: [C-05]
           priority: critical

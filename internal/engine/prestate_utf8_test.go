@@ -495,9 +495,11 @@ func TestAStoreThatRefusesThePreStateStopsTheTransactionBeforeApply(t *testing.T
 // change what apt Capture records. An earlier capture piped a dpkg -l
 // listing through grep, which in a UTF-8 locale treats such a line as
 // binary and prints nothing, so apt_present and apt_absent recorded an
-// installed package as not installed. The handler's own command runs
-// through a real shell, for a caller in a UTF-8 locale, on a dpkg database
-// whose entry for the package has such a description.
+// installed package as not installed. The current query does not read the
+// description; this test keeps it that way. The handler's own command runs
+// through the agent's local transport, for a caller in a UTF-8 locale,
+// with stand-in dpkg tools first on PATH whose entry for the package has
+// such a description and prints it to any query that asks for it.
 //
 // @spec engine-transaction
 // @ac AC-57
@@ -509,7 +511,8 @@ func TestAptCaptureKeepsALineThatIsNotUTF8(t *testing.T) {
 				{Abbrev: "ii ", Package: "dpkg", Version: "1.22.6ubuntu6"},
 				{Abbrev: "ii ", Package: "kensa-pkg", Version: "1.0-1", Summary: "caf" + "\xe0" + " description"},
 			}})
-			pre, err := h.Capture(context.Background(), shell, api.Params{"name": "kensa-pkg"})
+			shell.UseInProcess(t)
+			pre, err := h.Capture(context.Background(), local.New(), api.Params{"name": "kensa-pkg"})
 			if err != nil {
 				t.Fatal(err)
 			}

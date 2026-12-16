@@ -92,8 +92,16 @@ Before a package change, Kensa asks `rpm` or `dpkg-query` whether the named
 package is installed. If the package database gives no clear answer, Kensa
 refuses before changing any package. This covers a missing tool, a
 database it cannot read, and a package that `dpkg` holds or left partly
-installed. It also covers a name `rpm` or `dpkg-query` would not match
-literally, such as a wildcard like `xorg-x11-server*` or a file path.
+installed. A warning or other extra line from `rpm` or `dpkg-query` also
+counts as no clear answer, so a host where these tools always print one
+refuses every package change.
+
+Kensa also refuses a name that is not a plain package name, such as a
+wildcard like `xorg-x11-server*` or a file path, before it sends any
+command, because `dnf` and `apt` resolve such names differently. A name
+that no installed package carries, but another installed package provides,
+is refused too. For example, on Rocky Linux 10 the `s-nail` package
+provides `mailx`, and `dnf remove mailx` would remove `s-nail`.
 
 ### Package prerequisites
 

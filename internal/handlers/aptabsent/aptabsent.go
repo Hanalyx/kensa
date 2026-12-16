@@ -77,8 +77,9 @@ func (h *Handler) Apply(ctx context.Context, transport api.Transport, p api.Para
 // A package dpkg does not list as installed, or lists as not installed
 // or with only its configuration files, is a valid capture result
 // (pkg_installed=false). A held or partly installed package, a name that
-// is not a Debian package name, or a dpkg answer that is not definite,
-// returns api.ErrCaptureIncomplete; see package pkgstate.
+// is not a plain Debian package name, a name another installed package
+// provides, or a dpkg answer that is not definite, returns
+// api.ErrCaptureIncomplete; see package pkgstate.
 func (h *Handler) Capture(ctx context.Context, transport api.Transport, p api.Params) (*api.PreState, error) {
 	pr, err := decodeParams(p)
 	if err != nil {

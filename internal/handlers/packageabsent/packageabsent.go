@@ -84,9 +84,11 @@ func (h *Handler) Apply(ctx context.Context, transport api.Transport, params api
 
 // Capture records pkg_installed and prior_version from the rpm database.
 // A not-installed package is a valid capture result (pkg_installed=false,
-// rollback is a no-op). A name rpm -q cannot resolve as dnf does, or an
-// rpm answer that is not definite, returns api.ErrCaptureIncomplete; see
-// package pkgstate.
+// rollback is a no-op).
+// A name that is not a plain package name (a wildcard, path, option or
+// versioned expression), a name that only another installed package
+// provides, or an rpm answer that is not definite, returns
+// api.ErrCaptureIncomplete; see package pkgstate.
 func (h *Handler) Capture(ctx context.Context, transport api.Transport, params api.Params) (*api.PreState, error) {
 	p, err := decodeParams(params)
 	if err != nil {

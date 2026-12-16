@@ -10,14 +10,23 @@ import (
 	"github.com/Hanalyx/kensa/internal/pkgstate"
 )
 
-// rpmOut and debOut build a well-formed answer; the cases below then break
-// one part of it at a time.
+// rpmOut and debOut build a well-formed answer in which no other package
+// provides aide; the cases below then break one part of it at a time.
+// rpmProv and debProv set the provides answer too.
 func rpmOut(db, dbExit, pkg, exit string) string {
-	return db + "\nkensa-db-exit " + dbExit + "\n" + pkg + "\nkensa-exit " + exit
+	return rpmProv(db, dbExit, pkg, exit, rpmNoProv, "1")
+}
+
+func rpmProv(db, dbExit, pkg, exit, prov, provExit string) string {
+	return db + "\nkensa-db-exit " + dbExit + "\n" + pkg + "\nkensa-exit " + exit + "\n" + prov + "\nkensa-prov-exit " + provExit
 }
 
 func debOut(db, dbExit, pkg, exit string) string {
-	return db + "\nkensa-db-exit " + dbExit + "\n" + pkg + "\nkensa-exit " + exit
+	return debProv(db, dbExit, pkg, exit, debList, "0")
+}
+
+func debProv(db, dbExit, pkg, exit, prov, provExit string) string {
+	return db + "\nkensa-db-exit " + dbExit + "\n" + pkg + "\nkensa-exit " + exit + "\n" + prov + "\nkensa-prov-exit " + provExit
 }
 
 const (
@@ -27,6 +36,11 @@ const (
 	debDB   = "kensa-db ii "
 	debAide = "kensa-pkg ii |aide|0.18.6-2build2"
 	debNo   = "dpkg-query: no packages found matching aide"
+
+	// rpmNoProv is rpm's answer when nothing provides aide; debList is a
+	// package listing in which nothing else provides it.
+	rpmNoProv = "no package provides aide"
+	debList   = "kensa-prov ii |dpkg|\nkensa-prov ii |hostname|"
 )
 
 type parseCase struct {
@@ -85,10 +99,22 @@ func TestParseRPMReadsOnlyTheExpectedLayout(t *testing.T) {
 		{name: "not-installed after an error line", res: ok(rpmOut(rpmDB, "0", "error: rpmdb: damaged\n"+rpmNo, "1")), refuse: true},
 		{name: "installed with an error line", res: ok(rpmOut(rpmDB, "0", rpmAide+"\nwarning: something", "0")), refuse: true},
 		{name: "installed line empty", res: ok(rpmOut(rpmDB, "0", "kensa-pkg ", "0")), refuse: true},
-		{name: "exit 0 without a line", res: ok(rpmDB + "\nkensa-db-exit 0\nkensa-exit 0"), refuse: true},
+		{name: "exit 0 without a line", res: ok(rpmDB + "\nkensa-db-exit 0\nkensa-exit 0\n" + rpmNoProv + "\nkensa-prov-exit 1"), refuse: true},
 		{name: "exit 2", res: ok(rpmOut(rpmDB, "0", rpmNo, "2")), refuse: true},
 		{name: "missing tool", res: ok(rpmOut("sh: 1: rpm: not found", "127", "sh: 1: rpm: not found", "127")), refuse: true},
 		{name: "long invalid diagnostic", res: ok(rpmOut(strings.Repeat("\xe0", 1000), "1", rpmNo, "1")), refuse: true},
+		{name: "no provides status", res: ok(rpmDB + "\nkensa-db-exit 0\n" + rpmNo + "\nkensa-exit 1\n" + rpmNoProv), refuse: true},
+		{name: "output after the provides status", res: ok(rpmOut(rpmDB, "0", rpmNo, "1") + "\n"), refuse: true},
+		{name: "installed, provides lists itself", res: ok(rpmProv(rpmDB, "0", rpmAide, "0", "kensa-prov aide", "0")), installed: true, version: "aide-0.16-100.el9.x86_64"},
+		{name: "installed, another package also provides it", res: ok(rpmProv(rpmDB, "0", rpmAide, "0", "kensa-prov aide\nkensa-prov aide-ng", "0")), installed: true, version: "aide-0.16-100.el9.x86_64"},
+		{name: "not installed, another package provides it", res: ok(rpmProv(rpmDB, "0", rpmNo, "1", "kensa-prov s-nail", "0")), refuse: true},
+		{name: "not installed, two providers", res: ok(rpmProv(rpmDB, "0", rpmNo, "1", "kensa-prov s-nail\nkensa-prov mailx-alt", "0")), refuse: true},
+		{name: "provides query names another capability", res: ok(rpmProv(rpmDB, "0", rpmNo, "1", "no package provides aide2", "1")), refuse: true},
+		{name: "provides exit 0 without a line", res: ok(rpmProv(rpmDB, "0", rpmNo, "1", "", "0")), refuse: true},
+		{name: "provides line without its marker", res: ok(rpmProv(rpmDB, "0", rpmNo, "1", "s-nail", "0")), refuse: true},
+		{name: "provides line empty", res: ok(rpmProv(rpmDB, "0", rpmNo, "1", "kensa-prov ", "0")), refuse: true},
+		{name: "provides with an error line", res: ok(rpmProv(rpmDB, "0", rpmNo, "1", "error: rpmdb: damaged\n"+rpmNoProv, "1")), refuse: true},
+		{name: "provides exit 2", res: ok(rpmProv(rpmDB, "0", rpmNo, "1", rpmNoProv, "2")), refuse: true},
 	})
 }
 
@@ -124,6 +150,22 @@ func TestParseDpkgReadsOnlyTheExpectedLayout(t *testing.T) {
 		{name: "install selected, not installed", res: ok(debOut(debDB, "0", "kensa-pkg in |aide|", "0"))},
 		{name: "held, config files", res: ok(debOut(debDB, "0", "kensa-pkg hc |aide|1.0", "0")), refuse: true},
 		{name: "config files, reinstall required", res: ok(debOut(debDB, "0", "kensa-pkg rcR|aide|1.0", "0")), refuse: true},
+		{name: "no provides status", res: ok(debDB + "\nkensa-db-exit 0\n" + debNo + "\nkensa-exit 1\n" + debList), refuse: true},
+		{name: "unknown, installed package provides it", res: ok(debProv(debDB, "0", debNo, "1", "kensa-prov ii |aide-ng|aide, aide-common", "0")), refuse: true},
+		{name: "unknown, provides with version", res: ok(debProv(debDB, "0", debNo, "1", "kensa-prov ii |aide-ng|aide (= 1.0)", "0")), refuse: true},
+		{name: "unknown, provides with arch", res: ok(debProv(debDB, "0", debNo, "1", "kensa-prov ii |aide-ng|libfoo, aide:any", "0")), refuse: true},
+		{name: "unknown, held provider", res: ok(debProv(debDB, "0", debNo, "1", "kensa-prov hi |aide-ng|aide", "0")), refuse: true},
+		{name: "unknown, half-installed provider", res: ok(debProv(debDB, "0", debNo, "1", "kensa-prov iU |aide-ng|aide", "0")), refuse: true},
+		{name: "config files, installed package provides it", res: ok(debProv(debDB, "0", "kensa-pkg rc |aide|1.0", "0", "kensa-prov ii |aide-ng|aide", "0")), refuse: true},
+		{name: "unknown, provider removed with config files", res: ok(debProv(debDB, "0", debNo, "1", "kensa-prov rc |aide-ng|aide", "0"))},
+		{name: "unknown, provider not installed", res: ok(debProv(debDB, "0", debNo, "1", "kensa-prov un |aide-ng|aide", "0"))},
+		{name: "unknown, a provides name that only starts with it", res: ok(debProv(debDB, "0", debNo, "1", "kensa-prov ii |aide-ng|aide-common, aidex", "0"))},
+		{name: "installed, another package also provides it", res: ok(debProv(debDB, "0", debAide, "0", "kensa-prov ii |aide|\nkensa-prov ii |aide-ng|aide", "0")), installed: true, version: "0.18.6-2build2"},
+		{name: "provides listing failed", res: ok(debProv(debDB, "0", debNo, "1", "dpkg-query: error: something", "2")), refuse: true},
+		{name: "provides line without its marker", res: ok(debProv(debDB, "0", debNo, "1", "ii |aide-ng|aide", "0")), refuse: true},
+		{name: "provides line with a short status", res: ok(debProv(debDB, "0", debNo, "1", "kensa-prov ii|aide-ng|aide", "0")), refuse: true},
+		{name: "provides line without fields", res: ok(debProv(debDB, "0", debNo, "1", "kensa-prov ii |aide-ng", "0")), refuse: true},
+		{name: "provides line without a package", res: ok(debProv(debDB, "0", debNo, "1", "kensa-prov ii ||aide", "0")), refuse: true},
 	})
 }
 
