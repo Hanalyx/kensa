@@ -54,6 +54,9 @@ cleanup() {
     if [[ -f "$work/parity.json" ]]; then
       cat "$work/parity.json" >> "$work/suite.json" || rc=1
     fi
+    if [[ -f "$work/ac07.json" ]]; then
+      cat "$work/ac07.json" >> "$work/suite.json" || rc=1
+    fi
     mv -fT -- "$work/suite.json" go-test.json || rc=1
   fi
   [[ "$work" == /tmp/ks.???????? ]] && rm -rf -- "$work" || rc=1
@@ -72,8 +75,33 @@ trap 'exit 1' INT TERM HUP
 
 # Never read a previous checkout's results, even after an interrupted run.
 rm -f -- go-test.json .specter-results.json
+# The connection discipline tests that need a real sshd. In loopback mode
+# they run once, against the fixture, and the suite leaves them out: Specter
+# reports a criterion as skipped when any of its tests skips in any stream,
+# and without an sshd three of these skip after naming their criterion.
+ac07=(
+  internal/transport/ssh:TestCloseBoundsStalledSocket
+  internal/transport/ssh:TestCloseEndsItsMasterWhenTheSocketIsGone
+  internal/transport/ssh:TestCloseLeavesReplacementMaster
+  internal/transport/ssh:TestClosePreservesReplacementDirectory
+  internal/transport/ssh:TestCloseWithoutAMarkEndsNothing
+  internal/transport/ssh:TestConnect_RealHost_ClosePreservesReplacement
+  internal/transport/ssh:TestConnect_RealHost_LateReplacement
+  internal/transport/ssh:TestConnect_RealHost_UnmarkedCloseLeavesForeignMaster
+  internal/transport/ssh:TestEveryConnectGetsItsOwnSocket
+  internal/transport/ssh:TestMasterBindAliasRetiredUntilTerminationObserved
+  internal/transport/ssh:TestPinnedRemovalRejectsSymlinkToOriginal
+  internal/transport/ssh:TestSocketTagNamesTheSocket
+  pkg/kensa:TestConcurrentRunsToOneHostKeepTheirOwnMasters
+)
+names=("${ac07[@]#*:}")
+pattern=$(IFS='|'; printf '^(%s)$' "${names[*]}")
+suite=(./...)
+if (( loopback )); then
+  suite=(-skip "$pattern" ./...)
+fi
 make build
-go test -count=1 -json ./... > "$work/suite.json"
+go test -count=1 -json "${suite[@]}" > "$work/suite.json"
 streams=(--go-test "$work/suite.json")
 if (( loopback )); then
   # Unsupported publication may skip locally, but CI must exercise it.
@@ -178,6 +206,33 @@ if any(r["Action"] in ("skip", "fail") for r in rows):
     raise SystemExit("parity did not run cleanly")
 PY
   streams+=(--go-test "$work/parity.json")
+  # The connection discipline tests run against the same fixture, through
+  # the same launchers, with no host configuration or ambient identity. The
+  # launchers set only host-key, identity and timeout options. The
+  # transport's ControlMaster, ControlPath, ProxyCommand, PermitLocalCommand
+  # and LocalCommand values come after them unopposed, so each master and
+  # client keeps the options and mark Kensa gives it.
+  env -u SSH_AUTH_SOCK PATH="$work:$PATH" TMPDIR="$work" \
+    KENSA_TEST_SSH_HOST=127.0.0.1 KENSA_TEST_SSH_PORT="$port" KENSA_TEST_SSH_USER=root KENSA_TEST_SSH_KEY="$work/id" \
+    go test -count=1 -timeout 4m -json -run "$pattern" ./internal/transport/ssh ./pkg/kensa > "$work/ac07.json"
+  # Every listed test must run and pass once in its own package.
+  python3 -I - "$work/ac07.json" "${ac07[@]}" <<'PY'
+import json, sys
+path, *listed = sys.argv[1:]
+expected = sorted(("github.com/Hanalyx/kensa/" + entry.partition(":")[0], entry.partition(":")[2]) for entry in listed)
+if not expected:
+    raise SystemExit("no connection discipline tests selected")
+with open(path) as stream:
+    rows = [json.loads(line) for line in stream]
+for action in ("run", "pass"):
+    tests = sorted((r["Package"], r["Test"]) for r in rows
+                   if r["Action"] == action and "/" not in r.get("Test", "/"))
+    if tests != expected:
+        raise SystemExit(f"unexpected connection discipline {action} events: {tests}")
+if any(r["Action"] in ("skip", "fail") for r in rows):
+    raise SystemExit("connection discipline tests did not run cleanly")
+PY
+  streams+=(--go-test "$work/ac07.json")
 fi
 specter ingest "${streams[@]}" --output "$work/results.json"
 mv -fT -- "$work/results.json" .specter-results.json
