@@ -40,6 +40,9 @@ type markRoute struct {
 	id                         api.TargetIdentity
 	marker, prepares, commands string
 	cannotHold, exec           bool
+	// failCapability and failOS model a lost SSH command during the
+	// corresponding read-only detection phase.
+	failCapability, failOS bool
 	// noIdentity answers every identity probe with exit 1 and no output,
 	// as a target that answers without an identity.
 	noIdentity bool
@@ -102,10 +105,18 @@ func (r *markRoute) fragment() string {
 	if r.exec {
 		return frag + "exec sh -c \"$last\"\n"
 	}
-	// The os-release read answers as a machine without the file, so OS
-	// detection succeeds, gates nothing, and the run reaches the rules.
-	frag += "case \"$last\" in *KENSA_OSRELEASE_ABSENT*) echo KENSA_OSRELEASE_ABSENT; exit 0;; esac\n"
-	return frag + "printf '%s\\n' \"$last\" >> '" + r.commands + "'; exit 97\n"
+	if r.failOS {
+		frag += "case \"$last\" in *KENSA_OSRELEASE_ABSENT*) printf '%s\\n' \"$last\" >> '" + r.commands + "'; exit 255;; esac\n"
+	} else {
+		// The os-release read answers as a machine without the file, so OS
+		// detection succeeds, gates nothing, and the run reaches the rules.
+		frag += "case \"$last\" in *KENSA_OSRELEASE_ABSENT*) echo KENSA_OSRELEASE_ABSENT; exit 0;; esac\n"
+	}
+	code := "97"
+	if r.failCapability {
+		code = "255"
+	}
+	return frag + "printf '%s\\n' \"$last\" >> '" + r.commands + "'; exit " + code + "\n"
 }
 
 // markerValue is the machine's instance marker, or "" when it has none.
@@ -136,6 +147,15 @@ const standInHead = "#!/bin/sh\n" + sshtest.MasterShell + "kensa_master \"$@\"\n
 // real agent bootstrap uses, is logged to agent's commands and fails.
 func installMarkRoutes(t *testing.T, dir string, plain, agent *markRoute) {
 	t.Helper()
+	withoutAgentDetection(t)
+	installMarkRoutesWithDetection(t, dir, plain, agent)
+}
+
+// installMarkRoutesWithDetection installs the same routes without replacing
+// detectBeforeAgent. The cold-target detection tests use it so they exercise
+// the production initializer, including any accidental no-op assigned there.
+func installMarkRoutesWithDetection(t *testing.T, dir string, plain, agent *markRoute) {
+	t.Helper()
 	installShim(t, dir, standInHead+"case \"$*\" in *'/m-agent '*)\n"+agent.fragment()+";;\nesac\n"+plain.fragment())
 	if err := os.WriteFile(filepath.Join(dir, "scp"), []byte("#!/bin/sh\nprintf 'scp %s\\n' \"$*\" >> '"+agent.commands+"'\nexit 1\n"), 0o700); err != nil {
 		t.Fatal(err)
@@ -148,6 +168,7 @@ func installMarkRoutes(t *testing.T, dir string, plain, agent *markRoute) {
 // command over them reaches rest.
 func installCountedRoute(t *testing.T, dir string, first *markRoute, n int, rest, agent *markRoute) {
 	t.Helper()
+	withoutAgentDetection(t)
 	counter := filepath.Join(dir, "probes")
 	if strings.ContainsAny(counter, "'\"$`\\") {
 		t.Skip("temporary path needs quoting: " + counter)
@@ -159,6 +180,17 @@ func installCountedRoute(t *testing.T, dir string, first *markRoute, n int, rest
 		t.Fatal(err)
 	}
 	t.Setenv("KENSA_NO_AGENT", "")
+}
+
+// Existing identity fixtures predate the cold-target detection phase and
+// use their command log to mean a command outside identity binding. Keep
+// those focused tests scoped. The cold-target detection tests use the
+// detection-enabled helper.
+func withoutAgentDetection(t *testing.T) {
+	t.Helper()
+	original := detectBeforeAgent
+	detectBeforeAgent = func(context.Context, api.Transport) error { return nil }
+	t.Cleanup(func() { detectBeforeAgent = original })
 }
 
 // fakeAgent stands in for the on-host agent once the agent channel check

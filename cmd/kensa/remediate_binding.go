@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/detect"
 	"github.com/Hanalyx/kensa/internal/engine"
 	"github.com/Hanalyx/kensa/internal/store"
 	"github.com/Hanalyx/kensa/internal/targetid"
@@ -31,10 +32,29 @@ var connectIdentity = func(ctx context.Context, hostCfg api.HostConfig) (api.Tra
 	return ssh.Factory{SocketTag: "identity"}.Connect(ctx, hostCfg)
 }
 
+// detectRemediationTarget runs the capability and OS reads that gate
+// remediation. bindRemediateAgent runs it on the identity connection, and
+// both reads must answer there before the marker write or any agent setup.
+// Its results are not kept: the run detects again on its own connection
+// after setup, and a lost answer there is not covered by this check.
+func detectRemediationTarget(ctx context.Context, transport api.Transport) error {
+	if _, err := detect.Detect(ctx, transport); err != nil {
+		return fmt.Errorf("detect capabilities: %w", err)
+	}
+	if _, err := detect.DetectOS(ctx, transport); err != nil {
+		return fmt.Errorf("detect the OS: %w", err)
+	}
+	return nil
+}
+
+// Test seam. Production always uses detectRemediationTarget.
+var detectBeforeAgent = detectRemediationTarget
+
 // bindRemediateAgent establishes, before the agent is copied or started,
 // that a connection like the transactions' and the agent's bootstrap
-// connection reach one machine, and that new work on host is admitted on
-// it. Each resolves the host name on its own. A target with no instance
+// connection reach one machine, that capability and OS detection complete
+// before any marker or agent setup, and that new work on host is admitted
+// on it. Each resolves the host name on its own. A target with no instance
 // marker is marked first, by the write the first PREPARE would make (only
 // when absent, never replacing a marker, read back); a write that fails
 // refuses, with no unmarked binding. All three identity parts must then
@@ -67,6 +87,7 @@ func bindRemediateAgent(ctx context.Context, dbPath string, hostCfg api.HostConf
 		return nil
 	}
 	done := remediateNotStarted
+	detected := false
 	if observed.InstanceID == "" {
 		// A refusal the store alone decides comes before the marker write,
 		// so a host with unfinished or retained work is refused with
@@ -75,6 +96,10 @@ func bindRemediateAgent(ctx context.Context, dbPath string, hostCfg api.HostConf
 		if err := admit(observed, remediateNotStarted); err != nil {
 			return nil, err
 		}
+		if err := detectBeforeAgent(ctx, idConn); err != nil {
+			return nil, fmt.Errorf("agent mode: detect target before agent setup: %w; no rule was checked or changed; %s", err, remediateNotStarted)
+		}
+		detected = true
 		// Mark first, then bind: the write the first PREPARE makes, made
 		// now, so the agent is bound by all three parts. A write that fails
 		// refuses; there is no unmarked binding.
@@ -99,6 +124,11 @@ func bindRemediateAgent(ctx context.Context, dbPath string, hostCfg api.HostConf
 	}
 	if err := admit(observed, done); err != nil {
 		return nil, err
+	}
+	if !detected {
+		if err := detectBeforeAgent(ctx, idConn); err != nil {
+			return nil, fmt.Errorf("agent mode: detect target before agent setup: %w; no rule was checked or changed; %s", err, remediateNotStarted)
+		}
 	}
 	return observed, nil
 }

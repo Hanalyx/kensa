@@ -935,7 +935,9 @@ spec:
                   markers, a target whose identity cannot be read, one whose marker
                   is present but cannot be read, one on which the marker cannot be
                   written, one whose marker is malformed, one where another writer's
-                  marker is found, and one machine, marked and unmarked, with an unfinished
+                  marker is found, a cold marked or unmarked target whose capability
+                  read or OS read loses its transport before setup, and one machine,
+                  marked and unmarked, with an unfinished
                   entry on its host name; two clones of one image each bound alone,
                   then together; an older transaction that recorded no identity,
                   rolled back and recovered after the binding's marker write and
@@ -966,6 +968,10 @@ spec:
                   before its journal write with the target file unchanged and no
                   identity or step recorded; on the bound machine it proceeds. A
                   marked binding refuses the same machine parts under another marker.
+                  Capability and OS detection run successfully on the identity
+                  connection before its first marker write. Either detection transport
+                  failure refuses with no marker write, agent open, transaction or
+                  target change.
           references_constraints: [C-12]
           priority: critical
         - id: AC-27
