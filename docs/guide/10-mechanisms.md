@@ -97,11 +97,13 @@ counts as no clear answer, so a host where these tools always print one
 refuses every package change.
 
 Kensa also refuses a name that is not a plain package name, such as a
-wildcard like `xorg-x11-server*` or a file path, before it sends any
-command, because `dnf` and `apt` resolve such names differently. A name
-that no installed package carries, but another installed package provides,
-is refused too. For example, on Rocky Linux 10 the `s-nail` package
-provides `mailx`, and `dnf remove mailx` would remove `s-nail`.
+wildcard like `xorg-x11-server*` or a file path, before it runs any
+package query or package change for that step, because `dnf` and `apt`
+resolve such names differently. A name that no installed package carries,
+but another installed package provides, is refused too, because the
+package manager may act on that provider instead. For example, on Rocky
+Linux 10 the `s-nail` package provides `mailx`, and `dnf remove mailx`
+would remove `s-nail`.
 
 ### Package prerequisites
 

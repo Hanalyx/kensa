@@ -200,3 +200,36 @@ func TestQueriesRefuseNamesThePackageManagerResolvesDifferently(t *testing.T) {
 		}
 	}
 }
+
+// The provider refusal names the provider and says only what was measured:
+// dnf can act on the provider, and apt's handling of a provided name was not
+// measured, so the reason must not claim that apt acts on the provider.
+//
+// @spec handler-package-present
+// @ac AC-10
+func TestProviderRefusalStatesOnlyTheMeasuredReason(t *testing.T) {
+	t.Log("// @spec handler-package-present\n// @ac AC-10")
+	ok := func(s string) *api.CommandResult { return &api.CommandResult{Stdout: s} }
+	for _, c := range []struct {
+		name, provider string
+		parse          func(string, *api.CommandResult) (pkgstate.State, error)
+		res            *api.CommandResult
+	}{
+		{"rpm", "s-nail", pkgstate.ParseRPM, ok(rpmProv(rpmDB, "0", rpmNo, "1", "kensa-prov s-nail", "0"))},
+		{"dpkg", "aide-ng", pkgstate.ParseDpkg, ok(debProv(debDB, "0", debNo, "1", "kensa-prov ii |aide-ng|aide", "0"))},
+	} {
+		_, err := c.parse("aide", c.res)
+		if !errors.Is(err, api.ErrCaptureIncomplete) {
+			t.Fatalf("%s: err = %v; want api.ErrCaptureIncomplete", c.name, err)
+		}
+		msg := err.Error()
+		for _, want := range []string{"installed package " + c.provider + " provides it", "may act on that provider", "does not change it"} {
+			if !strings.Contains(msg, want) {
+				t.Errorf("%s: reason %q lacks %q", c.name, msg, want)
+			}
+		}
+		if strings.Contains(msg, "apt would") || strings.Contains(msg, "dnf or apt") {
+			t.Errorf("%s: reason %q claims apt behavior that was not measured", c.name, msg)
+		}
+	}
+}

@@ -16,12 +16,14 @@
 // `rpm -q` prints "package NAME is not installed" and exits 1, as for a
 // package that is really absent, so the command first queries the rpm
 // package itself, which every rpm database lists; dpkg is queried the same
-// way. And dnf and apt resolve a name that no installed package carries
-// through another installed package's Provides, which `rpm -q` and
-// `dpkg-query` do not: on EL10 with s-nail installed, `rpm -q mailx`
-// answers "not installed" while `dnf remove mailx` removes s-nail. The
-// command therefore also lists the installed packages that provide the
-// name, and a name provided by another installed package is refused.
+// way. And dnf resolves a name that no installed package carries through
+// another installed package's Provides, which `rpm -q` does not: on EL10
+// with s-nail installed, `rpm -q mailx` answers "not installed" while
+// `dnf remove mailx` removes s-nail. What apt does with such a name was
+// not measured; for a name that is also a real package, `apt-get install`
+// was seen installing that package. The command therefore also lists the
+// installed packages that provide the name, and a name provided by
+// another installed package is refused on both families.
 //
 // rpm, run as root, recreates a missing database directory at its first
 // query, so on such a host the query itself writes an empty database
@@ -161,7 +163,7 @@ func split(tool string, res *api.CommandResult) (answer, error) {
 //     one line each, and all are recorded.
 //  5. Exit 1 with exactly "package NAME is not installed" is not installed
 //     only if no installed package provides the name; a provider is
-//     incomplete, because dnf would act on that provider.
+//     incomplete, because dnf can act on that provider.
 //  6. Anything else is incomplete.
 func ParseRPM(name string, res *api.CommandResult) (State, error) {
 	a, err := split("rpm", res)
@@ -307,7 +309,7 @@ func debProviders(pkg string, a answer) ([]string, error) {
 // providedBy is the refusal for a name that no installed package carries
 // but another installed package provides.
 func providedBy(name string, providers []string) error {
-	return incomplete("%s is not installed under that name, but installed package %s provides it; dnf or apt would act on the provider, so Kensa does not change it", name, strings.Join(providers, ", "))
+	return incomplete("%s is not installed under that name, but installed package %s provides it, and the package manager may act on that provider instead, so Kensa does not change it", name, strings.Join(providers, ", "))
 }
 
 // brief joins lines for an error message, bounded so a large answer does

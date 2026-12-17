@@ -107,7 +107,10 @@ spec:
                    single line with status not-installed or config-files
                    (dpkg), is not installed, unless another package that is
                    installed or partly installed provides the name, which is
-                   refused, because dnf and apt act on that provider.
+                   refused. dnf acts on that provider (dnf install reports
+                   nothing to do, and dnf remove removes the provider); what
+                   apt does with a provided name was not measured, so the
+                   apt handlers refuse the same case.
                 8. Any other output is refused.
               Refused means api.ErrCaptureIncomplete, so no apply step runs.
               Diagnostics the transport writes to its own stderr do not
