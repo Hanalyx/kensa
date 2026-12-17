@@ -1431,10 +1431,14 @@ candidate preparation, not an approved publication date.
     is kept, even when it differs from the connected host, while an empty
     fleet is filled from the connected host, so such a record names the
     caller's host with the connected host's fleet.
-  - **Limit, host identity is the hostname as given.** The recorded host is
-    `HostConfig.Hostname`, without the port or user, and `kensa recover
-    --host H` does not check that the machine it reaches through `H` and
-    `--port` is the one the entry was written on. Two machines reached
+  - **Limit, host identity is the hostname as given (closed later in this
+    release, see above).** This fix alone records the host as
+    `HostConfig.Hostname`, without the port or user, and with it alone
+    `kensa recover --host H` does not check that the machine it reaches
+    through `H` and `--port` is the one the entry was written on. The
+    target-identity check in this release now refuses that case when Kensa
+    can tell the machines apart; the rest of this bullet describes the
+    behaviour without it, which `api.Kensa.Rollback` keeps. Two machines reached
     through one name, for example behind one address on different forwarded
     ports, share their entries. A recovery pointed at the wrong one
     overwrites it with the other machine's pre-state, records and signs the

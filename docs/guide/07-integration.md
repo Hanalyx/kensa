@@ -175,7 +175,7 @@ shelling out to the CLI:
 
 ### Evidence migration for v0.13.0
 
-For planned breaking pre-1.0 v0.13.0, `api.VerifyResult.Valid` still reports
+Since breaking pre-1.0 v0.13.0, `api.VerifyResult.Valid` still reports
 cryptographic validity for both v1 and v2. Integrations must apply their own
 acceptance policy. Historical v1 does not authenticate rollback results;
 v2 does. CLI-only `accepted` and `rollback_results_authenticated` fields do

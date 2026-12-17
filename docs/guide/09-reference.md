@@ -69,7 +69,7 @@ failing or errored rules still exit `0`.
 partly restored a step; the JSON result is still printed on stdout.
 
 `verify` uses exit `1` for an invalid or unverified signature, or rejection
-by CLI policy. See [verify](#verify) for the full table and planned v0.13.0
+by CLI policy. See [verify](#verify) for the full table and the v0.13.0
 breaking change.
 
 ### Environment variables
@@ -675,7 +675,7 @@ kensa diff <id1> <id2> --format json       # programmatic output
 
 ## verify
 
-The policy below applies to **v0.13.0, a breaking pre-1.0 release**.
+The policy below applies since **v0.13.0, a breaking pre-1.0 release**.
 Released v0.12.0 accepts valid v1 signatures; it cannot verify v2.
 
 Verify the Ed25519 signature on a kensa evidence-envelope JSON file. The
