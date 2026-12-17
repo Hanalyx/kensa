@@ -240,6 +240,35 @@ func TestCleanupRequiresObservableTermination(t *testing.T) {
 	check(nil)
 }
 
+// A marked process that every scan still lists after the signals is not a
+// confirmed termination: endObserved reports it, even though no scan failed.
+//
+// @spec ssh-connection
+// @ac AC-18
+func TestAMarkedProcessStillListedIsAnUnconfirmedTermination(t *testing.T) {
+	t.Log("// @spec ssh-connection\n// @ac AC-18")
+	const mark = "kensa-connect-0123456789abcdef"
+	proc := t.TempDir()
+	pid := filepath.Join(proc, "42")
+	if err := os.Mkdir(pid, 0700); err != nil {
+		t.Fatal(err)
+	}
+	cmdline := "ssh-master\x00-o\x00PermitLocalCommand=no\x00-oLocalCommand=#" + mark + "\x00"
+	if err := os.WriteFile(filepath.Join(pid, "cmdline"), []byte(cmdline), 0600); err != nil {
+		t.Fatal(err)
+	}
+	observe := func(mark string) ([]int, error) {
+		return scanProcessDir(context.Background(), proc, func(args []string) bool { return carriesMark(args, mark) })
+	}
+	if pids, err := observe(mark); err != nil || len(pids) != 1 || pids[0] != 42 {
+		t.Fatalf("the fake process is not listed as marked: %v, %v", pids, err)
+	}
+	err := endObserved(mark, syscall.SIGTERM, observe)
+	if err == nil || !strings.Contains(err.Error(), "could not confirm termination of a marked master") {
+		t.Fatalf("a marked process still listed after the signals: %v, want an unconfirmed termination", err)
+	}
+}
+
 // @spec ssh-connection
 // @ac AC-07
 func TestMasterBindAliasRetiredUntilTerminationObserved(t *testing.T) {

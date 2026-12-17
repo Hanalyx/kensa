@@ -72,8 +72,11 @@ type standIn struct {
 	// ownFails: ssh starts its master, then exits 255.
 	ownFails bool
 	// badPid: ssh -O check answers with a pid too large to parse.
-	badPid     bool
-	refuseSudo bool
+	badPid bool
+	// swapOnCheck: ssh -O check replaces the socket entry with a copy (the
+	// same pid, a new file) before it answers for the master.
+	swapOnCheck bool
+	refuseSudo  bool
 }
 
 // socketStandIn puts a stand-in ssh first on PATH that logs each call. As a
@@ -126,6 +129,10 @@ func socketStandIn(t *testing.T, o standIn) (log func() string, orphan func() in
 	check := ""
 	if o.badPid {
 		check = `check_master() { echo "Master running (pid=99999999999999999999)" >&2; exit 0; }
+`
+	}
+	if o.swapOnCheck {
+		check = `check_master() { pid=$(cat "$sock" 2>/dev/null); [ -n "$pid" ] || exit 255; cp -- "$sock" "$sock.swap" && mv -f -- "$sock.swap" "$sock" || exit 255; echo "Master running (pid=$pid)" >&2; exit 0; }
 `
 	}
 	if o.quiet {
@@ -439,6 +446,48 @@ func TestConnectLeavesAMasterThatTookItsPathWhileSSHStarted(t *testing.T) {
 	leftAlone(t, log(), path, other)
 	if pid := orphan(); pid == 0 || !gone(pid) {
 		t.Errorf("the process ssh forked (pid %d) still runs", pid)
+	}
+}
+
+// An entry that replaces the socket while ssh -O check runs is not the
+// socket this Connect's master bound, even when the master that answers is
+// this Connect's own. Connect refuses it, sends no exit through it, ends its
+// own marked master and leaves the replacing entry, and the directory that
+// holds it, in place.
+//
+// @spec ssh-connection
+// @ac AC-10
+func TestConnectRefusesASocketReplacedDuringItsOwnershipCheck(t *testing.T) {
+	t.Log("// @spec ssh-connection\n// @ac AC-10")
+	log, _ := socketStandIn(t, standIn{swapOnCheck: true, quiet: true})
+	fixedSuffix(t, "swapchk0")
+	dir := shortSocketDir(t)
+	path := filepath.Join(dir, "kensa-swapchk0", "m")
+	cfg := Config{Host: "h.invalid", User: "u", Port: 22, SocketDir: dir, ConnectTimeout: 5 * time.Second}
+	tr, err := Connect(context.Background(), cfg)
+	if err == nil || !strings.Contains(err.Error(), "control socket changed during ownership check") {
+		if tr != nil {
+			_ = tr.Close()
+		}
+		t.Fatalf("Connect over a socket replaced during its ownership check: %v, %v", tr, err)
+	}
+	if !strings.Contains(log(), "-O check "+path) {
+		t.Fatalf("the ownership check did not run against %s:\n%s", path, log())
+	}
+	if strings.Contains(log(), "-O exit") {
+		t.Errorf("Connect sent an exit through the replaced socket:\n%s", log())
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("the replacing entry was removed: %v", err)
+	}
+	own, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+	if own <= 0 {
+		t.Fatalf("the replacing entry holds no pid: %q", b)
+	}
+	t.Cleanup(func() { _ = syscall.Kill(own, syscall.SIGKILL) })
+	if !gone(own) {
+		t.Errorf("the refusal left its own master (pid %d) running", own)
 	}
 }
 
