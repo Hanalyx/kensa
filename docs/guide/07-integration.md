@@ -53,12 +53,12 @@ Loading the rule corpus from a consuming program is public surface too
   `/usr/share/kensa/rules`), and substitutes `{{ name }}` rule templates
   against kensa's embedded defaults merged with the caller's `vars`
   (caller wins). That `vars` map is where an orchestrator injects
-  operator-configured values. In the next release, each value is type
-  checked first (unreleased; v0.13.0 does not check it), by the same rules
+  operator-configured values. Since v0.14.0, each value is type
+  checked first (v0.13.0 does not check it), by the same rules
   as `--var`, and a value that does not fit fails the load with
   the variable named. Strict: a bad file or undefined variable fails the
   load with the file named; nothing is skipped silently.
-- `kensa.CheckVarValue(name, raw)` (unreleased; not in v0.13.0): the
+- `kensa.CheckVarValue(name, raw)` (since v0.14.0): the
   same type check for one value, so an operator form can refuse `three`
   where a whole number belongs before anything is saved. An empty value,
   and a variable Kensa ships no default for, are accepted.
@@ -98,8 +98,7 @@ They read it at run time, so the `kensa-rules` package can update it
 without a binary release.
 
 To record which corpus produced a verdict, store its identity beside the
-scan result. These two functions are unreleased. They are not in v0.13.0
-and ship in the next release.
+scan result. These two functions are available since v0.14.0.
 
 - `kensa.DescribeCorpus(dir, paths)` resolves `dir` and `paths` the same
   way `LoadRules` does and returns a `Corpus` with three fields.

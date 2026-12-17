@@ -1,6 +1,6 @@
 # 09 · Command reference
 
-_Applies to: Kensa v0.13.0. Last updated 2026-11-08._
+_Applies to: Kensa v0.14.0. Last updated 2026-12-17._
 
 This chapter documents every `kensa` command and flag. It is the
 exhaustive counterpart to the task-focused chapters: for *how* to scan

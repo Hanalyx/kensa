@@ -11,10 +11,15 @@ The CLI is governed by GNU/POSIX conventions. Long-form flags are
 the canonical names; short forms are listed in `cmd/kensa/flags.go`.
 
 Compare any two releases at
-<https://github.com/Hanalyx/kensa/compare/v0.12.0...v0.13.0> (swap the tags for
+<https://github.com/Hanalyx/kensa/compare/v0.13.0...v0.14.0> (swap the tags for
 any pair).
 
 ## Unreleased
+
+## v0.14.0 (2026-12-17; release candidate)
+
+Candidate stamp only. This version has not been published. The date records
+candidate preparation, not an approved publication date.
 
 ### Added
 
@@ -141,6 +146,57 @@ any pair).
   `Kensa.Execute` do behave differently; see the Compatibility bullet under
   Fixed.
 
+- Library callers can now tell a held host apart from other failures. When
+  Kensa refuses new work on a host because an earlier transaction there is
+  unfinished or keeps retained deadman work, because the host a deadman was
+  armed on is not known, or because the store could not be read to check,
+  the error matches api.ErrHostHeld, and errors.As with *api.HostHeldError
+  gives the kind of hold, the holding transactions with their recorded
+  hosts, and the refusal text. This holds on a run's result and on a
+  rollback's error. A store read failure still unwraps to the store's
+  error, and so does the *api.HostHeldError. A rollback of a transaction
+  whose remote quiescence is unknown is refused as an unfinished hold
+  naming that transaction. A rollback refused because a newer transaction
+  must be undone first is not a hold. Status and refusal text are
+  unchanged.
+
+- kensa.CheckStore reports, without migrating the store or taking a write
+  lock, whether a store exists, its version, whether opening it would
+  migrate it, and the interrupted transactions from an earlier release
+  that would make the open refuse. It creates nothing for a missing store.
+  It leaves the store, its write-ahead log and its shared-memory file byte
+  for byte as they were, also when the store's directory is not writable
+  and beside another process writing the store. It returns an error, not
+  an answer, when the store is opened, written or closed during its read,
+  naming any log file its read-only open may have created in place of one
+  a closing writer removed, or when the store has a write-ahead log with
+  no shared-memory file. kensa.ErrInterruptedLegacy matches the open's
+  refusal with errors.Is.
+
+- HostConfig.HostUUID, an optional id for one host. When a library caller
+  sets it, Kensa sets it on each transaction or plan for the host that
+  carries none, a transaction that reaches PREPARE records it on its recovery
+  journal entry and transaction record, and new work on a host is refused
+  by that id as well as by name: an unfinished transaction or retained
+  deadman work recorded with the same HostUUID refuses new work on the
+  host whatever host name it recorded, so a host whose address changed
+  stays held by work recorded under its old address. A manual rollback
+  (which also waits for a newer change) and recovery's newest-first order
+  match on the HostUUID recorded on the transaction they act on: a
+  rollback is refused under a newer transaction with the same recorded
+  HostUUID whatever host name it recorded, and an exact
+  --accept-unrestorable that names such a transaction covers it. The
+  refusal names the holder, the host and HostUUID it recorded, says it is
+  held by host id, and prints a recover command for the recorded host;
+  api.HostHolder, api.JournalEntry, api.Transaction,
+  api.TransactionRecord, api.Plan and api.RemediationTarget carry the
+  HostUUID. A run stored before PREPARE records none. Empty, the
+  default, keeps matching by name alone. FleetID is unchanged and does not
+  hold a host. The CLI sets no HostUUID, but honors one a library caller
+  recorded in a shared store, and `kensa history --format json` gains a
+  HostUUID field.
+
+
 ### Changed
 
 - **`kensa remediate --format` refuses a value it cannot write.** A value
@@ -238,7 +294,11 @@ any pair).
   directory when it is missing, and, if the write is cut off, a temporary
   `.instance-id.*` file there. A host whose stored
   unfinished or retained work refuses new work is refused before the marker
-  write. It refuses a target whose identity read fails, whose marker is
+  write. Before the marker write it also finishes the capability probes and
+  the OS read over the connection that read the target's identity; if
+  either gets no answer, the run is refused with nothing written: no
+  marker, no agent copy and no transaction, and an existing marker is left
+  unchanged. It refuses a target whose identity read fails, whose marker is
   present but cannot be read by the connecting account, whose marker is
   present but does not hold a valid instance id, or on which it cannot
   write and read back the marker. v0.13.0 checked no target identity and
@@ -812,6 +872,95 @@ any pair).
   `audit-watch-*` and `audit-usergroup-*` rules, and `audit-file-lastlog`), so
   they are skipped when it is loaded; that is a count by rule shape, since no
   Ubuntu listing was measured. The record test ran on RHEL 10.2 only.
+
+- The validator's W005 warning now fires only when a config_value check of
+  /etc/selinux/config reads the SELinux mode (key SELINUX, or no key). It no
+  longer fires for SELINUXTYPE, so the rule corpus validates with zero
+  warnings. The selinux-policy-targeted rule now states that it checks the
+  policy type configured for the next boot, not the loaded policy.
+
+- kensa coverage --framework=nist_800_171 no longer reports any objective as
+  unclassified. The 39 objectives of the security assessment, maintenance
+  and media protection families now carry a feasibility tier: 36 are outside
+  what a host scanner can evidence, 3.8.7 (removable media) and 3.8.8
+  (ownerless portable storage) are assessable, and 3.7.5[a] (multifactor
+  authentication for nonlocal maintenance) is assessable only when the host
+  owns its accounts. 3.8.7 and 3.8.8 map to existing rules as partial, and
+  no existing rule evidences 3.7.5[a], so the satisfied counts do not
+  change. The local-accounts ceiling moves from 34 of 87 to 34 of 90
+  assessable (partial 48 to 50, no-rule 5 to 6) with 230 boundary, and the
+  directory-joined ceiling from 31 of 77 to 31 of 79 (partial 41 to 43)
+  with 241 boundary.
+
+- kensa rollback --start stops at the first rollback that fails, or is
+  partial and not kept as files restored, leaves every older
+  transaction in place, lists those as not attempted, and exits
+  non-zero. A partial rollback used to exit zero. A partial rollback of
+  audit_rule_set, sysctl_set, mount_option_set or kernel_module_disable
+  with no step failed, on a transaction with nothing pending, that
+  restored the files the change wrote is kept as "files restored;
+  running state not reconciled": --start rolls back the older
+  transactions, prints the next step, and exits non-zero, and no later
+  rollback restores those files again. The text output of --info,
+  --list --detail and kensa history shows it.
+
+- Rollbacks recorded by earlier versions did not undo command_exec, grub
+  or crypto subpolicy steps, even where kensa history shows the
+  transaction rolled back. If you rolled back a session with such a rule
+  using an earlier version, run kensa check on that host and remediate
+  again or restore by hand where the result is not what you expect.
+
+- A command a library service prints for the operator, such as the kensa
+  recover or kensa rollback that clears a hold, now names the store with
+  --db by its absolute path, quoted for a POSIX shell, so it runs against
+  that store as printed from any directory. A relative store path, the
+  default .kensa/results.db included, is resolved against the service's
+  working directory. The kensa CLI names the store the same way when --db
+  is given, and prints the plain command for its default store.
+
+- A library rollback now also checks the Hostname and HostUUID in the
+  HostConfig passed to Rollback or RollbackCheckedTarget, not only the
+  host name and HostUUID the transaction recorded: an unfinished
+  transaction recorded under that Hostname or with that HostUUID refuses
+  the rollback before any change, naming the holder, even when the
+  rolled-back transaction recorded another name or no HostUUID. This
+  applies with Kensa's own engine; a custom Config.Engine receives only
+  the record.
+- With Kensa's own engine, a Transact or Remediate transaction and a
+  library rollback that share a HostUUID no longer run at the same time,
+  even under two host names: each waits for the other, and a Transact
+  with WithNonBlocking returns ErrHostBusy. Before, the lock was keyed by host name alone, so
+  they could interleave.
+- Remediate now refuses before connecting, and runs nothing, when
+  HostConfig.HostUUID is set and the configured Scanner does not
+  implement ScannerWithTarget, since such a Scanner's transactions could
+  not record the HostUUID. pkg/kensa's scanner implements it.
+
+- Upcoming change: in the next minor release, `kensa remediate` will exit
+  with a non-zero status when any rule fails, errors or is refused. Today
+  those cases exit 0, apart from the refusals for retained deadman work
+  or an unfinished transaction on the host, which already exit 1. They
+  are reported in the output and the result document; scripts that rely
+  on exit 0 should read the result document instead.
+
+
+### Removed
+
+- usbguard-block-unauthorized is merged into usbguard-enabled. It ran the
+  same check, that the usbguard service is active and enabled, once its
+  STIG items moved to usbguard-policy-configured and pkg-usbguard-present.
+  usbguard-enabled declares supersedes: [usbguard-block-unauthorized], so a
+  rule set that still carries the old rule reports it skipped rather than
+  checking twice. NIST 800-53 CM-7 and SI-3 remain covered by
+  usbguard-enabled and usbguard-policy-configured.
+  One behavior differs on a host without the usbguard package: the old rule
+  failed there, while usbguard-enabled is skipped because it depends on
+  pkg-usbguard-present, which still fails, so the host stays flagged.
+  Results and transactions stored under the old ID stay in the log:
+  history --rule still finds them, and such a transaction can still be
+  rolled back by its ID. kensa info --rule usbguard-block-unauthorized now
+  reports that the rule is not found, and a command that names the removed
+  rule file with --rule no longer loads it.
 
 ### Fixed
 
@@ -1463,11 +1612,290 @@ any pair).
   "STIG (Ubuntu 24.04)", in the same way it returns "CIS (RHEL 9)". The
   `Version` field still holds the raw key.
 
+- Four pairs of audit rules that wrote the same audit line to two different
+  drop-ins now share one: audit-execve writes to 50-privileged.rules with
+  audit-privileged-commands, and audit-priv-chacl, audit-priv-chcon and
+  audit-priv-setfacl write to 50-perm_chng.rules with their audit-cmd pairs.
+  On a mutable audit configuration nothing changes in practice: the second
+  rule of a pair re-checks as already compliant. The difference shows on an
+  immutable configuration (-e 2, as on STIG hosts), or whenever the second
+  rule's check fails while its pair's line is already on disk. There the
+  duplicate guard used to refuse the second rule, because loading the line
+  twice aborts the audit load at boot; now the rule is written into the
+  shared drop-in. Checks, references and rule IDs are unchanged. A host
+  remediated under one of the old drop-ins keeps it. If a moved rule must
+  remediate there again, the guard now refuses it, where before it was a
+  no-op, so on such a host the moved rule fails closed.
+
+- The RHEL 8 and RHEL 9 STIG items for blocking unauthorized peripherals
+  (V-230524, V-258038) were cited by usbguard-block-unauthorized, which
+  checks only that the usbguard service is active and enabled. They are now
+  cited by usbguard-policy-configured, which runs the STIG's own check
+  (usbguard list-rules must return a rule) and now applies from RHEL 8.
+  This is a verdict change: a host with the usbguard service on and no
+  policy configured used to pass both items and now fails them. The RHEL 10
+  package item (V-280962) moves from usbguard-block-unauthorized to
+  pkg-usbguard-present.
+
+- audit-xattr-changes now checks and writes all four audit lines that the
+  RHEL 8, 9 and 10 STIG items for the xattr syscalls (V-230413, V-258179,
+  V-281117) require: b32 and b64, each for auid>=1000 and for auid=0. On
+  RHEL it checked only the b64 auid>=1000 line. This is a verdict change:
+  a RHEL host with only that line used to pass all three items and now
+  fails them. The rule now has one implementation, which writes the four
+  lines to 50-xattr.rules, the drop-in earlier releases used on RHEL, and
+  keeps the existing line's exact text. Remediating a RHEL host fixed by
+  an earlier release therefore adds the three missing lines with no manual
+  step. Ubuntu verdicts do not change, since the four lines were already
+  checked there; a remediation now writes them to 50-xattr.rules. An
+  Ubuntu host that already holds them in 50-syscall-perm-mod-setxattr.rules
+  passes, and if it must remediate again, the duplicate guard refuses
+  rather than load a rule twice. A host remediated with an unreleased
+  development build, which wrote the b64 line to
+  50-syscall-perm-mod-setxattr.rules, may see the same fail-closed refusal.
+
+- In agent mode, remediating an audit rule with several lines failed with
+  "rule exists" when one of its lines was already loaded, for example on a
+  host where an earlier release loaded one of the four xattr lines. The
+  lines loaded before the failure stayed in the kernel, so a failed
+  remediation left the host changed. audit_rule_set now loads only the
+  lines that are not already loaded and refuses, before loading anything,
+  if any of this rule's lines were loaded or unloaded since the pre-state
+  was captured. When a load fails partway, it unloads the lines it loaded
+  and confirms that by reading the rule list back; if it cannot, the
+  failure names each rule that may still be loaded. When writing the
+  drop-in fails after the new content reached the disk, it restores the
+  drop-in, including for a rule staged for the next boot on an immutable
+  audit configuration or a persist_only directive such as -e 2, so a
+  failed remediation no longer leaves that line to load at boot. A write
+  that failed before reaching the disk leaves the drop-in untouched.
+
+- kensa rollback --start now undoes a session's transactions newest
+  first. Before, it undid them oldest first, so two rules that changed
+  the same file could leave it in the state between the two changes
+  while reporting success; for example pam-faillock-fail-interval
+  followed by pam-faillock-silent left fail_interval in
+  /etc/security/faillock.conf. A session recorded before this release
+  whose order cannot be established is refused before any change, and
+  the output names what the order was taken from.
+
+- kensa rollback, with --start or --txn, now refuses before any step is
+  undone to roll back a transaction while a newer transaction recorded
+  under the same host name still holds a change Kensa can restore, and
+  names the --txn rollbacks to run first, newest first when their order
+  is known. The check is made once, before the first step. A step that
+  failed to apply does not count. Before, rolling back the older of two
+  such changes first, across two sessions or with --txn, left the state
+  between the two changes while reporting success.
+
+- kensa rollback --txn, and the library's Rollback, no longer undo a
+  step already restored by the transaction's own run or an earlier
+  rollback, and refuse before any step is undone when none is left or
+  the transaction is already rolled back or recovered. Before, after
+  --start had rolled back two rules that changed one file, rolling back
+  the newer one again put the older rule's change back while reporting
+  success.
+
+- A sysctl_set rollback now reads the running value back and reports a
+  partial restore when it differs from the captured value, naming the
+  key and both values; for a key the kernel does not change at runtime
+  once set, such as kernel.kexec_load_disabled, it adds that the value
+  holds until a reboot. A read-back that fails on the host is reported
+  as not confirmed. Before, a
+  rollback over SSH reported success when sysctl -w exited 0, which
+  procps-ng 3.3.17 does when the kernel refuses the write; rolling back
+  kexec-load-disabled on RHEL 9 reported success while
+  kernel.kexec_load_disabled stayed 1.
+
+- kensa rollback now refuses, before changing anything, to roll back a
+  transaction when a newer transaction on the same host holds a change no
+  rollback restores that the rollback may write over: a command_exec,
+  grub or crypto subpolicy step, even one recorded as failed or finished
+  by kensa recover, or a step recorded as failed that may have written
+  the same file, line or kernel setting the rollback restores. A failed
+  package, service or audit rule step counts against every older rollback
+  of the same kind on the host. Manual steps and stored checks do not
+  count. The refusal names
+  each such transaction and the command to run instead, with the new
+  --accept-unrestorable flag naming exactly those transactions; that
+  rollback is reported partial and names them, the acceptance is recorded
+  with the rollback's outcome, and the text output of kensa history,
+  rollback --info and rollback --list --detail marks it. rollback --start
+  takes the same flag. Before, such a rollback reported success while it
+  wrote over the newer change.
+- kensa recover no longer reports the host unchanged for an interrupted
+  transaction, or a resumed restoration, whose command_exec, grub or
+  crypto subpolicy step may have run: it names that step, which no
+  rollback restores, and exits non-zero.
+
+- kensa rollback no longer reports success for a transaction with a
+  command_exec, grub or crypto subpolicy step when its safety record is
+  clear and no other step fails or is partial: it restores the other
+  steps, reports the rollback partial and exits non-zero, naming each
+  step it left in place, since no rollback restores it. The transaction
+  keeps its status, and kensa history, rollback --info and rollback
+  --list --detail name those steps. rollback --start counts such a
+  member partial and goes on to the older ones; in its JSON output that
+  member has success false and partial true. Before, rollback --start
+  reported such a session succeeded and exited 0 while the step's change
+  stayed on the host.
+- rollback --start now names each member of the session it does not roll
+  back that may have changed the host and is not known to be restored: a
+  command_exec, grub or crypto subpolicy step, a step recorded as failed,
+  an applied step no rollback restored, a run left unfinished on the host
+  (with the command that finishes it), or a rollback_failed status. It
+  counts that member in partial but not in attempted and exits non-zero,
+  on every later --start too. A session in which a rule failed to apply
+  therefore now ends rollback --start with exit 1: it names that member
+  and exits non-zero, and when the member's run is unfinished on the
+  host, the other members are refused until it is finished. Before, rollback --start skipped such a member and could
+  exit 0 with its change in place.
+- rollback --start over a session in which a command_exec, grub or
+  crypto subpolicy step, or a step recorded as failed, ran after another
+  change it may reach now refuses until you accept it with
+  --accept-unrestorable, as it already did for such a step in a newer
+  session.
+
+
 ### Security
 
 - **Go 1.26.12.** Building from source requires Go 1.26.12 or later.
   CI and release builds use the version in `go.mod`. This update includes
   the earlier Go 1.26.11 fix for GO-2026-6859 in `net/http`.
+
+- A remediation no longer changes a file through a symbolic link. Before,
+  file_content, file_absent and file_permissions recorded the link's own
+  mode (0777) while chmod and chown acted on the file it points to, so a
+  rollback could make that file world-writable. Every path a step touches
+  is now checked before the first change, and again at apply and rollback
+  over direct SSH; a symbolic link at the path is refused, and so is a
+  symbolic link among its parents unless, resolved one link at a time,
+  every link on the way is owned by root and sits in a root-owned
+  directory closed to group and other writes (or sticky), and the
+  directory it reaches is root-owned and closed to group and other writes,
+  as are its own parent directories (or sticky). Merged-usr links such as
+  /lib -> usr/lib pass. config_set, config_append, pam_module_arg,
+  pam_module_configure, mount_option_set, config_set_dropin, cron_job,
+  sysctl_set, kernel_module_disable, audit_rule_set and dconf_set apply the
+  same check over direct SSH to the files they write, including a link
+  whose target does not exist. In agent mode, where writes already refused
+  a symbolic link anywhere on the path, that refusal now comes before the
+  step's first change; pam_module_configure and file_permissions, which
+  have no agent-mode writer of their own, apply the direct-SSH rule above
+  in agent mode too. A find-based file_permissions rule checks the files
+  it selected just before it changes them, not in the same command. A rollback of a pre-state recorded through a link
+  by an earlier release is refused rather than applied; for file_absent, a
+  pre-state recorded by an earlier release with mode 0777 is refused at
+  rollback with a message saying the path was most likely a symbolic link,
+  to be re-created by hand as a link to its original target. A path with
+  a '..' component is refused on every transport; no shipped rule has one.
+- A remediation that would replace a file and so lose what rollback cannot
+  restore is now refused before any change: a second hard link, a POSIX
+  ACL, a file capability, an IMA or EVM signature, or any other extended
+  attribute except the SELinux label. This covers the writers that publish
+  a new file in agent mode, file_absent over direct SSH, and config_set,
+  pam_module_arg, pam_module_configure and mount_option_set where they
+  edit with sed or awk; a pam_module_arg rule that edits several files
+  checks all of them before editing the first. Where the edit is GNU
+  sed -i, which keeps a POSIX ACL, refusing an ACL is conservative; the
+  other attributes and hard links are still lost there. The rollbacks of
+  pam_module_arg and dconf_set check every file they restore for a
+  symbolic link in each restore, so a link at one file stops the
+  restore of all of them. file_permissions refuses a
+  chown that would clear a file capability. Extended attributes are read
+  with getfattr, or with Python where getfattr is not installed, and
+  capabilities with getcap; the step is refused when no such tool is
+  present or it fails. The install guide lists these target-host tools. The refusal names the file and the reason. On the
+  stock images measured, no rule's target is refused apart from the
+  authselect case below.
+- On a host where authselect manages /etc/pam.d/system-auth and
+  password-auth (any RHEL 8, 9 or 10 host with a selected profile), the PAM
+  remediations that edit those files directly (pam-password-sha512,
+  pam-unix-use-authtok, pam-unix-enabled) now refuse instead of replacing
+  authselect's link with a plain file. Rules with an authselect
+  implementation are unaffected.
+- Rolling back a file_permissions rule that selected many files with find
+  (for example library-dirs-group-owner on RHEL 9, about 1,800
+  directories) failed because the restore command exceeded the system's
+  argument limit, leaving the host changed; kensa rollback --txn exited
+  0. The restore now runs in commands
+  sized to stay under that limit, including the quoting --sudo adds. If
+  one fails, the rollback is reported as failed, not partial, with the
+  exact number of files restored and not restored, or the lowest and
+  highest possible number when the failed command could not report its
+  progress, and kensa rollback --start exits non-zero. A selection
+  with a file whose path is too long, after quoting, for its own restore
+  to fit in one command is refused before any change.
+- In agent mode, a step whose captured footprint cannot be built is now
+  refused before apply, instead of proceeding unchecked.
+- cron_job over direct SSH set an existing cron file to mode 0644 and
+  restored only its content, so a rollback that reported success left a
+  0600 file at 0644. Capture now records the mode and rollback restores
+  it, on either transport. A pre-state recorded by an earlier release, which has no mode,
+  restores the content and reports a failed rollback that says the mode
+  is unknown.
+- mount_option_set over direct SSH rewrote /etc/fstab as a new file that
+  took the session's umask, the connecting user as owner and a newly
+  assigned SELinux label, on apply and on rollback. The new file now takes
+  the mode, owner and, where SELinux is enabled, the label of the one it
+  replaces; a failed label copy fails the step before fstab changes. In
+  agent mode an existing fstab keeps its mode, owner and label.
+- Rolling back a file_permissions rule that changed only the mode ran
+  chown anyway, and chown clears a file capability even when the owner
+  does not change, so a rollback stripped capabilities it never recorded.
+  Rollback now runs chown only when the owner or group differs from the
+  recorded one.
+- In agent mode, rewriting an existing file gave it the owner and group
+  the agent runs as (usually root) and a newly assigned SELinux label, and
+  config_set, sysctl_set and the other writers with a fixed mode reset its
+  mode. The rewritten file now keeps its owner, group, label and mode; the
+  fixed mode applies only to a file the step creates. A rollback of an
+  agent-mode change made by an earlier release cannot restore an owner,
+  group, label or mode that release already reset.
+- Applying file_content with both a mode and an owner, and rolling back
+  file_content or file_absent, set the mode before the owner,
+  and chown clears setuid, and setgid on a group-executable file, even
+  when the owner does not change, so such a file came back without those
+  bits while the apply or rollback reported success. The owner is now set
+  first and the mode after it, on both transports, and the mount_option_set fstab rewrite
+  copies the owner before the mode. When the owner, mode or label cannot
+  be restored after the content was put back, the rollback is now
+  reported as failed rather than partial.
+- Rolling back file_permissions, file_content or file_absent on a file
+  whose owner or group has no name (stat shows UNKNOWN), such as a file
+  in /usr/local/bin left by a removed user under system-commands-owner,
+  failed at the chown. file_permissions left the file without its owner
+  and its mode. file_content and file_absent put the content and mode
+  back but not the owner and group, nor the SELinux label where the file
+  was re-created, and in agent mode reported the rollback as partial.
+  Rollback now restores the owner and group by number (chown +UID:+GID,
+  which GNU coreutils and uutils accept), and file_content and
+  file_absent now record the numbers at capture. When a pre-state from an
+  earlier release records an owner or group by name only, rollback first
+  checks that the name still exists on the host, and refuses before any
+  change if it does not or if it is UNKNOWN.
+- file_permissions find-based rules now read file names safely and
+  refuse a recorded member outside the rule's search roots. A find-based
+  change recorded by an earlier release cannot be checked this way, so
+  its rollback is refused before any change. One file whose name cannot
+  be recorded exactly, such as a name that is not valid UTF-8, makes a
+  find-based rule refuse before any change.
+
+  When kensa remediate refuses a step, nothing is changed. Most of the
+  checks above run while the step's prior state is recorded, and a refusal
+  there is reported as errored. A refusal when the change is applied, such
+  as a condition that appeared after the prior state was recorded or, in
+  agent mode, a symbolic link or an extended attribute found just before
+  the write, is reported as refused or rollback_failed, as the
+  compatibility entry on refusals under Changed describes. In agent mode
+  most configuration-file edits check for a symbolic link just before the
+  write rather than while recording, so pam-password-sha512 and
+  pam-unix-use-authtok on an authselect host are refused when the change
+  is applied there, and are reported as errored over direct SSH. For an
+  errored step, remediate -o json does not yet include the reason, which
+  the default output shows. When kensa rollback --start refuses to roll
+  back a transaction, that transaction stays committed and the reason is
+  in per_txn[].error.
 
 ## v0.13.0 (2026-11-08)
 
