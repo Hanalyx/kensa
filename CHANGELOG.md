@@ -796,7 +796,12 @@ candidate preparation, not an approved publication date.
   recover also does not check for later changes: it restores an
   interrupted transaction's pre-state even under a later committed change
   to the same target, so check the host's later changes first. Do not mix old open handles, remove
-  the guard, or lower the version to force a downgrade. Older default
+  the guard, or lower the version to force a downgrade. The migration is
+  one way: once this release has opened the store, v0.13.0 exits 1 when it
+  opens it, with `converting driver.Value type string ("kensa-store:7") to
+  a int`. To go back, use the earlier release with the backup taken before
+  the upgrade, put back at the store's path (`.kensa/results.db` under the
+  working directory unless `--db` names another). Older default
   remediation binaries may first bootstrap the agent cache and handshake
   before store open, as in their ordinary run; the guard prevents database
   payload access and handler dispatch. Transient WAL/SHM may still appear.
