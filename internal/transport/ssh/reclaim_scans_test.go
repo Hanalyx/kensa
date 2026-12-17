@@ -47,3 +47,32 @@ func TestReclaimKeepsASlotEitherScanFinds(t *testing.T) {
 		})
 	}
 }
+
+// A cancellation that lands after both scans completed, before the first
+// release, releases no slot: the release loop checks the context before
+// each slot, and every slot not yet released stays reserved.
+//
+// @spec ssh-connection
+// @ac AC-18
+func TestReclaimCancelledAfterBothScansReleasesNoFurtherSlot(t *testing.T) {
+	t.Log("// @spec ssh-connection\n// @ac AC-18")
+	slots := []int{retainProbeSlot(t, probeMark("late-a")), retainProbeSlot(t, probeMark("late-b"))}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	scans := 0
+	reclaimBindSlots(ctx, func(context.Context, func([]string) bool) ([]int, error) {
+		scans++
+		if scans == 2 {
+			cancel()
+		}
+		return nil, nil
+	})
+	if scans != 2 {
+		t.Fatalf("reclaim ran %d scans, want 2", scans)
+	}
+	for _, slot := range slots {
+		if _, ok := retainedSlots.Load(slot); !ok {
+			t.Errorf("slot %d released after the reclaim's context was cancelled", slot)
+		}
+	}
+}
