@@ -72,7 +72,7 @@ func TestReclaimCancelledAfterBothScansReleasesNoFurtherSlot(t *testing.T) {
 	}
 	for _, slot := range slots {
 		if _, ok := retainedSlots.Load(slot); !ok {
-			t.Errorf("slot %d released after the reclaim's context was cancelled", slot)
+			t.Errorf("slot %d released after the reclaim's context was canceled", slot)
 		}
 	}
 }
