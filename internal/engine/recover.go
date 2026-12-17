@@ -195,8 +195,9 @@ func (e *Engine) recoverReport(ctx context.Context, transport api.Transport, hos
 			return nil, fmt.Errorf("interrupted transaction needs a transport before restoration")
 		}
 		// Before the connection is used for this entry, to cancel its
-		// recorded legs, to restore it or to resume its restoration, and
-		// before any store write for it: establish that the connected
+		// recorded legs, to restore it or to resume its restoration, and,
+		// for an entry it restores or an acknowledged entry with recorded
+		// legs, before any store write for it: establish that the connected
 		// target is the machine the entry changed (target-identity C-05,
 		// C-06). Legs a check cannot place on that machine are never
 		// reported gone.

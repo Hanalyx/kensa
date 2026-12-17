@@ -14,8 +14,9 @@ spec:
             transaction by writing its captured pre-state back to a target; writing
             it to the wrong machine overwrites that machine and signs a false
             recovery. This spec records which machine a transaction changed, and
-            requires every compensation path to establish that it is connected to
-            that machine, or refuse before any mutation.
+            requires every compensation path except api.Kensa.Rollback (excluded
+            below; use Kensa.RollbackCheckedTarget) to establish that it is
+            connected to that machine, or refuse before any mutation.
 
             Host keys and /etc/machine-id alone do not identify a machine: images
             and clones that bake both in are common, and two containers from one
@@ -253,7 +254,7 @@ spec:
               no token. When every refusal offers a token, the refusal prints
               rollback --txn commands newest first, each refused transaction's
               command carrying its own token. On a target with an instance
-              marker, and in direct SSH mode (KENSA_NO_AGENT=1), it lists one
+              marker, or in direct SSH mode (KENSA_NO_AGENT=1), it lists one
               command per transaction, to be run one at a time in that order. In
               agent mode on a target without one, it prints only the newest
               transaction's command, followed by the kensa rollback --start

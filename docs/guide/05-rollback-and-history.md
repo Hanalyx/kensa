@@ -199,7 +199,7 @@ matching host name is not enough. `--start` checks every transaction of the
 session first and refuses the whole session, with nothing changed, if any
 one fails. It accepts no token. When every refusal offers a token, it prints
 `kensa rollback --txn` commands newest first, each refused one with its
-token. On a machine with Kensa's instance marker, and with
+token. On a machine with Kensa's instance marker, or with
 `KENSA_NO_AGENT=1`, it lists one command per transaction; once you have
 confirmed the machine, run them one at a time, in that order. In agent
 mode on a machine without the marker it prints only the newest
@@ -743,11 +743,18 @@ mode 0644. No rollback, recovery or deadman removes the marker. The read
 happens after the first check for other unfinished work. A first
 transaction that passes that check and is then refused, because another
 `kensa` process opened a transaction on the host in the meantime, can
-leave the marker behind; its refusal says so. When the read does not
-complete, the transaction ends `errored` before any change, and the
-marker may exist. When the host cannot keep a marker, for example when
-`/var/lib/kensa` cannot be created, the transaction runs and records no
-identity.
+leave the marker behind; its refusal says so. When the connection fails
+during the read (a transport error, no result, a negative exit or exit
+255), the transaction ends `errored` before any change, and the marker
+may exist. A host cannot keep a marker when, for example,
+`/var/lib/kensa` cannot be created, or the marker there does not hold a
+valid instance id; Kensa never replaces it. Agent-mode `kensa remediate`
+refuses such a host before the agent starts, because it binds the agent
+by the marker. With `KENSA_NO_AGENT=1`, on such a host or when the
+host's answer is cut off before its end line, the transaction runs and
+records no identity, and nothing is printed. A transaction that recorded
+no identity needs a token for its recovery and rollback, and the clone
+limit below applies to it.
 
 **When commands refuse.** `kensa recover`, `kensa rollback --txn` and
 `kensa rollback --start` read the identity again before they restore
@@ -760,11 +767,11 @@ identity:
 |---|---|---|
 | `target_mismatch` | The marker is missing or different, or the machine-id differs. | None. |
 | `target_mismatch` | Only the host keys differ, as after a key rotation. | Token. |
-| `target_unverified` | The transaction recorded no identity, as for one recorded by an earlier release. | Token. |
+| `target_unverified` | The transaction recorded no identity: one recorded by an earlier release, or one run on a host that could not keep the marker. | Token. |
 | `target_unverified` | A recorded machine-id or host-key digest cannot be read now. | Token. |
 | `target_unverified` | The marker exists but this account cannot read it, or this account cannot search its directory. | None; run again with `--sudo`. |
-| `target_unverified` | The host answered without an identity, though one was recorded. | None. |
-| `target_probe_unknown` | The read did not complete. | None; run again. |
+| `target_unverified` | The host answered without an identity, or its answer was cut off, though one was recorded. | None. |
+| `target_probe_unknown` | The connection failed during the read. | None; run again. |
 
 A refused transaction is left as it was: no inverse runs, no timer is
 canceled, nothing is recorded, and an interrupted entry stays open. The
@@ -786,7 +793,9 @@ have confirmed quiescence. An entry restored now whose recorded legs are
 its only flag needs none: recovery cancels its legs first. In agent mode on a machine without the marker,
 `kensa recover --host` prints the command of the newest refused entry only,
 then the recovery to run again after it, as `--start` does. The token binds one
-transaction to the identity just observed. It is not a secret and not an
+transaction to the identity just observed. When the transaction recorded
+no identity and the host answers without one, the token names no machine
+and is accepted on any host that answers the same way. It is not a secret and not an
 authorization. A token printed for another transaction, or before the
 host's identity changed, does not match: the command refuses again and
 says why. A token overrides only the identity check. It never clears
