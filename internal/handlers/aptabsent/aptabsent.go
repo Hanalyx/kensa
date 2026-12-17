@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/pkgstate"
 	"github.com/Hanalyx/kensa/internal/prestate"
 )
 
@@ -72,30 +73,31 @@ func (h *Handler) Apply(ctx context.Context, transport api.Transport, p api.Para
 	}, nil
 }
 
-// Capture records pkg_installed and prior_version via dpkg -l.
+// Capture records pkg_installed and prior_version from the dpkg database.
+// A package dpkg does not list as installed, or lists as not installed
+// or with only its configuration files, is a valid capture result
+// (pkg_installed=false). A held or partly installed package, a name that
+// is not a plain Debian package name, a name another installed package
+// provides, or a dpkg answer that is not definite, returns
+// api.ErrCaptureIncomplete; see package pkgstate.
 func (h *Handler) Capture(ctx context.Context, transport api.Transport, p api.Params) (*api.PreState, error) {
 	pr, err := decodeParams(p)
 	if err != nil {
 		return nil, err
 	}
-	// -a: without it, in a UTF-8 locale grep treats a line holding bytes that
-	// are not valid UTF-8 (a package description) as binary and, depending on
-	// its version, prints a "Binary file ... matches" message or nothing in
-	// its place, so Capture recorded a wrong package state or version.
-	cmd := fmt.Sprintf("dpkg -l %s 2>/dev/null | grep -a '^ii' || true", shellEscape(pr.Name))
+	cmd, err := pkgstate.DpkgQuery(pr.Name)
+	if err != nil {
+		return nil, fmt.Errorf("apt_absent: %w", err)
+	}
 	res, err := transport.Run(ctx, cmd)
 	if err != nil {
 		return nil, fmt.Errorf("apt_absent: capture transport error: %w", err)
 	}
-	line := strings.TrimSpace(res.Stdout)
-	installed := line != ""
-	version := ""
-	if installed {
-		fields := strings.Fields(line)
-		if len(fields) >= 3 {
-			version = fields[2]
-		}
+	st, err := pkgstate.ParseDpkg(pr.Name, res)
+	if err != nil {
+		return nil, fmt.Errorf("apt_absent: %w", err)
 	}
+	installed, version := st.Installed, st.Version
 	return &api.PreState{
 		Mechanism:  mechanism,
 		Capturable: true,

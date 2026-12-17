@@ -1,6 +1,6 @@
 spec:
     id: handler-package-absent
-    version: 0.1.0
+    version: 0.2.0
     status: draft
     tier: 1
 
@@ -9,12 +9,15 @@ spec:
         feature: handler-package-absent
         description: |
             The package_absent handler removes an RPM package via dnf.
-            Capture records the installed version and its dependency
-            closure (packages that would be auto-removed). Rollback
-            reinstalls the package when it was present at capture time.
-            The reinstalled version may differ from the removed version
-            if the repo has been updated — this is surfaced as a
-            documented edge case (not gated, just disclosed).
+            Capture records whether the package is installed and its
+            version. Rollback reinstalls the package when it was present
+            at capture time. The reinstalled version may differ from the
+            removed version if the repo has been updated — this is
+            surfaced as a documented edge case (not gated, just
+            disclosed). Capture records a state only when the package
+            database answered for that exact name; otherwise the
+            transaction stops before any change. apt_absent follows the
+            same rules with dpkg-query and apt-get.
         related_specs:
             - handler-interface
             - handler-package-present
@@ -27,7 +30,7 @@ spec:
         scope:
             includes:
                 - dnf remove -y (apply)
-                - rpm -q for version capture
+                - rpm -q for version capture (dpkg-query for apt_absent)
                 - dnf install -y for rollback (present-at-capture case)
             excludes:
                 - Exact-version reinstall on rollback
@@ -60,42 +63,95 @@ spec:
               When pkg_installed=false, rollback is a no-op.
           type: technical
           enforcement: error
+        - id: C-05
+          description: |
+              package_absent and apt_absent Capture MUST record a state only
+              when the package database answered for that exact name, by the
+              ordered list of handler-package-present C-06: the same names,
+              layouts, database, provides, rpm and dpkg rules, in the same
+              order. Every outcome that list refuses MUST return
+              api.ErrCaptureIncomplete so no apply step runs.
+          type: security
+          enforcement: error
 
     acceptance_criteria:
         - id: AC-01
           description: |
               Apply with name="telnet" runs `dnf remove -y telnet` and
               reports Success.
+          inputs: {request: "Apply package_absent with name telnet"}
+          expected_output: {result: "One dnf remove call for telnet and Success true"}
           references_constraints: [C-01]
           priority: critical
         - id: AC-02
           description: |
               Apply is idempotent.
+          inputs: {request: "Apply the same telnet request three times"}
+          expected_output: {result: "Each request returns Success true"}
           references_constraints: [C-01]
           priority: high
         - id: AC-03
           description: |
               Capture records pkg_installed=true and prior_version when
               the package is installed.
+          inputs: {request: "Capture an installed telnet package with its RPM version"}
+          expected_output: {result: "pkg_installed true and prior_version equal to the installed NAME-VERSION-RELEASE.ARCH"}
           references_constraints: [C-02]
           priority: critical
         - id: AC-04
           description: |
               Capture records pkg_installed=false when the package is
               not installed.
+          inputs: {request: "Capture rsh, which rpm reports not installed"}
+          expected_output: {result: "pkg_installed false and prior_version empty"}
           references_constraints: [C-02]
           priority: critical
         - id: AC-05
           description: |
               Rollback with pkg_installed=true runs `dnf install -y
               <name>` to reinstate the package.
+          inputs: {request: "Rollback telnet with pkg_installed true"}
+          expected_output: {result: "One dnf install call for telnet"}
           references_constraints: [C-03]
           priority: critical
         - id: AC-06
           description: |
               Rollback with pkg_installed=false is a no-op.
+          inputs: {request: "Rollback rsh with pkg_installed false"}
+          expected_output: {result: "Success true with zero transport calls"}
           references_constraints: [C-04]
           priority: high
+
+        - id: AC-07
+          description: |
+              package_absent and apt_absent Capture record installed or not
+              installed only for a definite database answer and refuse every
+              other answer with api.ErrCaptureIncomplete, sending no command
+              that changes packages and no command at all for a refused name.
+          inputs:
+              mechanisms: [package_absent, apt_absent]
+              answers: the rpm and dpkg answers, names, provides cases and layouts of handler-package-present AC-10
+          expected_output:
+              recorded: installed with version, or not installed, as in handler-package-present AC-10
+              refused: api.ErrCaptureIncomplete for every other answer, layout and name
+              commands: none that changes packages; none sent for a refused name
+          references_constraints: [C-02, C-05]
+          priority: critical
+        - id: AC-08
+          description: |
+              Through the engine running the handler in process, a
+              package_absent or apt_absent step whose Capture has no definite
+              answer ends before any remove command, with the host unchanged.
+              Through the agent the refusal reaches the engine as an agent
+              handler error carrying the same text; that path is shown by a
+              live run, not by this criterion's test.
+          inputs:
+              steps: [package_absent with a corrupt rpm database, package_absent without rpm, package_absent with the glob name xorg-x11-server*, apt_absent with a held package, apt_absent with an unreadable dpkg database, package_absent for mailx with only s-nail providing it, apt_absent for telnet with only inetutils-telnet providing it]
+          expected_output:
+              status: not committed, HostUnchanged true, error wrapping api.ErrCaptureIncomplete (in process)
+              commands: no dnf, yum, apt-get, apt, rpm or dpkg command that changes packages
+          references_constraints: [C-05]
+          priority: critical
 
     depends_on:
         - spec_id: handler-interface

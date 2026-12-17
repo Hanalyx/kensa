@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/pkgstate"
 	"github.com/Hanalyx/kensa/internal/prestate"
 )
 
@@ -81,25 +82,31 @@ func (h *Handler) Apply(ctx context.Context, transport api.Transport, params api
 	}, nil
 }
 
-// Capture records pkg_installed and prior_version. A not-installed
-// package is a valid capture result (pkg_installed=false, rollback
-// is a no-op).
+// Capture records pkg_installed and prior_version from the rpm database.
+// A not-installed package is a valid capture result (pkg_installed=false,
+// rollback is a no-op).
+// A name that is not a plain package name (a wildcard, path, option or
+// versioned expression), a name that only another installed package
+// provides, or an rpm answer that is not definite, returns
+// api.ErrCaptureIncomplete; see package pkgstate.
 func (h *Handler) Capture(ctx context.Context, transport api.Transport, params api.Params) (*api.PreState, error) {
 	p, err := decodeParams(params)
 	if err != nil {
 		return nil, err
 	}
-	res, err := transport.Run(ctx, fmt.Sprintf("rpm -q %s 2>&1 || true", shellEscape(p.Name)))
+	cmd, err := pkgstate.RPMQuery(p.Name)
+	if err != nil {
+		return nil, fmt.Errorf("package_absent: %w", err)
+	}
+	res, err := transport.Run(ctx, cmd)
 	if err != nil {
 		return nil, fmt.Errorf("package_absent: capture transport error: %w", err)
 	}
-
-	stdout := strings.TrimSpace(res.Stdout)
-	installed := !strings.Contains(stdout, "not installed") && stdout != ""
-	version := ""
-	if installed {
-		version = stdout
+	st, err := pkgstate.ParseRPM(p.Name, res)
+	if err != nil {
+		return nil, fmt.Errorf("package_absent: %w", err)
 	}
+	installed, version := st.Installed, st.Version
 
 	return &api.PreState{
 		Mechanism:  mechanism,

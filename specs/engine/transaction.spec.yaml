@@ -1337,13 +1337,15 @@ spec:
 
         - id: AC-57
           description: |
-              Capture's text tools keep a line holding bytes that are not valid UTF-8 in a
-              UTF-8 locale, so apt_present and apt_absent record an installed package as
-              installed.
+              A package description holding bytes that are not valid UTF-8 does not change
+              what apt_present and apt_absent Capture record: an installed package is
+              recorded installed, with its version, for a caller in a UTF-8 locale.
           inputs:
               fixture: |
-                  Each handler's own dpkg pipeline through a real shell in a UTF-8 locale, on a
-                  dpkg -l listing whose description holds such bytes.
+                  Each handler's own capture command through the agent's local transport,
+                  for a caller in a UTF-8 locale, with stand-in dpkg tools first on PATH
+                  whose entry for the package has a description holding such bytes and
+                  prints it to any query that asks for it.
           expected_output:
               assertions: |
                   The pre-state records the package installed, with its version.

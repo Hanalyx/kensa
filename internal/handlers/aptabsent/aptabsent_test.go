@@ -8,6 +8,7 @@ import (
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/engine"
 	"github.com/Hanalyx/kensa/internal/handlers/aptabsent"
+	"github.com/Hanalyx/kensa/internal/pkgstate/pkgstatetest"
 )
 
 func TestApply_RemovesPackage(t *testing.T) {
@@ -29,23 +30,22 @@ func TestApply_RemovesPackage(t *testing.T) {
 }
 
 func TestCapture_PackageInstalled(t *testing.T) {
-	tp := engine.NewFakeTransport()
-	tp.Results["dpkg -l 'telnet' 2>/dev/null | grep -a '^ii' || true"] = &api.CommandResult{
-		Stdout: "ii  telnet  0.17-42  amd64  basic telnet client\n",
-	}
+	tp := pkgstatetest.New(t, pkgstatetest.Host{NoRPM: true, Debs: []pkgstatetest.Deb{
+		{Abbrev: "ii ", Package: "dpkg", Version: "1.22.6ubuntu6"},
+		{Abbrev: "ii ", Package: "telnet", Version: "0.17-42"},
+	}})
 	h := aptabsent.New()
 	pre, err := h.Capture(context.Background(), tp, api.Params{"name": "telnet"})
 	if err != nil {
 		t.Fatalf("Capture: %v", err)
 	}
-	if pre.Data["pkg_installed"] != true {
-		t.Errorf("pkg_installed=%v, want true", pre.Data["pkg_installed"])
+	if pre.Data["pkg_installed"] != true || pre.Data["prior_version"] != "0.17-42" {
+		t.Errorf("pkg_installed=%v prior_version=%v, want true 0.17-42", pre.Data["pkg_installed"], pre.Data["prior_version"])
 	}
 }
 
 func TestCapture_PackageAbsent(t *testing.T) {
-	tp := engine.NewFakeTransport()
-	tp.Results["dpkg -l 'telnet' 2>/dev/null | grep -a '^ii' || true"] = &api.CommandResult{Stdout: ""}
+	tp := pkgstatetest.New(t, pkgstatetest.Host{NoRPM: true, Debs: []pkgstatetest.Deb{{Abbrev: "ii ", Package: "dpkg", Version: "1.22.6ubuntu6"}}})
 	h := aptabsent.New()
 	pre, err := h.Capture(context.Background(), tp, api.Params{"name": "telnet"})
 	if err != nil {

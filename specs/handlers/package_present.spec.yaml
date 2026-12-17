@@ -1,6 +1,6 @@
 spec:
     id: handler-package-present
-    version: 0.2.0
+    version: 0.3.0
     status: draft
     tier: 1
 
@@ -13,7 +13,10 @@ spec:
             its version. Rollback removes the package when it was absent
             before apply. If the package was already present at capture
             time, rollback is a no-op (the rule was satisfied, not the
-            cause of the installation).
+            cause of the installation). Capture records a state only when
+            the package database answered for that exact name; otherwise
+            the transaction stops before any change. apt_present follows
+            the same rules with dpkg-query and apt-get.
         related_specs:
             - handler-interface
             - handler-package-absent
@@ -25,7 +28,7 @@ spec:
         scope:
             includes:
                 - dnf install -y (apply)
-                - rpm -q for capture
+                - rpm -q for capture (dpkg-query for apt_present)
                 - dnf remove -y for rollback (absent-at-capture case)
             excludes:
                 - Version pinning (install installs latest available)
@@ -69,6 +72,50 @@ spec:
               must pass before Kensa processes its dependents. External
               references do not expand the selection.
           type: technical
+          enforcement: error
+
+        - id: C-06
+          description: |
+              For name requests, package_present and apt_present Capture MUST
+              record a state only when the package database answered for that
+              exact name, by this ordered list; the first rule that applies
+              decides.
+                1. A name that is not a plain package name (a wildcard, path,
+                   option or versioned expression) is refused before any
+                   command is sent.
+                2. Output without the full layout of database, package and
+                   provides answers, or with anything after it, is refused.
+                3. The database must answer first: rpm lists itself, or
+                   dpkg-query lists dpkg as installed, with exit 0 and no
+                   other line. A missing tool, a database error, or an
+                   unreadable or empty database is refused.
+                4. The provides answer must be definite: rpm -q
+                   --whatprovides lists providers with exit 0, or prints only
+                   "no package provides NAME" with exit 1; dpkg-query lists
+                   every package with its Provides field with exit 0.
+                   Anything else is refused.
+                5. rpm: package lines with exit 0 and no other line are
+                   installed; rpm lists every installed version of a name
+                   (kernel, multilib), one line each, and all are recorded.
+                6. dpkg: exactly one line for the name, with selection install,
+                   status installed and no error flag, is installed. A held
+                   package, a reinstall-required flag, a partly installed
+                   status, removal selected while installed, or more than one
+                   line (one per architecture) is refused.
+                7. Only "package NAME is not installed" with exit 1 (rpm), or
+                   only "no packages found matching NAME" with exit 1, or a
+                   single line with status not-installed or config-files
+                   (dpkg), is not installed, unless another package that is
+                   installed or partly installed provides the name, which is
+                   refused. dnf acts on that provider (dnf install reports
+                   nothing to do, and dnf remove removes the provider); what
+                   apt does with a provided name was not measured, so the
+                   apt handlers refuse the same case.
+                8. Any other output is refused.
+              Refused means api.ErrCaptureIncomplete, so no apply step runs.
+              Diagnostics the transport writes to its own stderr do not
+              affect the answer.
+          type: security
           enforcement: error
 
     acceptance_criteria:
@@ -166,6 +213,41 @@ spec:
               canceled: context error and partial result without the dependent
               unrelated: runs unless canceled
           references_constraints: [C-05]
+          priority: critical
+
+        - id: AC-10
+          description: |
+              package_present and apt_present Capture record installed or not
+              installed only for a definite database answer and refuse every
+              other answer with api.ErrCaptureIncomplete, sending no command
+              that changes packages and no command at all for a refused name.
+          inputs:
+              mechanisms: [package_present, apt_present]
+              rpm_answers: [installed, installed by name.arch, two versions installed, not installed, corrupt database, unreadable database, empty database, rpm missing, no output]
+              dpkg_answers: [ii, arch-qualified ii, unknown, rc, un, pn, hi, hn, iU, iF, iHR, iiR, iW, ri, two entries, corrupt database, unreadable database, empty database, dpkg-query missing, no output]
+              names: [glob, path, option, versioned expression]
+              provides: [name only another installed rpm provides, name installed and also provided by another rpm, name only another installed deb provides, arch-qualified provided name, config files with an installed provider, held or unpacked provider, provider with only config files, provides entry that only starts with the name]
+              layouts: [missing markers, output after the end, malformed exit status, shell exit not zero, transport stderr warning]
+          expected_output:
+              recorded: installed with version for ii and for rpm package lines, every rpm line when several versions are installed, not installed for rpm not-installed, dpkg unknown, rc, un and pn when no installed or partly installed package provides the name
+              refused: api.ErrCaptureIncomplete for every other answer, layout and name, and for a not-installed name another installed or partly installed package provides
+              commands: none that changes packages; none sent for a refused name
+          references_constraints: [C-02, C-06]
+          priority: critical
+        - id: AC-11
+          description: |
+              Through the engine running the handler in process, a
+              package_present or apt_present step whose Capture has no
+              definite answer ends before any install command, with the host
+              unchanged. Through the agent the refusal reaches the engine as
+              an agent handler error carrying the same text; that path is
+              shown by a live run, not by this criterion's test.
+          inputs:
+              steps: [package_present with a corrupt rpm database, package_present with an empty rpm database, package_present with a glob name, apt_present with a corrupt dpkg database, apt_present with an unpacked package, package_present for mailx with only s-nail providing it, apt_present for telnet with only inetutils-telnet providing it]
+          expected_output:
+              status: not committed, HostUnchanged true, error wrapping api.ErrCaptureIncomplete (in process)
+              commands: no dnf, yum, apt-get, apt, rpm or dpkg command that changes packages
+          references_constraints: [C-06]
           priority: critical
 
     depends_on:
