@@ -19,6 +19,7 @@ import (
 	"github.com/Hanalyx/kensa/internal/handlers/filecontent"
 	"github.com/Hanalyx/kensa/internal/store"
 	"github.com/Hanalyx/kensa/internal/targetid"
+	"github.com/Hanalyx/kensa/internal/transport/sshtest"
 )
 
 // execShim is an ssh stand-in that answers the target-identity probe with
@@ -27,7 +28,7 @@ import (
 // for fixtures without recorded deadman legs: their files live under the
 // test's temporary directory.
 func execShim(probeCase string) string {
-	return "#!/bin/sh\nfor arg do last=$arg; done\ncase \"$*\" in *ControlMaster*|*' -O '*|'-O '*) exit 0;; esac\n" + probeCase + "exec sh -c \"$last\"\n"
+	return "#!/bin/sh\n" + sshtest.MasterShell + "kensa_master \"$@\"\nfor arg do last=$arg; done\n" + probeCase + "exec sh -c \"$last\"\n"
 }
 
 // recordingShim is an ssh stand-in that answers the target-identity probe
@@ -38,7 +39,7 @@ func recordingShim(probeCase, logPath string) string {
 	if strings.ContainsAny(logPath, "'\"$`\\") {
 		panic("log path needs quoting: " + logPath)
 	}
-	return "#!/bin/sh\nfor arg do last=$arg; done\ncase \"$*\" in *ControlMaster*|*' -O '*|'-O '*) exit 0;; esac\n" + probeCase +
+	return "#!/bin/sh\n" + sshtest.MasterShell + "kensa_master \"$@\"\nfor arg do last=$arg; done\n" + probeCase +
 		"printf '%s\\n' \"$last\" >> '" + logPath + "'\nexit 97\n"
 }
 
@@ -777,8 +778,8 @@ func installSplitRoute(t *testing.T, dir string, plain, agent api.TargetIdentity
 		}
 		_ = os.Remove(p)
 	}
-	body := "#!/bin/sh\nfor arg do last=$arg; done\ncase \"$*\" in *ControlMaster*|*' -O '*|'-O '*) exit 0;; esac\n" +
-		"case \"$*\" in *'-agent -p '*)\n" + cliProbeCaseAs(agent) + "printf '%s\\n' \"$last\" >> '" + agentLog + "'; exit 97;;\nesac\n" +
+	body := "#!/bin/sh\n" + sshtest.MasterShell + "kensa_master \"$@\"\nfor arg do last=$arg; done\n" +
+		"case \"$*\" in *'/m-agent '*)\n" + cliProbeCaseAs(agent) + "printf '%s\\n' \"$last\" >> '" + agentLog + "'; exit 97;;\nesac\n" +
 		cliProbeCaseAs(plain) + "printf '%s\\n' \"$last\" >> '" + plainLog + "'\nexit 97\n"
 	installShim(t, dir, body)
 	if err := os.WriteFile(filepath.Join(dir, "scp"), []byte("#!/bin/sh\nprintf 'scp %s\\n' \"$*\" >> '"+agentLog+"'\nexit 1\n"), 0o700); err != nil {

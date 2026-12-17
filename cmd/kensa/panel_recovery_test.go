@@ -18,6 +18,7 @@ import (
 	"github.com/Hanalyx/kensa/internal/engine"
 	"github.com/Hanalyx/kensa/internal/handlers/filecontent"
 	"github.com/Hanalyx/kensa/internal/store"
+	"github.com/Hanalyx/kensa/internal/transport/sshtest"
 )
 
 // panelIncompleteRollbackFixture records a run whose last step failed and
@@ -84,7 +85,7 @@ func panelIncompleteRollbackFixture(t *testing.T, stepCount int, residual bool) 
 		t.Fatal(err)
 	}
 	shim := filepath.Join(dir, "ssh")
-	body := "#!/bin/sh\nfor arg do last=$arg; done\ncase \"$*\" in *ControlMaster*|*' -O '*) exit 0;; esac\n" + cliProbeCase() + "exec sh -c \"$last\"\n"
+	body := "#!/bin/sh\n" + sshtest.MasterShell + "kensa_master \"$@\"\nfor arg do last=$arg; done\n" + cliProbeCase() + "exec sh -c \"$last\"\n"
 	if err := os.WriteFile(shim, []byte(body), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +132,7 @@ func panelUnknownCLIFixture(t *testing.T) (dbPath string, path string, id uuid.U
 	// The CLI still constructs its actual SSH transport; this task-only shim
 	// handles its connection and executes only the isolated fixture commands.
 	shim := filepath.Join(dir, "ssh")
-	body := "#!/bin/sh\nfor arg do last=$arg; done\ncase \"$*\" in *ControlMaster*|*' -O '*) exit 0;; esac\n" + cliProbeCase() + "exec sh -c \"$last\"\n"
+	body := "#!/bin/sh\n" + sshtest.MasterShell + "kensa_master \"$@\"\nfor arg do last=$arg; done\n" + cliProbeCase() + "exec sh -c \"$last\"\n"
 	if err := os.WriteFile(shim, []byte(body), 0700); err != nil {
 		t.Fatal(err)
 	}

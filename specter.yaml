@@ -26,6 +26,7 @@ domains:
             - remediation-partial-result
             - remediation-host-id
             - no-answer
+            - ssh-connection
             - progress-types
             - progress-emission
             - deadman-timer

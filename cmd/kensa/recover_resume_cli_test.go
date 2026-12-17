@@ -17,6 +17,7 @@ import (
 	"github.com/Hanalyx/kensa/internal/engine"
 	"github.com/Hanalyx/kensa/internal/handlers/filecontent"
 	"github.com/Hanalyx/kensa/internal/store"
+	"github.com/Hanalyx/kensa/internal/transport/sshtest"
 )
 
 // cutRecoveryCLIFixture stores what a recovery whose connection was lost
@@ -58,7 +59,7 @@ func cutRecoveryCLIFixture(t *testing.T) (dbPath, path string, id uuid.UUID) {
 		t.Fatal(err)
 	}
 	shim := filepath.Join(dir, "ssh")
-	body := "#!/bin/sh\nfor arg do last=$arg; done\ncase \"$*\" in *ControlMaster*|*' -O '*) exit 0;; esac\n" + cliProbeCase() + "exec sh -c \"$last\"\n"
+	body := "#!/bin/sh\n" + sshtest.MasterShell + "kensa_master \"$@\"\nfor arg do last=$arg; done\n" + cliProbeCase() + "exec sh -c \"$last\"\n"
 	if err := os.WriteFile(shim, []byte(body), 0o700); err != nil {
 		t.Fatal(err)
 	}

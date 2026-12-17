@@ -3,7 +3,10 @@ package kensa
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,6 +14,7 @@ import (
 	_ "modernc.org/sqlite"
 
 	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/scan"
 	"github.com/Hanalyx/kensa/internal/store"
 )
 
@@ -185,5 +189,75 @@ func TestRecordRemediateSession_SkipsAlreadyCompliant(t *testing.T) {
 	}
 	if refs[0].TxnID != real {
 		t.Errorf("attached the wrong transaction: got %s, want %s", refs[0].TxnID, real)
+	}
+}
+
+// Only a record the runner marks as refused before the engine ran
+// (scan.ErrNotRun) is passed over without a warning. An errored record the
+// store does hold (the engine refused the rule at its own gate) is still
+// attached. An errored record with the host unchanged that the store lacks
+// and that carries no such mark, as when the engine's own refusal failed to
+// persist, is still reported, and so is a missing committed record.
+//
+// @spec ssh-connection
+// @ac AC-13
+func TestRecordRemediateSession_PassesOverOnlyUnrecordedRefusals(t *testing.T) {
+	t.Log("// @spec ssh-connection\n// @ac AC-13")
+	path := filepath.Join(t.TempDir(), "refusals.db")
+	seed, err := store.OpenSQLite(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = seed.Close()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	gated := uuid.New()
+	if _, err := db.ExecContext(context.Background(), `
+        INSERT INTO transactions (
+            id, rule_id, host_id, fleet_id, status, transactional, severity,
+            started_at, finished_at, envelope_json, envelope_sig, session_id)
+        VALUES (?, 'rule-gated', 'host-a', '', 'errored', 1, 'low', ?, ?, '{}', X'', NULL)`,
+		gated.String(), now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano)); err != nil {
+		t.Fatalf("seed txn: %v", err)
+	}
+	_ = db.Close()
+
+	svc, err := DefaultWithTransportFactory(context.Background(), path, &fakeFactory{})
+	if err != nil {
+		t.Fatalf("DefaultWithTransportFactory: %v", err)
+	}
+	defer func() { _ = svc.Close() }()
+
+	refusal := api.TransactionResult{TransactionID: uuid.New(), Status: api.StatusErrored, HostUnchanged: true,
+		Error: fmt.Errorf("rule-refused: %w", scan.ErrNotRun)}
+	recorded := api.TransactionResult{TransactionID: gated, Status: api.StatusErrored, HostUnchanged: true,
+		Error: errors.New("rule-gated: refused at the engine's gate")}
+	sessID, err := svc.RecordRemediateSession(context.Background(), "host-a", &api.RemediationResult{
+		HostID: "host-a", Transactions: []api.TransactionResult{refusal, recorded},
+	})
+	if err != nil {
+		t.Fatalf("a refusal before the engine ran was reported as a storage failure: %v", err)
+	}
+	txns, err := svc.store.TransactionsForSession(context.Background(), sessID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(txns) != 1 || txns[0].RuleID != "rule-gated" {
+		t.Fatalf("the recorded errored transaction was not attached: %+v", txns)
+	}
+
+	for name, missing := range map[string]api.TransactionResult{
+		"an engine refusal that was not persisted": {TransactionID: uuid.New(), Status: api.StatusErrored, HostUnchanged: true,
+			Error: errors.New("rule-x: refused at the engine's gate")},
+		"a committed transaction": {TransactionID: uuid.New(), Status: api.StatusCommitted},
+	} {
+		if _, err := svc.RecordRemediateSession(context.Background(), "host-a", &api.RemediationResult{
+			HostID: "host-a", Transactions: []api.TransactionResult{missing},
+		}); err == nil || !strings.Contains(err.Error(), "1 transaction(s) could not be attached") {
+			t.Errorf("%s missing from the store was not reported: %v", name, err)
+		}
 	}
 }

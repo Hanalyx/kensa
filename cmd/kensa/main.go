@@ -1541,11 +1541,11 @@ func runRemediate(ctx context.Context, dbPath string, args []string) error {
 	if useAgent {
 		// Build the bootstrap SSH transport — same hostCfg
 		// as the remediate path would use.
-		// SocketTag gives this connection a private ControlMaster. The agent
-		// session multiplexes over it, and the per-operation transport built
-		// later targets the same user, host, port and pid, so without a tag both
-		// would compute the same socket path and that one's Close would kill the
-		// master out from under the running agent.
+		// The agent session multiplexes over this connection's own master.
+		// Every Connect has its own private socket directory, so the
+		// per-operation transport built later never shares it, and its Close
+		// cannot end the master under the running agent; the tag labels the
+		// socket.
 		bootstrapTransport, err := ssh.Factory{SocketTag: "agent"}.Connect(ctx, hostCfg)
 		if err != nil {
 			return fmt.Errorf("agent mode: connect to host for bootstrap: %w", err)
@@ -1805,8 +1805,9 @@ func openAgentBound(ctx context.Context, hostCfg api.HostConfig, bind func(conte
 	if os.Getenv("KENSA_NO_AGENT") == "1" {
 		return nil, noop, nil
 	}
-	// SocketTag gives this connection a private ControlMaster, so closing it
-	// cannot tear down a master another transport is still multiplexing over.
+	// This connection has its own master, as every Connect does, so closing
+	// it cannot end a master another transport is still multiplexing over;
+	// the tag labels the socket.
 	bootstrapTransport, err := ssh.Factory{SocketTag: "agent"}.Connect(ctx, hostCfg)
 	if err != nil {
 		return nil, noop, fmt.Errorf("agent mode: connect to host for bootstrap: %w", err)

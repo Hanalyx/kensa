@@ -22,28 +22,48 @@ import (
 // OpenSSH, ~/.ssh/config support, system crypto-policy compliance, and
 // a smaller supply chain.
 //
-// A fallback implementation (internal/transport/crypto) uses
-// golang.org/x/crypto/ssh for environments where the system ssh binary
-// is unavailable. It is not the default and is not the supported
-// configuration for federal deployment.
+// Kensa also ships a local implementation, which the agent uses to run
+// commands on its own host. An embedder may supply its own.
+//
+// Every command of one transaction, a checked rollback or a recovery must
+// reach the machine the first command reached. An implementation must not
+// open a new connection to the host's name or address during that work
+// after its connection is lost, because the name may now reach another
+// machine; it must fail that call instead.
+//
+// A call that did not run, or whose answer was lost, must return a non-nil
+// Go error. Kensa reads every returned CommandResult as the remote
+// command's own answer, whatever its exit code, so a lost connection
+// reported as an exit code (such as 255) instead of an error can make a
+// check pass or fail on it.
 //
 // A Go error from Run, or neither a result nor an error, is no answer. A
 // capability probe or the /etc/os-release read that gets no answer stops
 // the run: a scan reports every rule ERROR and a remediate changes nothing.
 // A single check that gets no answer reports ERROR, and its evidence
-// records the command with exit code -1. Kensa reads a CommandResult as the
-// remote command's own answer, whatever its exit code. The /etc/os-release
-// read is the exception: a nonzero exit there is an error, and only an
-// exit-0 answer that the file is absent, or a file with no ID line or an
-// empty one, turns off the platform gate.
+// records the command with exit code -1. The /etc/os-release read is the
+// exception to reading a result as the answer: a nonzero exit there is an
+// error, and only an exit-0 answer that the file is absent, or a file with
+// no ID line or an empty one, turns off the platform gate.
 //
 // Three decisions act only on Kensa's internal no-answer error, which an
 // embedder's transport cannot return; Kensa uses it itself for a call that
-// returned neither a result nor an error. A remediate pre-check that gets an
-// embedder's Go error is read as a failing check, and the rule is applied.
-// A composite check with a child that gets one, beside a child that failed
-// cleanly, reports FAIL. A post-apply re-check that gets one commits the
-// change unverified and cancels the deadman.
+// returned neither a result nor an error, and the OpenSSH transport returns
+// it (below). A remediate pre-check that gets an embedder's Go error is read
+// as a failing check, and the rule is applied. A composite check with a
+// child that gets one, beside a child that failed cleanly, reports FAIL. A
+// post-apply re-check that gets one commits the change unverified and
+// cancels the deadman. With the no-answer error instead, the pre-check
+// applies nothing for the rule, the composite check reports the error, and
+// the re-check does not commit: the inline rollback runs, and a deadman with
+// a durable leg is kept.
+//
+// The OpenSSH transport meets both requirements: it forbids a client of its
+// ControlMaster to connect on its own, and it returns ssh's exit code of
+// 255, a signal or a missing client result as an error that wraps the
+// no-answer error. A closed transport or a failure to start ssh means
+// the command was never sent. A missing status after startup leaves
+// completion unknown.
 type Transport interface {
 	// Run executes a command on the target host and returns the
 	// outcome. When the transport is configured with sudo enabled,
@@ -65,8 +85,9 @@ type Transport interface {
 	// firewall state.
 	ControlChannelSensitive() bool
 
-	// Close terminates the transport. For the ssh transport this
-	// stops the ControlMaster and removes the control socket.
+	// Close releases transport resources. For SSH, check the returned
+	// error before assuming the master stopped and its socket and
+	// directory were removed. A replacement socket belongs to its owner.
 	Close() error
 }
 

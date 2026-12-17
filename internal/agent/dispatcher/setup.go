@@ -35,6 +35,7 @@ import (
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/agent/bootstrap"
 	"github.com/Hanalyx/kensa/internal/agent/client"
+	"github.com/Hanalyx/kensa/internal/transport/sshmux"
 )
 
 // Options configures OpenAgent. Zero value works for the
@@ -252,7 +253,7 @@ func controlSocketOf(t api.Transport) (string, bool) {
 	}
 	sock := p.ControlSocket()
 	// A closed transport returns "", and an empty ControlPath would make ssh
-	// dial a fresh connection with default settings, which is the bug.
+	// dial a fresh connection of its own, which is the bug.
 	return sock, sock != ""
 }
 
@@ -297,7 +298,11 @@ func defaultSSHCommand(ctx context.Context, controlSocket, user, host, remotePat
 	// (remediate/rollback) consistent. ERROR (not QUIET/-q) is chosen
 	// deliberately: it silences the info-level banner while preserving
 	// genuine ssh error diagnostics.
-	base := []string{"-o", "LogLevel=ERROR", "-o", "ControlPath=" + controlSocket, target}
+	// sshmux.ClientOptions: with the master socket gone or stale, ssh fails
+	// as a transport loss instead of dialing the address on its own, which
+	// here would be without Kensa's own port, identity and host-key options
+	// (ssh_config still applied).
+	base := append([]string{"-o", "LogLevel=ERROR"}, append(sshmux.ClientOptions(controlSocket), target)...)
 	if sudo {
 		if sudoPassword != "" {
 			// `sudo -S -p ''` reads the password from the FIRST line

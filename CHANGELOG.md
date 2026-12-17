@@ -848,10 +848,10 @@ any pair).
   `|& tee`, or whose reader goes away after the command starts, can still
   end the command.
 
-- **With an OpenSSH 8.0 client, such as RHEL 8's, connecting to a host no
-  longer waits for the ten-minute idle limit of the connection it starts.**
-  This held with a key and with `--password`. A failed connect still
-  reports ssh's error text.
+- **With an OpenSSH 8.0 client, such as RHEL 8.10's, connecting to a host
+  no longer waits for the master's idle limit of the connection it
+  starts.** This was measured with a key. A failed connect still reports
+  ssh's error text.
 
 - **On the direct SSH rollback path, an `audit_rule_set` rollback that kept
   `/etc/audit/audit.rules` or `audit.rules.prev` no longer lets
@@ -1107,14 +1107,140 @@ any pair).
     be captured is left applied, `partially_applied` over such a step, which
     has nothing to roll back, and `rollback_failed` when the rollback fails.
     A transport call that returns neither a result nor an error is read as
-    that error in all three places; before, the check panicked. No transport in this release returns the error itself, so
-    apart from that case none of this changes an outcome yet. Any other
-    re-check error still commits the change unverified, and any other
-    pre-check error still applies the rule.
+    that error in all three places; before, the check panicked. The SSH
+    transport returns the error for every call without an answer, for
+    example an `ssh` exit of 255 or `ssh` ended by a signal (see "An SSH exit of 255 is a lost connection, not a command
+    result" below). Any other re-check error still commits the change
+    unverified, and any other pre-check error still applies the rule.
   - **Compatibility.** Scans through `scan.Runner`, `pkg/kensa` and
     `api.Kensa` now return a result with every rule ERROR, and remediation
     an error, where they continued before; evidence `exit_code` gains the
     value -1 for a command with no result.
+
+- **No direct connection when the SSH control connection is lost.** Every
+  command over the SSH transport's control master, `scp` uploads and
+  downloads, closing the master and the agent session included, now passes
+  `ControlMaster=no` and a `ProxyCommand` that always fails, instead of
+  opening a fresh connection that resolves the address again and can reach
+  another machine. The client falls back to that `ProxyCommand` when the
+  master's socket is gone, stale or not a master, when the master has
+  expired, and when a live master refuses a new session (sshd's
+  `MaxSessions` limit); a session the master accepts never runs it. Its
+  message names those causes, and the command then fails (`ssh` exits 255).
+  Options on the command line take precedence over `ssh_config`, so an
+  `ssh_config` with `ControlMaster yes` or `auto`, a `ProxyJump` or a
+  `ProxyCommand` does not reopen a connection either. The agent session's
+  fallback used to connect without Kensa's own port, identity and host-key
+  options (`ssh_config` still applied). This covers Kensa's own SSH
+  transport; the `api.Transport` documentation now says an embedder's
+  transport must not open a new connection to the host's name or address
+  after its connection is lost during a transaction, a checked rollback or a
+  recovery, so that every command reaches the machine the first one
+  reached, and must return a Go error for a call that did not run or whose
+  answer was lost, because Kensa reads a returned
+  `CommandResult` as the remote command's own answer.
+
+- **An SSH exit of 255 is a lost connection, not a command result.** The
+  SSH transport's `Run` now returns an `ssh` exit of 255, or `ssh` ended by
+  a signal, as an error (`ErrConnectionLost`) with no result, and a
+  transaction step's completion is unknown. A missing SSH client result
+  also reports an error. A closed transport or a startup failure means
+  the command was never sent. A missing status after startup leaves
+  completion unknown. Before, `Run` returned an `ssh` exit of 255 as the
+  command's result, so a check could read that exit code, or the empty
+  output, as the host's answer. A check over a lost connection now reports
+  ERROR instead. In the tests, after the master is lost, `service_state`,
+  `dpkg_absent`, `package_absent`, `kernel_module_state`, `file_absent` and
+  `systemd_target` (with `not_expected`) checks each report ERROR, and
+  `remediate` records none of those rules as already compliant and applies
+  nothing for them, as the entry above describes. A
+  remote command that itself exits 255, or that a signal ends (ssh then
+  exits 255), is reported the same way, failing closed, so some verdicts
+  change. Two commands are known to:
+  - `sysctl -n` of a key the kernel does not have. Measured on distribution
+    builds: it exits 255 on Rocky Linux 8 (procps-ng 3.3.15-14.el8) and
+    Ubuntu 22.04 (procps 2:3.3.17-6ubuntu2.1), so a `sysctl_value` check of
+    an absent key reports ERROR there. It exits 1, which is not read as a
+    lost connection, on Rocky Linux 9 (3.3.17-15.el9), Rocky Linux 10
+    (4.0.4-13.el10) and Ubuntu 24.04 (2:4.0.4-4ubuntu3.3).
+  - `auditctl -l` run without `CAP_AUDIT_CONTROL`, as in many containers,
+    exits 255, so `audit_rule_exists` rules go from SKIP to ERROR there.
+    Measured in containers without that capability: 49 rules on Rocky Linux
+    9, 66 on Rocky Linux 10 and 45 on Ubuntu 24.04, which together are all
+    109 rules that use `audit_rule_exists`; no other rule's verdict changed
+    in those scans.
+
+- **SSH master connections stay up four hours with no command and send
+  keepalives.** The master's `ControlPersist` is now 14400 seconds, where it
+  was 600; a master that does expire mid-run makes the next command fail as
+  a lost connection. Kensa does not end its masters when it is interrupted:
+  after Ctrl-C or SIGTERM, or a crash, each master the run opened stays
+  logged in to the host, idle, for up to four hours after its last command,
+  where it was ten minutes. End one sooner with
+  `ssh -O exit -S <socket> <host>` or by ending its `ssh` process.
+  The master now also sends keepalives (`ServerAliveInterval=60`,
+  `ServerAliveCountMax=3`), so a connection a firewall or NAT device drops
+  silently fails as a lost connection within about three to four minutes
+  instead of hanging; the same applies to any loss of reachability that
+  long. Its `LogLevel` is pinned to `ERROR`.
+
+- **`remediate` no longer warns that a rule it never ran could not be
+  attached to the run's session.** A rule the runner refused before the
+  engine ran has no stored transaction, so grouping the run printed
+  `warn: attach <id> to session: ... no transaction with id` for each one,
+  then, once,
+  `warn: record rollback session: N transaction(s) could not be attached to the rollback session`. Every rule the runner refused before the engine ran, for
+  example by the platform gate or because its pre-check got no answer, is
+  now passed over. A transaction the store holds is still attached, and a
+  missing transaction the engine ran or refused is still reported.
+
+- **Each SSH connection has its own control socket.** The socket was named
+  for the user, host, port and process, so two connections to one host from
+  one process, such as two `pkg/kensa` calls at once, shared a master and
+  the first to close ended the other's, and a later run could adopt a master
+  a crashed run left at the same path. Each connection's socket now lives in
+  a directory of its own, mode 0700, with a short random name under
+  `$TMPDIR` (for example `/tmp/kensa-1a2b3c4d/m-agent`), and an existing
+  entry at the path is refused, never used or removed. The path is checked
+  against Kensa's limit of 90 bytes before `ssh` runs, and a longer
+  one is refused with a message that names the limit; set `TMPDIR` to a
+  shorter directory if you see it. After `ssh` starts the master, Kensa asks
+  it for its pid (`ssh -O check`) and refuses unless that process carries a
+  random mark this connection put on the master's command line, in an option
+  that runs nothing
+  (`-o PermitLocalCommand=no -o LocalCommand=#kensa-connect-...`), and the
+  master's own options. Only when the master answering at its socket carries
+  the mark does a refusal ask it to exit and remove the socket. In every
+  other case (another process took the path, whether `ssh` reports it or
+  `LogLevel QUIET` hides it; `ssh` failed to connect with no master of its
+  own answering; no master answers; its pid cannot be read) Kensa, after at
+  most one read-only `ssh -O check`, sends nothing further through the
+  socket and leaves it, and any process without the mark, alone. Every
+  refusal after SSH starts tries to end processes bearing the mark.
+  Closing the transport checks socket and directory identity before
+  removal. The master binds through a temporary directory alias that
+  Kensa disables after startup. This prevents a delayed master exit from
+  unlinking a replacement at the public socket path. Interrupted runs or
+  failed cleanup can leave a master, socket or directory behind. Direct
+  transport callers should check the error from `Close`.
+
+  The controller now requires `/proc` access to its own processes and
+  `pidfd_send_signal` support for process directory descriptors. Kensa
+  refuses the connection before starting SSH if the checks fail, with
+  `ssh: cannot safely end a master by process descriptor:` followed by the
+  cause. A kernel without `pidfd_send_signal` is refused this way. Both
+  transport modes use these checks. The target kernel can differ from
+  the controller kernel. A RHEL 8.10 controller (kernel 4.18.0-553,
+  OpenSSH 8.0p1) passes the checks and connects. Agent mode from a RHEL 8
+  controller has not been measured yet.
+
+- **Errors that carry `ssh`, `sshpass` or `scp` output hide the
+  passwords.** The SSH transport replaced the SSH password with `***` only
+  in the error of a failed connect. Every error it builds from that output
+  (each refused connection, the sudo check, a lost connection, and a failed
+  upload or download) now shows `***` for the SSH password and the sudo
+  password, and for the first bytes of either where the output ends partway
+  through it.
 
 - **`Kensa.Remediate` transactions now carry their host and fleet, so
   `kensa recover --host` finds an interrupted one; `Service.RemediateWithProgress`

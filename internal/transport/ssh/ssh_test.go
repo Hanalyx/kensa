@@ -4,8 +4,11 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Hanalyx/kensa/internal/transport/ssh"
 )
@@ -139,5 +142,104 @@ func TestTransport_ControlChannelSensitiveToggle(t *testing.T) {
 	tp.SetControlChannelSensitive(false)
 	if tp.ControlChannelSensitive() {
 		t.Error("expected false after Set(false)")
+	}
+}
+
+// @spec ssh-connection
+// @ac AC-07
+func TestConnect_RealHost_ClosePreservesReplacement(t *testing.T) {
+	t.Log("// @spec ssh-connection\n// @ac AC-07")
+	cfg := realHostFromEnv(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	first, err := ssh.Connect(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	second, err := ssh.Connect(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Close()
+	a, b := first.ControlSocket(), second.ControlSocket()
+	if err := os.Rename(b, a); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(filepath.Dir(a))
+	if err := first.Close(); err == nil {
+		t.Error("claimed complete cleanup with replacement present")
+	}
+	if err := os.Rename(a, b); err != nil {
+		t.Fatalf("replacement socket lost: %v", err)
+	}
+	res, err := second.Run(ctx, "true")
+	if err != nil || res.ExitCode != 0 {
+		t.Fatalf("replacement master failed: %v, %v", res, err)
+	}
+	if err := second.Close(); err != nil {
+		t.Fatalf("cleanup of replacement: %v", err)
+	}
+}
+
+// Place another master's socket at the public path after the last ownership
+// check, when the exit client starts. The old master must not unlink it.
+//
+// @spec ssh-connection
+// @ac AC-07
+func TestConnect_RealHost_LateReplacement(t *testing.T) {
+	t.Log("// @spec ssh-connection\n// @ac AC-07")
+	cfg := realHostFromEnv(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	first, err := ssh.Connect(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	second, err := ssh.Connect(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Close()
+	a, b := first.ControlSocket(), second.ControlSocket()
+	defer os.Remove(filepath.Dir(a))
+	dir := t.TempDir()
+	exe, err := exec.LookPath("ssh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := os.Getenv("PATH")
+	t.Setenv("PATH", dir+":"+path)
+	t.Setenv("ORIGINAL", a)
+	t.Setenv("OTHER", b)
+	t.Setenv("EVENT", filepath.Join(dir, "event"))
+	t.Setenv("REAL_CLIENT", exe)
+	if err := os.WriteFile(filepath.Join(dir, "ssh"), []byte(`#!/bin/sh
+if [ "$1 $2" = "-O exit" ]; then
+  mv "$OTHER" "$ORIGINAL" || exit 255
+  echo moved > "$EVENT"
+fi
+exec "$REAL_CLIENT" "$@"
+`), 0700); err != nil {
+		t.Fatal(err)
+	}
+	closeErr := first.Close()
+	t.Setenv("PATH", path)
+	if _, err := os.Stat(filepath.Join(dir, "event")); err != nil {
+		t.Fatal("exit was not exercised", err)
+	}
+	if closeErr == nil {
+		t.Error("reported complete cleanup with a replacement present")
+	}
+	if err := os.Rename(a, b); err != nil {
+		t.Fatalf("lost late replacement: %v", err)
+	}
+	res, err := second.Run(ctx, "true")
+	if err != nil || res.ExitCode != 0 {
+		t.Fatalf("replacement unavailable: %v, %v", res, err)
+	}
+	if err := second.Close(); err != nil {
+		t.Fatal(err)
 	}
 }

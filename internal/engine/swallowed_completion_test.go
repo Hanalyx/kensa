@@ -13,17 +13,23 @@ import (
 	"github.com/Hanalyx/kensa/internal/handlers/configappend"
 	"github.com/Hanalyx/kensa/internal/handlers/filecontent"
 	"github.com/Hanalyx/kensa/internal/transport/ssh"
+	"github.com/Hanalyx/kensa/internal/transport/sshtest"
 )
 
+// An ssh exit of 255 in the middle of a step leaves that step's completion
+// unknown: the step is not compensated, the earlier step is, and the
+// outcome is rollback_failed with the marker kept. The handler never sees
+// the 255 as a result it could act on.
+//
 // @spec engine-transaction
 // @ac AC-29
-func TestSwallowedSSHFailureLatchesHandlerInvocation(t *testing.T) {
+func TestAmbiguousSSHExitLatchesHandlerInvocation(t *testing.T) {
 	t.Log("// @spec engine-transaction\n// @ac AC-29")
 	f := newCancellationFixture(t)
 	dir := t.TempDir()
 	// The fake ssh runs every command on this machine's real shell, so it
 	// answers the target-identity probe itself and refuses one it missed.
-	script := "#!/bin/sh\nfor arg do\n case \"$arg\" in -fN|-O) exit 0;; esac\n command=$arg\ndone\ncase \"$command\" in 'grep -qxF '*) exit 255;; esac\n" +
+	script := "#!/bin/sh\n" + sshtest.MasterShell + "kensa_master \"$@\"\nfor arg do\n command=$arg\ndone\ncase \"$command\" in 'grep -qxF '*) exit 255;; esac\n" +
 		probeAnswerScript() + guardScript(t, dir) + "exec /bin/sh -c \"$command\"\n"
 	if err := os.WriteFile(filepath.Join(dir, "ssh"), []byte(script), 0700); err != nil {
 		t.Fatal(err)
@@ -43,8 +49,10 @@ func TestSwallowedSSHFailureLatchesHandlerInvocation(t *testing.T) {
 	if err != nil || r == nil || r.Status != api.StatusRollbackFailed || r.Error == nil || r.HostUnchanged {
 		t.Fatalf("ambiguous swallowed exit=%+v error=%v", r, err)
 	}
-	if len(r.Steps) != 2 || !r.Steps[1].Success {
-		t.Fatalf("original Success rewritten: %+v", r.Steps)
+	// The SSH transport returns the 255 as an error, so the handler cannot
+	// swallow it and reports the step failed; its completion stays unknown.
+	if len(r.Steps) != 2 || r.Steps[1].Success || !strings.Contains(r.Steps[1].Detail, "exited 255") {
+		t.Fatalf("an ambiguous exit read as the command's result: %+v", r.Steps)
 	}
 	if len(r.RollbackResults) != 1 || r.RollbackResults[0].StepIndex != 0 {
 		t.Fatalf("compensated uncertain handler or lost earlier rollback: %+v", r.RollbackResults)
@@ -52,8 +60,8 @@ func TestSwallowedSSHFailureLatchesHandlerInvocation(t *testing.T) {
 	f.expectFile(t, 0, true)
 	f.expectFile(t, 2, true)
 	body, err := os.ReadFile(f.files[1])
-	if err != nil || !strings.Contains(string(body), "after-ambiguous-check") {
-		t.Fatalf("swallow path not reached: %q %v", body, err)
+	if err != nil || strings.Contains(string(body), "after-ambiguous-check") {
+		t.Fatalf("the handler acted on an ambiguous exit: %q %v", body, err)
 	}
 	f.expectMarker(t, false, true)
 }

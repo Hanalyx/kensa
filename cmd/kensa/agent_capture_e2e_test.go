@@ -63,6 +63,9 @@ func TestAgentCaptureProcessFixture(t *testing.T) {
 func TestAgentEOFWaitsForNaturalCaptureBeyondIdleGrace(t *testing.T) {
 	t.Log("// @spec agent-stdio-subcommand")
 	t.Log("// @ac AC-09")
+	if !inFixtureOwner(t) {
+		return
+	}
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
