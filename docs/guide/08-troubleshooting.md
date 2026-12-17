@@ -74,8 +74,10 @@ rule file and `auditctl -l` by hand.
 
 ## An audit rule is refused, or skipped
 
-Since v0.14.0, `audit_rule_set` refuses to
-write a rule in two cases, and says which in its detail:
+`audit_rule_set` refuses to write a rule in two cases, and says which in
+its detail. v0.13.0 refused only a rule whose action was already audited;
+since v0.14.0 it compares the kernel rule itself, and the "cannot show"
+and "cannot read" refusals are new:
 
 - **"conflict".** A file in `/etc/audit/rules.d` already holds the same kernel
   rule, key included, perhaps written another way. Writing it again would make

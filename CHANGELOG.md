@@ -938,8 +938,9 @@ candidate preparation, not an approved publication date.
 
 - Upcoming change: in the next minor release, `kensa remediate` will exit
   with a non-zero status when any rule fails, errors or is refused. Today
-  those cases exit 0, apart from the refusals for retained deadman work
-  or an unfinished transaction on the host, which already exit 1. They
+  most of those cases exit 0. The refusals for retained deadman work or an
+  unfinished transaction on the host already exit 1, and so do some engine
+  errors, such as another recovery being active or a cancelled run. They
   are reported in the output and the result document; scripts that rely
   on exit 0 should read the result document instead.
 
@@ -964,6 +965,33 @@ candidate preparation, not an approved publication date.
 
 ### Fixed
 
+- **A package rule no longer records a package state it could not read.**
+  `package_present`, `package_absent`, `apt_present` and `apt_absent` read
+  the package state from command output alone. A missing or unreadable
+  rpm database read as an absent package and a missing `rpm` as an
+  installed one; a missing `dpkg`, a dpkg database error and a held or
+  partly installed package all read as absent. A name with a wildcard,
+  such as `xorg-x11-server*`, was recorded as absent while `dnf` removed
+  every match, so its rollback reported success and reinstalled nothing.
+  A state is now recorded only for a definite answer for that exact name.
+  Any other answer, and a name that is a pattern, a path or an option,
+  ends the rule with an error before any change. The recorded pre-state
+  and rollback of earlier transactions are unchanged.
+- **A rule whose prerequisite fails is no longer remediated.** During
+  remediation, a rule that applies to the host now ends with an error,
+  before any change, when a rule it `depends_on` did not pass, and an
+  earlier pass is checked again after a possible host change. Rules
+  outside the host's platform are skipped before this check. The CLI orders
+  selected rules by dependency; a Go API caller must supply them in
+  dependency order. A prerequisite that is not selected, or comes later in
+  the caller's order, is not enforced.
+- **`rsyslog-installed` no longer installs rsyslog.** It now applies to
+  Ubuntu 22.04 and later as well as RHEL-family 8 and later, checks for
+  the package, and refuses to install it when missing, because removing
+  rsyslog alone cannot restore the dependencies and configuration its
+  installation brings. Provision rsyslog before running the rules that
+  depend on it. Rule authors can use `preinstalled_name` in place of
+  `name` with `package_present` or `apt_present` for the same behaviour.
 - Manual rollback and resumed recovery now use the remaining write
   timeout to read the safety record after saving the result. Previously,
   canceling the request could interrupt that read and leave a completed
