@@ -162,6 +162,12 @@ func TestParseDpkgReadsOnlyTheExpectedLayout(t *testing.T) {
 		{name: "unknown, a provides name that only starts with it", res: ok(debProv(debDB, "0", debNo, "1", "kensa-prov ii |aide-ng|aide-common, aidex", "0"))},
 		{name: "installed, another package also provides it", res: ok(debProv(debDB, "0", debAide, "0", "kensa-prov ii |aide|\nkensa-prov ii |aide-ng|aide", "0")), installed: true, version: "0.18.6-2build2"},
 		{name: "provides listing failed", res: ok(debProv(debDB, "0", debNo, "1", "dpkg-query: error: something", "2")), refuse: true},
+		// A listing that fails with only well-formed lines, or none, is refused
+		// by its exit status alone: a listing cut short at a line boundary can
+		// have dropped the provider's line.
+		{name: "provides listing failed with no output", res: ok(debDB + "\nkensa-db-exit 0\n" + debNo + "\nkensa-exit 1\nkensa-prov-exit 2"), refuse: true},
+		{name: "provides listing killed after a well-formed line", res: ok(debProv(debDB, "0", debNo, "1", "kensa-prov ii |dpkg|", "143")), refuse: true},
+		{name: "installed, provides listing failed", res: ok(debProv(debDB, "0", debAide, "0", "kensa-prov ii |aide|", "2")), refuse: true},
 		{name: "provides line without its marker", res: ok(debProv(debDB, "0", debNo, "1", "ii |aide-ng|aide", "0")), refuse: true},
 		{name: "provides line with a short status", res: ok(debProv(debDB, "0", debNo, "1", "kensa-prov ii|aide-ng|aide", "0")), refuse: true},
 		{name: "provides line without fields", res: ok(debProv(debDB, "0", debNo, "1", "kensa-prov ii |aide-ng", "0")), refuse: true},
