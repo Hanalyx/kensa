@@ -972,7 +972,9 @@ any pair).
 
 - **`kensa recover`, `kensa rollback` and `api.Kensa.RollbackCheckedTarget`
   no longer write one machine's captured state onto another machine reached
-  under the same host name.** A stored transaction named its target by host
+  under the same host name, when Kensa can tell the two apart.** Unmarked
+  clones of one image cannot be told apart (see Accepting a refusal below).
+  A stored transaction named its target by host
   name only, so a recovery or rollback that reached a different machine under
   that name wrote the first machine's pre-change state onto it and reported
   success. `api.Kensa.Rollback`, and so `pkg/kensa.Service.Rollback`, still
