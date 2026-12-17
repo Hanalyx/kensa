@@ -283,11 +283,11 @@ spec:
           references_constraints: [C-07, C-08]
           priority: critical
         - id: AC-18
-          description: Ending this Connect's processes does not stop at one scan that finds none; it stops only after two scans in a row find none, so a process the first scan missed is found and ended. SIGKILL goes only to a process the last scan found, never to a pid remembered from an earlier scan. A replacement process occupying a selected pid receives no signal. Failed observations return an error and keep the descriptor slot reserved.
+          description: Ending this Connect's processes does not stop at one scan that finds none; it stops only after two scans in a row find none, so a process the first scan missed is found and ended. SIGKILL goes only to a process the last scan found, never to a pid remembered from an earlier scan. A replacement process occupying a selected pid receives no signal. Failed observations return an error and keep the descriptor slot reserved. A reserved slot is released only by a later reclaim. Each Connect that reaches the start of its master runs one reclaim just before that start; a Connect refused earlier, and Close, run none. One reclaim covers every reserved slot with at most two process scans. It releases a slot only when both scans complete without error before the reclaim's deadline and neither finds a process carrying the slot's mark. A reclaim whose scan fails, that overruns its deadline or whose context is cancelled releases no slot, and the slot stays reserved for the next reclaim.
           inputs:
-            fixture: Empty and failing process scans, process replacement and changing process membership
+            fixture: Empty and failing process scans, process replacement and changing process membership; reclaims whose scans fail, overrun or are cancelled, and reserved slots whose mark a live process still carries
           expected_output:
-            result: Require two consecutive empty scans, signal only revalidated processes and retain the slot on observation failure
+            result: Require two consecutive empty scans, signal only revalidated processes and retain the slot on observation failure; release a reserved slot only at a later Connect's reclaim whose two scans complete in time and find no process carrying its mark
           references_constraints: [C-08]
           priority: high
         - id: AC-12
