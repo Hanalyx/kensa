@@ -152,8 +152,8 @@ func installMarkRoutes(t *testing.T, dir string, plain, agent *markRoute) {
 }
 
 // installMarkRoutesWithDetection installs the same routes without replacing
-// detectBeforeAgent. D-17's tests use it so they exercise the production
-// initializer, including any accidental no-op assigned there.
+// detectBeforeAgent. The cold-target detection tests use it so they exercise
+// the production initializer, including any accidental no-op assigned there.
 func installMarkRoutesWithDetection(t *testing.T, dir string, plain, agent *markRoute) {
 	t.Helper()
 	installShim(t, dir, standInHead+"case \"$*\" in *'/m-agent '*)\n"+agent.fragment()+";;\nesac\n"+plain.fragment())
@@ -184,7 +184,8 @@ func installCountedRoute(t *testing.T, dir string, first *markRoute, n int, rest
 
 // Existing identity fixtures predate the cold-target detection phase and
 // use their command log to mean a command outside identity binding. Keep
-// those focused tests scoped. D-17's tests use the detection-enabled helper.
+// those focused tests scoped. The cold-target detection tests use the
+// detection-enabled helper.
 func withoutAgentDetection(t *testing.T) {
 	t.Helper()
 	original := detectBeforeAgent

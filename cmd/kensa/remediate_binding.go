@@ -32,9 +32,11 @@ var connectIdentity = func(ctx context.Context, hostCfg api.HostConfig) (api.Tra
 	return ssh.Factory{SocketTag: "identity"}.Connect(ctx, hostCfg)
 }
 
-// detectRemediationTarget proves the connection can answer the same
-// capability and OS reads that gate remediation. Agent setup must not leave
-// a marker or cached executable on a target whose detection is incomplete.
+// detectRemediationTarget runs the capability and OS reads that gate
+// remediation. bindRemediateAgent runs it on the identity connection, and
+// both reads must answer there before the marker write or any agent setup.
+// Its results are not kept: the run detects again on its own connection
+// after setup, and a lost answer there is not covered by this check.
 func detectRemediationTarget(ctx context.Context, transport api.Transport) error {
 	if _, err := detect.Detect(ctx, transport); err != nil {
 		return fmt.Errorf("detect capabilities: %w", err)
