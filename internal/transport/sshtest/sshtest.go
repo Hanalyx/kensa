@@ -36,13 +36,27 @@ const SockEnv = "KENSA_TEST_MASTER_SOCK"
 // finds no process with the master's arguments and refuses it.
 const PublishingHolder = `echo $$ > "$` + SockEnv + `.$$" && mv -f -- "$` + SockEnv + `.$$" "$` + SockEnv + `" || exit 1; ` + Holder
 
+// HolderShell defines kensa_start_holder, a shell function a stand-in
+// calls as kensa_start_holder PIDFILE ARGS... It starts a PublishingHolder
+// named ssh-master with ARGS in the background, which records its own pid at
+// PIDFILE, and returns once that file is not empty, so the holder's exec has
+// finished and its command line is in place. It exits 255 if no pid is
+// recorded within about 30 s. The caller's redirections apply to the holder.
+const HolderShell = `
+kensa_start_holder() {
+  kensa_pidfile=$1; shift
+  ` + SockEnv + `=$kensa_pidfile sh -c '` + PublishingHolder + `' ssh-master "$@" &
+  kensa_n=0; until [ -s "$kensa_pidfile" ]; do [ "$kensa_n" -lt 3000 ] || exit 255; kensa_n=$((kensa_n+1)); sleep 0.01; done
+}
+`
+
 // MasterShell defines kensa_master, a shell function a stand-in script
-// calls first with its arguments. For a master (-fN) it starts a
-// PublishingHolder with the master's arguments, waits until that process
-// has recorded its own pid at the ControlPath, and exits 0 (255 if none is
-// recorded within about 30 s); it answers -O check and -O exit as ssh does;
-// for any other call it returns, with $sock set to the ControlPath.
-const MasterShell = `
+// calls first with its arguments, and HolderShell. For a master (-fN) it
+// starts a holder with the master's arguments through kensa_start_holder,
+// which records the holder's pid at the ControlPath, and exits 0; it
+// answers -O check and -O exit as ssh does; for any other call it returns,
+// with $sock set to the ControlPath.
+const MasterShell = HolderShell + `
 kensa_master() {
   sock=; for a do case "$a" in ControlPath=*) sock=${a#ControlPath=};; esac; done
   case "$1 $2" in
@@ -54,8 +68,7 @@ kensa_master() {
       exit 0;;
   esac
   if [ "$1" = -fN ]; then
-    ` + SockEnv + `=$sock sh -c '` + PublishingHolder + `' ssh-master "$@" </dev/null >/dev/null 2>&1 &
-    n=0; until [ -s "$sock" ]; do [ "$n" -lt 3000 ] || exit 255; n=$((n+1)); sleep 0.01; done; exit 0
+    kensa_start_holder "$sock" "$@" </dev/null >/dev/null 2>&1; exit 0
   fi
 }
 `

@@ -86,7 +86,7 @@ func TestConnectReturnsWhileTheMasterKeepsItsStderr(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				// The "master": a background child with the master's
 				// arguments, holding fd 2, as -f leaves it.
-				dir := fakeSSH(t, "sh -c '"+sshtest.Holder+"' ssh-master \"$@\" </dev/null >/dev/null &\necho $! > \"$sock\"\necho $! > \"$D/master.pid\"\nexit 0")
+				dir := fakeSSH(t, "kensa_start_holder \"$sock\" \"$@\" </dev/null >/dev/null\ncat \"$sock\" > \"$D/master.pid\"\nexit 0")
 				t.Cleanup(func() {
 					b, err := os.ReadFile(filepath.Join(dir, "master.pid"))
 					if err != nil {

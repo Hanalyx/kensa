@@ -19,13 +19,14 @@ import (
 // faithfully enough for Connect's ownership check. Given $sock, the
 // ControlPath:
 //
-//   - start_master forks a process whose command line is the master's
-//     arguments, as ssh -fN forks the master, and writes its pid at $sock;
+//   - start_master starts a process whose command line is the master's
+//     arguments, as ssh -fN forks the master, which records its own pid at
+//     $sock (sshtest.HolderShell);
 //   - check_master answers ssh -O check: "Master running (pid=N)" with the
 //     pid at $sock, or exit 255 with no master there;
 //   - exit_master ends that process, as ssh -O exit does.
-const standInMaster = `
-start_master() { sh -c '` + sshtest.Holder + `' ssh-master "$@" </dev/null >/dev/null 2>&1 & echo $! > "$sock"; }
+const standInMaster = sshtest.HolderShell + `
+start_master() { kensa_start_holder "$sock" "$@" </dev/null >/dev/null 2>&1; }
 check_master() { pid=$(cat "$sock" 2>/dev/null); [ -n "$pid" ] || exit 255; echo "Master running (pid=$pid)" >&2; exit 0; }
 exit_master() {
   pid=$(cat "$sock" 2>/dev/null)
@@ -90,23 +91,23 @@ func socketStandIn(t *testing.T, o standIn) (log func() string, orphan func() in
 		take = `echo ` + strconv.Itoa(o.foreign) + ` > "$sock"; `
 	}
 	if o.takenDuring {
-		take = `sh -c '` + sshtest.Holder + `' ssh-master -o ControlMaster=yes -o "ControlPath=$sock" </dev/null >/dev/null 2>&1 & echo $! > "$sock"; echo $! > ` + filepath.Join(bin, "foreign.pid") + `; `
+		take = `kensa_start_holder "$sock" -o ControlMaster=yes -o "ControlPath=$sock" </dev/null >/dev/null 2>&1; cat "$sock" > ` + filepath.Join(bin, "foreign.pid") + `; `
 	}
 	say := `echo "ControlSocket $sock already exists, disabling multiplexing" >&2; `
 	start := `start_master "$@"`
 	if o.joined {
 		// Every argument kept, each -o joined with its option.
-		start = `j=; o=; for a do if [ "$a" = -o ]; then o=1; elif [ -n "$o" ]; then j="$j -o$a"; o=; else j="$j $a"; fi; done; sh -c '` + sshtest.Holder + `' ssh-master $j </dev/null >/dev/null 2>&1 & echo $! > "$sock"; echo $! > ` + filepath.Join(bin, "joined.pid")
+		start = `j=; o=; for a do if [ "$a" = -o ]; then o=1; elif [ -n "$o" ]; then j="$j -o$a"; o=; else j="$j $a"; fi; done; kensa_start_holder "$sock" $j </dev/null >/dev/null 2>&1; cat "$sock" > ` + filepath.Join(bin, "joined.pid")
 	}
 	joinedHolder := `j=; o=; for a do if [ "$a" = -o ]; then o=1; elif [ -n "$o" ]; then j="$j -o$a"; o=; else j="$j $a"; fi; done; sh -c '` + sshtest.Holder + `' ssh-master $j </dev/null >/dev/null 2>&1 & `
 	if o.deaf {
 		start = joinedHolder + `echo $! > ` + filepath.Join(bin, "deaf.pid")
 	}
 	if o.noMasterOption {
-		start = `j=; for a do if [ "$a" = ControlMaster=yes ]; then j=${j% -o}; else j="$j $a"; fi; done; sh -c '` + sshtest.Holder + `' ssh-master $j </dev/null >/dev/null 2>&1 & echo $! > "$sock"`
+		start = `j=; for a do if [ "$a" = ControlMaster=yes ]; then j=${j% -o}; else j="$j $a"; fi; done; kensa_start_holder "$sock" $j </dev/null >/dev/null 2>&1`
 	}
 	if o.twin {
-		start = `sh -c '` + sshtest.Holder + `' ssh-master "$@" </dev/null >/dev/null 2>&1 & echo $! > ` + filepath.Join(bin, "twin.pid") + `; ` + joinedHolder + `echo $! > "$sock"`
+		start = `kensa_start_holder ` + filepath.Join(bin, "twin.pid") + ` "$@" </dev/null >/dev/null 2>&1; j=; o=; for a do if [ "$a" = -o ]; then o=1; elif [ -n "$o" ]; then j="$j -o$a"; o=; else j="$j $a"; fi; done; kensa_start_holder "$sock" $j </dev/null >/dev/null 2>&1`
 	}
 	if o.fail {
 		start = `exit 255`
