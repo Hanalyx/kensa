@@ -9,7 +9,10 @@
 package sshtest
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"strconv"
@@ -89,6 +92,9 @@ func ControlPath(args []string) string {
 // child's exec is still finishing, so the pid is not written from here. It
 // returns the exit code for the stand-in: 255 if the holder ends or records
 // no pid within about 30 s.
+//
+// It never reaps the holder: an ended holder is seen through exited, and
+// the zombie is left to the stand-in's own exit, as with a released holder.
 func StartMaster(args []string) int {
 	sock := ControlPath(args)
 	cmd := exec.Command("sh", append([]string{"-c", PublishingHolder, "ssh-master"}, args...)...)
@@ -104,14 +110,31 @@ func StartMaster(args []string) int {
 			_ = cmd.Process.Release()
 			return 0
 		}
-		var ws syscall.WaitStatus
-		if done, _ := syscall.Wait4(pid, &ws, syscall.WNOHANG, nil); done == pid {
+		if exited(pid) {
 			return 255
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
 	_ = cmd.Process.Release()
 	return 255
+}
+
+// exited reports whether the child with this pid has ended, without
+// reaping it. A child that its parent has not waited for keeps its pid, so
+// the pid names no other process, and /proc shows it in state Z. A missing
+// entry also means it has ended. Any other read error reports false, and
+// the caller's bound ends the wait.
+func exited(pid int) bool {
+	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	if err != nil {
+		return errors.Is(err, fs.ErrNotExist)
+	}
+	// The state follows the command name, which may itself hold ") ".
+	i := bytes.LastIndexByte(b, ')')
+	if i < 0 || i+2 >= len(b) {
+		return false
+	}
+	return b[i+2] == 'Z' || b[i+2] == 'X'
 }
 
 // Control answers ssh -O check and -O exit for the master at the
