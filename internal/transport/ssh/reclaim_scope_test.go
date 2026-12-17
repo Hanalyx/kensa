@@ -29,7 +29,11 @@ func TestOnlyAConnectThatStartsItsMasterReclaims(t *testing.T) {
 			"sudo password without sudo": {Host: "h.invalid", User: "u", SudoPassword: "pw", SocketDir: shortSocketDir(t)},
 			"invalid socket tag":         {Host: "h.invalid", User: "u", SocketTag: "a/b", SocketDir: shortSocketDir(t)},
 			"control path too long":      {Host: "h.invalid", User: "u", SocketDir: long},
+			"sshpass not found":          {Host: "h.invalid", User: "u", Password: "pw", SocketDir: shortSocketDir(t)},
 		} {
+			if cfg.Password != "" {
+				t.Setenv("PATH", t.TempDir())
+			}
 			tr, err := Connect(context.Background(), cfg)
 			if err == nil {
 				_ = tr.Close()
