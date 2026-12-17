@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/Hanalyx/kensa/internal/transport/sshtest"
 )
 
 // @spec ssh-connection
@@ -282,9 +284,116 @@ func TestMasterBindAliasRetiredUntilTerminationObserved(t *testing.T) {
 	if _, ok := retainedSlots.Load(slot); !ok {
 		t.Fatal("slot reused after an uncertain scan")
 	}
-	reclaimBindSlots(context.Background(), scanProcesses)
-	if _, ok := retainedSlots.Load(slot); ok {
+	// A reclaim whose scan overruns its deadline releases nothing, so the
+	// slot stays reserved. Every later reclaim retries it. A real scan can
+	// overrun too under load, so release is asserted across repeated calls
+	// within a bound, not on one call.
+	reclaimBindSlots(context.Background(), overrunScan)
+	if _, ok := retainedSlots.Load(slot); !ok {
+		t.Fatal("slot released by a reclaim that overran its deadline")
+	}
+	if !reclaimedWithin(slot, 10*time.Second) {
 		t.Fatal("slot still reserved after positive absence")
+	}
+}
+
+// overrunScan stands in for a process scan that takes longer than
+// reclaimBindSlots allows: it returns only when its context ends.
+func overrunScan(ctx context.Context, _ func([]string) bool) ([]int, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// reclaimedWithin calls reclaimBindSlots with the real scan, as each later
+// Connect does, until slot is released or limit passes.
+func reclaimedWithin(slot int, limit time.Duration) bool {
+	deadline := time.Now().Add(limit)
+	for {
+		reclaimBindSlots(context.Background(), scanProcesses)
+		if _, ok := retainedSlots.Load(slot); !ok {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// retainProbeSlot reserves a fresh descriptor under mark, as retainBindSlot
+// does, and releases it at cleanup if it is still reserved.
+func retainProbeSlot(t *testing.T, mark string) int {
+	t.Helper()
+	fd, err := unix.Open("/dev/null", unix.O_CLOEXEC|unix.O_PATH, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	retainedSlots.Store(fd, mark)
+	t.Cleanup(func() {
+		if retainedSlots.CompareAndDelete(fd, mark) {
+			_ = unix.Close(fd)
+		}
+	})
+	return fd
+}
+
+// A slot whose reclaim overran its deadline stays reserved and holds no
+// later Connect back. That Connect's own reclaim releases it once no
+// process carries its mark. A slot whose mark a live process still carries
+// stays reserved across the Connect.
+//
+// @spec ssh-connection
+// @ac AC-18
+func TestAnOverrunReclaimKeepsTheSlotUntilALaterConnectReleasesIt(t *testing.T) {
+	t.Log("// @spec ssh-connection\n// @ac AC-18")
+	suffix := strconv.Itoa(os.Getpid()) + "-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	goneMark, liveMark := "kensa-connect-overrun-gone-"+suffix, "kensa-connect-overrun-live-"+suffix
+	gone := retainProbeSlot(t, goneMark)
+	live := retainProbeSlot(t, liveMark)
+	holder := exec.Command("sh", "-c", sshtest.Holder, "ssh-master", "-oLocalCommand=#"+liveMark)
+	if err := holder.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = holder.Process.Signal(syscall.SIGTERM)
+		_ = holder.Wait()
+	})
+	seen := func() bool {
+		pids, err := markedProcesses(liveMark)
+		return err == nil && len(pids) == 1 && pids[0] == holder.Process.Pid
+	}
+	for limit := time.Now().Add(10 * time.Second); !seen(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(limit) {
+			t.Fatal("the live holder never showed its mark")
+		}
+	}
+
+	reclaimBindSlots(context.Background(), overrunScan)
+	for _, fd := range []int{gone, live} {
+		if _, ok := retainedSlots.Load(fd); !ok {
+			t.Fatalf("slot %d released by a reclaim that overran its deadline", fd)
+		}
+	}
+
+	socketStandIn(t, standIn{})
+	limit := time.Now().Add(10 * time.Second)
+	for {
+		tr, err := Connect(context.Background(), standInConfig(shortSocketDir(t)))
+		if err != nil {
+			t.Fatalf("a retained slot held a later Connect back: %v", err)
+		}
+		if err := tr.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := retainedSlots.Load(gone); !ok {
+			break
+		}
+		if time.Now().After(limit) {
+			t.Fatal("no later Connect released the slot whose mark no process carries")
+		}
+	}
+	if _, ok := retainedSlots.Load(live); !ok {
+		t.Fatal("a Connect released the slot whose mark a live process carries")
 	}
 }
 
