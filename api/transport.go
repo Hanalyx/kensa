@@ -48,11 +48,15 @@ import (
 //
 // Three decisions act only on Kensa's internal no-answer error, which an
 // embedder's transport cannot return; Kensa uses it itself for a call that
-// returned neither a result nor an error. A remediate pre-check that gets an
-// embedder's Go error is read as a failing check, and the rule is applied.
-// A composite check with a child that gets one, beside a child that failed
-// cleanly, reports FAIL. A post-apply re-check that gets one commits the
-// change unverified and cancels the deadman.
+// returned neither a result nor an error, and the OpenSSH transport returns
+// it (below). A remediate pre-check that gets an embedder's Go error is read
+// as a failing check, and the rule is applied. A composite check with a
+// child that gets one, beside a child that failed cleanly, reports FAIL. A
+// post-apply re-check that gets one commits the change unverified and
+// cancels the deadman. With the no-answer error instead, the pre-check
+// applies nothing for the rule, the composite check reports the error, and
+// the re-check does not commit: the inline rollback runs, and a deadman with
+// a durable leg is kept.
 //
 // The OpenSSH transport meets both requirements: it forbids a client of its
 // ControlMaster to connect on its own, and it returns ssh's exit code of

@@ -1108,8 +1108,8 @@ any pair).
     has nothing to roll back, and `rollback_failed` when the rollback fails.
     A transport call that returns neither a result nor an error is read as
     that error in all three places; before, the check panicked. The SSH
-    transport returns the error for an `ssh` exit of 255 or `ssh` ended by
-    a signal (see "An SSH exit of 255 is a lost connection, not a command
+    transport returns the error for every call without an answer, for
+    example an `ssh` exit of 255 or `ssh` ended by a signal (see "An SSH exit of 255 is a lost connection, not a command
     result" below). Any other re-check error still commits the change
     unverified, and any other pre-check error still applies the rule.
   - **Compatibility.** Scans through `scan.Runner`, `pkg/kensa` and
@@ -1146,26 +1146,23 @@ any pair).
   transaction step's completion is unknown. A missing SSH client result
   also reports an error. A closed transport or a startup failure means
   the command was never sent. A missing status after startup leaves
-  completion unknown. A check over a lost connection
-  reports ERROR instead of reading the exit code as the host's answer.
-  Before, after the master was lost, checks read the lost command's exit
-  code or empty output as the host's answer. In the tests, a
-  `service_state` check requiring a unit disabled and inactive, a
-  `dpkg_absent` check and a `systemd_target` check with `not_expected`
-  passed, and `package_absent`, `kernel_module_state` and `file_absent`
-  checks failed, on a host that was never asked; `remediate` recorded the
-  passing rules as already compliant. Now every such rule reports ERROR,
-  and `remediate` applies nothing for it, as the entry above describes. A
+  completion unknown. Before, `Run` returned an `ssh` exit of 255 as the
+  command's result, so a check could read that exit code, or the empty
+  output, as the host's answer. A check over a lost connection now reports
+  ERROR instead. In the tests, after the master is lost, `service_state`,
+  `dpkg_absent`, `package_absent`, `kernel_module_state`, `file_absent` and
+  `systemd_target` (with `not_expected`) checks each report ERROR, and
+  `remediate` records none of those rules as already compliant and applies
+  nothing for them, as the entry above describes. A
   remote command that itself exits 255, or that a signal ends (ssh then
   exits 255), is reported the same way, failing closed, so some verdicts
   change. Two commands are known to:
   - `sysctl -n` of a key the kernel does not have. Measured on distribution
     builds: it exits 255 on Rocky Linux 8 (procps-ng 3.3.15-14.el8) and
     Ubuntu 22.04 (procps 2:3.3.17-6ubuntu2.1), so a `sysctl_value` check of
-    an absent key goes from FAIL to ERROR there (for example the
-    `net.ipv6.*` rules on a host booted with `ipv6.disable=1`). It exits 1,
-    and the verdict is unchanged, on Rocky Linux 9 (3.3.17-15.el9), Rocky
-    Linux 10 (4.0.4-13.el10) and Ubuntu 24.04 (2:4.0.4-4ubuntu3.3).
+    an absent key reports ERROR there. It exits 1, which is not read as a
+    lost connection, on Rocky Linux 9 (3.3.17-15.el9), Rocky Linux 10
+    (4.0.4-13.el10) and Ubuntu 24.04 (2:4.0.4-4ubuntu3.3).
   - `auditctl -l` run without `CAP_AUDIT_CONTROL`, as in many containers,
     exits 255, so `audit_rule_exists` rules go from SKIP to ERROR there.
     Measured in containers without that capability: 49 rules on Rocky Linux

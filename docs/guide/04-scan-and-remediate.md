@@ -73,12 +73,15 @@ Both commands take the same SSH connection flags.
 Kensa drives the system `ssh` client (with ControlMaster), so your
 `~/.ssh/config`, agent keys, and jump hosts all work as they normally
 do for each master connection Kensa opens. A command can open several
-masters: `check`, and `remediate` without the agent, open one; `remediate`
-in agent mode adds one for the agent's session and one to read the target's
-identity; `rollback` adds one to read the target's identity in either mode,
-and one for the agent's session in agent mode. Every other
-command rides one of those connections and never opens its own, because a
-new connection could reach a different machine. Each connection has its own
+masters. For example, `check` and `detect` open one; `remediate` and
+`recover` open one, and in agent mode one more for the agent's session;
+`remediate` in agent mode also opens one to read the target's identity;
+`rollback` adds one to read the target's identity in either mode, and one
+for the agent's session in agent mode; with a sudo password, `remediate`
+and `recover` first open one to ask whether the host's sudo needs it. Every
+remote command rides one of its command's own masters and never opens a
+connection beside them, because a new connection could reach a different
+machine. Each connection has its own
 control socket, and the master sends a keepalive every minute, so a
 connection a firewall drops silently fails within about three to four
 minutes.
@@ -104,8 +107,9 @@ status leaves the command's completion unknown.
 A remote command that itself exits 255, or that a signal ends, is reported
 the same way. Measured on distribution builds, `sysctl -n` of a key the
 kernel does not have exits 255 on Rocky Linux 8 and Ubuntu 22.04, so a
-`sysctl_value` check of an absent key reports ERROR there, not FAIL (it
-exits 1 on Rocky Linux 9 and 10 and Ubuntu 24.04). Where `auditctl -l`
+`sysctl_value` check of an absent key reports ERROR there (it exits 1 on
+Rocky Linux 9 and 10 and Ubuntu 24.04, which is not read as a lost
+connection). Where `auditctl -l`
 lacks `CAP_AUDIT_CONTROL` (as in many containers) it exits 255, so
 `audit_rule_exists` rules report ERROR there, not SKIP.
 

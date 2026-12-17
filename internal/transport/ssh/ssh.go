@@ -211,7 +211,7 @@ func Connect(ctx context.Context, cfg Config) (*Transport, error) {
 	}
 	if n := len(socketPath); n > ControlPathLimit {
 		_ = removePinned(dir, t.dir, true)
-		return nil, fmt.Errorf("ssh: control socket path %s is %d characters, over OpenSSH's limit of %d (a Unix socket path holds 107, and ssh adds a 17-character temporary suffix while it binds); set TMPDIR to a shorter directory", socketPath, n, ControlPathLimit)
+		return nil, fmt.Errorf("ssh: control socket path %s is %d characters, over Kensa's limit of %d; set TMPDIR to a shorter directory", socketPath, n, ControlPathLimit)
 	}
 	// Nothing should be at the path in a directory this Connect just made.
 	// If something is, it is not this Connect's: never adopt it, and never
@@ -450,11 +450,15 @@ func sudoPasswordRejected(stderr string) bool {
 		strings.Contains(s, "no password was provided")
 }
 
-// ControlPathLimit is the longest control socket path OpenSSH can bind on
-// Linux. A Unix socket path holds 107 characters, and ssh first binds the
-// path plus a 17-character temporary suffix, then links it into place.
-// Measured on OpenSSH 9.6p1: a 90-character path binds, and a 91-character
-// path fails with "too long for Unix domain socket".
+// ControlPathLimit is Kensa's limit on the length of a control socket path.
+// The master binds through the /proc alias that prepareBind builds, never
+// through the public socket path, and the alias is checked against this
+// limit because of how ssh binds: a Unix socket path holds 107 characters,
+// and ssh first binds the path plus a 17-character temporary suffix, then
+// links it into place. Measured on OpenSSH 9.6p1: a 90-character path
+// binds, and a 91-character path fails with "too long for Unix domain
+// socket". Clients only connect to the public path, which adds no suffix;
+// Connect holds that path to the same limit as Kensa's own bound.
 const ControlPathLimit = 90
 
 // socketName is the control socket's name within its private directory.

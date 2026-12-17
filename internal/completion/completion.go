@@ -11,9 +11,11 @@ import (
 // ErrConnectionLost is the error for a call that got no answer from the host:
 // whether the command ran, and what it returned, is unknown. Callers fail
 // closed on it and never read it as the command's result. Kensa's SSH
-// transport wraps it for an ssh exit of 255 or ssh ended by a signal, and
-// Kensa's check recorder produces it for a call that returned neither a
-// result nor an error. A transport that wraps it names the cause it saw,
+// transport wraps it for every Run without an answer: an ssh exit of 255,
+// ssh ended by a signal, a closed transport, a client that did not start,
+// a client with no exit status, and a caller's deadline or cancellation
+// (see the transport's Run). Kensa's check recorder produces it for a call
+// that returned neither a result nor an error. A transport that wraps it names the cause it saw,
 // such as an exit status or a signal, in its wrapping error.
 var ErrConnectionLost = errors.New("no answer: whether the command ran, and what it returned, is unknown")
 

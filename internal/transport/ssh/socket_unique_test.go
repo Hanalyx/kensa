@@ -688,7 +688,7 @@ func exitsOnlyItsOwnPath(t *testing.T, log, path string) {
 	}
 }
 
-// The socket path is checked against OpenSSH's limit before ssh runs: a
+// The socket path is checked against Kensa's limit before ssh runs: a
 // path of exactly ControlPathLimit characters connects, and one character
 // more is refused with a message that names the limit, leaving nothing
 // behind.
@@ -724,7 +724,7 @@ func TestControlPathLengthBoundary(t *testing.T) {
 				_ = tr.Close()
 				return
 			}
-			if err == nil || !strings.Contains(err.Error(), "over OpenSSH's limit of 90") {
+			if err == nil || !strings.Contains(err.Error(), "over Kensa's limit of 90") {
 				t.Fatalf("a %d-character path: %v, %v", ControlPathLimit+1, tr, err)
 			}
 			if got := log(); got != "" {

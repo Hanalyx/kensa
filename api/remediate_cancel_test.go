@@ -60,8 +60,9 @@ const cancelOSRelease = detect.OSReleaseCommand
 // with that context's error, as the SSH transport does.
 //
 // A command that is running when the context ends never answers truthfully.
-// A transport may report exit -1 with a nil error when its client is
-// killed. SSH returns an error wrapping the context error in that case.
+// A transport that breaks the Transport contract may report exit -1 with a
+// nil error when its client is killed; the contract requires an error. SSH
+// returns an error wrapping the context error in that case.
 // Every case runs both ways, chosen by killErr.
 type cancelHost struct {
 	sysctl    map[string]string

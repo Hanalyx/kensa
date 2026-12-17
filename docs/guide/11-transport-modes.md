@@ -32,11 +32,13 @@ writes.
 Both modes use OpenSSH connection multiplexing. Kensa starts a control master,
 then every later command rides a master connection instead of paying for a new
 handshake. A scan of 700 rules is one login, not 700. A command can open
-several masters: `check`, and `remediate` without the agent, open one;
-`remediate` in agent mode adds one for the agent's session, described below,
-and one to read the target's identity; `rollback` adds one to read the
-target's identity in either mode, and one for the agent's session in agent
-mode.
+several masters. For example, `check` and `detect` open one; `remediate`
+and `recover` open one, and in agent mode one more for the agent's session,
+described below; `remediate` in agent mode also opens one to read the
+target's identity; `rollback` adds one to read the target's identity in
+either mode, and one for the agent's session in agent mode; with a sudo
+password, `remediate` and `recover` first open one to ask whether the
+host's sudo needs it.
 
 A command never opens a connection of its own beside a master. If its master
 is gone, refuses a new session (sshd's `MaxSessions`), or has expired after
