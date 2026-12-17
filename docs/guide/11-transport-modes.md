@@ -49,9 +49,13 @@ machine.
 
 The Linux machine running Kensa needs access to its own processes through
 `/proc` and support for `pidfd_send_signal` on process directory descriptors.
-Kensa checks these requirements before starting SSH. A kernel or sandbox
-that denies the check prevents the connection in either mode. This check
-runs on the controller, even when the target runs a different kernel.
+Kensa checks these requirements before starting SSH. A kernel without
+`pidfd_send_signal`, or a sandbox that denies the check, prevents the
+connection in either mode, with `ssh: cannot safely end a master by process
+descriptor:` followed by the cause. This check runs on the controller, even
+when the target runs a different kernel. A RHEL 8.10 controller (kernel
+4.18.0-553) passes the check and connects. Agent mode from a RHEL 8
+controller has not been measured yet.
 
 Each control socket has a private directory with mode 0700, for example
 `/tmp/kensa-1a2b3c4d/m-agent`. Kensa refuses a socket path longer than 90

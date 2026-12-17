@@ -848,10 +848,10 @@ any pair).
   `|& tee`, or whose reader goes away after the command starts, can still
   end the command.
 
-- **With an OpenSSH 8.0 client, such as RHEL 8's, connecting to a host no
-  longer waits for the master's idle limit of the connection it starts.**
-  This held with a key and with `--password`. A failed connect still
-  reports ssh's error text.
+- **With an OpenSSH 8.0 client, such as RHEL 8.10's, connecting to a host
+  no longer waits for the master's idle limit of the connection it
+  starts.** This was measured with a key. A failed connect still reports
+  ssh's error text.
 
 - **On the direct SSH rollback path, an `audit_rule_set` rollback that kept
   `/etc/audit/audit.rules` or `audit.rules.prev` no longer lets
@@ -1226,9 +1226,13 @@ any pair).
 
   The controller now requires `/proc` access to its own processes and
   `pidfd_send_signal` support for process directory descriptors. Kensa
-  refuses the connection before starting SSH if the checks fail. Both
+  refuses the connection before starting SSH if the checks fail, with
+  `ssh: cannot safely end a master by process descriptor:` followed by the
+  cause. A kernel without `pidfd_send_signal` is refused this way. Both
   transport modes use these checks. The target kernel can differ from
-  the controller kernel.
+  the controller kernel. A RHEL 8.10 controller (kernel 4.18.0-553,
+  OpenSSH 8.0p1) passes the checks and connects. Agent mode from a RHEL 8
+  controller has not been measured yet.
 
 - **Errors that carry `ssh`, `sshpass` or `scp` output hide the
   passwords.** The SSH transport replaced the SSH password with `***` only
