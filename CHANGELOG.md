@@ -975,7 +975,9 @@ candidate preparation, not an approved publication date.
   every match, so its rollback reported success and reinstalled nothing.
   A state is now recorded only for a definite answer for that exact name.
   Any other answer, and a name that is a pattern, a path or an option,
-  ends the rule with an error before any change. The recorded pre-state
+  ends the rule with an error before Kensa applies anything; on a host
+  whose rpm database is missing, rpm itself, run as root, recreates an
+  empty one at that query, as it did before. The recorded pre-state
   and rollback of earlier transactions are unchanged.
 - **A rule whose prerequisite fails is no longer remediated.** During
   remediation, a rule that applies to the host now ends with an error,
