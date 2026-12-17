@@ -1108,9 +1108,10 @@ any pair).
     has nothing to roll back, and `rollback_failed` when the rollback fails.
     A transport call that returns neither a result nor an error is read as
     that error in all three places; before, the check panicked. The SSH
-    transport returns the error for every call without an answer, for
-    example an `ssh` exit of 255 or `ssh` ended by a signal (see "An SSH exit of 255 is a lost connection, not a command
-    result" below). Any other re-check error still commits the change
+    transport returns the error for every command it runs without an
+    answer, for example an `ssh` exit of 255 or `ssh` ended by a signal
+    (see "An SSH exit of 255 is a lost connection, not a command result"
+    below). Any other re-check error still commits the change
     unverified, and any other pre-check error still applies the rule.
   - **Compatibility.** Scans through `scan.Runner`, `pkg/kensa` and
     `api.Kensa` now return a result with every rule ERROR, and remediation
