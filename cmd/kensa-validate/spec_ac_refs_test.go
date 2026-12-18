@@ -38,9 +38,11 @@ var knownStaleSpecACRefs = map[string]bool{}
 // the spec does not define counts toward nothing, so the strict tier-coverage
 // gate stays green while the property the author believed was locked is
 // locked by nobody. Deleting the tests would not fail the build either,
-// because the AC they cite has no existence to lose coverage of. CI also runs
-// `specter check --test`, which reports these; this gate keeps the check in
-// `go test` as well.
+// because the AC they cite has no existence to lose coverage of.
+//
+// `specter check --test`, which CI runs, is the complete check. This gate
+// catches a subset in `go test`: Convention A subtest names anywhere, and
+// Convention B annotations only in files that name exactly one @spec.
 //
 // This has happened twice in one change. Tests written against one branch's
 // numbering were carried onto a branch whose spec numbered differently, and
@@ -51,8 +53,8 @@ var knownStaleSpecACRefs = map[string]bool{}
 //
 // An ID reserved only in a spec's "Deferred ACs" comment block is not a
 // declared criterion. Specter's `check --test` rejects an annotation naming
-// one, so this gate does too: a placeholder test for deferred behavior
-// carries no annotation until the criterion is restored.
+// one, and so does this gate within its subset: a placeholder test for
+// deferred behavior carries no annotation until the criterion is restored.
 func TestSpecACReferencesResolve(t *testing.T) {
 	root := validateRepoRoot()
 

@@ -166,15 +166,15 @@ jobs:
           # missing binary fails instead of skipping.
           SPECTER_GATES_LIVE: '1'
         run: python3 -B -m unittest discover -s scripts -p 'test_specter_gates.py' -v
-      - name: Fetch the target branch baseline
-        if: github.event_name == 'pull_request'
-        run: git fetch --no-tags --depth=1 origin +refs/heads/main:refs/remotes/origin/main
       - name: Concrete criteria ratchet
         # specter check --concrete exits 1 while any Tier 1 criterion states
         # neither inputs nor expected_output, so its exit code cannot gate
-        # today. The script fails on any such criterion missing from
-        # specs/concrete-baseline.txt and on any stale entry, and on a pull
-        # request it also fails on an entry main's copy lacks.
+        # today. The ratchet fails on any such criterion missing from
+        # specs/concrete-baseline.txt and on any stale entry. It also fails on
+        # an entry the comparison revision's baseline lacks: main for a pull
+        # request, the previous commit for a push.
+        env:
+          BEFORE: ${{ github.event.before }}
         run: |
           set -eo pipefail
           report="$RUNNER_TEMP/concrete.json"
@@ -184,19 +184,7 @@ jobs:
             echo "::error::specter check --concrete exited $rc"
             exit 1
           fi
-          set -- --baseline specs/concrete-baseline.txt
-          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            if git cat-file -e origin/main:specs/concrete-baseline.txt 2>/dev/null; then
-              previous="$RUNNER_TEMP/concrete-baseline.main.txt"
-              git show origin/main:specs/concrete-baseline.txt > "$previous"
-              set -- "$@" --previous "$previous"
-            else
-              # Only the pull request that introduces the baseline has no
-              # copy on main to compare against.
-              echo "::notice::main has no specs/concrete-baseline.txt; skipping the shrink-only comparison"
-            fi
-          fi
-          python3 -B scripts/specter_gates.py concrete "$report" "$@"
+          ./scripts/specter-concrete-ratchet.sh "$report"
       - name: specter resolve --mermaid
         run: specter resolve --mermaid > spec-graph.mmd
       - name: Upload spec graph

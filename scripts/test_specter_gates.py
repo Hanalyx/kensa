@@ -1,4 +1,5 @@
 """Tests for scripts/specter_gates.py, the concrete and constraint evidence gates."""
+import json
 import os
 from pathlib import Path
 import shutil
@@ -87,6 +88,102 @@ class ConstraintGateTests(unittest.TestCase):
                 gates.check_constraints(report)
 
 
+SCRIPT = Path(__file__).resolve().parent / 'specter-concrete-ratchet.sh'
+BASELINE = 'specs/concrete-baseline.txt'
+
+
+def sh(cwd, *args):
+    return subprocess.run(args, cwd=cwd, capture_output=True, text=True, check=True).stdout.strip()
+
+
+class RatchetRevisionTests(unittest.TestCase):
+    """Run specter-concrete-ratchet.sh in a shallow clone of a local origin."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.origin = self.root / 'origin'
+        self.origin.mkdir()
+        sh(self.origin, 'git', 'init', '-q', '-b', 'main')
+        sh(self.origin, 'git', 'config', 'user.email', 'test@example.invalid')
+        sh(self.origin, 'git', 'config', 'user.name', 'test')
+        (self.root / 'report.json').write_text(json.dumps(concrete_report(vague('a', 'AC-01'), vague('b', 'AC-02'))))
+
+    def commit(self, baseline):
+        if baseline is None:
+            (self.origin / 'README').write_text('no baseline\n')
+        else:
+            (self.origin / 'specs').mkdir(exist_ok=True)
+            (self.origin / BASELINE).write_text(''.join(f'{e}\n' for e in baseline))
+        sh(self.origin, 'git', 'add', '-A')
+        sh(self.origin, 'git', 'commit', '-q', '-m', 'x')
+        return sh(self.origin, 'git', 'rev-parse', 'HEAD')
+
+    def run_ratchet(self, event, before='', ref='main'):
+        clone = self.root / f'clone-{event}-{len(list(self.root.iterdir()))}'
+        sh(self.root, 'git', 'clone', '-q', '--depth=1', '--branch', ref, f'file://{self.origin}', str(clone))
+        env = dict(os.environ, GITHUB_EVENT_NAME=event, BEFORE=before)
+        return subprocess.run([str(SCRIPT), str(self.root / 'report.json')], cwd=clone, env=env,
+                              capture_output=True, text=True, check=False)
+
+    def test_push_compares_with_before(self):
+        before = self.commit(['a:AC-01'])
+        self.commit(['a:AC-01', 'b:AC-02'])
+        done = self.run_ratchet('push', before)
+        self.assertEqual(done.returncode, 1, done.stderr)
+        self.assertIn('b:AC-02 was added to the baseline', done.stdout)
+
+    def test_push_without_before_compares_with_parent(self):
+        for before in ('', '0' * 40):
+            with self.subTest(before=before):
+                self.commit(['a:AC-01'])
+                self.commit(['a:AC-01', 'b:AC-02'])
+                done = self.run_ratchet('push', before)
+                self.assertEqual(done.returncode, 1, done.stderr)
+                self.assertIn('b:AC-02 was added to the baseline', done.stdout)
+
+    def test_shrinking_push_passes(self):
+        before = self.commit(['a:AC-01', 'b:AC-02', 'c:AC-03'])
+        self.commit(['a:AC-01', 'b:AC-02'])
+        done = self.run_ratchet('push', before)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_pull_request_compares_with_main(self):
+        self.commit(['a:AC-01'])
+        sh(self.origin, 'git', 'checkout', '-q', '-b', 'topic')
+        self.commit(['a:AC-01', 'b:AC-02'])
+        done = self.run_ratchet('pull_request', ref='topic')
+        self.assertEqual(done.returncode, 1, done.stderr)
+        self.assertIn('b:AC-02 was added to the baseline', done.stdout)
+
+    def test_only_an_absent_file_skips_the_comparison(self):
+        before = self.commit(None)
+        self.commit(['a:AC-01', 'b:AC-02'])
+        done = self.run_ratchet('push', before)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn('skipping the shrink-only comparison', done.stdout)
+
+    def test_unreadable_revision_fails_closed(self):
+        self.commit(['a:AC-01', 'b:AC-02'])
+        done = self.run_ratchet('push', 'f' * 40)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertNotIn('skipping', done.stdout)
+        done = self.run_ratchet('push', 'not-a-commit')
+        self.assertEqual(done.returncode, 2)
+
+    def test_lookup_errors_raise(self):
+        self.commit(['a:AC-01'])
+        cwd = os.getcwd()
+        os.chdir(self.origin)
+        self.addCleanup(os.chdir, cwd)
+        self.assertEqual(gates.baseline_at('HEAD', BASELINE), 'a:AC-01\n')
+        self.assertIsNone(gates.baseline_at('HEAD', 'specs/absent.txt'))
+        for ref in ('f' * 40, 'no-such-ref', '--output=x'):
+            with self.subTest(ref=ref), self.assertRaises(gates.InputError):
+                gates.baseline_at(ref, BASELINE)
+
+
 class LiveSpecterTests(unittest.TestCase):
     """Run the installed Specter on the fixture workspace.
 
@@ -120,8 +217,6 @@ class LiveSpecterTests(unittest.TestCase):
         report = str(self.work / 'out.json')
         self.assertEqual(self.run_gate('concrete', report, '--baseline', str(self.work / 'empty.txt')), 1)
         self.assertEqual(self.run_gate('concrete', report, '--baseline', str(self.work / 'base.txt')), 0)
-        self.assertEqual(self.run_gate('concrete', report, '--baseline', str(self.work / 'base.txt'),
-                                       '--previous', str(self.work / 'empty.txt')), 1)
 
     def test_constraint_gate_on_real_output(self):
         self.run_specter('ingest', '--go-test', 'run-events.json')

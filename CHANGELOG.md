@@ -25,14 +25,18 @@ any pair).
   that fallback and depends on the sync job, so the fallback could not keep
   CI green, and v0.16 source builds need a newer Go than this module uses.
   `specter doctor` now runs after the test results are ingested, because
-  v0.16 fails its coverage check without them.
+  v0.16 fails its coverage check without them. `make spec-doctor` stops
+  with a message naming `make spec-coverage-loopback` when there are no
+  results yet.
 
 - **CI fails on new vague Tier 1 criteria.** `specter check --concrete`
   reports 378 Tier 1 acceptance criteria that state neither inputs nor
   expected output. They are listed in `specs/concrete-baseline.txt`. CI
   fails when a Tier 1 criterion missing from that list is vague, when a
-  listed criterion is no longer vague and still listed, and on a pull
-  request when the list gains an entry that main's copy lacks.
+  listed criterion is no longer vague and still listed, and when the list
+  gains an entry. A pull request is compared with main, and a push with the
+  commit before it. A failed lookup of the earlier list fails the job; only
+  a revision without the file skips the comparison.
 
 - **CI fails when a constraint that requires evidence lacks it.** A spec
   constraint can declare `evidence_required`. `specter coverage

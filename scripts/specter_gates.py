@@ -4,8 +4,8 @@
 concrete:    read `specter check --concrete --json`. Every Tier 1 criterion
              that states neither inputs nor expected_output must be listed in
              the baseline. The baseline may only shrink: an entry that is no
-             longer vague must be removed, and with --previous no entry may
-             appear that the previous baseline lacked.
+             longer vague must be removed, and with --previous-ref no entry
+             may appear that the baseline at that Git revision lacked.
 
 constraints: read `specter coverage --constraints --json`. A constraint that
              declares evidence_required must have no missing evidence.
@@ -17,6 +17,7 @@ Exit 0 passes, 1 is a gate failure, 2 is unreadable input.
 import argparse
 import json
 import re
+import subprocess
 import sys
 
 VAGUE = re.compile(r'^Criterion (AC-\d+) in "([^"]+)" carries neither inputs nor expected_output')
@@ -74,6 +75,25 @@ def read_baseline(text, name):
     return set(entries)
 
 
+def git(*args):
+    done = subprocess.run(['git', *args], capture_output=True, text=True, check=False)
+    if done.returncode != 0:
+        raise InputError(f'git {" ".join(args)} failed: {done.stderr.strip()}')
+    return done.stdout
+
+
+def baseline_at(ref, path):
+    """Return the baseline text at a Git revision, or None if it has no such file.
+
+    Only a revision that resolves and lacks the file returns None. Any other
+    Git failure raises, so an unreadable revision never skips the comparison.
+    """
+    commit = git('rev-parse', '--verify', '--end-of-options', f'{ref}^{{commit}}').strip()
+    if not git('ls-tree', '--name-only', '--end-of-options', commit, '--', path).strip():
+        return None
+    return git('show', f'{commit}:{path}')
+
+
 def check_concrete(report, baseline, previous=None):
     current = vague_tier1(report)
     problems = [f'new vague Tier 1 criterion {e}: add inputs and expected_output'
@@ -112,7 +132,7 @@ def main(argv=None):
     concrete = sub.add_parser('concrete')
     concrete.add_argument('report')
     concrete.add_argument('--baseline', required=True)
-    concrete.add_argument('--previous', help='the baseline on the target branch')
+    concrete.add_argument('--previous-ref', help='Git revision whose baseline this one may not exceed')
     constraints = sub.add_parser('constraints')
     constraints.add_argument('report')
     args = parser.parse_args(argv)
@@ -122,9 +142,15 @@ def main(argv=None):
             with open(args.baseline, encoding='utf-8') as stream:
                 baseline = read_baseline(stream.read(), args.baseline)
             previous = None
-            if args.previous:
-                with open(args.previous, encoding='utf-8') as stream:
-                    previous = read_baseline(stream.read(), args.previous)
+            if args.previous_ref:
+                text = baseline_at(args.previous_ref, args.baseline)
+                if text is None:
+                    # Only the change that introduces the baseline lacks one
+                    # at its comparison revision.
+                    print(f'::notice::{args.previous_ref} has no {args.baseline}; '
+                          'skipping the shrink-only comparison')
+                else:
+                    previous = read_baseline(text, f'{args.previous_ref}:{args.baseline}')
             problems = check_concrete(report, baseline, previous)
         else:
             problems = check_constraints(report)
