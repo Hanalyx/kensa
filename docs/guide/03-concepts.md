@@ -1,6 +1,6 @@
 # Concepts
 
-_Applies to: Kensa v0.13.0. Last updated 2026-11-08._
+_Applies to: Kensa v0.14.0. Last updated 2026-12-17._
 
 Kensa is a compliance engine, but its core is not the rules. It's the
 *transaction*: the four-phase Kensa operation (capture, apply, validate,
@@ -161,7 +161,7 @@ state bundles, applied steps, validation and the decision. Signed remediation
 envelopes use Ed25519. Some paths, including scan persistence and failure
 records, remain unsigned; a schema label alone does not authenticate them.
 
-Planned breaking pre-1.0 v0.13.0 introduces schema v2. It signs rollback
+Breaking pre-1.0 v0.13.0 introduced schema v2. It signs rollback
 results as well as the other declared fields except the signature and key ID.
 Historical v1 signatures do not cover rollback results. The CLI rejects v1
 by default; explicit legacy acceptance always warns about that limitation.

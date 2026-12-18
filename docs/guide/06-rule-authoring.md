@@ -135,7 +135,7 @@ Each implementation has a `check` and a `remediation`:
   `>=`; use `<=`/`>=` for thresholds like `PASS_MAX_DAYS <= 365`) and
   `delimiter`. Set `delimiter: " "` for whitespace-separated files such as
   `/etc/login.defs` (`KEY value`); the default delimiter is `=`.
-  In the next release (unreleased; not in v0.13.0), `audit_rule_exists`
+  Since v0.14.0, `audit_rule_exists`
   checks that a loaded rule covers the line, not the `-k` key label, and
   `key_required` is new: a host that audits the same events under another key
   passes, and the detail says so. The loaded rule needs the same action, the
