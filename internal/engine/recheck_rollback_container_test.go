@@ -513,12 +513,11 @@ implementations:
 
 // TestRecheckFailRollsBackInContainer drives a clean post-apply re-check
 // FAIL for one rule of each mechanism class a container can exercise, over
-// the agent and the shell transport, and reads where the host ends.
-//
-// @spec engine-transaction
-// @ac AC-19
+// the agent and the shell transport, and reads where the host ends. It
+// exercises acceptance criterion 19 of the engine transaction spec in a
+// container. It carries no coverage annotation, because it skips outside
+// that container and a skipped annotated test counts as no pass.
 func TestRecheckFailRollsBackInContainer(t *testing.T) {
-	t.Log("// @spec engine-transaction\n// @ac AC-19")
 	if os.Getenv(recheckContainerEnv) != "1" {
 		t.Skipf("set %s=1 inside a disposable container (make test-recheck-rollback); these tests change /etc", recheckContainerEnv)
 	}
@@ -531,7 +530,7 @@ func TestRecheckFailRollsBackInContainer(t *testing.T) {
 			if c.agentOnly && mode != "agent" {
 				continue
 			}
-			t.Run("engine-transaction/AC-19/"+mode+"/"+c.name, func(t *testing.T) {
+			t.Run(mode+"/"+c.name, func(t *testing.T) {
 				runRecheckCase(t, mode, c)
 			})
 		}
@@ -1053,16 +1052,14 @@ func (l lostCancelShell) Run(ctx context.Context, cmd string) (*api.CommandResul
 // 255). It records where that leaves the host: the timer stays queued, the
 // host is held for new work, and the result does not claim the host
 // unchanged. When the kept timer fires it writes the pre-state again, which
-// the inline rollback already restored, so the files do not change.
-//
-// @spec engine-transaction
-// @ac AC-50
+// the inline rollback already restored, so the files do not change. It
+// exercises acceptance criterion 50 of the engine transaction spec in a
+// container, unannotated for the same reason as the test above.
 func TestRecheckFailWithLostTimerCancel(t *testing.T) {
-	t.Log("// @spec engine-transaction\n// @ac AC-50")
 	if os.Getenv(recheckContainerEnv) != "1" {
 		t.Skipf("set %s=1 inside a disposable container (make test-recheck-rollback); these tests change /etc", recheckContainerEnv)
 	}
-	t.Run("engine-transaction/AC-50/shell/pam_module_configure/cancel-lost", func(t *testing.T) {
+	t.Run("shell/pam_module_configure/cancel-lost", func(t *testing.T) {
 		var c recheckCase
 		for _, rc := range recheckCases() {
 			if rc.name == "pam_module_configure/module-not-loaded" {
