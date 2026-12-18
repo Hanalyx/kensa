@@ -141,6 +141,9 @@ domains:
 
 settings:
     specs_dir: specs
+    # No tests_glob. Specter's default test selection includes test_*.py, and
+    # an annotated Python test should be checked like a Go one. None of the
+    # scripts/ tests carries an annotation today, so this selects nothing new.
     strictness: threshold  # Require full acceptance criterion coverage in every tier.
     coverage:
         tier1: 100   # rollback-safety-critical components — zero unmapped ACs

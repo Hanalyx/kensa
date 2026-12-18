@@ -37,11 +37,9 @@ func (d *dropinTransport) Close() error                                         
 // the LAST match (drop-in precedence), and does NOT treat grep's exit-2 (from an
 // unmatched glob) as "not found" when the base file actually matched.
 //
-// @spec check-model
-// @ac AC-01
+// No spec declares the drop-in semantics yet, so this test carries no
+// annotation and claims no coverage.
 func TestConfigValueDropinDir(t *testing.T) {
-	t.Run("check-model/AC-01", func(t *testing.T) {})
-
 	base := api.Params{
 		"path": "/etc/security/pwquality.conf", "key": "difok",
 		"expected": "8", "comparator": ">=",

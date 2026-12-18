@@ -16,6 +16,38 @@ any pair).
 
 ## Unreleased
 
+### Changed
+
+- **CI checks specs with Specter v0.16.2**, up from v0.15.0. Both Specter
+  jobs install only the pinned release archive and verify it against its
+  SHA-256. The spec sync job no longer falls back to building Specter from
+  source when the archive is unreachable. The strict coverage job never had
+  that fallback and depends on the sync job, so the fallback could not keep
+  CI green, and v0.16 source builds need a newer Go than this module uses.
+  `specter doctor` now runs after the test results are ingested, because
+  v0.16 fails its coverage check without them.
+
+- **CI fails on new vague Tier 1 criteria.** `specter check --concrete`
+  reports 378 Tier 1 acceptance criteria that state neither inputs nor
+  expected output. They are listed in `specs/concrete-baseline.txt`. CI
+  fails when a Tier 1 criterion missing from that list is vague, when a
+  listed criterion is no longer vague and still listed, and on a pull
+  request when the list gains an entry that main's copy lacks.
+
+- **CI fails when a constraint that requires evidence lacks it.** A spec
+  constraint can declare `evidence_required`. `specter coverage
+  --constraints` reports missing evidence for such a constraint but exits 0,
+  so CI now fails on it. No constraint declares the field yet.
+
+- **CI runs `specter check --test`**, which fails on a test annotation that
+  names a spec or criterion no spec declares. Eleven such annotations are
+  gone. Ten named criteria that their specs only reserve as deferred. They
+  sat on placeholder tests that skip, so they never counted as coverage.
+  The eleventh named a spec that does not exist. Its test still runs, with
+  no annotation, because no spec declares the drop-in behavior it checks.
+  The Go test that checks these references no longer treats a reserved
+  criterion as declared.
+
 ## v0.14.0 (2026-12-17; release candidate)
 
 Candidate stamp only. This version has not been published. The date records
