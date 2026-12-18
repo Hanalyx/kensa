@@ -945,7 +945,7 @@ candidate preparation, not an approved publication date.
   with a non-zero status when any rule fails, errors or is refused. Today
   most of those cases exit 0. The refusals for retained deadman work or an
   unfinished transaction on the host already exit 1, and so do some engine
-  errors, such as another recovery being active or a cancelled run. They
+  errors, such as another recovery being active or a canceled run. They
   are reported in the output and the result document; scripts that rely
   on exit 0 should read the result document instead.
 
@@ -998,7 +998,7 @@ candidate preparation, not an approved publication date.
   rsyslog alone cannot restore the dependencies and configuration its
   installation brings. Provision rsyslog before running the rules that
   depend on it. Rule authors can use `preinstalled_name` in place of
-  `name` with `package_present` or `apt_present` for the same behaviour.
+  `name` with `package_present` or `apt_present` for the same behavior.
 - Manual rollback and resumed recovery now use the remaining write
   timeout to read the safety record after saving the result. Previously,
   canceling the request could interrupt that read and leave a completed
@@ -1473,7 +1473,7 @@ candidate preparation, not an approved publication date.
     through `H` and `--port` is the one the entry was written on. The
     target-identity check in this release now refuses that case when Kensa
     can tell the machines apart; the rest of this bullet describes the
-    behaviour without it, which `api.Kensa.Rollback` keeps. Two machines reached
+    behavior without it, which `api.Kensa.Rollback` keeps. Two machines reached
     through one name, for example behind one address on different forwarded
     ports, share their entries. A recovery pointed at the wrong one
     overwrites it with the other machine's pre-state, records and signs the
