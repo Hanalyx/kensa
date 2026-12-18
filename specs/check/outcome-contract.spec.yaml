@@ -1,6 +1,6 @@
 spec:
     id: check-outcome-contract
-    version: 0.3.0
+    version: 0.4.0
     status: review
     tier: 1
     title: Check outcome contract
@@ -51,6 +51,8 @@ spec:
               cannot be read for the fact" as a skip, and of
               api.ComplianceError, which names only a check that could not
               run;
+            - the doc text of api.SkipEvidenceUnavailable, whose example is
+              auditctl not being installed;
             - alwaysPassAllowed in internal/rule/false_pass_test.go, which
               allows rules that always exit 0.
 
@@ -93,7 +95,7 @@ spec:
               2. A command the check ran was not observed. Outcome: ERROR.
               3. A read was denied (C-02). Outcome: ERROR.
               4. A read failed (C-03). Outcome: ERROR, except FAIL where
-                 C-03 says so for an absent reporting program.
+                 C-03 lists the method for an absent reporting program.
               5. The control can't be assessed by machine (C-04). Outcome:
                  not assessable.
               6. The check has positive proof that the effective value is
@@ -144,11 +146,12 @@ spec:
               A check never judges the readable part of a partial read.
 
               An absent reporting program gives one outcome, however the
-              check is written. It gives ERROR. It gives FAIL only when the
-              rule declares the program part of the requirement. For example,
-              audit rules can't be loaded without the audit tools, so
-              audit_rule_exists on a host without them gives FAIL. It never
-              gives not assessable.
+              check is written. It gives ERROR, except for the check methods
+              listed here, where the program is part of the requirement and
+              its absence gives FAIL. The list is closed. Today it has one
+              member: audit_rule_exists, because audit rules can't be loaded
+              without the audit tools. A new member needs a change to this
+              spec. An absent reporting program never gives not assessable.
 
               An absent subject is not a failed read. A package that isn't
               installed, a file that doesn't exist, or a module that isn't
@@ -224,25 +227,52 @@ spec:
               fixture tests, each run through the real check against a host
               state:
               - a compliant state, which must give PASS;
-              - a non-compliant state, which must give FAIL. When a review
-                has recorded a host state that fooled the check, the
-                non-compliant fixtures include that state;
-              - if the check reads a file or runs a reporting program, a
-                failed read and a denied read, each of which must give ERROR
-                (or FAIL where C-03 says so);
-              - if the check reads nothing, its fixture record says so, and
-                it needs no read fixtures.
-              A control that can't be assessed under C-04 has no FAIL
-              fixture. It has a fixture that must give not assessable, and
-              no fixture may give PASS.
-              A check that can't give FAIL on any host, and isn't a control
-              under C-04, fails this constraint.
+              - a non-compliant state, which must give FAIL;
+              - every host state a review has recorded as fooling the check,
+                each of which must give the outcome this contract assigns to
+                it (for example ERROR for a denied read, FAIL for a
+                commented-out setting);
+              - for EACH source and each reporting program the effective
+                value depends on, a failed read and a denied read of that one
+                source, each of which must give ERROR (or FAIL where C-03
+                lists the method). A drop-in or include directory the scan
+                can't search is its own source.
+              A check skips the read fixtures only when it is on the closed
+              list of checks that read nothing. That list is in this
+              constraint and is empty today. Adding a check to it needs a
+              change to this spec.
+              A manual control (C-04 case 1) has no PASS or FAIL fixture. It
+              has a fixture that must give not assessable, and no fixture may
+              give PASS. Its read fixtures still apply if it reads anything.
+              A check that can be not assessable under C-04 case 2 or 3 keeps
+              every fixture above and adds one that must give not assessable.
+              A check that can't give FAIL on any host, and isn't a manual
+              control, fails this constraint.
 
               Every typed check method, and every shared reader Kensa gives
               rules (such as config_value's file reader), also has its own
               failed-read and denied-read fixtures, each giving ERROR (or
-              FAIL where C-03 says so).
+              FAIL where C-03 lists the method).
           type: technical
+          enforcement: error
+          evidence_required: true
+
+        - id: C-09
+          description: |
+              A command check reports ERROR by exiting its error_exit, a
+              parameter that mirrors not_assessable_exit. The exit code is
+              the signal, never the text of the output. The command check
+              decides in this order:
+              1. the exit code equals error_exit. Outcome: ERROR;
+              2. the exit code equals not_assessable_exit. Outcome: not
+                 assessable;
+              3. the exit code equals expected_exit, and any expected output
+                 matches. Outcome: PASS;
+              4. otherwise. Outcome: FAIL.
+              error_exit is a whole number from 1 to 125, and differs from
+              expected_exit and not_assessable_exit. Any other value makes
+              the definition invalid (C-01 row 1).
+          type: security
           enforcement: error
           evidence_required: true
 
@@ -481,26 +511,37 @@ spec:
               A corpus test lists every check in every rule implementation,
               including each child of a multi check and every command check.
               For each one, it finds the C-07 fixtures and runs them through
-              the real check. A check without them fails the test.
+              the real check. A check without them fails the test. Read
+              fixtures are per source, so a check that reads two files has a
+              failed and a denied fixture for each.
           references_constraints: [C-07]
           priority: critical
           inputs:
               corpus: every rule under rules/
               fixtures_per_check:
                   - {state: compliant}
-                  - {state: non-compliant, includes: "every recorded host state that fooled the check"}
-                  - {state: failed read, when: "the check reads a file or runs a reporting program"}
-                  - {state: denied read, when: "the check reads a file or runs a reporting program"}
-              manual_controls: "a not-assessable fixture in place of the non-compliant one"
-              no_read_checks: "the fixture record says the check reads nothing"
+                  - {state: non-compliant}
+                  - {state: "each recorded host state that fooled the check"}
+                  - {state: failed read, per: "each source and reporting program"}
+                  - {state: denied read, per: "each source and reporting program"}
+              manual_controls: "a not-assessable fixture in place of the PASS and FAIL fixtures"
+              not_assessable_cases_2_and_3: "every fixture above, plus a not-assessable fixture"
+              reads_nothing_list: []
+              example:
+                  script: '[ -r "$1" ] || exit 2; ! grep -qs NOPASSWD "$1" "$2"'
+                  sources: [file A, file B]
+                  host: "A is readable and clean; B is denied to the scan and holds a NOPASSWD entry"
           expected_output:
               checks_missing_a_fixture: 0
               compliant_status: pass
               non_compliant_status: fail
-              failed_read_status: error, or fail where C-03 says so
+              recorded_fooling_state_status: the outcome this contract assigns to it
+              failed_read_status: error, or fail where C-03 lists the method
               denied_read_status: error
               manual_control_status: skipped
               manual_control_never: pass
+              checks_reading_nothing: none outside reads_nothing_list
+              example_denied_b_fixture: error. The script gives pass, so the test reports it
           notes: |
               Superseded on enforcement: alwaysPassAllowed in
               internal/rule/false_pass_test.go. Each of its rules reports not
@@ -555,9 +596,11 @@ spec:
 
         - id: AC-17
           description: |
-              An absent reporting program gives ERROR, or FAIL when the rule
-              declares it part of the requirement. It never gives not
-              assessable. An absent subject is an answer, not a failed read.
+              An absent reporting program gives ERROR, or FAIL for a method
+              on the closed list in C-03, which today holds only
+              audit_rule_exists. It never gives not assessable. An absent
+              subject is an answer, not a failed read. No other method gives
+              FAIL for an absent reporting program.
           references_constraints: [C-03, C-04]
           priority: critical
           inputs:
@@ -568,6 +611,7 @@ spec:
           expected_output:
               statuses_in_order: [error, fail, pass]
               never: skipped
+              methods_giving_fail_for_absent_reporter: [audit_rule_exists]
           notes: |
               Superseded on enforcement for the audit case:
               scan-compliance-outcome C-10 and AC-13 (evidence_unavailable),
@@ -586,7 +630,46 @@ spec:
           expected_output:
               methods_returning_ambiguous_evidence: [audit_rule_exists]
 
+        - id: AC-19
+          description: |
+              A command check reports ERROR by exiting its error_exit. The
+              error exit is decided before not_assessable_exit and before
+              expected_exit, and an invalid error_exit makes the definition
+              invalid.
+          references_constraints: [C-09, C-01]
+          priority: critical
+          inputs:
+              check: {method: command, expected_exit: 0, not_assessable_exit: 3, error_exit: 2}
+              cases:
+                  - {script_exit: 2, stdout: "anything, including text that looks like a pass"}
+                  - {script_exit: 3}
+                  - {script_exit: 0}
+                  - {script_exit: 1}
+              invalid_definitions:
+                  - {error_exit: 0, expected_exit: 0}
+                  - {error_exit: 3, not_assessable_exit: 3}
+                  - {error_exit: 127}
+                  - {error_exit: "two"}
+          expected_output:
+              statuses_in_order: [error, skipped, pass, fail]
+              invalid_definition_status: error
+              invalid_definition_commands_run: 0
+
     changelog:
+        - version: 0.4.0
+          date: "2026-12-18"
+          description: Review rulings on the third version.
+          changes:
+              - type: modification
+                detail: C-07 and AC-13 require failed-read and denied-read fixtures per source and reporting program, with a two-file example; a recorded fooling state gives the outcome this contract assigns.
+              - type: modification
+                detail: C-07 exempts only manual controls from the PASS and FAIL fixtures; the other not-assessable cases keep them and add a not-assessable fixture. The list of checks that read nothing is closed and empty.
+              - type: modification
+                detail: C-03 and AC-17 make the methods for which an absent reporting program gives FAIL a closed list, today audit_rule_exists only.
+              - type: addition
+                detail: C-09 and AC-19 add error_exit, through which a command check reports ERROR by exit code.
+              - type: modification
+                detail: The superseded list adds the api.SkipEvidenceUnavailable doc text.
         - version: 0.3.0
           date: "2026-12-18"
           description: Review rulings on the second version.
