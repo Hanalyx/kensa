@@ -14,8 +14,9 @@ package engine_test
 // KENSA_RECHECK_ROLLBACK_CONTAINER=1 says the run is one. `make
 // test-recheck-rollback` runs them in such a container, with atd running, in
 // both transports: the agent (bin/kensa agent --stdio, Kensa's default for
-// remediate) and the shell path (the transport the SSH path uses, reduced
-// to Run/Put/Get, as KENSA_NO_AGENT=1 runs it).
+// remediate) and the shell path (KENSA_NO_AGENT=1), modeled by the local
+// transport offering the SSH transport's method set and its completion
+// reporting; see recordingShell.
 
 import (
 	"context"
@@ -38,6 +39,7 @@ import (
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/agent/client"
 	"github.com/Hanalyx/kensa/internal/agent/transport/local"
+	"github.com/Hanalyx/kensa/internal/completion"
 	"github.com/Hanalyx/kensa/internal/engine"
 	"github.com/Hanalyx/kensa/internal/engine/deadman"
 	"github.com/Hanalyx/kensa/internal/evidence"
@@ -381,6 +383,101 @@ implementations:
 			restored: true,
 		},
 		{
+			// cron.deny removal where cron still reads another deny list.
+			// The removed file has a non-default mode and owner.
+			name: "file_absent/removed-file-restored",
+			setup: func(t *testing.T) {
+				mustWrite(t, "/etc/kensa-recheck/cron.deny", "baduser\n", 0o600)
+				mustChown(t, "/etc/kensa-recheck/cron.deny", 1234, 4321)
+				mustWrite(t, "/etc/kensa-recheck/cron.deny.d/site", "baduser\n", 0o644)
+			},
+			paths: []string{"/etc/kensa-recheck/cron.deny"},
+			ruleYAML: `
+id: recheck-file-absent
+title: cron.deny removed but another deny list still applies
+severity: medium
+transactional: true
+category: access-control
+implementations:
+  - default: true
+    check:
+      method: command
+      run: |
+        ` + observe("/etc/kensa-recheck/cron.deny") + `
+        ! cat /etc/kensa-recheck/cron.deny /etc/kensa-recheck/cron.deny.d/* 2>/dev/null | grep -q .
+      expected_exit: 0
+    remediation:
+      mechanism: file_absent
+      path: /etc/kensa-recheck/cron.deny
+`,
+			want:     api.StatusRolledBack,
+			restored: true,
+		},
+		{
+			// A new /etc/cron.d job where the check wants it in the
+			// system crontab.
+			name: "cron_job/new-file",
+			setup: func(t *testing.T) {
+				mustMkdir(t, "/etc/cron.d", 0o755)
+			},
+			paths: []string{"/etc/cron.d/kensa-recheck"},
+			ruleYAML: `
+id: recheck-cron-job-new
+title: AIDE cron job written where the check does not read it
+severity: medium
+transactional: true
+category: audit
+implementations:
+  - default: true
+    check:
+      method: command
+      run: |
+        ` + observe("/etc/cron.d/kensa-recheck") + `
+        grep -q 'aide --check' /etc/kensa-recheck/crontab 2>/dev/null
+      expected_exit: 0
+    remediation:
+      mechanism: cron_job
+      schedule: 0 5 * * *
+      command: /usr/sbin/aide --check
+      user: root
+      file: /etc/cron.d/kensa-recheck
+`,
+			want:     api.StatusRolledBack,
+			restored: true,
+		},
+		{
+			name: "cron_job/existing-file-rewritten",
+			setup: func(t *testing.T) {
+				mustMkdir(t, "/etc/cron.d", 0o755)
+				mustWrite(t, "/etc/cron.d/kensa-recheck", "# site job\n30 1 * * * root /usr/local/bin/site-check\n", 0o600)
+				mustChown(t, "/etc/cron.d/kensa-recheck", 0, 4321)
+			},
+			paths: []string{"/etc/cron.d/kensa-recheck"},
+			ruleYAML: `
+id: recheck-cron-job-existing
+title: Existing cron file rewritten where the check does not read it
+severity: medium
+transactional: true
+category: audit
+implementations:
+  - default: true
+    check:
+      method: command
+      run: |
+        ` + observe("/etc/cron.d/kensa-recheck") + `
+        grep -q 'aide --check' /etc/kensa-recheck/crontab 2>/dev/null
+      expected_exit: 0
+    remediation:
+      mechanism: cron_job
+      schedule: 0 5 * * *
+      command: /usr/sbin/aide --check
+      user: root
+      file: /etc/cron.d/kensa-recheck
+`,
+			want:     api.StatusRolledBack,
+			restored: true,
+		},
+		{
 			// command_exec is non-capturable, so its rules are
 			// transactional:false. It is control channel sensitive, so the
 			// engine arms, and the arm is inert: there is nothing to restore.
@@ -469,7 +566,7 @@ func runRecheckCase(t *testing.T, mode string, c recheckCase) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tr := &recordingShell{inner: local.New()}
+	tr := &recordingShell{inner: local.New(), host: host}
 	opts := []engine.Option{
 		engine.WithStore(s),
 		engine.WithRecoverLock(store.RecoverLockPath(dbPath)),
@@ -589,12 +686,13 @@ func wantArm(t *testing.T, mode string, tr *recordingShell, agent *countingAgent
 	t.Helper()
 	var n int
 	if mode == "agent" {
-		n, _ = agent.arms()
+		// The rollback commands the arm carries: an inert arm sends none.
+		_, n = agent.arms()
 	} else {
 		n = len(tr.matching("| at now + "))
 	}
 	if c.restored && n == 0 {
-		t.Errorf("control-channel rule armed no timer")
+		t.Errorf("control-channel rule armed no timer with rollback commands")
 	}
 	if !c.restored && n != 0 {
 		t.Errorf("non-capturable rule scheduled %d timers, want an inert arm", n)
@@ -637,28 +735,59 @@ func noDeadmanLeft(ctx context.Context, t *testing.T, mode string, tr *recording
 	}
 }
 
-// recordingShell is the shell path's view of a host: Run, Put and Get only,
-// as the SSH transport offers. The agent's native helpers on the local
-// transport stay hidden, so handlers take the shell code they take over
-// SSH. It records each command.
+// recordingShell models the SSH transport over the local one. It offers the
+// SSH transport's methods (Run, Put, Get, HostID, BeginTransactionCall) and
+// none of the local transport's native helpers, so handlers take the shell
+// code they take over SSH, and it reports each call's completion as the SSH
+// transport does: acknowledged on an answer, unknown on an error, no result,
+// or exit 255 or below zero. It records each command.
 type recordingShell struct {
 	inner *local.Transport
-	mu    sync.Mutex
-	cmds  []string
+	// host is the name the SSH transport would report: its configured host.
+	host string
+	mu   sync.Mutex
+	cmds []string
 }
 
 func (r *recordingShell) Run(ctx context.Context, cmd string) (*api.CommandResult, error) {
 	r.mu.Lock()
 	r.cmds = append(r.cmds, cmd)
 	r.mu.Unlock()
-	return r.inner.Run(ctx, cmd)
+	res, err := r.inner.Run(ctx, cmd)
+	switch {
+	case err != nil:
+		completion.Unknown(ctx, err)
+	case res == nil || res.ExitCode < 0 || res.ExitCode == 255:
+		completion.Unknown(ctx, fmt.Errorf("remote completion not established: result=%v", res))
+	default:
+		completion.Acknowledge(ctx)
+	}
+	return res, err
 }
 func (r *recordingShell) Put(ctx context.Context, l, rp string, m os.FileMode) error {
-	return r.inner.Put(ctx, l, rp, m)
+	err := r.inner.Put(ctx, l, rp, m)
+	ackOrUnknown(ctx, err)
+	return err
 }
-func (r *recordingShell) Get(ctx context.Context, rp, l string) error { return r.inner.Get(ctx, rp, l) }
-func (r *recordingShell) Close() error                                { return nil }
-func (r *recordingShell) ControlChannelSensitive() bool               { return false }
+func (r *recordingShell) Get(ctx context.Context, rp, l string) error {
+	err := r.inner.Get(ctx, rp, l)
+	ackOrUnknown(ctx, err)
+	return err
+}
+func (r *recordingShell) HostID() string { return r.host }
+func (r *recordingShell) BeginTransactionCall(ctx context.Context) (context.Context, func() (bool, error)) {
+	return completion.Begin(ctx)
+}
+
+func ackOrUnknown(ctx context.Context, err error) {
+	if err != nil {
+		completion.Unknown(ctx, err)
+		return
+	}
+	completion.Acknowledge(ctx)
+}
+func (r *recordingShell) Close() error                  { return nil }
+func (r *recordingShell) ControlChannelSensitive() bool { return false }
 
 func (r *recordingShell) matching(sub string) []string {
 	r.mu.Lock()
@@ -740,7 +869,19 @@ func startAgent(ctx context.Context, t *testing.T) *countingAgent {
 // resetFixture removes everything the cases create.
 func resetFixture(t *testing.T) {
 	t.Helper()
-	for _, p := range []string{"/etc/kensa-recheck", "/etc/pam.d/kensa-recheck", "/etc/pam.d/kensa-recheck-common-auth"} {
+	// A timer a previous case leaked must not fire into, or fail, this one.
+	if out, err := exec.Command("sh", "-c", "for j in $(atq | cut -f1); do atrm \"$j\" || exit 1; done; [ -z \"$(atq)\" ]").CombinedOutput(); err != nil {
+		t.Fatalf("drain at(1) queue: %v %s", err, out)
+	}
+	for _, pat := range []string{"/var/lib/kensa/deadman/kensa-rollback-*", "/run/kensa/deadman/kensa-rollback-*"} {
+		m, _ := filepath.Glob(pat)
+		for _, p := range m {
+			if err := os.RemoveAll(p); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, p := range []string{"/etc/kensa-recheck", "/etc/pam.d/kensa-recheck", "/etc/pam.d/kensa-recheck-common-auth", "/etc/cron.d/kensa-recheck"} {
 		if err := os.RemoveAll(p); err != nil {
 			t.Fatal(err)
 		}
@@ -766,10 +907,24 @@ func mustWrite(t *testing.T, path, content string, mode os.FileMode) {
 	}
 }
 
+func mustMkdir(t *testing.T, path string, mode os.FileMode) {
+	t.Helper()
+	if err := os.MkdirAll(path, mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func mustChown(t *testing.T, path string, uid, gid int) {
+	t.Helper()
+	if err := os.Chown(path, uid, gid); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // snapshot records, for each path and for every entry in each path's
-// directory, the sha256, mode, owner and group, or "absent". Reading the
-// directory catches a file the remediation created beside the target, such
-// as a backup.
+// directory, the sha256, mode, owner and group, or "absent", and the mode,
+// owner and group of each directory itself. Reading the directory catches a
+// file the remediation created beside the target, such as a backup.
 func snapshot(t *testing.T, paths []string) map[string]string {
 	t.Helper()
 	out := map[string]string{}
@@ -779,6 +934,7 @@ func snapshot(t *testing.T, paths []string) map[string]string {
 		dirs[filepath.Dir(p)] = true
 	}
 	for d := range dirs {
+		out[d+"/ (directory)"] = describeDir(d)
 		entries, err := os.ReadDir(d)
 		if err != nil {
 			out[d+"/"] = "unreadable: " + err.Error()
@@ -796,6 +952,18 @@ func snapshot(t *testing.T, paths []string) map[string]string {
 		out[d+"/"] = strings.Join(names, ",")
 	}
 	return out
+}
+
+func describeDir(p string) string {
+	fi, err := os.Lstat(p)
+	if os.IsNotExist(err) {
+		return "absent"
+	}
+	if err != nil {
+		return "error: " + err.Error()
+	}
+	st := fi.Sys().(*syscall.Stat_t)
+	return fmt.Sprintf("mode=%v uid=%d gid=%d", fi.Mode(), st.Uid, st.Gid)
 }
 
 func describe(p string) string {
@@ -873,7 +1041,9 @@ func (l lostCancelShell) Run(ctx context.Context, cmd string) (*api.CommandResul
 		l.mu.Lock()
 		l.cmds = append(l.cmds, "LOST: "+cmd)
 		l.mu.Unlock()
-		return nil, fmt.Errorf("ssh: connection lost (exit status 255)")
+		err := fmt.Errorf("ssh: exit status 255: %w", completion.ErrConnectionLost)
+		completion.Unknown(ctx, err)
+		return nil, err
 	}
 	return l.recordingShell.Run(ctx, cmd)
 }
@@ -886,13 +1056,13 @@ func (l lostCancelShell) Run(ctx context.Context, cmd string) (*api.CommandResul
 // the inline rollback already restored, so the files do not change.
 //
 // @spec engine-transaction
-// @ac AC-19
+// @ac AC-50
 func TestRecheckFailWithLostTimerCancel(t *testing.T) {
-	t.Log("// @spec engine-transaction\n// @ac AC-19")
+	t.Log("// @spec engine-transaction\n// @ac AC-50")
 	if os.Getenv(recheckContainerEnv) != "1" {
 		t.Skipf("set %s=1 inside a disposable container (make test-recheck-rollback); these tests change /etc", recheckContainerEnv)
 	}
-	t.Run("engine-transaction/AC-19/shell/pam_module_configure/cancel-lost", func(t *testing.T) {
+	t.Run("engine-transaction/AC-50/shell/pam_module_configure/cancel-lost", func(t *testing.T) {
 		var c recheckCase
 		for _, rc := range recheckCases() {
 			if rc.name == "pam_module_configure/module-not-loaded" {
@@ -918,7 +1088,7 @@ func TestRecheckFailWithLostTimerCancel(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer s.Close()
-		rs := &recordingShell{inner: local.New()}
+		rs := &recordingShell{inner: local.New(), host: host}
 		tr := lostCancelShell{rs}
 		eng := engine.New(engine.WithStore(s), engine.WithRecoverLock(store.RecoverLockPath(dbPath)),
 			engine.WithStorePath(dbPath), engine.WithDeadman(deadman.New(0, nil)))
@@ -962,6 +1132,16 @@ func TestRecheckFailWithLostTimerCancel(t *testing.T) {
 		}
 		res2, err := s.LoadResolution(ctx, txr.TransactionID)
 		t.Logf("resolution: %+v err=%v", res2, err)
+		if err != nil || res2 == nil || res2.Resolved || !res2.QuiescenceUnknown || len(res2.Pending) != 1 || res2.Pending[0] != 0 || len(res2.DeadmanLegs) == 0 {
+			t.Errorf("want an unresolved record, quiescence unknown, step 0 pending and the timer's leg, got %+v err=%v", res2, err)
+		}
+		// Positive control for the query noDeadmanLeft relies on: it sees
+		// a kept timer.
+		legs, err := s.RetainedDeadmen(ctx, keys, uuid.Nil)
+		t.Logf("retained deadmen: %+v err=%v", legs, err)
+		if err != nil || len(legs) == 0 {
+			t.Errorf("want the kept timer in RetainedDeadmen, got %+v err=%v", legs, err)
+		}
 
 		// The kept timer fires: run its script as atd would.
 		scripts, _ := filepath.Glob("/var/lib/kensa/deadman/kensa-rollback-" + txr.TransactionID.String() + ".sh")
