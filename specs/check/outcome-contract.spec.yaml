@@ -1,6 +1,6 @@
 spec:
     id: check-outcome-contract
-    version: 0.1.0
+    version: 0.2.0
     status: review
     tier: 1
     title: Check outcome contract
@@ -73,6 +73,15 @@ spec:
               6. The check has positive proof that the effective value is
                  compliant (C-05). Outcome: PASS.
               7. Otherwise. Outcome: FAIL.
+              Finding no match is positive proof under row 6 only when all
+              three of these hold:
+              (i) the read completed with success status and wasn't cut
+              short;
+              (ii) it covered the whole scope the program defines;
+              (iii) the program itself defines that empty result as the
+              answer, as rpm -q reporting a package is not installed does.
+              Otherwise an empty result gives FAIL under row 7, or ERROR
+              under rows 3 and 4.
           type: technical
           enforcement: error
           evidence_required: true
@@ -139,12 +148,11 @@ spec:
                 another source overrides, a setting in a file the program
                 doesn't read, and a setting the running service hasn't
                 loaded.
-              - Finding no match is never proof by itself. A requirement that
-                something is absent, or that nothing violates a rule, is met
-                only by a successful read over the whole scope that the
-                program defines as an answer. For example, rpm -q reports
-                that a package is not installed, or a search of the whole
-                scope exits 0 and finds no violation.
+              - Finding no match is never proof by itself. It is proof only
+                under the three conditions in C-01. A search that leaves out
+                part of the scope, such as find / -xdev on a host where /var
+                is a separate file system, proves nothing about the part it
+                left out.
           type: security
           enforcement: error
           evidence_required: true
@@ -171,6 +179,14 @@ spec:
               - a non-compliant state, which must give FAIL.
               A check that can't give FAIL on any host has no such state, so
               it fails this constraint.
+
+              Every typed check method, and every shared reader Kensa gives
+              rules (such as config_value's file reader), also has two
+              fixtures:
+              - a read that fails, which must give ERROR;
+              - a read that is denied, which must give ERROR.
+              A command check's script is rule content. The per-check
+              fixtures above cover it.
           type: technical
           enforcement: error
           evidence_required: true
@@ -231,6 +247,11 @@ spec:
           expected_output:
               status: error
               never: [pass, fail, skipped]
+          notes: |
+              Superseded on enforcement: scan-compliance-outcome C-10 and
+              AC-13, and check-audit-rule-match AC-18, where they make a
+              failed or denied auditctl -l read not assessable. The change
+              that enforces this criterion amends them in the same change.
 
         - id: AC-04
           description: |
@@ -279,6 +300,15 @@ spec:
               status: skipped
               err: nil
               skip_reason: as scan-compliance-outcome C-10 gives for each case
+          notes: |
+              Superseded on enforcement: scan-compliance-outcome C-10 and
+              AC-13 (the flaw-remediation-window dnf failure, and a failed
+              auditctl -l read, as not assessable), and check-audit-rule-match
+              AC-18 (an unreadable ruleset as not assessable). Under this
+              spec a failed or denied read is ERROR. Not assessable needs a
+              read that succeeded and showed the source is absent. The change
+              that enforces this criterion amends those criteria in the same
+              change.
 
         - id: AC-07
           description: |
@@ -328,17 +358,22 @@ spec:
 
         - id: AC-10
           description: |
-              Finding no match gives PASS only after a successful read of the
-              whole scope. A search whose command fails gives ERROR, not PASS.
-          references_constraints: [C-03, C-05]
+              Finding no match gives PASS only when the read completed with
+              success and wasn't cut short, covered the whole scope the
+              program defines, and the program defines the empty result as
+              the answer. A search whose command fails gives ERROR. A search
+              that leaves out part of the scope and finds nothing gives FAIL,
+              never PASS.
+          references_constraints: [C-01, C-03, C-05]
           priority: critical
           inputs:
               cases:
                   - {method: package_absent, rpm_q: "exit 1, package telnet-server is not installed"}
                   - {method: command, script: "a search of the whole scope exits 0 with no output", expected_output: ""}
                   - {method: command, script: "the search fails with exit 2 and no output", expected_output: ""}
+                  - {method: command, script: "find / -xdev finds no violation; /var is a separate file system that holds one", expected_output: ""}
           expected_output:
-              statuses_in_order: [pass, pass, error]
+              statuses_in_order: [pass, pass, error, fail]
 
         - id: AC-11
           description: |
@@ -403,7 +438,34 @@ spec:
           expected_output:
               citation_matches_check: true
 
+        - id: AC-15
+          description: |
+              Every typed check method, and every shared reader Kensa gives
+              rules, has a failed-read fixture and a denied-read fixture. Both
+              give ERROR.
+          references_constraints: [C-07]
+          priority: critical
+          inputs:
+              readers: every method in the check dispatch except command, and config_value's file reader
+              fixtures_per_reader:
+                  - {read: fails, example: "the program exits 127, or exits with a status its documentation does not define as an answer"}
+                  - {read: denied, example: "the scan identity cannot read the file or search the directory"}
+          expected_output:
+              readers_without_both_fixtures: 0
+              failed_read_status: error
+              denied_read_status: error
+
     changelog:
+        - version: 0.2.0
+          date: "2026-12-18"
+          description: Review rulings on the first version.
+          changes:
+              - type: modification
+                detail: C-01 and AC-10 state the three conditions under which finding no match is proof, with a partial-search example that must not pass.
+              - type: addition
+                detail: C-07 and AC-15 require failed-read and denied-read fixtures for every typed method and shared reader.
+              - type: addition
+                detail: AC-03 and AC-06 name the criteria in other specs that are superseded when this spec is enforced.
         - version: 0.1.0
           date: "2026-12-18"
           description: First version, for review before any check changes.
