@@ -7,7 +7,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from candidate_bundle import artifact_name, binding_for, require, unpack_verified_zip
+from candidate_bundle import artifact_name, binding_for, require, snapshot_version, unpack_verified_zip
 
 REPO = 'Hanalyx/kensa'
 WORKFLOW = '.github/workflows/ci.yml'
@@ -87,7 +87,7 @@ def main(recheck=False):
     run = runs[SNAPSHOT]
     artifact = select_artifact(run, api)
     expected = binding_for(sha, tree, REPO, run['id'], run['run_attempt'],
-                           f'{REPO}/{WORKFLOW}@refs/heads/main', version + '-SNAPSHOT-' + sha[:7])
+                           f'{REPO}/{WORKFLOW}@refs/heads/main', snapshot_version(version, sha))
     expected['artifact_id'] = str(artifact['id'])
     with tempfile.TemporaryDirectory() as tmp:
         archive = Path(tmp) / 'snapshot.zip'
