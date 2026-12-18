@@ -2,10 +2,12 @@
 import ast
 import hashlib
 import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 from artifact_inventory import verify_checksum_inventory as verify
+from candidate_bundle import snapshot_version
 
 tree=ast.parse((Path(__file__).parent / "artifact_matrix.py").read_text())
 VERSION = '0.13.0-SNAPSHOT-1234567'
@@ -154,6 +156,40 @@ class ChecksumInventoryTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertEqual(ast.unparse(calls[0].targets[0]), '(checks, checksums, sbom)')
         self.assertEqual([ast.unparse(arg) for arg in calls[0].value.args], ['DIST', 'options.version'])
+
+
+class SnapshotAbbreviationTests(unittest.TestCase):
+    """The snapshot name must not follow git's growing automatic abbreviation."""
+
+    def build(self, version):
+        tmp = tempfile.TemporaryDirectory(prefix='kensa-snapshot-abbrev-')
+        self.addCleanup(tmp.cleanup)
+        dist = Path(tmp.name)
+        names = [name.replace(VERSION, version) for name in (*PAYLOADS, SBOM)]
+        for name in names:
+            (dist / name).write_bytes(('synthetic inventory fixture: ' + name).encode())
+        (dist / ('kensa_' + version + '_checksums.sha256')).write_text(''.join(
+            hashlib.sha256((dist / name).read_bytes()).hexdigest() + '  ' + name + '\n' for name in names))
+        return dist
+
+    def test_git_abbreviation_of_eight_or_more_characters(self):
+        with tempfile.TemporaryDirectory(prefix='kensa-abbrev-repo-') as repo:
+            git = lambda *a: subprocess.check_output(['git', '-C', repo, *a], text=True).strip()
+            git('init', '-q')
+            git('-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid',
+                '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'fixture')
+            full = git('rev-parse', 'HEAD')
+            for length in (8, 12, 40):
+                short = git('-c', f'core.abbrev={length}', 'rev-parse', '--short', 'HEAD')
+                self.assertEqual(len(short), length)
+                expected = snapshot_version('0.14.0', full)
+                self.assertEqual(expected, '0.14.0-SNAPSHOT-' + full[:7])
+                # A dist named after git's abbreviation, as ShortCommit named
+                # it, is still refused: the name check stays exact.
+                with self.assertRaisesRegex(ValueError, 'unexpected checksum file name'):
+                    verify(self.build('0.14.0-SNAPSHOT-' + short), expected)
+            self.assertEqual(len(verify(self.build(expected), expected)[1]), 11)
+
 
 if __name__ == "__main__":
     unittest.main()

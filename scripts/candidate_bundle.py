@@ -22,6 +22,23 @@ def require(condition, message):
         raise ValueError(message)
 
 
+# The commit prefix length in the snapshot version. .goreleaser.yaml renders
+# the same prefix with `slice .FullCommit 0 7`; test_candidate_workflow.py
+# fails if the two differ.
+SNAPSHOT_SHA_LENGTH = 7
+
+
+def snapshot_suffix(sha_value):
+    require(re.fullmatch(r'[0-9a-f]{40}', sha_value), 'invalid candidate SHA')
+    return '-SNAPSHOT-' + sha_value[:SNAPSHOT_SHA_LENGTH]
+
+
+def snapshot_version(version, sha_value):
+    """Rebuild the goreleaser snapshot version for a release VERSION and commit."""
+    require(version and version == version.strip(), 'invalid release VERSION')
+    return version + snapshot_suffix(sha_value)
+
+
 def artifact_name(sha_value, run_id, attempt):
     require(re.fullmatch(r'[0-9a-f]{40}', sha_value), 'invalid candidate SHA')
     require(str(run_id).isdigit() and int(run_id) > 0, 'invalid run id')
@@ -144,7 +161,7 @@ def validate_matrix_records(results, artifacts, summary, payload_hashes, version
 
 def validate_corpus_records(metadata, expected, binding):
     """Check retained extraction results against the verified payload inventory."""
-    suffix = '-SNAPSHOT-' + binding['candidate_sha'][:7]
+    suffix = snapshot_suffix(binding['candidate_sha'])
     version = binding['snapshot_version'].removesuffix(suffix)
     require(version and version + suffix == binding['snapshot_version'], 'invalid corpus snapshot binding')
     names = {name for name in expected

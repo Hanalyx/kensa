@@ -293,7 +293,11 @@ signs:
     signature: ${artifact}.sig
 
 snapshot:
-  version_template: "{{ .Version }}-SNAPSHOT-{{ .ShortCommit }}"
+  # A fixed-length commit prefix. ShortCommit is git's automatic
+  # abbreviation, which grows with the object count. The candidate
+  # verification scripts rebuild this name with SNAPSHOT_SHA_LENGTH in
+  # scripts/candidate_bundle.py, and a test keeps the two equal.
+  version_template: "{{ .Version }}-SNAPSHOT-{{ slice .FullCommit 0 7 }}"
 
 # We maintain CHANGELOG.md by hand under SDD discipline; goreleaser's
 # auto-changelog from git commits would duplicate or conflict.

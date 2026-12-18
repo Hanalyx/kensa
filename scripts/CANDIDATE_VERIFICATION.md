@@ -1,8 +1,9 @@
 # CI snapshot verification
 
 The existing `ci.yml` release-snapshot job builds one unsigned snapshot on a
-schedule or workflow dispatch. It uses `VERSION` and the checked-out commit to
-name the snapshot. It creates no tag, signature, release or deployment. A
+schedule or workflow dispatch. It names the snapshot
+`<VERSION>-SNAPSHOT-<commit>`, where `<commit>` is the first seven characters of
+the checked-out commit. It creates no tag, signature, release or deployment. A
 snapshot is verification evidence, not a published release.
 The job stops if a check fails. It also stops if the files cannot be saved.
 

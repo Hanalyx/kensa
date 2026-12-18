@@ -3,6 +3,8 @@ from pathlib import Path
 import re
 import unittest
 
+from candidate_bundle import SNAPSHOT_SHA_LENGTH, snapshot_version
+
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -30,6 +32,24 @@ class CandidateWorkflowTests(unittest.TestCase):
         self.assertLess(job.index('scripts/verify_candidate_artifacts.py'), job.index('actions/upload-artifact@'))
         self.assertIn('Vulnerability Scan (govulncheck)', text)
         self.assertIn('contents: read', text)
+
+
+    def test_goreleaser_snapshot_name_matches_the_scripts_suffix_rule(self):
+        # The scripts rebuild the snapshot version to find the dist files, so
+        # the goreleaser template and SNAPSHOT_SHA_LENGTH must name the same
+        # prefix. ShortCommit is git's automatic abbreviation, whose length
+        # grows with the repository, so no fixed rule can match it.
+        text = (ROOT / '.goreleaser.yaml').read_text()
+        code = [line for line in text.splitlines() if not line.lstrip().startswith('#')]
+        self.assertFalse([line for line in code if 'ShortCommit' in line])
+        block = re.search(r'^snapshot:\n((?:  .*\n|\n)*)', text, re.M).group(1)
+        templates = re.findall(r'^  version_template: "(.*)"$', block, re.M)
+        self.assertEqual(templates, ['{{ .Version }}-SNAPSHOT-{{ slice .FullCommit 0 %d }}' % SNAPSHOT_SHA_LENGTH])
+        sha = '4274be88' + '0' * 32  # the failing commit's 8-character abbreviation
+        rendered = templates[0].replace('{{ .Version }}', '0.14.0').replace(
+            '{{ slice .FullCommit 0 %d }}' % SNAPSHOT_SHA_LENGTH, sha[:SNAPSHOT_SHA_LENGTH])
+        self.assertEqual(rendered, snapshot_version('0.14.0', sha))
+        self.assertEqual(rendered, '0.14.0-SNAPSHOT-4274be8')
 
 
 if __name__ == '__main__':unittest.main()

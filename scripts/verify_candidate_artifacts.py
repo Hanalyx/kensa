@@ -9,7 +9,8 @@ import sys
 import tomllib
 
 from artifact_inventory import sha, verify_checksum_inventory
-from candidate_bundle import binding_for, matrix_evidence_paths, require, seal_bundle, verify_bundle
+from candidate_bundle import (binding_for, matrix_evidence_paths, require, seal_bundle,
+                              snapshot_version, verify_bundle)
 
 
 def safe_env():
@@ -60,7 +61,7 @@ def main():
     git = lambda *args: subprocess.check_output(['git', '-C', str(source), *args], text=True).strip()
     require(git('rev-parse', 'HEAD') == a.sha, 'checkout does not match candidate')
     require(not git('diff', '--name-only', 'HEAD'), 'tracked source changed during build')
-    version = (source / 'VERSION').read_text().strip() + '-SNAPSHOT-' + a.sha[:7]
+    version = snapshot_version((source / 'VERSION').read_text().strip(), a.sha)
     binding = binding_for(a.sha, git('rev-parse', 'HEAD^{tree}'), a.repository,
                           a.run_id, a.attempt, a.workflow_ref, version)
     lock_path = source / 'scripts/candidate-inputs.toml'
