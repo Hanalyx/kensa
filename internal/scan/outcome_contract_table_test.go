@@ -16,9 +16,11 @@ import (
 // stands for. The lost command gets no answer: its transport call returns an
 // error wrapping ErrConnectionLost. Every other command, including the
 // detection probes, succeeds with empty output, so no platform gate applies.
-type childTransport struct{}
+// It counts the calls for each command, so a test can see that every child ran.
+type childTransport struct{ calls map[string]int }
 
-func (childTransport) Run(_ context.Context, cmd string) (*api.CommandResult, error) {
+func (c *childTransport) Run(_ context.Context, cmd string) (*api.CommandResult, error) {
+	c.calls[cmd]++
 	switch cmd {
 	case "child-fail":
 		return &api.CommandResult{ExitCode: 1}, nil
@@ -32,10 +34,10 @@ func (childTransport) Run(_ context.Context, cmd string) (*api.CommandResult, er
 	return &api.CommandResult{ExitCode: 0}, nil
 }
 
-func (childTransport) Put(context.Context, string, string, fs.FileMode) error { return nil }
-func (childTransport) Get(context.Context, string, string) error              { return nil }
-func (childTransport) Close() error                                           { return nil }
-func (childTransport) ControlChannelSensitive() bool                          { return false }
+func (*childTransport) Put(context.Context, string, string, fs.FileMode) error { return nil }
+func (*childTransport) Get(context.Context, string, string) error              { return nil }
+func (*childTransport) Close() error                                           { return nil }
+func (*childTransport) ControlChannelSensitive() bool                          { return false }
 
 // One child check per outcome. Each reaches its outcome through a real check
 // method: pass and fail through the command exit code, error through a
@@ -43,13 +45,14 @@ func (childTransport) ControlChannelSensitive() bool                          { 
 // command's not_assessable_exit, and not observed through a transport error.
 var contractChildren = []struct {
 	name  string
+	cmd   string
 	check api.Check
 }{
-	{"pass", api.Check{Method: "command", Params: api.Params{"run": "child-pass"}}},
-	{"fail", api.Check{Method: "command", Params: api.Params{"run": "child-fail"}}},
-	{"error", api.Check{Method: "set_compare", Params: api.Params{"observed_command": "child-error", "authorized": "a"}}},
-	{"not_assessable", api.Check{Method: "command", Params: api.Params{"run": "child-na", "not_assessable_exit": 3}}},
-	{"not_observed", api.Check{Method: "command", Params: api.Params{"run": "child-lost"}}},
+	{"pass", "child-pass", api.Check{Method: "command", Params: api.Params{"run": "child-pass"}}},
+	{"fail", "child-fail", api.Check{Method: "command", Params: api.Params{"run": "child-fail"}}},
+	{"error", "child-error", api.Check{Method: "set_compare", Params: api.Params{"observed_command": "child-error", "authorized": "a"}}},
+	{"not_assessable", "child-na", api.Check{Method: "command", Params: api.Params{"run": "child-na", "not_assessable_exit": 3}}},
+	{"not_observed", "child-lost", api.Check{Method: "command", Params: api.Params{"run": "child-lost"}}},
 }
 
 // contractMultiStatus is the multi-check order: the first row that matches
@@ -77,8 +80,9 @@ func contractRule(chk api.Check) *api.Rule {
 }
 
 // Every ordered pair of child outcomes, scanned through the real scan loop,
-// gives the status the multi-check order names. A lost connection stands
-// for "not observed". A plain transport error is not covered here.
+// gives the status the multi-check order names, and every child's command
+// runs whatever the other child gave. A lost connection stands for "not
+// observed". A plain transport error is not covered here.
 //
 // @spec check-outcome-contract
 // @ac AC-11
@@ -89,12 +93,21 @@ func TestOutcomeContract_MultiCheckTable(t *testing.T) {
 			for _, b := range contractChildren {
 				pairs++
 				chk := api.Check{Checks: []api.Check{a.check, b.check}}
-				res, err := scan.New(&fakeEngine{}).Scan(context.Background(), childTransport{}, []*api.Rule{contractRule(chk)})
+				tr := &childTransport{calls: map[string]int{}}
+				res, err := scan.New(&fakeEngine{}).Scan(context.Background(), tr, []*api.Rule{contractRule(chk)})
 				if err != nil {
 					t.Fatalf("%s+%s: scan error %v", a.name, b.name, err)
 				}
 				if len(res.Outcomes) != 1 {
 					t.Fatalf("%s+%s: %d outcomes, want 1", a.name, b.name, len(res.Outcomes))
+				}
+				// Every child runs: no outcome short-circuits the other child.
+				wantCalls := map[string]int{a.cmd: 1}
+				wantCalls[b.cmd]++
+				for cmd, n := range wantCalls {
+					if tr.calls[cmd] != n {
+						t.Errorf("%s+%s: %q ran %d times, want %d", a.name, b.name, cmd, tr.calls[cmd], n)
+					}
 				}
 				o := res.Outcomes[0]
 				want := contractMultiStatus(a.name, b.name)
