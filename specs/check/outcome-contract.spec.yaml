@@ -242,7 +242,11 @@ spec:
               program's documentation for that precedence: its man page or
               its upstream source. The list includes every source a recorded
               review finding names as the place the check should read
-              instead. Each source on the list also gets its own
+              instead. When the program has a built-in default, that default
+              is a source on the list. For example, login.defs(5) says a
+              missing PASS_MAX_DAYS means -1, which disables the limit, so a
+              missing key is judged against that default and is never
+              treated as compliant. Each source on the list also gets its own
               non-compliant fixture: only that source holds a non-compliant
               value, the value wins under the precedence, and the fixture
               must give FAIL. The independent review of each change to a
