@@ -1,4 +1,4 @@
-.PHONY: help build test test-root test-recheck-rollback test-no-pidfd lint comment-lint comment-lint-all cli-smoke spec-sync spec-parse spec-check spec-coverage spec-coverage-strict spec-coverage-loopback spec-ingest spec-graph spec-watch spec-doctor spec-explain manpage manpage-check proto proto-check vuln mod-tidy-check catalog catalog-check catalog-baseline docs-check docs-style docs-style-all docs-style-sync parity-containers parity-containers-quick verdict-baseline verdict-diff roundtrip roundtrip-check roundtrip-baseline viewer hooks status clean
+.PHONY: help build test test-root test-recheck-rollback test-no-pidfd lint comment-lint comment-lint-all cli-smoke spec-sync spec-parse spec-check spec-coverage spec-coverage-strict spec-coverage-loopback spec-ingest spec-graph spec-watch spec-doctor spec-explain manpage manpage-check proto proto-check vuln mod-tidy-check catalog catalog-check rules-validate catalog-baseline docs-check docs-style docs-style-all docs-style-sync parity-containers parity-containers-quick verdict-baseline verdict-diff roundtrip roundtrip-check roundtrip-baseline viewer hooks status clean
 
 help:
 	@echo "Kensa — common targets"
@@ -194,6 +194,9 @@ lint:
 BASE ?= origin/main
 comment-lint:
 	go run ./cmd/comment-lint -base $(BASE)
+
+rules-validate: ## validate every rule under rules/ with kensa-validate; any error fails
+	go run ./cmd/kensa-validate --rules-dir rules
 
 docs-check: ## verify front-door docs (README/CONTRIBUTING/CHANGELOG/SECURITY) present, well-formed, and version-consistent
 	bash scripts/docs_check.sh

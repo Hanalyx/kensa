@@ -1,0 +1,78 @@
+spec:
+    id: system-rule-corpus-validation
+    version: 0.1.0
+    status: draft
+    tier: 2
+
+    context:
+        system: kensa
+        feature: system-rule-corpus-validation
+        description: |
+            The rule validator (kensa-validate) enforces the rule schema and
+            the atomicity declaration: a rule with a non-capturable step such
+            as manual must declare transactional:false. CI did not run it over
+            the corpus. The corpus load test checks only that every rule loads
+            on the built-in variable defaults, so a manual step in a
+            transactional:true rule could ship, and the engine would then
+            refuse every remediation of that rule at preflight.
+
+    objective:
+        summary: |
+            The shipped corpus passes the validator in a required CI check
+            and in the unit suite, and a manual step in a transactional:true
+            rule fails both.
+        scope:
+            includes:
+                - the rules-validate make target
+                - the "Validate the rule corpus" step of the CLI Smoke Tests job
+                - a unit test that runs the validator over rules/
+            excludes:
+                - the validator's own rules (rule-schema specs)
+                - adding a check to the branch ruleset
+
+    constraints:
+        - id: C-01
+          description: |
+              `make rules-validate` MUST run kensa-validate over every *.yml
+              file under rules/ and exit non-zero when any file has an error.
+              Warnings do not fail it.
+          type: technical
+          enforcement: error
+        - id: C-02
+          description: |
+              CI MUST run `make rules-validate` in the CLI Smoke Tests job,
+              which the main branch ruleset requires, on every pull request
+              and push (the job skips only the schedule trigger).
+          type: technical
+          enforcement: error
+        - id: C-03
+          description: |
+              The unit suite MUST also run the validator over rules/, so a
+              local `make test` catches what CI would.
+          type: technical
+          enforcement: error
+
+    acceptance_criteria:
+        - id: AC-01
+          description: |
+              kensa-validate --rules-dir rules exits 0 on the shipped corpus,
+              from the unit suite.
+          references_constraints: [C-01, C-03]
+          priority: critical
+        - id: AC-02
+          description: |
+              A copy of a shipped rule with a manual step exits 0 as shipped
+              and exits 1 with its transactional:false line removed or set
+              to true.
+          references_constraints: [C-01]
+          priority: critical
+        - id: AC-03
+          description: |
+              The cli-smoke job is named "CLI Smoke Tests", runs if
+              github.event_name != 'schedule', and has a step whose run is
+              `make rules-validate`; the Makefile's rules-validate recipe is
+              `go run ./cmd/kensa-validate --rules-dir rules`.
+          references_constraints: [C-02, C-01]
+          priority: high
+
+    tags: [ci, rules, validation, tier-2]

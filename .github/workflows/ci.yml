@@ -676,6 +676,12 @@ jobs:
         run: make build
       - name: Run cli-smoke.sh
         run: make cli-smoke
+      # The rule validator over the whole corpus. The engine refuses at
+      # preflight every remediation of a transactional:true rule with a
+      # non-capturable step, and no test catches that before a rule ships.
+      # It runs in this job because CLI Smoke Tests is a required check.
+      - name: Validate the rule corpus
+        run: make rules-validate
 
   post-merge-verification:
     name: Post-merge verification

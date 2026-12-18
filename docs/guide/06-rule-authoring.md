@@ -366,11 +366,11 @@ ID, and the violated constraint, for example `exactly one implementation must
 have default:true` if you forgot the fallback, or a `transactional: true` rule
 that contains a non-capturable mechanism. Fix every error before opening a PR.
 
-CI does not run this binary over the corpus. What it runs is a Go test,
+CI runs the validator over the whole corpus with `make rules-validate`, in the
+required CLI Smoke Tests job, and fails the pull request on any error. The unit
+suite runs it too, so `make test` catches the same errors locally. CI also runs
 `TestLoadRules_ProductionCorpus`, which loads every rule on the built-in
-defaults and fails if any variable has no default. The two overlap for the
-shipped corpus and are not the same gate, so a clean local run is the check
-that matters for a rule you are about to submit.
+defaults and fails if any variable has no default; that is a separate check.
 
 ### Unresolved variables
 
