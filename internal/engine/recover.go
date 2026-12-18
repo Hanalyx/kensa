@@ -407,7 +407,7 @@ func (e *Engine) recoverReport(ctx context.Context, transport api.Transport, hos
 		rb, _, _, classes := e.rollbackSteps(rc, transport, attempted, preStates, "recovery")
 		report.stepOutcomes(entry.TxnID, rb, classes)
 		if terminal {
-			report.Results = append(report.Results, e.resumeOutcome(rc, entry, record, preStates, rb))
+			report.Results = append(report.Results, e.resumeOutcome(rc, transport, txn, entry, record, preStates, rb))
 			report.unconfirmed(entry.TxnID, x.unknownSteps())
 			continue
 		}
@@ -680,9 +680,16 @@ func ResumableRestoration(record *api.TransactionRecord, marker *store.Resolutio
 // its terminal record, so the outcome is written the way a manual rollback
 // writes one: restored steps leave the pending list, and the record becomes
 // rolled_back only when nothing is left. A step whose completion is unknown
-// stays pending and the record is marked unknown again.
-func (e *Engine) resumeOutcome(ctx context.Context, entry api.JournalEntry, record *api.TransactionRecord, preStates []api.PreState, rb []api.RollbackResult) *api.TransactionResult {
+// stays pending and the record is marked unknown again. A step is restored
+// only when its state read back after the rollback equals its captured
+// pre-state (see verifyRestoration).
+func (e *Engine) resumeOutcome(ctx context.Context, tr api.Transport, txn *api.Transaction, entry api.JournalEntry, record *api.TransactionRecord, preStates []api.PreState, rb []api.RollbackResult) *api.TransactionResult {
 	x := executionOf(ctx)
+	if len(rb) > 0 {
+		// Judged before a cut is recorded too, so a step whose restoration
+		// does not read back stays in the pending list the cut keeps.
+		x.verifyRestoration(preStates, e.recapture(ctx, tr, txn))
+	}
 	now := time.Now().UTC()
 	result := &api.TransactionResult{
 		TransactionID: entry.TxnID, Status: api.StatusRollbackFailed, RollbackResults: rb,
@@ -703,7 +710,7 @@ func (e *Engine) resumeOutcome(ctx context.Context, entry api.JournalEntry, reco
 	}
 	var restored []api.RollbackResult
 	for _, r := range rb {
-		if r.Success && !r.PartialRestore {
+		if r.Success && !r.PartialRestore && x.restoredStep(r.StepIndex) {
 			restored = append(restored, r)
 		}
 	}

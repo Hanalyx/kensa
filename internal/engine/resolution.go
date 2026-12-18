@@ -105,26 +105,62 @@ func (x *execution) unknown() bool {
 	return false
 }
 
-// verifyFailedRestoration gates the new failed-step promise on independent
-// read-back. Existing successful-step audit recapture keeps its old verdict.
-func verifyFailedRestoration(ctx context.Context, status api.TransactionStatus, steps []api.StepResult, before, after []api.PreState) api.TransactionStatus {
+// verifyRestoration holds every step a rollback reported restored to the
+// post-states read back after it. A step whose read-back state differs from
+// its captured pre-state, or could not be read back, is not restored: it
+// stays pending, and the reason is recorded. Without this a handler that
+// reported success while leaving content, mode or owner different would
+// yield a clean rollback. A step already judged here keeps its outcome, so
+// a second call with the same read-back changes nothing.
+func (x *execution) verifyRestoration(before, after []api.PreState) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	indices := make([]int, 0, len(x.steps))
+	for index := range x.steps {
+		indices = append(indices, index)
+	}
+	sort.Ints(indices)
+	for _, index := range indices {
+		state := x.steps[index]
+		if state == nil || !state.restored {
+			continue
+		}
+		matched, observed := postMatchesPre(before, after, index)
+		if matched && observed {
+			continue
+		}
+		state.restored = false
+		if !state.result.Success {
+			x.issues = errors.Join(x.issues, fmt.Errorf("step %d: failed-Apply restoration could not be verified", index))
+			continue
+		}
+		cause := "its state could not be read back"
+		if observed {
+			cause = "its state read back differs from the captured pre-state"
+		}
+		x.issues = errors.Join(x.issues, fmt.Errorf("step %d: its rollback reported the step restored, but %s, so the step is not restored", index, cause))
+	}
+}
+
+// restoredStep reports whether step index is restored: its rollback
+// reported success and, once verifyRestoration ran, its state read back as
+// its pre-state.
+func (x *execution) restoredStep(index int) bool {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	state := x.steps[index]
+	return state != nil && state.restored
+}
+
+// verifiedStatus returns the terminal status once every restoration is
+// held to the read-back (see verifyRestoration): a step that is not
+// restored keeps the transaction unresolved.
+func verifiedStatus(ctx context.Context, status api.TransactionStatus, steps []api.StepResult, before, after []api.PreState) api.TransactionStatus {
 	x := executionOf(ctx)
 	if x == nil {
 		return status
 	}
-	x.mu.Lock()
-	for _, step := range steps {
-		state := x.steps[step.StepIndex]
-		if state == nil || step.Success || !state.restored {
-			continue
-		}
-		matched, observed := postMatchesPre(before, after, step.StepIndex)
-		if !matched || !observed {
-			state.restored = false
-			x.issues = errors.Join(x.issues, fmt.Errorf("step %d: failed-Apply restoration could not be verified", step.StepIndex))
-		}
-	}
-	x.mu.Unlock()
+	x.verifyRestoration(before, after)
 	r := x.resolution()
 	if r.QuiescenceUnknown {
 		return api.StatusRollbackFailed
@@ -215,7 +251,7 @@ func (e *Engine) confirmRefusal(ctx context.Context, tr api.Transport, txn *api.
 	if steps[0].Capturable {
 		post := e.recapture(ctx, tr, txn)
 		x.mu.Lock()
-		x.refusalPost = post
+		x.readBack = post
 		x.mu.Unlock()
 		matched, observed := refusalReadBackMatches(pre, post, index)
 		if !observed || !matched {

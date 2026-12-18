@@ -91,15 +91,20 @@ func unobservedPost(step api.Step, now time.Time, detail string) api.PreState {
 	}
 }
 
-// postMatchesPre reports whether the recaptured post-state for stepIndex is
-// byte-equal to its captured pre-state — independent proof that a rollback
+// postMatchesPre reports whether the recaptured post-state for stepIndex
+// equals its captured pre-state — independent proof that a rollback
 // restored the step, beyond the handler's self-reported Success. observed is
 // false when the post-state could not be recaptured (an unobserved entry, or
 // no entry at all), in which case matched is meaningless.
 //
-// Both bundles are produced over the same transport and encoding, so a
-// genuine match is byte-symmetric; a divergence is real (or a concurrent
-// external mutation, which a caller may treat as lower-confidence).
+// Every key of the step's Data is compared, and nothing else: the
+// PreState's CapturedAt, StepIndex, Mechanism and Capturable are not. The
+// Data are compared as [sameStateData] compares them, directly or by JSON
+// encoding, because a pre-state that went through a plan or the recovery
+// journal is decoded from JSON (a list of strings comes back as a list of
+// interfaces, an integer as a float), and the same state must not read as
+// different for that. A divergence is real, or a concurrent external
+// mutation; either way the host is not shown to be in its pre-state.
 func postMatchesPre(pre, post []api.PreState, stepIndex int) (matched, observed bool) {
 	prState := findState(pre, stepIndex)
 	poState := findState(post, stepIndex)
@@ -109,25 +114,14 @@ func postMatchesPre(pre, post []api.PreState, stepIndex int) (matched, observed 
 	if v, ok := poState.Data[postStateUnobservedKey]; ok && v == "unobserved" {
 		return false, false
 	}
-	return reflect.DeepEqual(prState.Data, poState.Data), true
+	return sameStateData(prState.Data, poState.Data), true
 }
 
 // refusalReadBackMatches is postMatchesPre for a refusal's confirming
 // read-back, compared as ExecutePlan's staleness check compares a plan's
-// pre-state with a fresh capture: by JSON encoding. A plan's pre-states may
-// have gone through JSON (a list of strings comes back as a list of
-// interfaces), and a read-back that passed the staleness check must not be
-// reported as differing here.
+// pre-state with a fresh capture: by JSON encoding.
 func refusalReadBackMatches(pre, post []api.PreState, stepIndex int) (matched, observed bool) {
-	prState := findState(pre, stepIndex)
-	poState := findState(post, stepIndex)
-	if prState == nil || poState == nil {
-		return false, false
-	}
-	if v, ok := poState.Data[postStateUnobservedKey]; ok && v == "unobserved" {
-		return false, false
-	}
-	return sameStateData(prState.Data, poState.Data), true
+	return postMatchesPre(pre, post, stepIndex)
 }
 
 // sameStateData reports whether two captured states are equal, directly or
@@ -151,12 +145,12 @@ func findState(states []api.PreState, stepIndex int) *api.PreState {
 	return nil
 }
 
-// postStates returns the post-states a refusal's confirmation already read
-// back, or reads them now.
+// postStates returns the post-states a rollback's verification or a
+// refusal's confirmation already read back, or reads them now.
 func (e *Engine) postStates(ctx context.Context, transport api.Transport, txn *api.Transaction) []api.PreState {
 	if x := executionOf(ctx); x != nil {
 		x.mu.Lock()
-		post := x.refusalPost
+		post := x.readBack
 		x.mu.Unlock()
 		if post != nil {
 			return post

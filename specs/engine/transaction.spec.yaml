@@ -144,6 +144,9 @@ spec:
               signer/persist failure AFTER a successful apply and any
               PartiallyApplied outcome. Consumers use HostUnchanged to
               distinguish a clean abort from a mutated-but-errored host.
+              A rollback is verified only as C-27 holds it to a read-back: a
+              step whose read-back diverges or is unobserved never yields
+              HostUnchanged=true, RolledBack or Recovered.
               A manual rollback result MUST NOT claim success or that the host
               is unchanged while its resolution marker still names pending or
               unrestorable work.
@@ -162,9 +165,10 @@ spec:
               cancellation it retains its independent 30-second bound; after cancellation its
               owned bound is clamped to the time remaining before the deadman fire window.
               Ordinary failed audit recapture records an unobserved entry without changing a
-              committed verdict. Required verification for newly compensated failed qualified
-              effects cannot use an unobserved/divergent projection as restoration proof;
-              retain the unresolved outcome instead.
+              committed verdict. After a rollback the recapture is the read-back C-27 holds
+              every reported restoration to, for a successful step as for a newly compensated
+              failed qualified effect: an unobserved or divergent projection is never
+              restoration proof; retain the unresolved outcome instead.
           type: security
           enforcement: error
         - id: C-12
@@ -437,6 +441,32 @@ spec:
               the refused error code with the bare reason.
           type: technical
           enforcement: error
+
+        - id: C-27
+          description: |
+              A step whose rollback reports success (Success true, PartialRestore false) is
+              restored only when the post-state Kensa reads back for it after the rollback
+              equals its captured pre-state. The comparison covers every key of the step's
+              PreState Data, compared directly or by JSON encoding, and nothing else:
+              CapturedAt, StepIndex, Mechanism and Capturable are not compared. A step whose
+              read-back differs, or could not be read back, is not restored. It stays pending
+              in the resolution marker, the transaction ends rollback_failed with
+              HostUnchanged=false and an Error naming the step, and its RollbackResult keeps
+              the handler's Success with a Detail that says the post-state diverges or was
+              unobserved. On the inline failure path the read-back runs before the deadman
+              timer is decided, so a timer with a durable leg stays armed for such a step
+              (C-23). Recovery replay and a resumed recovery hold their restored steps to the
+              same read-back: a diverging step stays pending, the restoration gate stays, and
+              the outcome is neither recovered nor rolled_back. A manual rollback reads back
+              each step it reports restored whose capture parameters the transaction's journal
+              entry still holds; a diverging or unreadable step makes the result a failure
+              that names it, nothing is recorded as rolled back, and the transaction keeps its
+              status. A manual rollback of a step whose parameters are no longer kept (the
+              journal entry of a resolved transaction is removed) is not read back, and its
+              result keeps the handler's report and does not describe it as verified.
+          type: security
+          enforcement: error
+          evidence_required: true
 
     acceptance_criteria:
         - id: AC-01
@@ -1606,6 +1636,93 @@ spec:
                   refused, signed, with HostUnchanged, no error and the same step Detail.
           references_constraints: [C-26]
           priority: high
+
+        - id: AC-67
+          description: |
+              An inline rollback whose handler reports success while the step's state reads
+              back different from its pre-state is not a clean rollback; one whose state reads
+              back equal is.
+          inputs:
+              fixture: |
+                  One file_content step over a local transport on a 0600 file; a forced
+                  validation failure drives the inline rollback. Case wrong: the rollback
+                  rewrites the content and leaves the mode 0644 while reporting success. Case
+                  control: the production rollback.
+          expected_output:
+              assertions: |
+                  Wrong: status rollback_failed, HostUnchanged false, RolledBackAt nil, Error
+                  names step 0 and a read-back that differs from the captured pre-state, the
+                  RollbackResult keeps Success true and its Detail says the post-state
+                  diverges, the marker is unresolved with pending [0], the file is 0644.
+                  Control: status rolled_back, HostUnchanged true, Error nil, marker resolved.
+          references_constraints: [C-27, C-09, C-11]
+          priority: critical
+        - id: AC-68
+          description: |
+              A restoration that cannot be read back is not a clean rollback.
+          inputs:
+              fixture: |
+                  The AC-67 fixture with the production rollback, and a capture that fails on
+                  every call after the rollback ran.
+          expected_output:
+              assertions: |
+                  Status rollback_failed, HostUnchanged false, Error says step 0's state could
+                  not be read back, the RollbackResult Detail says the post-state was
+                  unobserved, the marker is unresolved with pending [0].
+          references_constraints: [C-27, C-13]
+          priority: critical
+        - id: AC-69
+          description: |
+              A deadman timer with a durable leg stays armed for a step whose restoration
+              diverges, and is canceled when the restoration reads back equal.
+          inputs:
+              fixture: |
+                  One step of an in-memory mode fixture at 0600, prepared in a SQLite store and
+                  run armed with a deadman armer that returns a durable leg and counts cancels;
+                  a forced validation failure drives the inline rollback, which leaves 0644
+                  while reporting success (wrong) or restores 0600 (control).
+          expected_output:
+              assertions: |
+                  Wrong: no cancel, status rollback_failed, HostUnchanged false, the marker
+                  keeps the leg with quiescence unknown. Control: one cancel, status
+                  rolled_back, HostUnchanged true, no leg recorded.
+          references_constraints: [C-27, C-23]
+          priority: critical
+        - id: AC-70
+          description: |
+              Recovery replay and a resumed recovery do not report a step restored when its
+              state reads back different from its journaled pre-state.
+          inputs:
+              fixture: |
+                  Replay: an interrupted file_content entry prepared in a SQLite store with its
+                  file changed, recovered with the wrong and the production rollback. Resume: a
+                  recovery cut on step 0's restoration, acknowledged and resumed with the wrong
+                  rollback, beside the production rollback.
+          expected_output:
+              assertions: |
+                  Replay wrong: status rollback_failed, HostUnchanged false, the marker is
+                  unresolved with pending [0]. Replay control: status recovered, HostUnchanged
+                  true. Resume wrong: status rollback_failed, HostUnchanged false, the marker
+                  is unresolved and the record is not rolled_back. Resume control: status
+                  rolled_back, HostUnchanged true, the marker resolved.
+          references_constraints: [C-27]
+          priority: critical
+        - id: AC-71
+          description: |
+              A manual rollback of a step whose capture parameters the journal still holds
+              is a failure when the step's state reads back different from its pre-state.
+          inputs:
+              fixture: |
+                  A transaction whose inline rollback failed, leaving step 0 pending with its
+                  journal entry kept; a manual rollback with the wrong and with the production
+                  rollback.
+          expected_output:
+              assertions: |
+                  Wrong: the result is not a success, its Detail names a read-back that differs
+                  from the captured pre-state, and the record stays rollback_failed with step 0
+                  pending. Control: the result is a success and the record is rolled_back.
+          references_constraints: [C-27, C-22]
+          priority: critical
 
     depends_on:
         - spec_id: handler-interface

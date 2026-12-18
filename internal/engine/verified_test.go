@@ -223,9 +223,10 @@ func TestEngine_RecoveredIsNeverVerified(t *testing.T) {
 	t.Run("remediation-outcome/AC-01", func(t *testing.T) {
 		js := newJournalRecorderStore()
 		h := &engine.FakeHandler{
-			HandlerName:    "v_rec",
-			IsCapturable:   true,
-			RollbackResult: &api.RollbackResult{Success: true, Detail: "restored"},
+			HandlerName:     "v_rec",
+			IsCapturable:    true,
+			RollbackResult:  &api.RollbackResult{Success: true, Detail: "restored"},
+			CapturePreState: crashedPreState(),
 		}
 		e := durabilityEngine(t, js, nil, h)
 		prepareCrashedTxn(t, js, "v_rec", "host-v")

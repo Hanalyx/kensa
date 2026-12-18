@@ -34,17 +34,18 @@ func (e *Engine) finalize(
 	// before the envelope is built so the signature covers it; never fails
 	// the transaction (a failed re-read is an "unobserved" entry).
 	postStates := e.postStates(ctx, transport, txn)
-	status = verifyFailedRestoration(ctx, status, steps, preStates, postStates)
+	status = verifiedStatus(ctx, status, steps, preStates, postStates)
 	status = keepRefusal(ctx, status, steps)
 	physicalStatus := status
 	e.emitter.EmitPhase(txn.ID.String(), string(status), status == api.StatusCommitted)
 	now := time.Now().UTC()
 
 	// For rollback outcomes, annotate each step with whether its recaptured
-	// post-state byte-matches the captured pre-state — independent proof of
+	// post-state matches the captured pre-state — independent proof of
 	// restoration beyond the handler's self-report. Recorded in the Detail
-	// (audit-visible) without changing the verdict, which still derives from
-	// the handler-reported Success/PartialRestore.
+	// (audit-visible). The verdict already holds it: verifiedStatus left a
+	// step whose rollback reported success, but whose post-state diverges
+	// or was not observed, pending, so the status is rollback_failed.
 	if status == api.StatusRolledBack || status == api.StatusRollbackFailed || status == api.StatusPartiallyApplied || status == api.StatusRecovered {
 		for i := range rollbacks {
 			matched, observed := postMatchesPre(preStates, postStates, rollbacks[i].StepIndex)

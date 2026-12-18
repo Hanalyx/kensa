@@ -75,6 +75,11 @@ func recheckFixtureStep(t *testing.T, recheckErr error, arm bool, timer DeadmanA
 	}
 	t.Cleanup(func() { _ = s.Close() })
 	h := &FakeHandler{HandlerName: "recheck-lost", IsCapturable: capturable, RollbackResult: &api.RollbackResult{Success: true}}
+	if capturable {
+		// The step's state reads back as its pre-state, so a rollback that
+		// reports success is a verified restoration.
+		h.CapturePreState = &api.PreState{Data: map[string]interface{}{"before": true}}
+	}
 	for _, opt := range opts {
 		opt(h)
 	}
