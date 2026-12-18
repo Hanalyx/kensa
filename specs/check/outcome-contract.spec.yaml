@@ -1,6 +1,6 @@
 spec:
     id: check-outcome-contract
-    version: 0.4.0
+    version: 0.5.0
     status: review
     tier: 1
     title: Check outcome contract
@@ -237,6 +237,17 @@ spec:
                 source, each of which must give ERROR (or FAIL where C-03
                 lists the method). A drop-in or include directory the scan
                 can't search is its own source.
+              A check's source list is the program's own precedence (C-05),
+              not the rule author's choice. The fixture record cites the
+              program's documentation for that precedence: its man page or
+              its upstream source. The list includes every source a recorded
+              review finding names as the place the check should read
+              instead. Each source on the list also gets its own
+              non-compliant fixture: only that source holds a non-compliant
+              value, the value wins under the precedence, and the fixture
+              must give FAIL. The independent review of each change to a
+              check verifies its source list against the cited
+              documentation.
               A check skips the read fixtures only when it is on the closed
               list of checks that read nothing. That list is in this
               constraint and is empty today. Adding a check to it needs a
@@ -264,14 +275,17 @@ spec:
               the signal, never the text of the output. The command check
               decides in this order:
               1. the exit code equals error_exit. Outcome: ERROR;
-              2. the exit code equals not_assessable_exit. Outcome: not
+              2. the exit code is 126 or 127: the program can't run or isn't
+                 found (C-03). Outcome: ERROR;
+              3. the exit code equals not_assessable_exit. Outcome: not
                  assessable;
-              3. the exit code equals expected_exit, and any expected output
+              4. the exit code equals expected_exit, and any expected output
                  matches. Outcome: PASS;
-              4. otherwise. Outcome: FAIL.
+              5. otherwise. Outcome: FAIL.
               error_exit is a whole number from 1 to 125, and differs from
-              expected_exit and not_assessable_exit. Any other value makes
-              the definition invalid (C-01 row 1).
+              expected_exit and not_assessable_exit. expected_exit and
+              not_assessable_exit are never 126 or 127. Any other value
+              makes the definition invalid (C-01 row 1).
           type: security
           enforcement: error
           evidence_required: true
@@ -524,6 +538,8 @@ spec:
                   - {state: "each recorded host state that fooled the check"}
                   - {state: failed read, per: "each source and reporting program"}
                   - {state: denied read, per: "each source and reporting program"}
+                  - {state: "only this source holds a winning non-compliant value", per: "each source"}
+              source_list: "the program's precedence, citing its man page or upstream source, plus every source a recorded review finding names"
               manual_controls: "a not-assessable fixture in place of the PASS and FAIL fixtures"
               not_assessable_cases_2_and_3: "every fixture above, plus a not-assessable fixture"
               reads_nothing_list: []
@@ -538,6 +554,8 @@ spec:
               recorded_fooling_state_status: the outcome this contract assigns to it
               failed_read_status: error, or fail where C-03 lists the method
               denied_read_status: error
+              per_source_non_compliant_status: fail
+              source_list_cites_documentation: true
               manual_control_status: skipped
               manual_control_never: pass
               checks_reading_nothing: none outside reads_nothing_list
@@ -632,9 +650,11 @@ spec:
 
         - id: AC-19
           description: |
-              A command check reports ERROR by exiting its error_exit. The
-              error exit is decided before not_assessable_exit and before
-              expected_exit, and an invalid error_exit makes the definition
+              A command check reports ERROR by exiting its error_exit, or
+              when its program can't run or isn't found (exit 126 or 127).
+              Both are decided before not_assessable_exit and before
+              expected_exit. An invalid error_exit, or an expected_exit or
+              not_assessable_exit of 126 or 127, makes the definition
               invalid.
           references_constraints: [C-09, C-01]
           priority: critical
@@ -645,17 +665,47 @@ spec:
                   - {script_exit: 3}
                   - {script_exit: 0}
                   - {script_exit: 1}
+                  - {script_exit: 126, stderr: "permission denied on the program"}
+                  - {script_exit: 127, stderr: "command not found"}
               invalid_definitions:
                   - {error_exit: 0, expected_exit: 0}
                   - {error_exit: 3, not_assessable_exit: 3}
                   - {error_exit: 127}
                   - {error_exit: "two"}
+                  - {expected_exit: 127}
+                  - {not_assessable_exit: 126}
           expected_output:
-              statuses_in_order: [error, skipped, pass, fail]
+              statuses_in_order: [error, skipped, pass, fail, error, error]
               invalid_definition_status: error
               invalid_definition_commands_run: 0
 
+        - id: AC-20
+          description: |
+              Each source on a check's source list has its own non-compliant
+              fixture, in which only that source holds a non-compliant value
+              that wins under the program's precedence. The check gives FAIL.
+              For pam-faillock-deny, a deny argument on the pam_faillock.so
+              line overrides faillock.conf.
+          references_constraints: [C-05, C-07]
+          priority: critical
+          inputs:
+              rule: pam-faillock-deny
+              host:
+                  system_auth: "auth required pam_faillock.so preauth deny=0"
+                  faillock_conf: "deny = 3"
+              program_precedence: pam_faillock module arguments override faillock.conf (pam_faillock(8), faillock.conf(5))
+          expected_output:
+              status: fail
+
     changelog:
+        - version: 0.5.0
+          date: "2026-12-18"
+          description: Review rulings on the fourth version.
+          changes:
+              - type: modification
+                detail: C-07 and AC-13 tie a check's source list to the program's documented precedence and recorded findings, and require a winning non-compliant fixture per source; new AC-20 gives the pam_faillock example.
+              - type: modification
+                detail: C-09 and AC-19 give ERROR for exits 126 and 127 before not_assessable_exit and expected_exit, and make 126 or 127 invalid for those two parameters.
         - version: 0.4.0
           date: "2026-12-18"
           description: Review rulings on the third version.
