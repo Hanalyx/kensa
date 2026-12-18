@@ -18,24 +18,31 @@ var (
 	specAnnotRe    = regexp.MustCompile(`@spec\s+([a-z0-9][a-z0-9-]*)`)
 	// `- id: AC-NN` inside a spec's acceptance_criteria.
 	specACIDRe = regexp.MustCompile(`(?m)^\s+- id: (AC-\d+)\s*$`)
-	// `#   - AC-NN (...)` inside a "Deferred ACs" comment block. Specs
-	// deliberately RESERVE the IDs of deferred criteria so that
-	// re-introduction preserves the historical numbering, and tests for the
-	// deferred behavior may still carry the annotation. A reserved ID is
-	// known, so naming it is not the defect this gate hunts.
-	deferredACRe = regexp.MustCompile(`(?m)^\s*#\s*- (AC-\d+)\b`)
-	specIDRe     = regexp.MustCompile(`(?m)^\s*id:\s*([a-z0-9][a-z0-9-]*)\s*$`)
+	specIDRe   = regexp.MustCompile(`(?m)^\s*id:\s*([a-z0-9][a-z0-9-]*)\s*$`)
 )
+
+// knownStaleSpecACRefs is the ratcheting debt ledger for annotations that name
+// a spec or acceptance criterion which does not exist, mirroring
+// knownStaleSpecTestRefs for the inverse direction.
+//
+// An entry is either "spec-id" (the whole spec is unresolved) or
+// "spec-id/AC-NN". To clear one: point the annotation at the spec that actually
+// covers the behavior, or add the criterion. Keep it empty.
+var knownStaleSpecACRefs = map[string]bool{}
 
 // TestSpecACReferencesResolve is the inverse of [TestSpecTestReferencesResolve]:
 // it checks that every acceptance criterion a TEST claims actually exists in
 // the spec it names.
 //
-// Specter does not. An annotation naming an AC the spec does not define is
-// accepted in silence — the test simply counts toward nothing — so the strict
-// tier-coverage gate stays green while the property the author believed was
-// locked is locked by nobody. Deleting the tests would not fail the build
-// either, because the AC they cite has no existence to lose coverage of.
+// Specter's coverage and `check --strict` do not. An annotation naming an AC
+// the spec does not define counts toward nothing, so the strict tier-coverage
+// gate stays green while the property the author believed was locked is
+// locked by nobody. Deleting the tests would not fail the build either,
+// because the AC they cite has no existence to lose coverage of.
+//
+// `specter check --test`, which CI runs, is the complete check. This gate
+// catches a subset in `go test`: Convention A subtest names anywhere, and
+// Convention B annotations only in files that name exactly one @spec.
 //
 // This has happened twice in one change. Tests written against one branch's
 // numbering were carried onto a branch whose spec numbered differently, and
@@ -44,30 +51,10 @@ var (
 // failure is silent in exactly the direction that matters: it looks like
 // coverage.
 //
-// IDs reserved in a spec's "Deferred ACs" block count as known. Specs keep
-// those numbers so re-introduction preserves the historical numbering, and a
-// test for the deferred behavior may legitimately still carry the annotation;
-// that is a documented convention, not the invented reference this hunts.
-// knownStaleSpecACRefs is the ratcheting debt ledger for annotations that name
-// a spec or acceptance criterion which does not exist, mirroring
-// knownStaleSpecTestRefs for the inverse direction.
-//
-// An entry is either "spec-id" (the whole spec is unresolved) or
-// "spec-id/AC-NN". To clear one: point the annotation at the spec that actually
-// covers the behavior, or add the criterion. Goal: empty.
-//
-// Provenance: found by this gate on its first run, 2026-08-02. Pre-existing and
-// unrelated to the change that added the gate, so it is ledgered rather than
-// fixed blind — retargeting it means deciding which spec owns the behavior,
-// which belongs with someone who owns that subsystem.
-var knownStaleSpecACRefs = map[string]bool{
-	// internal/check/config_value_dropin_test.go annotates @spec check-model.
-	// No spec declares that ID; the nearest candidates are check-param-contract
-	// and check-observation-evidence, and choosing between them is a judgement
-	// about which owns drop-in config_value semantics.
-	"check-model": true,
-}
-
+// An ID reserved only in a spec's "Deferred ACs" comment block is not a
+// declared criterion. Specter's `check --test` rejects an annotation naming
+// one, and so does this gate within its subset: a placeholder test for
+// deferred behavior carries no annotation until the criterion is restored.
 func TestSpecACReferencesResolve(t *testing.T) {
 	root := validateRepoRoot()
 
@@ -87,9 +74,6 @@ func TestSpecACReferencesResolve(t *testing.T) {
 		}
 		acs := map[string]bool{}
 		for _, hit := range specACIDRe.FindAllSubmatch(b, -1) {
-			acs[string(hit[1])] = true
-		}
-		for _, hit := range deferredACRe.FindAllSubmatch(b, -1) {
 			acs[string(hit[1])] = true
 		}
 		specACs[string(m[1])] = acs
@@ -191,7 +175,7 @@ func TestSpecACReferencesResolve(t *testing.T) {
 	}
 	if len(bad) > 0 {
 		t.Log("An @ac naming an AC the spec does not define counts toward nothing, " +
-			"and specter accepts it silently — the tier-coverage gate stays green " +
+			"and specter coverage still passes — the tier-coverage gate stays green " +
 			"while the property is locked by no one. Fix the annotation or add the AC.")
 	}
 }

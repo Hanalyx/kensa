@@ -342,11 +342,10 @@ func TestCancel_RemovesJobAndScript(t *testing.T) {
 	}
 }
 
-// @spec deadman-timer
-// @ac AC-06
+// Placeholder for deadman-timer criterion AC-06, which the spec reserves
+// in its Deferred ACs block. It carries no annotation, so it claims no
+// coverage until the criterion is restored and this test is written.
 func TestDeadman_AC06_ScriptFiresOnConnectionLoss(t *testing.T) {
-	t.Log("// @spec deadman-timer")
-	t.Log("// @ac AC-06")
 	// AC-06 requires simulating mid-apply SSH disconnection followed by
 	// reconnect to verify the engine records rollback_source=deadman.
 	// This is an integration property that cannot be unit-tested without
@@ -355,22 +354,20 @@ func TestDeadman_AC06_ScriptFiresOnConnectionLoss(t *testing.T) {
 	t.Skip("TODO: requires emulated SSH disconnect; covered structurally by AC-02 script content tests")
 }
 
-// @spec deadman-timer
-// @ac AC-07
+// Placeholder for deadman-timer criterion AC-07, which the spec reserves
+// in its Deferred ACs block. It carries no annotation, so it claims no
+// coverage until the criterion is restored and this test is written.
 func TestDeadman_AC07_KeepAliveExtendsWindow(t *testing.T) {
-	t.Log("// @spec deadman-timer")
-	t.Log("// @ac AC-07")
 	// AC-07 requires a keep-alive mechanism (Extend call every 30s that
 	// re-schedules the job with +60s). Not yet implemented in Armer.
 	// Track in SPECTER_FEATURE_REQUEST.md.
 	t.Skip("TODO: keep-alive Extend() not yet implemented in deadman.Armer")
 }
 
-// @spec deadman-timer
-// @ac AC-10
+// Placeholder for deadman-timer criterion AC-10, which the spec reserves
+// in its Deferred ACs block. It carries no annotation, so it claims no
+// coverage until the criterion is restored and this test is written.
 func TestDeadman_AC10_ClockSkewExtendsWindow(t *testing.T) {
-	t.Log("// @spec deadman-timer")
-	t.Log("// @ac AC-10")
 	// AC-10 requires pre/post date comparison on the host to detect clock
 	// skew and extend the window proportionally. Not yet implemented.
 	// Track in SPECTER_FEATURE_REQUEST.md.

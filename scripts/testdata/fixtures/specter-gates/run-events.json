@@ -1,0 +1,5 @@
+{"Action":"run","Package":"fixture","Test":"TestGates"}
+{"Action":"run","Package":"fixture","Test":"TestGates/gates-fixture/AC-01"}
+{"Action":"pass","Package":"fixture","Test":"TestGates/gates-fixture/AC-01","Elapsed":0}
+{"Action":"pass","Package":"fixture","Test":"TestGates","Elapsed":0}
+{"Action":"pass","Package":"fixture","Elapsed":0}

@@ -1,0 +1,8 @@
+# Fixture workspace for scripts/test_specter_gates.py. Not part of Kensa's
+# spec graph: the repository manifest excludes every fixtures directory.
+system:
+    name: specter-gates-fixture
+settings:
+    specs_dir: specs
+    strictness: threshold
+    coverage: {tier1: 100, tier2: 100, tier3: 100}

@@ -348,24 +348,20 @@ func TestStore_AC06_AggregatePerformanceBenchmark(t *testing.T) {
 	t.Log("NOTE: full p95 < 500ms guarantee requires scripts/bench_aggregate.go against 500K rows")
 }
 
-// @spec transaction-log
-// @ac AC-07
+// Placeholder for transaction-log criterion AC-07, which the spec reserves
+// in its Deferred ACs block. It carries no annotation, so it claims no
+// coverage until the criterion is restored and this test is written.
 func TestStore_AC07_RetentionPrunesOldRecords(t *testing.T) {
-	t.Run("store-session-schema/AC-08", func(t *testing.T) {})
-	t.Log("// @spec transaction-log")
-	t.Log("// @ac AC-07")
 	// AC-07 requires a background retention task that moves pre_states older
 	// than 7 days and prunes transactions older than 90 days. The Prune/
 	// RunRetention API is not yet implemented; this test documents the gap.
 	t.Skip("TODO: Prune()/RunRetention() not yet implemented in store.SQLite — see AC-07")
 }
 
-// @spec transaction-log
-// @ac AC-09
+// Placeholder for transaction-log criterion AC-09, which the spec reserves
+// in its Deferred ACs block. It carries no annotation, so it claims no
+// coverage until the criterion is restored and this test is written.
 func TestStore_AC09_IndexesExistOnTransactionsTable(t *testing.T) {
-	t.Run("store-session-schema/AC-09", func(t *testing.T) {})
-	t.Log("// @spec transaction-log")
-	t.Log("// @ac AC-09")
 	// AC-09 requires indexes on (host_id), (rule_id), (status), (started_at),
 	// and the framework-reference junction table. Verifying schema indexes
 	// directly requires exposing the underlying *sql.DB; add store.SQLite.DB()

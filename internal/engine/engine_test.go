@@ -377,11 +377,10 @@ func TestEngine_AC09_EvidenceEnvelopeAttached(t *testing.T) {
 	}
 }
 
-// @spec engine-transaction
-// @ac AC-03
+// Placeholder for engine-transaction criterion AC-03, which the spec reserves
+// in its Deferred ACs block. It carries no annotation, so it claims no
+// coverage until the criterion is restored and this test is written.
 func TestEngine_AC03_RolledBackWhenValidatorFails(t *testing.T) {
-	t.Log("// @spec engine-transaction")
-	t.Log("// @ac AC-03")
 	// AC-03: all apply steps succeed but a validator fails → Status=RolledBack.
 	// engine.WithValidators (internal/engine/validators.go) now provides the
 	// injection hook this test needs; enabling it just requires a small
@@ -390,11 +389,10 @@ func TestEngine_AC03_RolledBackWhenValidatorFails(t *testing.T) {
 	t.Skip("pending: wire a failing-Validator fixture via engine.WithValidators to assert rollback-on-validator-failure")
 }
 
-// @spec engine-transaction
-// @ac AC-04
+// Placeholder for engine-transaction criterion AC-04, which the spec reserves
+// in its Deferred ACs block. It carries no annotation, so it claims no
+// coverage until the criterion is restored and this test is written.
 func TestEngine_AC04_CrashRecoveryFromPersistedPreState(t *testing.T) {
-	t.Log("// @spec engine-transaction")
-	t.Log("// @ac AC-04")
 	// AC-04: a process crash after CAPTURE but before APPLY leaves pre-states
 	// recoverable. Verifying this requires simulating a crash (panic + recover
 	// or process kill), then re-opening the store and running `kensa rollback`.
@@ -403,11 +401,10 @@ func TestEngine_AC04_CrashRecoveryFromPersistedPreState(t *testing.T) {
 	t.Skip("TODO: crash simulation requires real SQLite store + kensa rollback CLI integration test")
 }
 
-// @spec engine-transaction
-// @ac AC-06
+// Placeholder for engine-transaction criterion AC-06, which the spec reserves
+// in its Deferred ACs block. It carries no annotation, so it claims no
+// coverage until the criterion is restored and this test is written.
 func TestEngine_AC06_DeadmanArmedForControlChannelSensitiveTransaction(t *testing.T) {
-	t.Log("// @spec engine-transaction")
-	t.Log("// @ac AC-06")
 	// AC-06: for control-channel-sensitive transports the engine arms a deadman
 	// timer before apply and cancels it after commit.
 	//
