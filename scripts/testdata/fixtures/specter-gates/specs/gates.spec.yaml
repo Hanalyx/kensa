@@ -1,0 +1,45 @@
+spec:
+    id: gates-fixture
+    version: 0.1.0
+    status: draft
+    tier: 1
+    context:
+        system: specter-gates-fixture
+        description: Fixture for the concrete and constraint evidence gates.
+    objective:
+        summary: Give each gate one passing and one failing input.
+    constraints:
+        - id: C-01
+          description: Required evidence that a passing run supplies.
+          type: technical
+          enforcement: error
+          evidence_required: true
+        - id: C-02
+          description: Required evidence with no run result.
+          type: technical
+          enforcement: error
+          evidence_required: true
+        - id: C-03
+          description: Waived evidence with no run result.
+          type: technical
+          enforcement: error
+          evidence_required: false
+          evidence_waiver_reason: Fixture waiver.
+        - id: C-04
+          description: No declared evidence policy.
+          type: technical
+          enforcement: error
+    acceptance_criteria:
+        - id: AC-01
+          description: Concrete criterion with a passing run result.
+          inputs: {value: 1}
+          expected_output: {result: 1}
+          references_constraints: [C-01]
+        - id: AC-02
+          description: Concrete criterion with no run result.
+          inputs: {value: 2}
+          expected_output: {result: 2}
+          references_constraints: [C-02]
+        - id: AC-03
+          description: Vague criterion with no run result.
+          references_constraints: [C-03, C-04]

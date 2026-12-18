@@ -8,7 +8,7 @@ help:
 	@echo "  cli-smoke       Run CLI smoke tests (GNU/POSIX exit-code contract)"
 	@echo "  lint            Run golangci-lint"
 	@echo ""
-	@echo "  spec-doctor     Pre-flight health check (run first when onboarding)"
+	@echo "  spec-doctor     Specter health check (needs results from spec-coverage-loopback)"
 	@echo "  spec-sync       Check spec structure and test annotations"
 	@echo "  spec-parse      Parse and validate .spec.yaml files"
 	@echo "  spec-check      Type-check across the spec graph (use STRICT=1 for warnings-as-errors)"
@@ -252,7 +252,13 @@ comment-lint-all:
 
 FORMAT ?= dot
 
+# Specter 0.16 fails the doctor coverage check until test results are
+# ingested. Its hint to run `specter ingest` alone, or to relax strictness,
+# does not apply here: results come from the coverage driver.
 spec-doctor:
+	@test -f .specter-results.json || { \
+		echo "spec-doctor: no .specter-results.json. Run 'make spec-coverage-loopback' first, as CI does. 'make spec-ingest' works offline but leaves the real-host criteria uncovered."; \
+		exit 2; }
 	specter doctor
 
 spec-sync:

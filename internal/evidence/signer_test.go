@@ -246,11 +246,10 @@ func TestWithRotationHistory_NoMatch(t *testing.T) {
 	}
 }
 
-// @spec evidence-envelope
-// @ac AC-07
+// Placeholder for evidence-envelope criterion AC-07, which the spec reserves
+// in its Deferred ACs block. It carries no annotation, so it claims no
+// coverage until the criterion is restored and this test is written.
 func TestEvidence_AC07_JSONSchemaValidatesEnvelopes(t *testing.T) {
-	t.Log("// @spec evidence-envelope")
-	t.Log("// @ac AC-07")
 	// AC-07: JSON Schema at evidence/envelope-v1.json must validate every
 	// legal envelope and reject illegal ones (missing required field, wrong
 	// type, unknown field). The schema file has not yet been generated;
@@ -259,11 +258,10 @@ func TestEvidence_AC07_JSONSchemaValidatesEnvelopes(t *testing.T) {
 	t.Skip("TODO: evidence/envelope-v1.json not yet generated; add go:generate + schema validation test")
 }
 
-// @spec evidence-envelope
-// @ac AC-10
+// Placeholder for evidence-envelope criterion AC-10, which the spec reserves
+// in its Deferred ACs block. It carries no annotation, so it claims no
+// coverage until the criterion is restored and this test is written.
 func TestEvidence_AC10_PublishedSchemMatchesGoStruct(t *testing.T) {
-	t.Log("// @spec evidence-envelope")
-	t.Log("// @ac AC-10")
 	// AC-10: the schema at kensa-spec/specs/evidence/envelope-v1.yaml must
 	// match the Go struct in api/envelope.go exactly, enforced at build time.
 	// Requires a cross-repo schema comparison step (go generate or CI check).

@@ -70,14 +70,14 @@ env:
   # annotation. spec-sync therefore runs `specter sync --strictness
   # annotation` (results-free structural check); spec-coverage-strict
   # remains the outcome gate that ingests `go test -json` results.
-  SPECTER_VERSION: 'v0.15.0'
+  SPECTER_VERSION: 'v0.16.2'
   # SHA-256 of the linux/amd64 release archive for SPECTER_VERSION. Both
   # installer blocks verify the downloaded archive against this before any
   # extraction, so a mirror, a proxy or SPECTER_INSTALL_URL cannot substitute
   # different bytes. Update it in the same commit as SPECTER_VERSION; a stale
   # pair fails closed rather than installing something unverified.
   # Not a secret: a published release digest, which is meant to be public.
-  SPECTER_SHA256: 'af4e7129158b1ab9de61ed1f4fceec26bfeca8b636cdcca0195f8f7c51faa0ac'  # pragma: allowlist secret
+  SPECTER_SHA256: '51459f287751b49db37af8501fe9d01eb95ef196cba8d05d6c182161167923fa'  # pragma: allowlist secret
   # syft builds the SBOM in the release-snapshot job. Kept in lockstep with
   # SYFT_VERSION in .github/workflows/release.yml so the snapshot exercises the
   # same generator the release uses; scripts/install-syft.sh verifies both.
@@ -90,12 +90,13 @@ env:
 jobs:
   spec-sync:
     # Specter runs before Go build — specs are the source of truth.
-    # Hanalyx publishes Specter release tarballs at
-    # github.com/Hanalyx/specter/releases (pinned to v0.15.0 above);
-    # the install step uses the tarball first, falling back to
-    # go install only if the release URL is unreachable. This job is
-    # REQUIRED (no continue-on-error) since the pinned install is
-    # reliable per P-012's CI validation.
+    # Both Specter jobs install the same pinned release archive
+    # (SPECTER_VERSION, verified against SPECTER_SHA256) and nothing else.
+    # There is no source-build fallback: an unreachable or mismatched
+    # archive fails the job. spec-coverage-strict needs this job and has
+    # never had a fallback, so a source build here could not keep the
+    # gate set green anyway, and it would run a binary built from
+    # different inputs than the release that was checked.
     name: Spec Sync
     runs-on: ubuntu-latest
     if: github.event_name != 'schedule'
@@ -109,86 +110,38 @@ jobs:
         with:
           go-version-file: go.mod
       - name: Install Specter
-        id: install
         run: |
           set -eo pipefail
-
-          # Priority 1: the pinned GoReleaser release archive.
-          #
-          # The download and the integrity check are separate steps on purpose.
-          # Piping curl into tar extracts bytes that were never checked, and
-          # folding the digest test into the same condition as the download
-          # would send a MISMATCH into the go install fallback below — turning
-          # a possible tampering signal into a silent change of provenance.
-          # So: branch on availability first, verify inside the success branch,
-          # and exit non-zero on mismatch without reaching the fallback.
+          # Download the whole archive, verify it against the pinned digest,
+          # and extract only on a match. Piping curl into tar would extract
+          # bytes that were never checked.
           tarball_url="${SPECTER_INSTALL_URL:-https://github.com/Hanalyx/specter/releases/download/${SPECTER_VERSION}/specter_${SPECTER_VERSION#v}_linux_amd64.tar.gz}"
-          echo "Trying release tarball: $tarball_url"
           tmp_dir=$(mktemp -d)
           trap 'rm -rf "$tmp_dir"' EXIT
           archive="$tmp_dir/specter.tar.gz"
 
-          if curl -fsSL -o "$archive" "$tarball_url"; then
-            echo "Verifying archive against the pinned digest"
-            actual=$(sha256sum "$archive" | cut -d' ' -f1)
-            if [ "$actual" != "$SPECTER_SHA256" ]; then
-              echo "::error::Specter archive digest mismatch. Expected ${SPECTER_SHA256}, got ${actual}. Refusing to extract, and NOT falling back to a source build: a mismatch here is a supply-chain signal, not a download problem."
-              exit 1
-            fi
-            tar -xzf "$archive" -C "$tmp_dir"
-            sudo mv "$tmp_dir/specter" /usr/local/bin/specter
-            sudo chmod +x /usr/local/bin/specter
-            installed=$(/usr/local/bin/specter --version)
-            if [ "$installed" != "specter version ${SPECTER_VERSION#v}" ]; then
-              echo "::error::Installed Specter at /usr/local/bin/specter reports '${installed}', expected 'specter version ${SPECTER_VERSION#v}'."
-              exit 1
-            fi
-            echo "installed=true" >> "$GITHUB_OUTPUT"
-            echo "method=tarball" >> "$GITHUB_OUTPUT"
-            exit 0
+          curl -fsSL -o "$archive" "$tarball_url"
+
+          actual=$(sha256sum "$archive" | cut -d' ' -f1)
+          if [ "$actual" != "$SPECTER_SHA256" ]; then
+            echo "::error::Specter archive digest mismatch. Expected ${SPECTER_SHA256}, got ${actual}. Refusing to extract."
+            exit 1
           fi
 
-          # The archive URL was unreachable. That is an availability problem,
-          # not an integrity one, so the existing source fallback still applies.
-
-          # Priority 2: go install fallback.
-          #
-          # A source build has to clear the same version bar as the archive.
-          # A build that succeeds while producing some other version is a
-          # contract violation rather than an availability problem, so it fails
-          # here instead of falling through to the next module path: another
-          # attempt would let the wrong version be masked by a later success.
-          mkdir -p "$HOME/go/bin"
-          echo "$HOME/go/bin" >> "$GITHUB_PATH"
-          for path in \
-              github.com/Hanalyx/specter/cmd/specter@${SPECTER_VERSION} \
-              github.com/Hanalyx/specter@${SPECTER_VERSION}; do
-            echo "Trying: go install $path"
-            if go install "$path" 2>/dev/null; then
-              if [ ! -x "$HOME/go/bin/specter" ]; then
-                echo "::error::go install $path reported success but left no executable at $HOME/go/bin/specter."
-                exit 1
-              fi
-              installed=$("$HOME/go/bin/specter" --version)
-              if [ "$installed" != "specter version ${SPECTER_VERSION#v}" ]; then
-                echo "::error::Source-built Specter at $HOME/go/bin/specter reports '${installed}', expected 'specter version ${SPECTER_VERSION#v}'. Refusing to record a successful install."
-                exit 1
-              fi
-              echo "installed=true" >> "$GITHUB_OUTPUT"
-              echo "method=go-install" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-          done
-
-          echo "::error::Specter ${SPECTER_VERSION} could not be installed via tarball OR go install. Check that the release exists at github.com/Hanalyx/specter/releases."
-          exit 1
+          tar -xzf "$archive" -C "$tmp_dir"
+          sudo mv "$tmp_dir/specter" /usr/local/bin/specter
+          sudo chmod +x /usr/local/bin/specter
+          installed=$(/usr/local/bin/specter --version)
+          if [ "$installed" != "specter version ${SPECTER_VERSION#v}" ]; then
+            echo "::error::Installed Specter at /usr/local/bin/specter reports '${installed}', expected 'specter version ${SPECTER_VERSION#v}'."
+            exit 1
+          fi
       - name: Verify the Specter on PATH
         run: |
           set -eo pipefail
           # Every later step invokes `specter` through PATH, so the contract is
-          # asserted against what PATH actually resolves to. That is not
-          # necessarily the install location: the two install methods land the
-          # binary in different directories.
+          # asserted against what PATH actually resolves to, which need not be
+          # the file the install step wrote.
           resolved=$(command -v specter)
           echo "specter resolves to: $resolved"
           installed=$("$resolved" --version)
@@ -196,8 +149,6 @@ jobs:
             echo "::error::Specter on PATH ($resolved) reports '${installed}', expected 'specter version ${SPECTER_VERSION#v}'."
             exit 1
           fi
-      - name: specter doctor
-        run: specter doctor
       - name: specter sync
         # v0.13 `sync` honors strictness:threshold, which needs ingested
         # results; use annotation (structural) mode here. The outcome gate
@@ -205,6 +156,35 @@ jobs:
         run: specter sync --strictness annotation
       - name: specter check --strict
         run: specter check --strict
+      - name: specter check --test
+        # Fails on a test annotation that names a spec or criterion no spec
+        # declares. Its reachability findings are warnings and do not fail.
+        run: specter check --test
+      - name: Test the Specter gate scripts
+        env:
+          # Run the live fixture tests against the installed Specter; a
+          # missing binary fails instead of skipping.
+          SPECTER_GATES_LIVE: '1'
+        run: python3 -B -m unittest discover -s scripts -p 'test_specter_gates.py' -v
+      - name: Concrete criteria ratchet
+        # specter check --concrete exits 1 while any Tier 1 criterion states
+        # neither inputs nor expected_output, so its exit code cannot gate
+        # today. The ratchet fails on any such criterion missing from
+        # specs/concrete-baseline.txt and on any stale entry. It also fails on
+        # an entry the comparison revision's baseline lacks: main for a pull
+        # request, the previous commit for a push.
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -eo pipefail
+          report="$RUNNER_TEMP/concrete.json"
+          rc=0
+          specter check --concrete --json > "$report" || rc=$?
+          if [ "$rc" -gt 1 ]; then
+            echo "::error::specter check --concrete exited $rc"
+            exit 1
+          fi
+          ./scripts/specter-concrete-ratchet.sh "$report"
       - name: specter resolve --mermaid
         run: specter resolve --mermaid > spec-graph.mmd
       - name: Upload spec graph
@@ -302,6 +282,19 @@ jobs:
       - name: Verify full suite and opt-in disposable loopback parity
         id: strict
         run: make spec-coverage-loopback
+      - name: specter doctor
+        # Since Specter 0.16 the doctor coverage check needs ingested results
+        # under threshold strictness, so it runs here, after the suite.
+        run: specter doctor
+      - name: Constraint evidence gate
+        # specter coverage --constraints reports a constraint that declares
+        # evidence_required but lacks evidence, yet exits 0. The script fails
+        # on any such constraint.
+        run: |
+          set -eo pipefail
+          report="$RUNNER_TEMP/constraints.json"
+          specter coverage --constraints --json > "$report"
+          python3 -B scripts/specter_gates.py constraints "$report"
       - name: Summarize failed coverage without exporting raw test output
         if: failure() && steps.strict.outcome == 'failure'
         run: |
