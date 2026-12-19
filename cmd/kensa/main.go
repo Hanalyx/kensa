@@ -1784,8 +1784,8 @@ Exit codes:
   0  every rule passed, was fixed, or failed with the host left unchanged
   1  a rule's rollback failed or Kensa could not confirm the host was
      restored (each such rule is named on stderr); a rule was refused
-     because the host is held; or a runtime error. The result on stdout
-     is still complete.
+     because the host is held; or a runtime error. When a result is
+     printed on stdout, it is complete.
   2  usage error
 
 Examples:

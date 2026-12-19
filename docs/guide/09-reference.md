@@ -71,7 +71,7 @@ has retained deadman work from an earlier transaction, or another
 unfinished transaction; each refused rule is printed to stderr with the
 command that finishes it.
 
-In every case the result on stdout is still complete. Rules that failed or
+When a result is printed on stdout, it is complete. Rules that failed or
 errored with the host left unchanged still exit `0`.
 
 `rollback --txn` uses exit `1` when the rollback is incomplete or only

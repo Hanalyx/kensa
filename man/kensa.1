@@ -197,8 +197,8 @@ Exit codes:
   0  every rule passed, was fixed, or failed with the host left unchanged
   1  a rule's rollback failed or Kensa could not confirm the host was
      restored (each such rule is named on stderr); a rule was refused
-     because the host is held; or a runtime error. The result on stdout
-     is still complete.
+     because the host is held; or a runtime error. When a result is
+     printed on stdout, it is complete.
   2  usage error
 
 Examples:
@@ -740,8 +740,8 @@ found, host unreachable, signature verification failed, partial-
 success multi-txn rollback, etc.).
 .B kensa remediate
 also exits 1 when a rule's rollback failed or Kensa could not
-confirm the host was restored; its result on stdout is still
-complete.
+confirm the host was restored. When a result is printed on stdout,
+it is complete.
 .TP
 .B 2
 Usage error: invalid invocation (bad flag, unknown subcommand,

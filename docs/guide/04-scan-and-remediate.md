@@ -576,13 +576,16 @@ A scan that completes but finds failing rules still exits `0`; the
 failures are in the result, not the exit status. Read the result
 document (or the rows) for the compliance verdict.
 
-`remediate` is the same, with one exception. When a rule is refused
-because the host still has deadman work retained from an earlier
-transaction, or another transaction there is unfinished, `remediate`
-prints each refused rule to stderr, with the retained timers or the
-unfinished transaction and the command that finishes it, and exits `1`
-("could not proceed"). The result document on stdout is still complete
-and valid in every output format. A host holds one unfinished transaction
+`remediate` exits `0` when every rule passed, was fixed, or failed with
+the host left unchanged. It exits `1` in two cases. The first is a rule
+whose rollback failed, or whose restore Kensa could not confirm; each
+such rule is named on stderr, and the host may differ from its state
+before the run. The second is a rule refused because the host still has
+deadman work retained from an earlier transaction, or another
+transaction there is unfinished: `remediate` prints each refused rule to
+stderr, with the retained timers or the unfinished transaction and the
+command that finishes it ("could not proceed"). When a result document
+is printed, it is complete and valid in every output format. A host holds one unfinished transaction
 at a time, apart from a gate clearance on a replacement machine: after an interruption, or a run or recovery whose own rollback
 left a step to restore, run the command the refusal names, then
 remediate again. See
