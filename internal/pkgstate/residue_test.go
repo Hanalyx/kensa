@@ -303,9 +303,9 @@ func TestPresentRollbackNamesThePathsLeft(t *testing.T) {
 			}
 		})
 		for _, c := range []struct {
-			name   string
-			break_ func(m *pkgstatetest.Model)
-			want   string
+			name       string
+			breakModel func(m *pkgstatetest.Model)
+			want       string
 		}{
 			{"no repository offers the build any more", func(m *pkgstatetest.Model) { m.Unoffered = map[string]bool{"aide": true} }, "the repositories no longer offer"},
 			{"the archives list no file", func(m *pkgstatetest.Model) { m.ArchiveNoFiles = true }, "the packages' archives listed no files"},
@@ -315,7 +315,7 @@ func TestPresentRollbackNamesThePathsLeft(t *testing.T) {
 				if run.res.Status != api.StatusRollbackFailed {
 					t.Fatalf("status %s", run.res.Status)
 				}
-				c.break_(run.model.Model)
+				c.breakModel(run.model.Model)
 				again := run.rollbackAgain(t)
 				if again.Success {
 					t.Fatalf("the rollback run again succeeded with /var/lib/aide still on disk: %+v", again)
