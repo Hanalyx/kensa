@@ -51,8 +51,8 @@ func TestApplyEnsure_AppendsArgWhenMissing(t *testing.T) {
 	if !res.Success {
 		t.Errorf("Success=false: %s", res.Detail)
 	}
-	if !anyRunContains(tp.Runs, "sed -i.bak", "remember=5") {
-		t.Errorf("expected a sed append of the arg; runs=%v", tp.Runs)
+	if !anyRunContains(tp.Runs, "sed -i '", "remember=5") {
+		t.Errorf("expected a sed -i append of the arg with no backup suffix; runs=%v", tp.Runs)
 	}
 }
 
@@ -76,7 +76,7 @@ func TestApplyEnsure_NoOpWhenPresent(t *testing.T) {
 	if !res.Success {
 		t.Errorf("Success=false: %s", res.Detail)
 	}
-	if anyRunContains(tp.Runs, "sed -i.bak") {
+	if anyRunContains(tp.Runs, "sed -i") {
 		t.Errorf("expected no file edit on no-op; runs=%v", tp.Runs)
 	}
 }
@@ -165,8 +165,11 @@ func TestRollback_RestoresCapturedLines(t *testing.T) {
 	if !res.Success {
 		t.Errorf("Success=false: %s", res.Detail)
 	}
-	if !anyRunContains(tp.Runs, "sed -i.bak", "5s/.*/") {
-		t.Errorf("expected a sed line-restore; runs=%v", tp.Runs)
+	if !anyRunContains(tp.Runs, "sed -i '5s/.*/") {
+		t.Errorf("expected a sed -i line-restore with no backup suffix; runs=%v", tp.Runs)
+	}
+	if anyRunContains(tp.Runs, ".bak") {
+		t.Errorf("legacy rollback must not name a .bak file; runs=%v", tp.Runs)
 	}
 }
 

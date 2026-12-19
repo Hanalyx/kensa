@@ -74,8 +74,6 @@ type recheckCase struct {
 	// restored: the files must be byte-identical afterwards. False for a
 	// rule the engine cannot reverse (non-capturable).
 	restored bool
-	// agentOnly: the case runs over the agent transport only.
-	agentOnly bool
 }
 
 func recheckCases() []recheckCase {
@@ -312,13 +310,13 @@ implementations:
 			restored: true,
 		},
 		{
-			name:      "pam_module_arg/arg-not-effective",
-			armed:     true,
-			agentOnly: true,
+			// No kensa-recheck.bak exists before, and none may exist after.
+			name:  "pam_module_arg/arg-not-effective",
+			armed: true,
 			setup: func(t *testing.T) {
 				mustWrite(t, "/etc/pam.d/kensa-recheck", "auth       sufficient   pam_unix.so try_first_pass nullok\npassword   sufficient   pam_unix.so sha512 shadow nullok remember=5 use_authtok\n", 0o644)
 			},
-			paths: []string{"/etc/pam.d/kensa-recheck"},
+			paths: []string{"/etc/pam.d/kensa-recheck", "/etc/pam.d/kensa-recheck.bak"},
 			ruleYAML: `
 id: recheck-pam-arg
 title: remember removed from one line, still present on another
@@ -348,9 +346,8 @@ implementations:
 		{
 			// The same rule on a host that already keeps an operator's
 			// kensa-recheck.bak beside the PAM file.
-			name:      "pam_module_arg/existing-bak-beside-file",
-			armed:     true,
-			agentOnly: true,
+			name:  "pam_module_arg/existing-bak-beside-file",
+			armed: true,
 			setup: func(t *testing.T) {
 				mustWrite(t, "/etc/pam.d/kensa-recheck", "auth       sufficient   pam_unix.so try_first_pass nullok\npassword   sufficient   pam_unix.so sha512 shadow nullok remember=5 use_authtok\n", 0o644)
 				mustWrite(t, "/etc/pam.d/kensa-recheck.bak", "# operator's own backup, not Kensa's\n", 0o600)
@@ -376,6 +373,44 @@ implementations:
       module: pam_unix.so
       arg: "remember=[0-9]*"
       arg_regex: true
+      files:
+        - /etc/pam.d/kensa-recheck
+`,
+			want:     api.StatusRolledBack,
+			restored: true,
+		},
+		{
+			// A PAM file with a non-default mode and group, and an operator's
+			// .bak, under an ensure that appends an arg the check does not want.
+			name:  "pam_module_arg/ensure-mode-owner-kept",
+			armed: true,
+			setup: func(t *testing.T) {
+				mustWrite(t, "/etc/pam.d/kensa-recheck", "auth       required     pam_faillock.so preauth\npassword   sufficient   pam_unix.so shadow\n", 0o640)
+				mustChown(t, "/etc/pam.d/kensa-recheck", 0, 4321)
+				mustWrite(t, "/etc/pam.d/kensa-recheck.bak", "# operator's own backup, not Kensa's\n", 0o600)
+				mustChown(t, "/etc/pam.d/kensa-recheck.bak", 1234, 4321)
+			},
+			paths: []string{"/etc/pam.d/kensa-recheck", "/etc/pam.d/kensa-recheck.bak"},
+			ruleYAML: `
+id: recheck-pam-arg-ensure
+title: sha512 appended, but the check wants yescrypt
+severity: medium
+transactional: true
+category: access-control
+implementations:
+  - default: true
+    check:
+      method: command
+      run: |
+        ` + observe("/etc/pam.d/kensa-recheck") + `
+        grep -q yescrypt /etc/pam.d/kensa-recheck
+      expected_exit: 0
+    remediation:
+      mechanism: pam_module_arg
+      action: ensure
+      module: pam_unix.so
+      arg: sha512
+      type: password
       files:
         - /etc/pam.d/kensa-recheck
 `,
@@ -527,9 +562,6 @@ func TestRecheckFailRollsBackInContainer(t *testing.T) {
 	for _, mode := range []string{"agent", "shell"} {
 		for _, c := range recheckCases() {
 			c := c
-			if c.agentOnly && mode != "agent" {
-				continue
-			}
 			t.Run(mode+"/"+c.name, func(t *testing.T) {
 				runRecheckCase(t, mode, c)
 			})

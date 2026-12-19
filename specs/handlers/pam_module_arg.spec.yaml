@@ -1,6 +1,6 @@
 spec:
     id: handler-pam-module-arg
-    version: 0.5.1
+    version: 0.6.0
     status: draft
     tier: 1
     context:
@@ -8,8 +8,8 @@ spec:
         feature: handler-pam-module-arg
         description: |
             The pam_module_arg handler ensures or removes an argument on a
-            PAM module line across one or more /etc/pam.d files, using sed
-            with an on-host .bak backup. PAM changes can affect
+            PAM module line across one or more /etc/pam.d files. It writes no
+            backup file beside a PAM file. PAM changes can affect
             authentication and are flagged for control-channel review
             before production use.
         related_specs:
@@ -24,7 +24,7 @@ spec:
                 - Edit PAM module lines in each params.files entry
                 - ensure (append arg if missing) and remove (strip arg)
                 - capture of the affected lines per file
-                - rollback restoring the captured lines (or the .bak copy)
+                - rollback restoring the captured content (or a legacy pre-state's captured lines)
             excludes:
                 - adding or removing whole module lines (use pam_module_configure)
     constraints:
@@ -47,16 +47,15 @@ spec:
               existence before Apply edits it (keyed by path), so rollback can
               restore the file byte-perfect across either transport. Legacy
               grep-snapshot pre-states (files_snapshot) MUST remain
-              rollback-compatible.
+              rollback-compatible where they carry the lines to restore (C-13).
           type: security
           enforcement: error
         - id: C-04
           description: |
               Rollback MUST restore each file to its captured prior content
               verbatim (removing a file that was absent at capture). For a
-              legacy snapshot pre-state it MUST fall back to the prior
-              line-restore (with the on-host .bak copy when no lines were
-              captured for a file).
+              legacy snapshot pre-state it MUST fall back to the
+              line-restore, which writes no backup file (C-12, C-13).
           type: security
           enforcement: error
         - id: C-05
@@ -85,12 +84,12 @@ spec:
               unchanged file is not rewritten. Rollback MUST restore through
               the funnel. CapturedFootprint MUST declare every captured PAM
               file (from files_content, or files_snapshot for a legacy
-              pre-state). The direct-SSH sed -i.bak fallback is preserved.
+              pre-state). The direct-SSH path edits with sed -i (C-12).
           type: security
           enforcement: error
         - id: C-08
           description: |
-              The direct-SSH path edits each file with sed -i.bak, which replaces a
+              The direct-SSH path edits each file with sed -i, which replaces a
               symbolic link (an authselect-managed PAM file) with a regular file.
               Its Capture, Apply and Rollback MUST refuse a target that is a symbolic link, and a symbolic link among
               its parents that fails the parent rule (file_permissions C-09). Capture checks every
@@ -103,7 +102,7 @@ spec:
 
         - id: C-09
           description: |
-              On the direct-SSH path sed -i.bak gives the file a new inode, which splits a hard link and drops
+              On the direct-SSH path sed -i gives the file a new inode, which splits a hard link and drops
               extended attributes other than security.selinux. Capture and Apply MUST
               refuse an existing regular file with more than one hard link or any
               other extended attribute, and MUST refuse when getfattr, python3 and
@@ -128,6 +127,30 @@ spec:
               cannot leave earlier files restored behind a plain failure.
           type: security
           enforcement: error
+        - id: C-12
+          description: |
+              No path of the handler creates, writes, reads, restores or removes
+              a backup file beside a PAM file; <file>.bak may be an operator's
+              own. The direct-SSH Apply and the legacy line-restore edit with
+              sed -i and no backup suffix: GNU sed writes a temporary file in
+              the same directory, gives it the file's mode and owner (sed
+              runs as root under Kensa), and
+              renames it over the file. Rollback restores only from the
+              captured pre-state.
+          type: security
+          enforcement: error
+          evidence_required: true
+        - id: C-13
+          description: |
+              Rollback of a legacy files_snapshot pre-state (written by versions
+              before v0.6.0) MUST refuse before any command runs when any file's
+              entry is not a string, is empty, or holds a line that is not a
+              grep -n line with a line number of 1 or more. Those versions
+              copied <file>.bak over a file with no recorded lines; that copy
+              was never captured and cannot be told from an operator's own file.
+          type: security
+          enforcement: error
+          evidence_required: true
 
     acceptance_criteria:
         - id: AC-01
@@ -192,6 +215,52 @@ spec:
               the first file keeps its applied content and the link's target is not
               written.
           references_constraints: [C-11]
+          priority: critical
+        - id: AC-12
+          description: |
+              Over a real shell on the direct-SSH path and in agent mode, for
+              ensure, literal remove and regex remove, Capture, Apply and
+              Rollback over two PAM files leave an operator's <file>.bak
+              byte-identical with mode 0600, create no entry in the directory,
+              keep the PAM file's mode 0640, and restore the directory exactly.
+          inputs:
+              fixture: |
+                  A temporary directory with a-system-auth (mode 0640) and its
+                  a-system-auth.bak (operator content, mode 0600), and
+                  b-password-auth (mode 0644) with no .bak; each action over both files.
+          expected_output:
+              assertions: |
+                  Apply changes a-system-auth; the directory lists the same
+                  three entries after Apply; a-system-auth.bak keeps its bytes
+                  and mode 0600; a-system-auth keeps mode 0640; after Rollback
+                  every entry's name, mode and SHA-256 match the baseline.
+          references_constraints: [C-12]
+          priority: critical
+        - id: AC-13
+          description: |
+              A legacy files_snapshot pre-state whose entry for some file is
+              empty, whitespace or a non-string, or holds any line that is
+              unnumbered, a range address or line 0, wherever it appears in
+              the entry, or an indented line after the entry's first, is
+              refused before any command runs. Over a real shell a
+              refused rollback leaves the file and its operator .bak unchanged,
+              and a well-formed legacy pre-state restores its line with sed -i
+              and leaves the operator .bak byte-identical with mode 0600.
+          inputs:
+              fixture: |
+                  Twelve malformed legacy pre-states run against a recording fake
+                  transport, six of them multi-line with the bad line second
+                  (range address, line 0, indented number), first (range address),
+                  in the middle (line 0) or fourth after a blank line (line 0);
+                  a temporary directory with an applied system-auth
+                  and an operator system-auth.bak (mode 0600) for the real-shell runs.
+          expected_output:
+              assertions: |
+                  Each malformed pre-state returns Success false with "before
+                  any restore" and the fake records zero commands; the refused
+                  real-shell run changes no entry; the well-formed run restores
+                  line 2, leaves system-auth.bak unchanged and adds no entry.
+          references_constraints: [C-04, C-13]
           priority: critical
 
     depends_on:
