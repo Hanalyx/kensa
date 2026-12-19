@@ -1,0 +1,34 @@
+# Pinned images for the check fixtures. Each target is the image plus the
+# packages below, installed once when the target image is built. Package
+# versions are not pinned: the runner prints them in its summary, and every
+# scan runs with no network.
+controller:
+  image: ubuntu@sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18 # ubuntu:24.04
+  packages: [openssh-client]
+el_packages: &el [openssh-server, audit, chrony, pam, authselect, shadow-utils, passwd, findutils, procps-ng, util-linux, kmod, systemd, telnet]
+ubuntu_packages: &ubuntu [openssh-server, auditd, chrony, libpam-modules, passwd, findutils, procps, util-linux, kmod, systemd, telnet]
+os:
+  - id: el8
+    family: el
+    image: rockylinux/rockylinux@sha256:e8a49c5403b687db05d4d67333fa45808fbe74f36e683cec7abb1f7d0f2338c6 # rockylinux/rockylinux:8
+    packages: *el
+  - id: el9
+    family: el
+    image: rockylinux/rockylinux@sha256:bb5755f96bec05ff26165e779ec843d7167544be9e50770508f307019a6d05c4 # rockylinux/rockylinux:9
+    packages: *el
+  - id: el10
+    family: el
+    image: rockylinux/rockylinux@sha256:d24beedc58f79b9e0e9289fedaa4fcbcbe692b1438883a86f177fd7c51053ca8 # rockylinux/rockylinux:10
+    packages: *el
+  - id: ubuntu-22.04
+    family: ubuntu
+    image: ubuntu@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f # ubuntu:22.04
+    packages: *ubuntu
+  - id: ubuntu-24.04
+    family: ubuntu
+    image: ubuntu@sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18 # ubuntu:24.04
+    packages: *ubuntu
+  - id: ubuntu-26.04
+    family: ubuntu
+    image: ubuntu@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd # ubuntu:26.04
+    packages: *ubuntu

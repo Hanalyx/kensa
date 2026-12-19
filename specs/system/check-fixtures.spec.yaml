@@ -1,0 +1,177 @@
+spec:
+    id: system-check-fixtures
+    version: 0.1.0
+    status: draft
+    tier: 2
+
+    context:
+        system: kensa
+        feature: system-check-fixtures
+        description: |
+            Checks read host state through the real SSH transport, and their
+            answers depend on the distribution's tools and on the scan
+            identity. A check that reports PASS or FAIL when it could not read
+            the file it judges is a false verdict. Unit tests use canned
+            transports and cannot show that. Until now the container fixtures
+            that show it were hand-run scripts kept outside the repository,
+            run only before a merge.
+
+    objective:
+        summary: |
+            One in-repository entry point runs the check fixtures, kept as
+            data, in containers on every supported OS. It scans as root and
+            as a non-root user, and a required CI check fails on any outcome
+            that differs from the expected one.
+        scope:
+            includes:
+                - cmd/kensa-fixtures and the check-fixtures make target
+                - the fixture data under testdata/check-fixtures
+                - the check-fixtures matrix job and its "Check fixtures" gate job in CI
+                - the internal/check config_value reader tests, run inside each image
+            excludes:
+                - adding the gate to the branch ruleset
+                - kernel-dependent states. The kernel module index and sysctl
+                  keys come from the runner's kernel, not the image, so their
+                  outcome would depend on the CI host.
+                - cases for check behavior that is not on main. A change that
+                  adds such behavior adds its cases as data in the same change.
+                - comparing two binaries; the job tests one candidate against
+                  fixed expectations
+
+    constraints:
+        - id: C-01
+          description: |
+              The fixtures MUST be data: images.yaml names each OS, its image
+              and its packages, and each case under cases/ names its rules,
+              the OS it applies to, a setup script run as root, and the
+              expected status (PASS, FAIL, ERROR or SKIP) of every rule for
+              each identity it scans as (root, kfx), with optional per-family
+              or per-OS values. Data that is incomplete or ambiguous MUST be
+              refused before anything runs.
+          type: technical
+          enforcement: error
+        - id: C-02
+          description: |
+              Every image, including the controller, MUST be pinned by digest.
+              Packages installed into the images are not pinned. This is a
+              stated deviation. They are installed once when the image is
+              built, the run reports their versions, and every case and scan
+              runs with no network.
+          type: security
+          enforcement: error
+        - id: C-03
+          description: |
+              Each case MUST run on a fresh target with no network. kensa
+              MUST run from a separate controller that shares only the
+              target's loopback, as root and as the non-root user kfx, with
+              a timeout on each scan.
+          type: technical
+          enforcement: error
+        - id: C-04
+          description: |
+              The run MUST fail on any of these:
+              - a status that differs from the expected one;
+              - a missing, duplicate or unexpected outcome;
+              - a non-zero kensa exit;
+              - an unparseable result;
+              - a failed setup or a scan timeout;
+              - sshd not ready within 30 seconds;
+              - a reader-test failure.
+              A failed image build MUST be reported as "infrastructure:
+              install failed", apart from verdicts, and only the build is
+              retried.
+          type: technical
+          enforcement: error
+        - id: C-05
+          description: |
+              Every supported OS MUST have at least one case scanned as root,
+              and at least one case where a non-root scan must report ERROR.
+              The config_value reader tests MUST run inside each image as
+              root and as uid 65534. The non-root run MUST pass the real
+              denied-read test, not skip it.
+          type: technical
+          enforcement: error
+        - id: C-06
+          description: |
+              CI MUST run the fixtures in a matrix job over every OS in
+              images.yaml, with fail-fast off and a timeout of at most 30
+              minutes. It MUST NOT use secrets or widen permissions, and it
+              MUST check out with persist-credentials false. A gate job named
+              "Check fixtures" MUST always run and MUST fail unless the
+              matrix result is success. The workflow MUST have no paths
+              filter.
+          type: security
+          enforcement: error
+
+    acceptance_criteria:
+        - id: AC-01
+          description: |
+              The shipped data loads. Each kind of defect is refused with an
+              error that names it: an image by tag, an unknown status, a
+              missing or unscanned expectation, an OS left without an
+              expectation, an unknown selector, user or OS, a rule path
+              outside the repository, a rule listed twice, a duplicate case,
+              an empty setup, and an OS with no case.
+          inputs:
+              data: testdata/check-fixtures as shipped, and a valid sample with one defect at a time
+          expected_output:
+              shipped: loads with six OS
+              each_defect: an error containing the defect's name
+          references_constraints: [C-01, C-02]
+          priority: critical
+        - id: AC-02
+          description: |
+              The matcher marks a cell as a mismatch when its status differs,
+              when a rule has no outcome or more than one, and when an
+              outcome names an unexpected rule. Statuses compare without
+              regard to case. A result with no Outcomes is refused. A run
+              with a mismatch, a failed step, or no compared outcome does not
+              pass.
+          inputs:
+              expected: {a: PASS, b: ERROR}
+              observed: [all match, a FAIL, b missing, a twice, extra c]
+          expected_output:
+              mismatches: [none, a=FAIL, b=(missing), a=(2 outcomes), c=PASS]
+          references_constraints: [C-04]
+          priority: critical
+        - id: AC-03
+          description: |
+              Every OS in images.yaml has a case scanned as root and a case
+              where kfx must see ERROR. The runner runs each setup with
+              sh -e, starts targets with no network, scans as each identity,
+              and runs the reader tests as uid 0 and 65534. The non-root run
+              requires TestConfigValueDeniedSourcesReal to pass.
+          inputs:
+              data: testdata/check-fixtures
+              runner: cmd/kensa-fixtures/run.go
+          expected_output:
+              per_os: at least one root case and one kfx ERROR case
+          references_constraints: [C-03, C-05]
+          priority: high
+        - id: AC-04
+          description: |
+              ci.yml's workflow permissions are contents: read only. The
+              pull_request and push triggers have no paths filter. The
+              check-fixtures job:
+              - has a matrix equal to the images.yaml OS list, with
+                fail-fast false;
+              - has timeout-minutes between 1 and 30;
+              - does not widen permissions;
+              - checks out with persist-credentials false;
+              - reads no secret or token;
+              - runs make check-fixtures OS=${{ matrix.os }}.
+              The job named "Check fixtures":
+              - needs check-fixtures;
+              - runs if always();
+              - has timeout-minutes at most 5;
+              - tests the needs result equals success.
+              The make target builds, then runs cmd/kensa-fixtures.
+          inputs:
+              files: [.github/workflows/ci.yml, Makefile, testdata/check-fixtures/images.yaml]
+          expected_output:
+              matrix: [el8, el9, el10, ubuntu-22.04, ubuntu-24.04, ubuntu-26.04]
+              gate: test "$RESULT" = success with RESULT from needs.check-fixtures.result
+          references_constraints: [C-06]
+          priority: high
+
+    tags: [ci, checks, containers, fixtures, tier-2]
