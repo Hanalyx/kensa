@@ -42,6 +42,9 @@ func TestValidateConfigValuePrecedence(t *testing.T) {
 		"canonical_delimiter without all":   {"match": "last", "canonical_delimiter": " "},
 		"match all with empty expected":     {"match": "all", "canonical_delimiter": " ", "expected": ""},
 		"section holding ]":                 {"section": "ma]in"},
+		"key holding a newline":             {"key": "minlen\nretry"},
+		"key holding a tab":                 {"key": "min\tlen"},
+		"base_nonregular outside its set":   {"base_nonregular": "ignore"},
 	}
 	for name, extra := range invalid {
 		t.Run("check-config-value-precedence/AC-01/"+name, func(t *testing.T) {

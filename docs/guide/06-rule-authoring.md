@@ -145,7 +145,9 @@ Each implementation has a `check` and a `remediation`:
   file disagree on which line wins. It requires `canonical_delimiter` (`" "`
   or `=`). It fails when any matching line doesn't meet the expected value,
   and passes only when the base file also holds a compliant line with the
-  key in exact case, that separator, and no `#`. A check that declares none of them reads the
+  key in exact case, that separator, and no `#`. `base_nonregular: skip`
+  skips a directory or dangling link in place of the base file and still
+  reads the drop-ins; by default it gives ERROR. A check that declares none of them reads the
   first match in one file. A file the scan can't read gives ERROR, not FAIL.
   Since v0.14.0, `audit_rule_exists`
   checks that a loaded rule covers the line, not the `-k` key label, and

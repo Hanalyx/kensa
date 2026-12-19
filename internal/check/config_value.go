@@ -36,6 +36,7 @@ var configValueEnums = map[string][]string{
 	"delimiter":           {"=", " ", ":"},
 	"dropin_suffix":       {".conf", ".defs"},
 	"canonical_delimiter": {" ", "="},
+	"base_nonregular":     {"error", "skip"},
 }
 
 // configValueSpec is a validated config_value definition.
@@ -51,6 +52,7 @@ type configValueSpec struct {
 	matchLast           bool
 	matchAll            bool
 	canonicalDelim      string
+	baseSkip            bool
 	dropinSuffix        string
 	insensitive         bool
 	section             string
@@ -89,6 +91,11 @@ func ConfigValueParamProblems(params api.Params) []string {
 		if !valueAllowed(configValueEnums[name], v) {
 			problems = append(problems, fmt.Sprintf("param '%s' value %q is not in the allowed set %v", name, v, configValueEnums[name]))
 		}
+	}
+	// grep -e splits a pattern at a newline, so a key holding one would
+	// become two patterns; refuse every control character in the key.
+	if key, ok := params["key"].(string); ok && strings.ContainsFunc(key, isControlByte) {
+		problems = append(problems, fmt.Sprintf("param 'key' value %q holds a control character", key))
 	}
 	if sec, ok := str("section"); ok {
 		if sec == "" || strings.ContainsAny(sec, "]\n\r") {
@@ -133,6 +140,10 @@ func ConfigValueParamProblems(params api.Params) []string {
 	}
 	return problems
 }
+
+// isControlByte reports a byte below 0x20 or 0x7f, the set kv_safe refuses
+// in names under LC_ALL=C.
+func isControlByte(r rune) bool { return r < 0x20 || r == 0x7f }
 
 func valueAllowed(set []string, v string) bool {
 	for _, s := range set {
@@ -183,6 +194,7 @@ func parseConfigValueSpec(params api.Params) (*configValueSpec, error) {
 		matchLast:      optionalStringParam(params, "match", "first") == "last",
 		matchAll:       optionalStringParam(params, "match", "first") == "all",
 		canonicalDelim: optionalStringParam(params, "canonical_delimiter", ""),
+		baseSkip:       optionalStringParam(params, "base_nonregular", "error") == "skip",
 		dropinSuffix:   optionalStringParam(params, "dropin_suffix", ".conf"),
 		insensitive:    optionalStringParam(params, "key_case", "sensitive") == "insensitive",
 		section:        optionalStringParam(params, "section", ""),
@@ -233,9 +245,9 @@ func (s *configValueSpec) keyPattern() string {
 //	!F path  drop-in or scanned file opened; its matching lines follow
 //	!O path  directory listed
 //	!A path  absent, including when an ancestor is a file, not a directory
-//	!S path  drop-in entry skipped: not a regular file
+//	!S path  drop-in entry skipped: a directory or a dangling symbolic link
 //	!D path  denied: the scan can't read it or search its directory
-//	!E path  failed: the path itself has the wrong type, or grep could not read it
+//	!E path  failed: wrong type (a FIFO, socket or device drop-in too), or grep could not read it
 //	!C       a source name holds a control character; nothing was read
 //	!Z       end of output
 //
@@ -279,8 +291,30 @@ else kv_absent "$1"; fi
 	kvFuncEntry = `kv_entry() {
 kv_safe "$1" || return 0
 if [ -f "$1" ]; then kv_read "$1" F
-elif [ -e "$1" ] || [ -L "$1" ]; then printf '!S %s\n' "$1"
+elif [ -d "$1" ]; then printf '!S %s\n' "$1"
+elif [ -e "$1" ]; then printf '!E %s\n' "$1"
+elif [ -L "$1" ]; then kv_dangling "$1"
 fi
+}
+`
+	// kvFuncDangling handles a link test -e can't follow. As root that means
+	// the target doesn't exist, so the link is skipped as the program skips
+	// it. As another user the target may only be out of the scan's reach
+	// while the program, running as root, reads it, so it is a denied read.
+	kvFuncDangling = `kv_dangling() {
+if [ "$(id -u)" = 0 ]; then printf '!S %s\n' "$1"; else printf '!D %s\n' "$1"; fi
+}
+`
+	// kvFuncFileSkip is kv_file for base_nonregular skip: a directory or a
+	// dangling link in place of the base file is skipped, as libpwquality
+	// skips it and still applies the drop-ins.
+	kvFuncFileSkip = `kv_file() {
+kv_safe "$1" || return 0
+if [ -f "$1" ]; then kv_read "$1" B
+elif [ -d "$1" ]; then printf '!S %s\n' "$1"
+elif [ -e "$1" ]; then printf '!E %s\n' "$1"
+elif [ -L "$1" ]; then kv_dangling "$1"
+else kv_absent "$1"; fi
 }
 `
 	kvFuncDropins = `kv_dropins() {
@@ -326,14 +360,18 @@ func (s *configValueSpec) readerCommand() string {
 	} else {
 		b.WriteString("kv_i=\n")
 	}
-	b.WriteString(kvFuncSafe + kvFuncAbsent + kvFuncRead)
+	b.WriteString(kvFuncSafe + kvFuncAbsent + kvFuncRead + kvFuncDangling)
+	file := kvFuncFile
+	if s.baseSkip {
+		file = kvFuncFileSkip
+	}
 	switch {
 	case s.scanPattern != "":
 		b.WriteString(kvFuncEntry + kvFuncScan)
 	case s.dropinDir != "":
-		b.WriteString(kvFuncFile + kvFuncEntry + s.dropinsFunc())
+		b.WriteString(file + kvFuncEntry + s.dropinsFunc())
 	default:
-		b.WriteString(kvFuncFile)
+		b.WriteString(file)
 	}
 	switch {
 	case s.scanPattern != "":
@@ -471,7 +509,15 @@ func (s *configValueSpec) value(line string) (string, bool) {
 			got := strings.TrimSpace(rest)
 			return got, got != ""
 		}
-		t := strings.TrimLeft(rest, " \t")
+		// With delimiter_alternative whitespace, the separator is any
+		// isspace byte, as libpwquality and pam_faillock read it (a vertical
+		// tab or form feed too). With none, only spaces and tabs may surround
+		// the delimiter; auditd and dnf reject or ignore a line with another.
+		pad := " \t"
+		if s.delimAlt == "whitespace" {
+			pad = " \t\r\v\f"
+		}
+		t := strings.TrimLeft(rest, pad)
 		switch {
 		case strings.HasPrefix(t, s.delimiter):
 			t = t[len(s.delimiter):]

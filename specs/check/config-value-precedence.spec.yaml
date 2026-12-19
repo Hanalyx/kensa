@@ -71,6 +71,11 @@ spec:
                 orders it. It is for a file whose readers disagree on which
                 line wins. It is required with dropin_dir. Without
                 dropin_dir it defaults to first.
+              - base_nonregular: error or skip. Default: error. With skip,
+                a directory or a dangling symbolic link in place of the base
+                file is skipped and the drop-ins still apply, as
+                libpwquality does. Any other non-regular base gives ERROR
+                either way.
               - canonical_delimiter: " " or "=". It says the separator of a
                 canonical line under match all (C-12). It is required with
                 match all and not allowed with any other match. match all
@@ -92,8 +97,10 @@ spec:
               A value outside these sets, read_order or dropin_suffix
               without dropin_dir, match all without canonical_delimiter or
               without expected, canonical_delimiter without match all,
-              dropin_dir without read_order or match, or scan_pattern
-              together with dropin_dir makes the definition invalid. The
+              dropin_dir without read_order or match, scan_pattern
+              together with dropin_dir, or a key holding a control
+              character (grep would split the pattern at a newline) makes
+              the definition invalid. The
               rule validator rejects it at load, and the check reports ERROR
               at scan time without running a command.
           type: technical
@@ -107,9 +114,15 @@ spec:
               hidden names included, as libpwquality's filter_conf selects
               them. With ".defs", it holds every entry whose name ends in
               ".defs", hidden names included. The check reads them in byte order of their
-              names (strcmp). An entry that is not a regular file, such as
-              a subdirectory or a dangling symbolic link, is skipped, as
-              libpwquality skips it. The check reads the drop-in files and
+              names (strcmp). A subdirectory is skipped, as libpwquality
+              skips it. A symbolic link that test -e can't follow is skipped
+              only when the scan runs as root, where that means the target
+              doesn't exist; as another user the target may only be out of
+              the scan's reach while the program, running as root, reads
+              it, so the read is denied (ERROR). Any other entry that is not
+              a regular file (a FIFO, a socket, a device, or a link to one)
+              gives ERROR: libpwquality opens it, and blocks on a FIFO,
+              while the check can't read it as a file. The check reads the drop-in files and
               the base file in the declared read_order. It selects the
               first or last matching line over all of them, or with match
               all judges every matching line.
@@ -183,7 +196,12 @@ spec:
               is libpwquality's precedence (settings.c
               pwquality_read_config and read_config_file, libpwquality
               1.4.4 and 1.4.5), confirmed with pwscore on EL8, EL9, EL10,
-              Ubuntu 22.04 and Ubuntu 24.04. Later upstream sources also
+              Ubuntu 22.04 and Ubuntu 24.04, and on Ubuntu 26.04 by the
+              review panel. They also declare base_nonregular skip:
+              libpwquality skips a pwquality.conf that is a directory or a
+              dangling link and still applies the drop-ins, blocks on one
+              that is a FIFO, and takes a vertical tab or form feed as a
+              separator; measured with pwscore on all six. Later upstream sources also
               merge a vendor default .d directory by name. The libraries
               shipped on those five systems name only
               /etc/security/pwquality.conf and its .d directory, so this
@@ -202,8 +220,10 @@ spec:
               value (auditd-config.c load_config and kw_lookup). auditd needs
               "=" between key and value and rejects a colon. It treats "#"
               as a comment only at the start of a line, so the rules declare
-              no inline_comment. Confirmed by starting auditd -f on EL8, EL9,
-              EL10, Ubuntu 22.04 and Ubuntu 24.04.
+              no inline_comment. A vertical tab or form feed around "="
+              makes auditd stop parsing; the check can't parse such a line
+              and fails. Confirmed by starting auditd -f on EL8, EL9, EL10,
+              Ubuntu 22.04, Ubuntu 24.04 and Ubuntu 26.04.
           type: business
           enforcement: error
           evidence_required: true
@@ -216,8 +236,10 @@ spec:
               line, ends the key at "=" or whitespace, compares keys with
               strcmp, and lets each later line overwrite the earlier value
               (faillock_config.c read_config_file and set_conf_opt).
-              Confirmed through the pam_faillock module on EL8, EL9, EL10,
-              Ubuntu 22.04 and Ubuntu 24.04. Module arguments that override
+              Whitespace is any isspace byte, a vertical tab or form feed
+              too. A colon after the key does not separate it, so pam_faillock
+              ignores "deny: 3". Confirmed through the pam_faillock module on
+              EL8, EL9, EL10, Ubuntu 22.04, Ubuntu 24.04 and Ubuntu 26.04. Module arguments that override
               the file are not in this spec.
           type: business
           enforcement: error
@@ -231,8 +253,10 @@ spec:
               different section. It takes the last value of a key and
               matches keys case-sensitively. A colon delimiter makes dnf
               reject the whole file. dnf does not strip inline comments, so
-              "gpgcheck=1 # note" is not true. Confirmed through the dnf
-              Python API on EL8, EL9 and EL10.
+              "gpgcheck=1 # note" is not true. dnf ignores a line with a
+              vertical tab or form feed around "="; the check can't parse
+              it and fails. Confirmed through the dnf Python API on EL8, EL9
+              and EL10.
           type: business
           enforcement: error
           evidence_required: true
@@ -246,9 +270,10 @@ spec:
               files at its own position in the file. config_value can't
               follow that, so the rule fails when /etc/chrony.conf has
               either directive. chronyd rejects a port line with a trailing
-              comment, so the rule declares no inline_comment. Confirmed
-              with chronyd -d -x on EL8, EL9, EL10, Ubuntu 22.04 and Ubuntu
-              24.04.
+              comment, so the rule declares no inline_comment. chronyd takes
+              a vertical tab or form feed as a separator, as the check does.
+              Confirmed with chronyd -d -x on EL8, EL9, EL10, Ubuntu 22.04,
+              Ubuntu 24.04 and Ubuntu 26.04.
           type: business
           enforcement: error
           evidence_required: true
@@ -279,6 +304,8 @@ spec:
               setup), or is not canonical ("umask 077", "UMASK=077",
               "UMASK 077 # x"), fails although some reader there applies the
               value.
+              Neither shadow nor PAM takes a vertical tab or form feed as a
+              separator, so such a line is never canonical.
               No reader on these systems read /usr/etc/login.defs, so this
               spec does not model it. Confirmed with useradd and chage
               (shadow) and pam_umask under runuser (PAM) on EL8, EL9, EL10,
@@ -332,6 +359,9 @@ spec:
                   - {match: last, canonical_delimiter: " "}
                   - {match: all, canonical_delimiter: " ", expected: ""}
                   - {section: "ma]in"}
+                  - {key: "minlen\nretry"}
+                  - {key: "min\tlen"}
+                  - {base_nonregular: ignore}
           expected_output:
               validator: one error per definition
               status: error
@@ -450,8 +480,11 @@ spec:
         - id: AC-09
           description: |
               The drop-in directory holds names ending in ".conf", hidden
-              names included. Other names, subdirectories and dangling links
-              are skipped.
+              names included. Other names and subdirectories are skipped. A
+              dangling link is skipped when the scan runs as root and gives
+              ERROR otherwise, as does a link into a directory the scan
+              can't search. A FIFO, a socket, or a link to a FIFO named
+              *.conf gives ERROR.
           references_constraints: [C-02]
           priority: high
           inputs:
@@ -459,9 +492,14 @@ spec:
               cases:
                   - {base: "", dropins: {cis.conf.rpmsave: "minlen = 14"}}
                   - {base: "", dropins: {-a.conf: "minlen = 14", .b.conf: "minlen = 8"}}
-                  - {base: "", dropins: {50.conf: "minlen = 14", 60.conf: "a subdirectory", 70.conf: "a dangling symbolic link"}}
+                  - {base: "", dropins: {50.conf: "minlen = 14", 60.conf: "a subdirectory"}}
+                  - {base: "", dropins: {50.conf: "minlen = 14", 70.conf: "a dangling symbolic link"}}
+                  - {base: "minlen = 14", dropins: {90.conf: "a link to minlen = 8 in an unsearchable directory"}}
+                  - {base: "", dropins: {50.conf: "minlen = 14", 90-f.conf: "a FIFO"}}
+                  - {base: "", dropins: {50.conf: "minlen = 14", 90-s.conf: "a socket"}}
+                  - {base: "", dropins: {50.conf: "minlen = 14", 90-l.conf: "a link to a FIFO"}}
           expected_output:
-              statuses_in_order: [fail, fail, pass]
+              statuses_in_order: [fail, fail, pass, "pass as root, else error", "pass as root, else error", error, error, error]
 
         - id: AC-10
           description: |
@@ -628,14 +666,19 @@ spec:
         - id: AC-20
           description: |
               Every config_value check on /etc/security/faillock.conf
-              declares pam_faillock's precedence.
+              declares pam_faillock's precedence. pam_faillock ignores a
+              line whose key is followed by a colon ("deny: 3"), so each
+              such check with a value fails on a file whose only line for
+              its key is in that form, and passes on "key = 3".
           references_constraints: [C-08]
           priority: critical
           inputs:
               corpus: every rule under rules/
+              lines: ["<key> = 3", "<key>: 3"]
           expected_output:
               faillock_conf_checks_with_declared_precedence: every config_value check whose path is /etc/security/faillock.conf
               minimum_checks: 7
+              colon_line: fail on every check with a value (at least 5), "<key> = 3" passes
 
         - id: AC-21
           description: |
@@ -728,5 +771,47 @@ spec:
           expected_output:
               login_defs_rules_with_the_c11_check: every rule with a config_value check whose path is /etc/login.defs
               minimum_rules: 8
+
+        - id: AC-26
+          description: |
+              A vertical tab or form feed between key and value is a
+              separator with delimiter_alternative whitespace and with
+              delimiter " ", as libpwquality, pam_faillock and chronyd take
+              it. With delimiter_alternative none the line can't be parsed,
+              so it fails, as auditd rejects and dnf ignores it. A
+              login.defs line with one is never canonical.
+          references_constraints: [C-01, C-06, C-07, C-08, C-09, C-10, C-11]
+          priority: high
+          inputs:
+              cases:
+                  - {family: pwquality, line: "minlen<VT>15"}
+                  - {family: faillock, line: "deny<VT>3"}
+                  - {family: auditd, line: "freq<VT>=<VT>50"}
+                  - {family: dnf, line: "gpgcheck<VT>=<VT>1"}
+                  - {family: chrony, line: "port<VT>0"}
+                  - {family: login.defs, line: "UMASK<VT>077"}
+          expected_output:
+              statuses_in_order: [pass, pass, fail, fail, pass, fail]
+
+        - id: AC-27
+          description: |
+              With base_nonregular skip, a directory in place of the base
+              file is skipped and the drop-ins decide; a dangling link
+              there is skipped as root and gives ERROR otherwise; a FIFO or
+              socket there gives ERROR. With the default, any non-regular
+              base gives ERROR.
+          references_constraints: [C-01, C-06]
+          priority: high
+          inputs:
+              dropins: {50.conf: "minlen = 14"}
+              cases:
+                  - {base_nonregular: skip, base: a directory}
+                  - {base_nonregular: skip, base: a dangling link}
+                  - {base_nonregular: skip, base: a FIFO}
+                  - {base_nonregular: skip, base: a socket}
+                  - {base: a directory}
+                  - {base: a dangling link}
+          expected_output:
+              statuses_in_order: [pass, "pass as root, else error", error, error, error, error]
 
     tags: [check, config-value, precedence, fail-closed, tier-1]

@@ -82,6 +82,9 @@ func TestConfigValueBaseFirst(t *testing.T) {
 
 // TestConfigValueDropinEntries covers which drop-in directory entries are
 // read: names ending in ".conf", hidden names included, regular files only.
+// A subdirectory or a dangling link is skipped, as libpwquality skips it; a
+// FIFO, a socket, or a link to one gives ERROR, since libpwquality would
+// open it (and blocks on a FIFO) while the check can't read it.
 //
 // @spec check-config-value-precedence
 // @ac AC-09
@@ -94,7 +97,13 @@ func TestConfigValueDropinEntries(t *testing.T) {
 		{"a .rpmsave file is not read", map[string]string{"pwquality.conf.d/cis.conf.rpmsave": "minlen = 14"}, "fail"},
 		{"a hidden .conf file is read, in byte order", map[string]string{"pwquality.conf.d/-a.conf": "minlen = 14", "pwquality.conf.d/.b.conf": "minlen = 8"}, "fail"},
 		{"a name with .conf twice is not read", map[string]string{"pwquality.conf.d/10.conf": "minlen = 14", "pwquality.conf.d/x.conf.conf": "minlen = 8"}, "pass"},
-		{"a subdirectory and a dangling link are skipped", map[string]string{"pwquality.conf.d/50.conf": "minlen = 14", "pwquality.conf.d/60.conf": fxDir, "pwquality.conf.d/70.conf": fxDangling}, "pass"},
+		{"a subdirectory is skipped", map[string]string{"pwquality.conf.d/50.conf": "minlen = 14", "pwquality.conf.d/60.conf": fxDir}, "pass"},
+		// As root a dangling link is skipped; as another user it may point
+		// where only the scan can't reach, so it is a denied read.
+		{"a dangling link", map[string]string{"pwquality.conf.d/50.conf": "minlen = 14", "pwquality.conf.d/70.conf": fxDangling}, rootOr("pass", "error")},
+		{"a FIFO gives ERROR", map[string]string{"pwquality.conf.d/50.conf": "minlen = 14", "pwquality.conf.d/90-f.conf": fxFIFO}, "error"},
+		{"a socket gives ERROR", map[string]string{"pwquality.conf.d/50.conf": "minlen = 14", "pwquality.conf.d/90-s.conf": fxSocket}, "error"},
+		{"a link to a FIFO gives ERROR", map[string]string{"pwquality.conf.d/50.conf": "minlen = 14", "pwquality.conf.d/90-l.conf": fxToFIFO}, "error"},
 	}
 	for _, tc := range cases {
 		t.Run("check-config-value-precedence/AC-09/"+tc.name, func(t *testing.T) {
@@ -220,3 +229,11 @@ func (c *cannedTransport) Put(context.Context, string, string, os.FileMode) erro
 func (c *cannedTransport) Get(context.Context, string, string) error              { return nil }
 func (c *cannedTransport) ControlChannelSensitive() bool                          { return false }
 func (c *cannedTransport) Close() error                                           { return nil }
+
+// rootOr is the outcome a case wants when the test runs as root, or else.
+func rootOr(root, other string) string {
+	if os.Getuid() == 0 {
+		return root
+	}
+	return other
+}
