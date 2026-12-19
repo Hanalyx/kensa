@@ -28,6 +28,8 @@
 set -uo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=scripts/lib/container-target.sh
+. "$REPO/scripts/lib/container-target.sh"
 RULES="${1:-$REPO/rules}"
 EL="${EL:-9}"
 WORK="$(mktemp -d)"
@@ -62,49 +64,30 @@ CGO_ENABLED=0 go build -tags netgo -o "$WORK/kensa" ./cmd/kensa || exit 1
 say "generating ephemeral key"
 ssh-keygen -q -t ed25519 -N '' -f "$WORK/id" -C kensa-parity
 
-cat >"$WORK/Dockerfile" <<'EOF'
-ARG BASE
-FROM ${BASE}
-RUN dnf install -y openssh-server sudo >/dev/null 2>&1 && dnf clean all >/dev/null 2>&1
-RUN ssh-keygen -A && mkdir -p /root/.ssh && chmod 700 /root/.ssh
-COPY id.pub /root/.ssh/authorized_keys
-RUN chmod 600 /root/.ssh/authorized_keys
-EXPOSE 22
-CMD ["/usr/sbin/sshd", "-D", "-e"]
-EOF
-cp "$WORK/id.pub" "$WORK/id.pub.ctx" && mv "$WORK/id.pub.ctx" "$WORK/id.pub"
+ct_write_dockerfile "$WORK" dnf openssh-server sudo || exit 1
 
 for t in "${TARGETS[@]}"; do
   distro="${t%%:*}"; rest="${t#*:}"; port="${rest##*:}"; image="${rest%:*}"
   say "starting $distro ($image) on port $port"
   docker build -q --build-arg BASE="$image" -t "kensa-parity-el${EL}-$distro" \
-    -f "$WORK/Dockerfile" "$WORK" >/dev/null || { echo "build failed: $distro"; exit 1; }
+    -f "$WORK/Dockerfile.dnf" "$WORK" >/dev/null || { echo "build failed: $distro"; exit 1; }
   docker rm -f "kensa-parity-el${EL}-$distro" >/dev/null 2>&1
   docker run -d --name "kensa-parity-el${EL}-$distro" -p "127.0.0.1:$port:22" \
     "kensa-parity-el${EL}-$distro" >/dev/null || { echo "run failed: $distro"; exit 1; }
 done
 
 say "waiting for sshd"
-for i in $(seq 1 30); do
-  ready=1
-  for t in "${TARGETS[@]}"; do
-    port="${t##*:}"
-    ssh -q -o BatchMode=yes -o StrictHostKeyChecking=no \
-        -o UserKnownHostsFile=/dev/null -i "$WORK/id" -p "$port" \
-        root@127.0.0.1 true 2>/dev/null || ready=0
-  done
-  [ "$ready" = 1 ] && break
-  sleep 1
-done
+ports=()
+for t in "${TARGETS[@]}"; do ports+=("${t##*:}"); done
+ready=0
+ct_wait_ssh "$WORK/id" 30 "${ports[@]}" && ready=1
 [ "$ready" = 1 ] || { echo "sshd did not come up"; exit 1; }
 
 for t in "${TARGETS[@]}"; do
   distro="${t%%:*}"; port="${t##*:}"
   say "scanning $distro"
-  "$WORK/kensa" check -H 127.0.0.1 -P "$port" -u root -k "$WORK/id" \
-    --no-strict-host-keys --rules-dir "$RULES" \
-    -o "json:$WORK/$distro.json" >/dev/null 2>"$WORK/$distro.err" \
-    || echo "  (scan exited non-zero; findings are expected to do that)"
+  ct_scan "$WORK/kensa" "$port" "$WORK/id" "$RULES" "$WORK/$distro.json" "$WORK/$distro.err" \
+    || echo "  (scan exited non-zero; the scan itself failed, so treat its verdicts as incomplete)"
   printf '  outcomes: '
   python3 - "$WORK/$distro.json" <<'PY'
 import json,sys
