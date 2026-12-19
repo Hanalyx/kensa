@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Hanalyx/kensa/internal/check"
+
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/completion"
 	"github.com/Hanalyx/kensa/internal/progress"
@@ -24,7 +26,7 @@ func (f precheckFails) Run(_ context.Context, cmd string) (*api.CommandResult, e
 	case strings.Contains(cmd, "/etc/os-release"):
 		r := osReleaseResult("rocky", "9.8")
 		return &r, nil
-	case strings.HasPrefix(cmd, "sysctl -n"):
+	case strings.HasPrefix(cmd, check.SysctlReadPrefix):
 		return nil, f.err
 	}
 	return &api.CommandResult{}, nil

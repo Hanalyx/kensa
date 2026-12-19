@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 
+	"github.com/Hanalyx/kensa/internal/check"
+
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/detect"
 	"github.com/Hanalyx/kensa/internal/scan"
@@ -55,8 +57,8 @@ func skipTransport(listing string) *fakeTransport {
 		"threshold-check":       {Stdout: "no window is declared", ExitCode: 3},
 		"advisory-check": {Stdout: "could not read security advisory metadata, so the age of any uncorrected\n" +
 			"flaw is unknown. Check repository access on this host.", ExitCode: 3},
-		"auditctl -l":                     audit,
-		"sysctl -n 'net.ipv4.ip_forward'": {Stdout: "0"},
+		"auditctl -l": audit,
+		check.SysctlReadCommand("net.ipv4.ip_forward"): {Stdout: "0"},
 	}}
 }
 

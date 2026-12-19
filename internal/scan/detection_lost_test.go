@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Hanalyx/kensa/internal/check"
+
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/progress"
 	"github.com/Hanalyx/kensa/internal/scan"
@@ -34,7 +36,7 @@ func (f *refusingTransport) Run(_ context.Context, cmd string) (*api.CommandResu
 	case strings.Contains(cmd, "/etc/os-release"):
 		r := osReleaseResult("rocky", "9.8")
 		return &r, nil
-	case strings.HasPrefix(cmd, "sysctl -n"):
+	case strings.HasPrefix(cmd, check.SysctlReadPrefix):
 		// Every check fails, so remediate would hand each rule to the engine.
 		return &api.CommandResult{Stdout: "1"}, nil
 	}
@@ -204,7 +206,7 @@ func (f *absentOSRelease) Run(_ context.Context, cmd string) (*api.CommandResult
 	switch {
 	case strings.Contains(cmd, "/etc/os-release"):
 		return &api.CommandResult{Stdout: "KENSA_OSRELEASE_ABSENT\n"}, nil
-	case strings.HasPrefix(cmd, "sysctl -n"):
+	case strings.HasPrefix(cmd, check.SysctlReadPrefix):
 		out := f.sysctl
 		if out == "" {
 			out = "0"

@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Hanalyx/kensa/internal/check"
+
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/scan"
 )
@@ -15,7 +17,7 @@ import (
 // @ac AC-09
 func TestRefusedPrerequisiteStopsOnlyDependents(t *testing.T) {
 	t.Log("// @spec handler-package-present\n// @ac AC-09")
-	tp := &fakeTransport{results: map[string]api.CommandResult{"sysctl -n 'net.ipv4.ip_forward'": {Stdout: "1"}}}
+	tp := &fakeTransport{results: map[string]api.CommandResult{check.SysctlReadCommand("net.ipv4.ip_forward"): {Stdout: "1"}}}
 	for _, status := range []api.TransactionStatus{api.StatusRefused, api.StatusErrored} {
 		eng := &fakeEngine{result: &api.TransactionResult{Status: status, HostUnchanged: true}}
 		rules := []*api.Rule{minimalRule("required"), minimalRule("direct"), minimalRule("indirect"), minimalRule("unrelated")}
@@ -39,7 +41,7 @@ func TestPassingPrerequisiteAllowsDependent(t *testing.T) {
 	required := minimalRule("required")
 	child := minimalRule("child")
 	child.DependsOn = []string{required.ID}
-	tr := &fakeTransport{results: map[string]api.CommandResult{"sysctl -n 'net.ipv4.ip_forward'": {Stdout: "1"}}}
+	tr := &fakeTransport{results: map[string]api.CommandResult{check.SysctlReadCommand("net.ipv4.ip_forward"): {Stdout: "1"}}}
 	eng := &fakeEngine{}
 	result, err := scan.New(eng).Remediate(context.Background(), tr, []*api.Rule{required, child})
 	if err != nil || eng.runs != 2 || len(result.Transactions) != 2 {
@@ -55,7 +57,7 @@ type prerequisiteTransport struct {
 
 func (p *prerequisiteTransport) Run(ctx context.Context, cmd string) (*api.CommandResult, error) {
 	p.reads[cmd]++
-	if cmd == "sysctl -n 'test.required'" {
+	if cmd == check.SysctlReadCommand("test.required") {
 		if p.reads[cmd] == 1 {
 			return &api.CommandResult{Stdout: "0"}, nil
 		}
@@ -83,7 +85,7 @@ func TestPrerequisiteAfterChange(t *testing.T) {
 				}
 				return &api.CommandResult{Stdout: "1"}, nil
 			}}
-			tr.results = map[string]api.CommandResult{"sysctl -n 'test.middle'": {Stdout: "0"}}
+			tr.results = map[string]api.CommandResult{check.SysctlReadCommand("test.middle"): {Stdout: "0"}}
 			required, middle, change, child := minimalRule("required"), minimalRule("middle"), minimalRule("change"), minimalRule("child")
 			required.Implementations[0].Check.Params["key"] = "test.required"
 			middle.Implementations[0].Check.Params["key"] = "test.middle"
@@ -99,7 +101,7 @@ func TestPrerequisiteAfterChange(t *testing.T) {
 			}
 			eng := &fakeEngine{}
 			result, err := scan.New(eng).Remediate(ctx, tr, []*api.Rule{required, middle, change, child, minimalRule("unrelated")})
-			reads := tr.reads["sysctl -n 'test.child'"]
+			reads := tr.reads[check.SysctlReadCommand("test.child")]
 			if mode == "cancel" {
 				if err != context.Canceled || eng.runs != 1 || reads != 0 || len(result.Outcomes) != 3 || len(result.Transactions) != 3 || result.Outcomes[0].Status != api.ComplianceError {
 					t.Fatalf("canceled gate: runs %d reads %d result %+v err %v", eng.runs, reads, result, err)
@@ -110,7 +112,7 @@ func TestPrerequisiteAfterChange(t *testing.T) {
 				t.Fatalf("result %+v err %v", result, err)
 			}
 			if mode == "still passes" {
-				if eng.runs != 3 || tr.reads["sysctl -n 'test.required'"] != 3 || reads == 0 || result.Outcomes[0].Status != api.CompliancePass {
+				if eng.runs != 3 || tr.reads[check.SysctlReadCommand("test.required")] != 3 || reads == 0 || result.Outcomes[0].Status != api.CompliancePass {
 					t.Fatalf("valid prerequisite: %+v", result)
 				}
 				return
@@ -144,7 +146,8 @@ func TestSkippedOrStagedPrerequisite(t *testing.T) {
 			want, runs = api.ComplianceSkipped, 0
 		}
 		eng := &fakeEngine{result: &api.TransactionResult{Status: api.StatusStaged}}
-		result, err := scan.New(eng).Remediate(context.Background(), &fakeTransport{}, []*api.Rule{required, child})
+		tp := &fakeTransport{results: map[string]api.CommandResult{check.SysctlReadCommand("net.ipv4.ip_forward"): {Stdout: "1\n"}}}
+		result, err := scan.New(eng).Remediate(context.Background(), tp, []*api.Rule{required, child})
 		if err != nil || eng.runs != runs || result.Outcomes[0].Status != want || result.Outcomes[1].Status != api.ComplianceError || !result.Transactions[1].HostUnchanged {
 			t.Fatalf("skip %v: runs %d result %+v err %v", skip, eng.runs, result, err)
 		}
@@ -183,7 +186,7 @@ func TestInitialNonPassPreventsReads(t *testing.T) {
 				t.Fatalf("runs %d result %+v err %v", eng.runs, result, err)
 			}
 			for i, key := range []string{"test.child", "test.leaf"} {
-				if n := tr.reads["sysctl -n '"+key+"'"]; n != 0 {
+				if n := tr.reads[check.SysctlReadCommand(key)]; n != 0 {
 					t.Errorf("blocked %s read %d times", key, n)
 				}
 				tx := result.Transactions[i+1]

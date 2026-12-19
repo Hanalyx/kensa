@@ -1,6 +1,6 @@
 spec:
     id: check-outcome-contract
-    version: 0.6.0
+    version: 0.7.0
     status: review
     tier: 1
     title: Check outcome contract
@@ -159,7 +159,10 @@ spec:
 
               An absent subject is not a failed read. A package that isn't
               installed, a file that doesn't exist, or a module that isn't
-              loaded is an answer, judged under rows 6 and 7.
+              loaded is an answer, judged under rows 6 and 7. A kernel
+              parameter with no /proc/sys entry is not such an answer: the
+              running kernel holds no value for it, so sysctl_value reads
+              nothing to judge, and the read fails.
           type: security
           enforcement: error
           evidence_required: true
@@ -307,6 +310,15 @@ spec:
               cases:
                   - {method: file_absent, path: "/root/private/x, under a directory the scan identity cannot search"}
                   - {method: audit_rule_exists, auditctl_l: "exit 1, Operation not permitted", auditctl: installed}
+                  - {method: file_exists, path: "under a directory the scan identity cannot search"}
+                  - {method: file_permissions, path: "under a directory the scan identity cannot search"}
+                  - {method: file_content, path: "a file the scan identity cannot read"}
+                  - {method: file_content_match, path: "a file the scan identity cannot read"}
+                  - {method: sysctl_value, proc_sys: "the entry cannot be read by the scan identity"}
+                  - {method: grub_parameter, etc_default_grub: "a file the scan identity cannot read"}
+                  - {method: service_state, params: {enabled: true}, systemctl: "disabled", unit_directory: "one the scan identity cannot read"}
+                  - {method: sshd_effective_config, sshd_T: "exit 255 as an identity that cannot read the host keys"}
+                  - {method: apparmor_state, aa_status: "exit 4, insufficient privileges"}
           expected_output:
               status: error
               never: [pass, fail, skipped]
@@ -326,6 +338,21 @@ spec:
                   - {method: service_state, params: {active: false}, systemctl: "exit 1, no unit state: systemd is not running"}
                   - {method: systemd_target, params: {not_expected: graphical.target}, get_default: "exit 1, empty output"}
                   - {method: package_state, params: {state: absent}, rpm: "exit 1, cannot open the package database"}
+                  - {method: package_state, params: {state: present}, rpm: "exit 1, cannot open the package database"}
+                  - {method: dpkg_installed, dpkg_query: "the database can't be opened"}
+                  - {method: sysctl_value, proc_sys: "no entry for the key"}
+                  - {method: service_state, params: {enabled: true}, systemctl: "exit 1, no unit state: systemd is not running"}
+                  - {method: service_state, params: {active: true}, systemctl: "exit 1, no unit state: systemd is not running"}
+                  - {method: service_enabled, systemctl: "exit 1, no unit state"}
+                  - {method: service_active, systemctl: "exit 1, no unit state"}
+                  - {method: systemd_target, params: {expected: multi-user.target}, get_default: "exit 1, empty output"}
+                  - {method: sshd_effective_config, sshd_T: "exit 0, the key is missing from the output"}
+                  - {method: mount_option, findmnt: "exit 2"}
+                  - {method: grub_parameter, proc_cmdline: "the read exits 1"}
+                  - {method: grub_parameter, proc_cmdline: "another value", etc_default_grub: "a file the scan identity cannot read"}
+                  - {method: selinux_state, getenforce: "exit 0, output that is not a mode"}
+                  - {method: apparmor_state, aa_status: "exit 3, control files not available"}
+                  - {method: file_permissions, stat: "exit 0, output not in the %a %U %G form"}
           expected_output:
               status: error
               never: [pass, fail, skipped]
@@ -393,6 +420,19 @@ spec:
                   - kernel_module_state blacklisted, the modprobe -c read
                   - kernel_module_state disabled, the modprobe -n read
                   - audit_rule_exists, the auditctl -l read
+                  - package_installed, package_state present and dpkg_installed (rpm and dpkg)
+                  - sysctl_value, the /proc/sys read
+                  - file_exists
+                  - file_permissions
+                  - file_content and file_content_match
+                  - service_enabled, and service_state enabled true
+                  - service_active, and service_state active true
+                  - systemd_target expected
+                  - sshd_effective_config, the sshd -T read
+                  - mount_option, the findmnt read
+                  - grub_parameter, the /proc/cmdline and /etc/default/grub reads
+                  - selinux_state, the getenforce read
+                  - apparmor_state, the aa-status read
               fixtures_per_reader:
                   - {read: fails, example: "the program exits 127, or exits with a status its documentation does not define as an answer"}
                   - {read: denied, example: "the scan identity cannot read the file or search the directory"}
@@ -415,12 +455,82 @@ spec:
                   - {method: kernel_module_state, host: "modprobe is not installed"}
                   - {method: audit_rule_exists, host: "a RHEL 10 host with no audit tools installed"}
                   - {method: package_state, params: {name: telnet-server, state: absent}, host: "rpm answers that telnet-server is not installed"}
+                  - {method: package_state, params: {name: aide, state: present}, host: "neither rpm nor dpkg-query is installed"}
+                  - {method: sshd_effective_config, host: "sshd is not installed"}
+                  - {method: mount_option, host: "findmnt is not installed"}
+                  - {method: selinux_state, host: "getenforce is not installed"}
+                  - {method: apparmor_state, host: "aa-status is not installed"}
+                  - {method: service_state, params: {enabled: true}, host: "systemctl is not installed"}
           expected_output:
-              statuses_in_order: [error, fail, pass]
+              statuses_in_order: [error, fail, pass, error, error, error, error, error, error]
               never: skipped
               methods_giving_fail_for_absent_reporter: [audit_rule_exists]
 
+        - id: AC-16
+          description: |
+              Every command the typed methods below run sets LC_ALL=C
+              before anything else. config_value's reader sets it too
+              (config-value-precedence). audit_rule_exists, set_compare
+              and command checks are not yet covered.
+          references_constraints: [C-02]
+          priority: high
+          inputs:
+              methods: [sysctl_value, package_installed, package_absent, package_state, dpkg_installed, dpkg_absent, apparmor_state, file_exists, file_absent, file_permissions, file_content, file_content_match, service_enabled, service_active, service_state, systemd_target, sshd_effective_config, mount_option, kernel_module_state, grub_parameter, selinux_state]
+          expected_output:
+              commands_without_lc_all_c: 0
+
+        - id: AC-21
+          description: |
+              sysctl_value reads the kernel's value from /proc/sys, the
+              file sysctl itself reads, so it doesn't need sysctl
+              installed. The key becomes a path the way sysctl(8) makes
+              it: when the first separator in the key is a dot, every dot
+              becomes a slash and every slash a dot, so an interface name
+              that holds a dot is written with slashes around it; when the
+              first separator is a slash, the key is used as it is. A key
+              with an empty, "." or ".." component is an invalid
+              definition. On hosts with sysctl installed, the value read
+              is the one sysctl -n prints, for every sysctl key in the
+              corpus.
+          references_constraints: [C-01, C-03, C-05]
+          priority: critical
+          inputs:
+              keys:
+                  - "net.ipv4.ip_forward -> /proc/sys/net/ipv4/ip_forward"
+                  - "net.ipv4.conf.eth0/1.rp_filter -> /proc/sys/net/ipv4/conf/eth0.1/rp_filter"
+                  - "net/ipv4/conf/eth0.1/rp_filter -> /proc/sys/net/ipv4/conf/eth0.1/rp_filter"
+                  - "net..ipv4, .net, ../etc -> invalid"
+          expected_output:
+              translation: the table above
+              parity_with_sysctl_n: every corpus key, identical values
+
+        - id: AC-22
+          description: |
+              grub_parameter passes only when the running kernel command
+              line and the persistent GRUB_CMDLINE_LINUX setting each hold
+              the parameter with the expected value as a whole word. The
+              name alone, a longer name that starts with it, or the name
+              with another value doesn't satisfy it. A bare name counts
+              only when the expected value is 1.
+          references_constraints: [C-05]
+          priority: critical
+          inputs:
+              cases:
+                  - {expected: "audit=1", persistent: 'GRUB_CMDLINE_LINUX="audit=0"'}
+                  - {expected: "audit=1", persistent: 'GRUB_CMDLINE_LINUX="audit_backlog_limit=8192"'}
+                  - {expected: "audit=1", persistent: 'GRUB_CMDLINE_LINUX="audit=1"'}
+          expected_output:
+              statuses_in_order: [fail, fail, pass]
+
     changelog:
+        - version: 0.7.0
+          date: "2026-12-19"
+          description: The typed readers report ERROR on a failed or denied read.
+          changes:
+              - type: modification
+                detail: AC-03, AC-04, AC-15 and AC-17 add the typed readers this version changes; C-03 says a kernel parameter with no /proc/sys entry is a failed read.
+              - type: addition
+                detail: AC-16 returns for the typed methods (LC_ALL=C); AC-21 (sysctl_value reads /proc/sys with sysctl's key translation) and AC-22 (grub_parameter matches whole words).
         - version: 0.6.0
           date: "2026-12-18"
           description: The first enforcing change.

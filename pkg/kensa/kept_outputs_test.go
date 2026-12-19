@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Hanalyx/kensa/internal/check"
+
 	"github.com/google/uuid"
 
 	"github.com/Hanalyx/kensa/api"
@@ -28,7 +30,7 @@ func (*keptOutputsHandler) Capture(context.Context, api.Transport, api.Params) (
 	return &api.PreState{Data: map[string]interface{}{"fake": true}}, nil
 }
 func (h *keptOutputsHandler) Apply(context.Context, api.Transport, api.Params, *api.PreState) (*api.StepResult, error) {
-	h.results["sysctl -n 'net.ipv4.ip_forward'"] = api.CommandResult{Stdout: "0"}
+	h.results[check.SysctlReadCommand("net.ipv4.ip_forward")] = api.CommandResult{Stdout: "0"}
 	return &api.StepResult{Success: true}, nil
 }
 func (h *keptOutputsHandler) Rollback(ctx context.Context, _ api.Transport, _ *api.PreState) (*api.RollbackResult, error) {
@@ -47,7 +49,7 @@ func (h *keptOutputsHandler) Rollback(ctx context.Context, _ api.Transport, _ *a
 func TestALibraryCallerCannotAcceptKeptOutputs(t *testing.T) {
 	t.Run("cli-rollback-session-aware/AC-25", func(t *testing.T) {})
 	ctx := context.Background()
-	results := map[string]api.CommandResult{"sysctl -n 'net.ipv4.ip_forward'": {Stdout: "1"}}
+	results := map[string]api.CommandResult{check.SysctlReadCommand("net.ipv4.ip_forward"): {Stdout: "1"}}
 	h := &keptOutputsHandler{results: results}
 	reg := handler.NewRegistry()
 	reg.Register(h)
@@ -59,7 +61,7 @@ func TestALibraryCallerCannotAcceptKeptOutputs(t *testing.T) {
 	host := api.HostConfig{Hostname: "lib-target"}
 	remediate := func(id string) uuid.UUID {
 		t.Helper()
-		results["sysctl -n 'net.ipv4.ip_forward'"] = api.CommandResult{Stdout: "1"}
+		results[check.SysctlReadCommand("net.ipv4.ip_forward")] = api.CommandResult{Stdout: "1"}
 		rule := &api.Rule{ID: id, Transactional: true, Implementations: []api.Implementation{{Default: true, Check: api.Check{Method: "sysctl_value", Params: api.Params{"key": "net.ipv4.ip_forward", "expected": "0"}}, Remediation: api.Remediation{Mechanism: h.Name()}}}}
 		r, err := svc.Remediate(ctx, host, []*api.Rule{rule})
 		if err != nil || r == nil || len(r.Transactions) != 1 || r.Transactions[0].Status != api.StatusCommitted {
@@ -93,7 +95,7 @@ func TestALibraryCallerCannotAcceptKeptOutputs(t *testing.T) {
 func TestAnAcceptedMemberIsNotNamedAsNotRestored(t *testing.T) {
 	t.Run("cli-rollback-session-aware/AC-25", func(t *testing.T) {})
 	ctx := context.Background()
-	results := map[string]api.CommandResult{"sysctl -n 'net.ipv4.ip_forward'": {Stdout: "1"}}
+	results := map[string]api.CommandResult{check.SysctlReadCommand("net.ipv4.ip_forward"): {Stdout: "1"}}
 	h := &keptOutputsHandler{results: results}
 	reg := handler.NewRegistry()
 	reg.Register(h)

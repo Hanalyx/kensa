@@ -311,7 +311,7 @@ func TestServiceStateFalse_InstanceEnabledThroughWants(t *testing.T) {
 	tr, dirs := unitTree(t)
 	mk(t, dirs[0]+"/getty.target.wants", 0o755)
 	mustLink(t, "/usr/lib/systemd/system/serial-getty@.service", dirs[0]+"/getty.target.wants/serial-getty@ttyS0.service")
-	tr.canned = map[string]api.CommandResult{"systemctl is-enabled 'serial-getty@ttyS0'": {ExitCode: 1}}
+	tr.canned = map[string]api.CommandResult{isEnabledCommand("serial-getty@ttyS0"): {ExitCode: 1}}
 	chk := api.Check{Method: "service_state", Params: api.Params{"name": "serial-getty@ttyS0", "enabled": false}}
 	res, err := Run(context.Background(), tr, chk)
 	if got := verdict(res, err); got != "error" {

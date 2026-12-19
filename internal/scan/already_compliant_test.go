@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 
+	"github.com/Hanalyx/kensa/internal/check"
+
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/scan"
 )
@@ -37,7 +39,7 @@ func TestRemediate_AlreadyCompliantIsPublishedNotInferred(t *testing.T) {
 
 	// Check passes -> nothing is applied.
 	passing := &fakeTransport{results: map[string]api.CommandResult{
-		"sysctl -n 'net.ipv4.ip_forward'": {Stdout: "0", ExitCode: 0},
+		check.SysctlReadCommand("net.ipv4.ip_forward"): {Stdout: "0", ExitCode: 0},
 	}}
 	skipped, err := scan.New(&fakeEngine{}).Remediate(
 		context.Background(), passing, []*api.Rule{minimalRule("skip-rule")})
@@ -50,7 +52,7 @@ func TestRemediate_AlreadyCompliantIsPublishedNotInferred(t *testing.T) {
 
 	// Check fails -> the engine runs and really remediates.
 	failing := &fakeTransport{results: map[string]api.CommandResult{
-		"sysctl -n 'net.ipv4.ip_forward'": {Stdout: "1", ExitCode: 0},
+		check.SysctlReadCommand("net.ipv4.ip_forward"): {Stdout: "1", ExitCode: 0},
 	}}
 	remediated, err := scan.New(&fakeEngine{}).Remediate(
 		context.Background(), failing, []*api.Rule{minimalRule("fix-rule")})

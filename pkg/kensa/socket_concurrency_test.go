@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Hanalyx/kensa/internal/check"
+
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/detect"
 	"github.com/Hanalyx/kensa/internal/transport/sshtest"
@@ -99,7 +101,7 @@ func runSocketSSH(dir string, args []string) int {
 	switch {
 	case cmd == detect.OSReleaseCommand:
 		fmt.Print("ID=rocky\nVERSION_ID=\"9.8\"\n")
-	case strings.HasPrefix(cmd, "sysctl -n"):
+	case strings.HasPrefix(cmd, check.SysctlReadPrefix):
 		fmt.Print("0\n")
 	}
 	return 0

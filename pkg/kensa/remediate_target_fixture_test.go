@@ -10,6 +10,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/Hanalyx/kensa/internal/check"
+
 	"github.com/google/uuid"
 
 	"github.com/Hanalyx/kensa/api"
@@ -149,9 +151,13 @@ func (h *targetHost) enumerate() map[string]func() *api.CommandResult {
 	}
 	for _, key := range []string{targetForwardKey, targetKptrKey} {
 		key := key
-		answers["sysctl -n "+targetShellQuote(key)] = func() *api.CommandResult {
+		read := func() *api.CommandResult {
 			return &api.CommandResult{Stdout: h.sysctl[key] + "\n"}
 		}
+		// The check reads /proc/sys; the sysctl_set handler captures
+		// with sysctl -n.
+		answers[check.SysctlReadCommand(key)] = read
+		answers["sysctl -n "+targetShellQuote(key)] = read
 		for _, value := range targetSysctlValues {
 			value := value
 			answers["sysctl -w "+targetShellQuote(key)+"="+targetShellQuote(value)] = func() *api.CommandResult {

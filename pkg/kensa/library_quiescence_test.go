@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Hanalyx/kensa/internal/check"
+
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/engine"
 	"github.com/Hanalyx/kensa/internal/handler"
@@ -53,7 +55,7 @@ func TestLibraryRemediateUnknownClearsByID(t *testing.T) {
 	h := &libraryCanceledFile{path: path, cancel: cancel}
 	reg := handler.NewRegistry()
 	reg.Register(h)
-	tf := &fakeFactory{results: map[string]api.CommandResult{"sysctl -n 'net.ipv4.ip_forward'": {Stdout: "1"}}}
+	tf := &fakeFactory{results: map[string]api.CommandResult{check.SysctlReadCommand("net.ipv4.ip_forward"): {Stdout: "1"}}}
 	svc, err := DefaultWithTransportFactory(context.Background(), filepath.Join(root, "s.db"), tf, engine.WithRegistry(reg))
 	if err != nil {
 		t.Fatal(err)

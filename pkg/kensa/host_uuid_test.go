@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Hanalyx/kensa/internal/check"
+
 	"github.com/google/uuid"
 
 	"github.com/Hanalyx/kensa/api"
@@ -108,7 +110,7 @@ func TestAHostUUIDHoldsItsHostUnderAnotherName(t *testing.T) {
 	h := &libraryCanceledFile{path: path}
 	reg := handler.NewRegistry()
 	reg.Register(h)
-	tf := &fakeFactory{results: map[string]api.CommandResult{"sysctl -n 'net.ipv4.ip_forward'": {Stdout: "1"}}}
+	tf := &fakeFactory{results: map[string]api.CommandResult{check.SysctlReadCommand("net.ipv4.ip_forward"): {Stdout: "1"}}}
 	svc, err := DefaultWithTransportFactory(context.Background(), filepath.Join(root, "remediation.db"), tf, engine.WithRegistry(reg))
 	if err != nil {
 		t.Fatal(err)

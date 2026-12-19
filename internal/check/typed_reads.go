@@ -1,0 +1,329 @@
+package check
+
+import (
+	"context"
+	"fmt"
+	"regexp"
+	"strings"
+
+	"github.com/Hanalyx/kensa/api"
+)
+
+// Readers for the typed check methods that judge a value: each one tells an
+// answer apart from a read that failed or was denied, from an exit status or
+// an access probe (check-outcome-contract C-02), and runs under LC_ALL=C.
+
+// sbinPath adds the system binary directories, where sshd, getenforce and
+// aa-status live, to a PATH that may not hold them (a non-root login on EL).
+const sbinPath = "PATH=$PATH:/usr/sbin:/sbin; export PATH; "
+
+// Kernel parameters.
+
+// sysctlProcPath returns the /proc/sys file for a sysctl key, translated the
+// way sysctl(8) translates it (procps-ng slashdot): when the first separator
+// in the key is a dot, every dot becomes a slash and every slash a dot, so
+// net.ipv4.conf.eth0/1.rp_filter names the interface "eth0.1"; when the
+// first separator is a slash, the key is a path already. A key with an
+// empty, "." or ".." component, or a control character, is invalid.
+func sysctlProcPath(key string) (string, error) {
+	if key == "" || strings.ContainsAny(key, "\x00\n\r\t") {
+		return "", fmt.Errorf("check sysctl_value: invalid key %q", key)
+	}
+	p := key
+	if i := strings.IndexAny(key, "./"); i >= 0 && key[i] == '.' {
+		var b strings.Builder
+		for _, r := range key {
+			switch r {
+			case '.':
+				b.WriteByte('/')
+			case '/':
+				b.WriteByte('.')
+			default:
+				b.WriteRune(r)
+			}
+		}
+		p = b.String()
+	}
+	for _, c := range strings.Split(p, "/") {
+		if c == "" || c == "." || c == ".." {
+			return "", fmt.Errorf("check sysctl_value: invalid key %q: it names no single /proc/sys entry", key)
+		}
+	}
+	return "/proc/sys/" + p, nil
+}
+
+// sysctlCommand reads one /proc/sys file, as sysctl -n does.
+func sysctlCommand(path string) string {
+	return cLocale + "cat -- " + shellQuote(path)
+}
+
+// Package databases, presence.
+
+// dpkgInstalledStatus reports whether a dpkg status abbreviation (three
+// characters: selection, status, error flag) is a package dpkg has fully
+// installed: status "i" and no error flag.
+func dpkgInstalledStatus(status string) bool {
+	return len(status) == 3 && status[1] == 'i' && status[2] == ' '
+}
+
+// parseDpkgPresence reads dpkgAbsenceCommand's result for a presence check:
+// famInstalled only for a package dpkg has fully installed; a package it
+// left half-installed, unpacked or removed is famAbsent. The database must
+// answer as parseDpkgAbsence requires.
+func parseDpkgPresence(name string, res *api.CommandResult) (pkgFamily, error) {
+	fam, err := parseDpkgAbsence(name, res)
+	if err != nil || fam != famInstalled {
+		return fam, err
+	}
+	a, _ := splitPkgAnswer("dpkg", res)
+	for _, l := range a.pkg {
+		status, _, _ := strings.Cut(strings.TrimPrefix(l, pkgLine), "|")
+		if dpkgInstalledStatus(status) {
+			return famInstalled, nil
+		}
+	}
+	return famAbsent, nil
+}
+
+// packagePresence runs the rpm query, when withRPM, and the dpkg query, and
+// decides whether name is installed. A database that lists it installed is
+// proof. Otherwise a query that failed, or a host where no database
+// answered, is an error; and the package is not installed only when at
+// least one database answered and none lists it.
+func packagePresence(ctx context.Context, transport api.Transport, method, name string, withRPM bool) (bool, string, error) {
+	type reader struct {
+		tool  string
+		cmd   string
+		parse func(string, *api.CommandResult) (pkgFamily, error)
+	}
+	var readers []reader
+	if withRPM {
+		readers = append(readers, reader{"rpm", rpmAbsenceCommand(name), parseRPMAbsence})
+	}
+	readers = append(readers, reader{"dpkg", dpkgAbsenceCommand(name), parseDpkgPresence})
+	var errs, answered []string
+	for _, r := range readers {
+		res, err := transport.Run(ctx, r.cmd)
+		if err != nil {
+			return false, "", fmt.Errorf("check %s: transport error: %w", method, err)
+		}
+		fam, err := r.parse(name, res)
+		switch {
+		case err != nil:
+			errs = append(errs, err.Error())
+		case fam == famInstalled:
+			return true, fmt.Sprintf("%s: %s is installed (%s)", method, name, r.tool), nil
+		case fam == famAbsent:
+			answered = append(answered, r.tool)
+		}
+	}
+	if len(errs) > 0 {
+		return false, "", fmt.Errorf("check %s: cannot read the package database for %s: %s", method, name, strings.Join(errs, "; "))
+	}
+	if len(answered) == 0 {
+		return false, "", fmt.Errorf("check %s: no package database on the host answered for %s", method, name)
+	}
+	return false, fmt.Sprintf("%s: %s is not installed (%s)", method, name, strings.Join(answered, ", ")), nil
+}
+
+// Files.
+
+// fileStatCommand proves whether path exists, then prints its mode, owner
+// and group. stat exits 1 both for a missing path and for one the scan
+// identity cannot reach, so the existence answer comes from kensa_absent.
+func fileStatCommand(path string) string {
+	q := shellQuote(path)
+	return cLocale + absentProbe +
+		"kensa_a=$(kensa_absent " + q + "); echo \"$kensa_a\"; " +
+		"[ \"$kensa_a\" = present ] || exit 0; " +
+		"stat -c 'kensa-stat %a %U %G' -- " + q
+}
+
+// fileGrepCommand proves whether path exists, then runs grep with flags
+// (-qE or -qF) for pattern and prints its exit status.
+func fileGrepCommand(path, flags, pattern string) string {
+	q := shellQuote(path)
+	return cLocale + absentProbe +
+		"kensa_a=$(kensa_absent " + q + "); echo \"$kensa_a\"; " +
+		"[ \"$kensa_a\" = present ] || exit 0; " +
+		"grep " + flags + " -e " + shellQuote(pattern) + " -- " + q + "; echo \"kensa-grep $?\""
+}
+
+// fileAnswer reads the first line of fileStatCommand or fileGrepCommand.
+func fileAnswer(res *api.CommandResult) (pathAnswer, []string, error) {
+	if res.ExitCode != 0 {
+		return 0, nil, fmt.Errorf("the file probe exited %d: %s", res.ExitCode, brief(res.Stdout, res.Stderr))
+	}
+	lines := splitLines(res.Stdout)
+	if len(lines) == 0 {
+		return 0, nil, fmt.Errorf("the file probe printed nothing")
+	}
+	answers, err := parsePathAnswers(&api.CommandResult{Stdout: lines[0]}, 1)
+	if err != nil {
+		return 0, nil, err
+	}
+	return answers[0], lines[1:], nil
+}
+
+// statLine is stat's output in fileStatCommand.
+var statLine = regexp.MustCompile(`^kensa-stat ([0-7]{1,4}) (\S+) (\S+)$`)
+
+// Systemd.
+
+func isEnabledCommand(name string) string {
+	return cLocale + "systemctl is-enabled " + shellQuote(name)
+}
+func isActiveCommand(name string) string { return cLocale + "systemctl is-active " + shellQuote(name) }
+
+const getDefaultCommand = cLocale + "systemctl get-default"
+
+// isActiveAnswer returns the state `systemctl is-active` printed, or an
+// error when it printed none: systemctl prints an active state for every
+// unit it can ask systemd about, so no state means the read failed.
+func isActiveAnswer(method, name string, res *api.CommandResult) (string, error) {
+	out := strings.TrimSpace(res.Stdout)
+	if !isActiveStates[out] {
+		return "", fmt.Errorf("check %s: cannot read whether %s is active: systemctl is-active exited %d with no unit state: %s",
+			method, name, res.ExitCode, brief(res.Stdout, res.Stderr))
+	}
+	return out, nil
+}
+
+// Programs that report a setting.
+
+const sshdCommand = cLocale + sbinPath + "sshd -T"
+
+const getenforceCommand = cLocale + sbinPath + "getenforce"
+
+// aaStatusCommand runs aa-status for its exit status only, which
+// aa-status(8) defines: 0 enabled with policy loaded, 1 not enabled, 2
+// enabled with no policy, 3 control files unavailable, 4 insufficient
+// privileges.
+const aaStatusCommand = cLocale + sbinPath + "aa-status >/dev/null"
+
+func findmntCommand(mountPoint string) string {
+	return cLocale + "findmnt -n -o OPTIONS -- " + shellQuote(mountPoint)
+}
+
+// Boot parameters.
+
+const cmdlineCommand = cLocale + "cat /proc/cmdline"
+
+// grubDefaultFile is the persistent kernel command line grub-mkconfig reads.
+const grubDefaultFile = "/etc/default/grub"
+
+// grubDefaultCommand prints /etc/default/grub with each line prefixed "| ",
+// then one marker: kensa-read when the whole file was read, kensa-absent
+// when kensa_absent proved it missing, kensa-denied otherwise.
+const grubDefaultCommand = cLocale + absentProbe +
+	"case $(kensa_absent " + grubDefaultFile + ") in " +
+	"absent) echo kensa-absent;; " +
+	"present) if [ -r " + grubDefaultFile + " ] && { kensa_l=; while IFS= read -r kensa_l || [ -n \"$kensa_l\" ]; do printf '| %s\\n' \"$kensa_l\"; done < " + grubDefaultFile + "; }; " +
+	"then echo kensa-read; else echo kensa-denied; fi;; " +
+	"*) echo kensa-denied;; esac"
+
+// grubAssign matches an assignment to GRUB_CMDLINE_LINUX or
+// GRUB_CMDLINE_LINUX_DEFAULT.
+var grubAssign = regexp.MustCompile(`^\s*(?:export\s+)?(GRUB_CMDLINE_LINUX(?:_DEFAULT)?)=(.*)$`)
+
+// grubVarRef matches a reference to one of the two variables.
+var grubVarRef = regexp.MustCompile(`\$\{?(GRUB_CMDLINE_LINUX(?:_DEFAULT)?)\}?`)
+
+// grubCmdlineTokens returns the words of GRUB_CMDLINE_LINUX and
+// GRUB_CMDLINE_LINUX_DEFAULT as the shell that sources /etc/default/grub
+// would leave them: the last assignment wins, and a reference to either
+// variable is expanded. A value it cannot evaluate this way (another
+// variable, a command substitution, an unclosed quote) is an error.
+func grubCmdlineTokens(lines []string) ([]string, error) {
+	vars := map[string]string{}
+	for _, l := range lines {
+		m := grubAssign.FindStringSubmatch(l)
+		if m == nil {
+			continue
+		}
+		v, err := grubShellWord(strings.TrimSpace(m[2]), vars)
+		if err != nil {
+			return nil, fmt.Errorf("%s: cannot evaluate %s: %w", grubDefaultFile, m[1], err)
+		}
+		vars[m[1]] = v
+	}
+	return strings.Fields(vars["GRUB_CMDLINE_LINUX"] + " " + vars["GRUB_CMDLINE_LINUX_DEFAULT"]), nil
+}
+
+// grubShellWord evaluates one shell word: "double", 'single' or bare, with
+// an optional trailing comment after whitespace.
+func grubShellWord(w string, vars map[string]string) (string, error) {
+	expand := func(s string) (string, error) {
+		s = grubVarRef.ReplaceAllStringFunc(s, func(ref string) string {
+			return vars[grubVarRef.FindStringSubmatch(ref)[1]]
+		})
+		if strings.ContainsAny(s, "$`\\") {
+			return "", fmt.Errorf("the value uses shell expansion Kensa does not evaluate")
+		}
+		return s, nil
+	}
+	rest := ""
+	var out string
+	switch {
+	case strings.HasPrefix(w, `"`):
+		end := strings.Index(w[1:], `"`)
+		if end < 0 {
+			return "", fmt.Errorf("unclosed double quote")
+		}
+		v, err := expand(w[1 : 1+end])
+		if err != nil {
+			return "", err
+		}
+		out, rest = v, w[2+end:]
+	case strings.HasPrefix(w, `'`):
+		end := strings.Index(w[1:], `'`)
+		if end < 0 {
+			return "", fmt.Errorf("unclosed single quote")
+		}
+		out, rest = w[1:1+end], w[2+end:]
+	default:
+		word, after, _ := strings.Cut(w, " ")
+		v, err := expand(word)
+		if err != nil {
+			return "", err
+		}
+		out, rest = v, " "+after
+	}
+	if r := strings.TrimSpace(rest); r != "" && !strings.HasPrefix(r, "#") {
+		return "", fmt.Errorf("unexpected text after the value: %q", r)
+	}
+	return out, nil
+}
+
+// cmdlineHas reports whether the last occurrence of key in tokens has the
+// expected value. The kernel applies parameters in order, so a later
+// occurrence overrides an earlier one. A bare key counts as the value 1.
+func cmdlineHas(tokens []string, key, expected string) bool {
+	found, value := false, ""
+	for _, t := range tokens {
+		k, v, hasValue := strings.Cut(t, "=")
+		if k != key {
+			continue
+		}
+		found = true
+		if hasValue {
+			value = v
+		} else {
+			value = "1"
+		}
+	}
+	return found && value == expected
+}
+
+// SysctlReadPrefix starts every command sysctl_value sends.
+const SysctlReadPrefix = cLocale + "cat -- '/proc/sys/"
+
+// SysctlReadCommand returns the command sysctl_value sends for key, or ""
+// for a key it rejects.
+func SysctlReadCommand(key string) string {
+	path, err := sysctlProcPath(key)
+	if err != nil {
+		return ""
+	}
+	return sysctlCommand(path)
+}
