@@ -124,6 +124,20 @@ spec:
               name; the disabled branch quotes it with shellQuote.
           type: security
           enforcement: error
+        - id: C-08
+          description: |
+              modprobe reports a module it cannot look up in an index it
+              cannot read with the same "Module NAME not found" message
+              and exit 1 as a module that is not in the index. So before
+              the disabled branch runs modprobe, the command checks
+              /lib/modules/$(uname -r): it is proved absent; or it is a
+              directory the scan identity can read and search, holding
+              modules.dep or modules.dep.bin, with every modules.* file
+              readable. A denied path gives an error that names it; a
+              directory without modules.dep or modules.dep.bin gives an
+              error. Only then can "not found" pass (C-02).
+          type: security
+          enforcement: error
 
     acceptance_criteria:
         - id: AC-01
@@ -146,6 +160,19 @@ spec:
         - id: AC-05
           description: Names holding a quote, a space, a command substitution, a newline, a regular-expression operator, or nothing return an error in both branches, and no command is sent; the blacklisted branch's command does not contain the module name.
           references_constraints: [C-07]
+          priority: critical
+        - id: AC-06
+          description: |
+              Run through sh against a module tree, with modprobe printing
+              "modprobe: FATAL: Module NAME not found in directory DIR" and
+              exiting 1 (kmod 31 on Ubuntu 24.04 prints this for an
+              unreadable index), the disabled branch returns an error when
+              the release directory cannot be read or searched, when a
+              modules.* file cannot be read, and when the directory holds
+              neither modules.dep nor modules.dep.bin; it passes when the
+              index is readable and when the release directory is proved
+              absent; and it fails when modprobe lists an insmod line.
+          references_constraints: [C-02, C-08]
           priority: critical
 
     tags: [check, kernel-module, tier-2]

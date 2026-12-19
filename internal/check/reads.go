@@ -26,23 +26,45 @@ const cLocale = "LC_ALL=C; export LC_ALL; "
 
 // absentProbe defines kensa_absent, a POSIX sh function that prints one word
 // for a path: "present" when it exists, "absent" when the host proves it does
-// not, and "denied" when the scan identity cannot search the directory that
-// would hold it.
+// not, and "denied" when it cannot prove either.
 //
-// A path that does not exist may be hidden rather than missing: `[ -e P ]` is
-// false both when P is missing and when a directory above P cannot be
-// searched. So the function walks up to the nearest ancestor that exists. If
-// that ancestor is a directory the scan identity can search (`[ -x ]`), the
-// next component is missing and so is P. If it exists but is not a directory,
-// P cannot exist under it. Otherwise P is hidden and the answer is "denied".
-const absentProbe = `kensa_absent() { ` +
+// `[ -e P ]` is false when P is missing, when a directory above P cannot be
+// searched, and when the scan identity may search the directory but not read
+// P's attributes (an SELinux getattr denial). So "absent" needs a positive
+// proof: the function walks up to the nearest ancestor that is a directory,
+// requires that the scan identity can read and search it (access(2), which
+// also consults the LSM), and lists it with a shell glob. When the listing
+// does not hold the next component of P, that component does not exist, and
+// neither does P. When it does hold it, the component exists but cannot be
+// examined, so the answer is "denied", except for a symbolic link, whose
+// target is followed (at most 16 links) and judged the same way. An ancestor
+// that exists but is not a directory proves P absent (ENOTDIR). No error text
+// is read.
+const absentProbe = `kensa_absent() { kensa_depth=0; kensa_abs "$1"; }; ` +
+	`kensa_abs() { ` +
 	`if [ -e "$1" ]; then echo present; return 0; fi; ` +
-	`kensa_d=$1; ` +
+	`kensa_c=$1; ` +
 	`while :; do ` +
-	`kensa_d=$(dirname -- "$kensa_d"); ` +
-	`if [ -d "$kensa_d" ]; then if [ -x "$kensa_d" ]; then echo absent; else echo denied; fi; return 0; fi; ` +
-	`if [ -e "$kensa_d" ]; then echo absent; return 0; fi; ` +
-	`case $kensa_d in /|.) echo denied; return 0;; esac; ` +
+	`kensa_a=$(dirname -- "$kensa_c") || { echo denied; return 0; }; ` +
+	`if [ -d "$kensa_a" ]; then ` +
+	`{ [ -r "$kensa_a" ] && [ -x "$kensa_a" ]; } || { echo denied; return 0; }; ` +
+	`kensa_b=$(basename -- "$kensa_c") || { echo denied; return 0; }; ` +
+	`kensa_seen=no; ` +
+	`for kensa_e in "$kensa_a"/* "$kensa_a"/.[!.]* "$kensa_a"/..?*; do ` +
+	`[ "${kensa_e##*/}" = "$kensa_b" ] && { kensa_seen=yes; break; }; ` +
+	`done; ` +
+	`[ "$kensa_seen" = no ] && { echo absent; return 0; }; ` +
+	`if [ -L "$kensa_c" ]; then ` +
+	`kensa_depth=$((kensa_depth + 1)); [ "$kensa_depth" -le 16 ] || { echo denied; return 0; }; ` +
+	`kensa_t=$(readlink -- "$kensa_c") || { echo denied; return 0; }; ` +
+	`case $kensa_t in /*) ;; *) kensa_t=$kensa_a/$kensa_t;; esac; ` +
+	`kensa_abs "$kensa_t${1#"$kensa_c"}"; return 0; ` +
+	`fi; ` +
+	`echo denied; return 0; ` +
+	`fi; ` +
+	`if [ -e "$kensa_a" ]; then echo absent; return 0; fi; ` +
+	`case $kensa_a in /|.) echo denied; return 0;; esac; ` +
+	`kensa_c=$kensa_a; ` +
 	`done; }; `
 
 // fileAbsentCommand returns the command file_absent sends for path.
@@ -344,29 +366,82 @@ func unitFileName(name string) string {
 	return name + ".service"
 }
 
+// unitTemplateName is the template file a unit instance is loaded from
+// ("getty@tty1.service" is loaded from "getty@.service"), or "" for a name
+// that is not an instance.
+func unitTemplateName(file string) string {
+	dot := strings.LastIndex(file, ".")
+	if dot < 0 {
+		return ""
+	}
+	base, suffix := file[:dot], file[dot:]
+	at := strings.Index(base, "@")
+	if at < 0 || at == len(base)-1 {
+		return ""
+	}
+	return base[:at+1] + suffix
+}
+
+// fnmatchEscape quotes the characters find -name treats as a pattern, so a
+// unit name matches only itself (systemd names may hold '\' escapes).
+func fnmatchEscape(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if strings.ContainsRune(`\*?[]`, r) {
+			b.WriteByte('\\')
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
 // unitFileCommand returns the command that reads, for each directory
 // systemd loads units from, whether the scan identity can see all of it and
-// whether it holds the unit file for name. systemd-analyze unit-paths lists
-// the directories; it reads no unit and needs no running systemd.
+// whether it holds a file or link for name. systemd-analyze unit-paths lists
+// the directories, one per line; it reads no unit and needs no running
+// systemd.
 //
 // systemctl reads unit files and enablement links itself and skips what it
 // cannot read, so a scan identity that cannot search a unit directory gets an
 // answer from the part it can see: "disabled" for a unit enabled by a link it
 // cannot read, or the vendor default target for a default set in /etc
 // (captured as non-root on Ubuntu 24.04 with /etc/systemd/system mode 0700).
-// So a directory whose tree holds any directory the scan identity cannot read
-// and search (GNU find -readable and -executable, access(2)) prints "denied",
-// as does one find cannot walk. A host without find prints "kensa-no-find". Otherwise the line is kensa_absent's answer for
-// the unit file in that directory.
+// So for each directory, in order:
+//   - kensa_absent's "absent" for the directory itself is "absent", and any
+//     answer but "present" is "denied";
+//   - a directory whose tree, symbolic links followed (find -L, which fails
+//     on a link loop), holds a directory the scan identity cannot read and
+//     search (GNU find -readable and -executable, access(2)) is "denied", as
+//     is one find cannot walk;
+//   - otherwise the directory is "present" when it holds the unit's file or a
+//     link to it at the top or inside a *.wants, *.requires or *.upholds
+//     directory (how units, instances included, are enabled), or, for an
+//     instance, its template's file; and "absent" when it holds none.
+//
+// A host without find prints "kensa-no-find".
 func unitFileCommand(name string) string {
+	file := unitFileName(name)
+	match := `-name ` + shellQuote(fnmatchEscape(file))
+	if tpl := unitTemplateName(file); tpl != "" {
+		match = `\( ` + match + ` -o -name ` + shellQuote(fnmatchEscape(tpl)) + ` \)`
+	}
 	return cLocale + absentProbe +
 		"command -v find >/dev/null 2>&1 || { echo kensa-no-find; exit 0; }; " +
 		"kensa_paths=$(systemd-analyze unit-paths) || { echo kensa-no-paths; exit 0; }; " +
-		"for kensa_p in $kensa_paths; do " +
-		"if [ -d \"$kensa_p\" ]; then " +
-		"kensa_bad=$(find \"$kensa_p\" -type d \\( ! -readable -o ! -executable \\) -print -quit 2>/dev/null) && [ -z \"$kensa_bad\" ] || { echo denied; continue; }; " +
-		"fi; " +
-		"kensa_absent \"$kensa_p\"/" + shellQuote(unitFileName(name)) + "; done"
+		// kensa_kind is a top-level function because bash before 5.2
+		// misparses a case statement inside $( ) (captured with bash 4.4 on
+		// EL8 and 5.1 on EL9 and Ubuntu 22.04).
+		"kensa_kind() { case $1 in */*/*) return 1;; */*) case ${1%/*} in *.wants|*.requires|*.upholds) return 0;; esac; return 1;; *) return 0;; esac; }; " +
+		"kensa_unit() { " +
+		"case $(kensa_absent \"$1\") in absent) echo absent; return 0;; present) ;; *) echo denied; return 0;; esac; " +
+		"[ -d \"$1\" ] || { echo denied; return 0; }; " +
+		"kensa_bad=$(find -L \"$1\" -type d \\( ! -readable -o ! -executable \\) -print -quit 2>/dev/null) && [ -z \"$kensa_bad\" ] || { echo denied; return 0; }; " +
+		"kensa_hits=$(find -L \"$1\" -mindepth 1 -maxdepth 2 " + match + " -print 2>/dev/null) || { echo denied; return 0; }; " +
+		"kensa_m=$(printf '%s\\n' \"$kensa_hits\" | while IFS= read -r kensa_h; do " +
+		"[ -n \"$kensa_h\" ] || continue; kensa_kind \"${kensa_h#\"$1\"/}\" && echo hit; " +
+		"done); " +
+		"if [ -n \"$kensa_m\" ]; then echo present; else echo absent; fi; }; " +
+		"printf '%s\\n' \"$kensa_paths\" | while IFS= read -r kensa_p; do [ -n \"$kensa_p\" ] || continue; kensa_unit \"$kensa_p\"; done"
 }
 
 // readUnitFiles runs unitFileCommand and returns one answer per unit
@@ -435,10 +510,37 @@ func modprobeConfigCommand() string {
 		"echo \"kensa-exit $kensa_rc\""
 }
 
+// moduleIndexRoot is where kmod looks for the running kernel's module index.
+// Tests replace this exact text, so it appears once in moduleIndexProbe.
+const moduleIndexRoot = "/lib/modules/"
+
+// moduleIndexProbe checks that the scan identity can read the module index
+// modprobe would search, or that the host proves it absent.
+//
+// kmod answers "Module NAME not found in directory ..." with exit 1 both when
+// the module is not in the index and when it cannot read the index
+// (/lib/modules/<release> not searchable, or modules.* not readable; captured
+// on Ubuntu 24.04 with kmod 31). So the probe requires, for
+// /lib/modules/$(uname -r): kensa_absent's "absent"; or a directory the scan
+// identity can read and search, holding modules.dep or modules.dep.bin, with
+// every modules.* file readable. A denied path prints "kensa-denied PATH", a
+// directory without an index prints "kensa-no-index PATH", and the command
+// stops with exit 0.
+const moduleIndexProbe = `kensa_rel=$(uname -r) && [ -n "$kensa_rel" ] || { echo "kensa-denied uname -r"; exit 0; }; ` +
+	`kensa_k=` + moduleIndexRoot + `$kensa_rel; ` +
+	`case $(kensa_absent "$kensa_k") in ` +
+	`absent) ;; ` +
+	`present) ` +
+	`{ [ -d "$kensa_k" ] && [ -r "$kensa_k" ] && [ -x "$kensa_k" ]; } || { echo "kensa-denied $kensa_k"; exit 0; }; ` +
+	`{ [ -e "$kensa_k/modules.dep.bin" ] || [ -e "$kensa_k/modules.dep" ]; } || { echo "kensa-no-index $kensa_k"; exit 0; }; ` +
+	`for kensa_f in "$kensa_k"/modules.*; do [ -e "$kensa_f" ] || continue; [ -r "$kensa_f" ] || { echo "kensa-denied $kensa_f"; exit 0; }; done;; ` +
+	`*) echo "kensa-denied $kensa_k"; exit 0;; ` +
+	`esac; `
+
 // modprobeDependsCommand asks modprobe what loading name would do, after
-// modprobeConfigProbe. name has passed moduleName.
+// modprobeConfigProbe and moduleIndexProbe. name has passed moduleName.
 func modprobeDependsCommand(name string) string {
-	return modprobeConfigProbe() + "modprobe -n --show-depends " + shellQuote(name) + " 2>&1"
+	return modprobeConfigProbe() + moduleIndexProbe + "modprobe -n --show-depends " + shellQuote(name) + " 2>&1"
 }
 
 // deniedConfig returns the path modprobeConfigProbe found unreadable, if the
@@ -449,6 +551,16 @@ func deniedConfig(out string) (string, bool) {
 		return "", false
 	}
 	return strings.CutPrefix(lines[0], "kensa-denied ")
+}
+
+// missingIndex returns the module directory moduleIndexProbe found without
+// an index, if the output is that refusal.
+func missingIndex(out string) (string, bool) {
+	lines := splitLines(out)
+	if len(lines) != 1 {
+		return "", false
+	}
+	return strings.CutPrefix(lines[0], "kensa-no-index ")
 }
 
 // moduleName is a kernel module name as modprobe takes it. Anything else

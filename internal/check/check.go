@@ -600,8 +600,10 @@ func checkFileExists(ctx context.Context, transport api.Transport, params api.Pa
 // Params: path.
 //
 // `[ ! -e PATH ]` is also true when a directory above PATH cannot be
-// searched, so the check passes only on kensa_absent's proof that the path is
-// missing, and a hidden path is an error (check-outcome-contract C-01).
+// searched or PATH's attributes cannot be read, so the check passes only on
+// kensa_absent's proof that the path is missing (a listing that could be
+// read and does not hold it), and a path it cannot prove either way is an
+// error (check-outcome-contract C-01).
 func checkFileAbsent(ctx context.Context, transport api.Transport, params api.Params) (bool, string, error) {
 	path, err := stringParam(params, "path")
 	if err != nil {
@@ -619,7 +621,7 @@ func checkFileAbsent(ctx context.Context, transport api.Transport, params api.Pa
 	case pathPresent:
 		return false, fmt.Sprintf("file_absent: %s exists but should be absent", path), nil
 	case pathDenied:
-		return false, "", fmt.Errorf("check file_absent: the scan identity cannot search the directory that would hold %s", path)
+		return false, "", fmt.Errorf("check file_absent: the scan identity cannot read or search the directory that would hold %s, so it cannot tell whether the path exists", path)
 	}
 	return true, fmt.Sprintf("file_absent: %s is absent", path), nil
 }
@@ -1667,13 +1669,20 @@ func modprobeDisabled(ctx context.Context, transport api.Transport, name string)
 	// The command first checks that every modprobe configuration file is
 	// readable (modprobeConfigProbe): modprobe skips one it cannot read, and
 	// would then report a module disabled there as loadable.
+	// It then checks that the module index for the running kernel is
+	// readable or absent (moduleIndexProbe): modprobe reports a module it
+	// cannot look up in an unreadable index as "not found", which would
+	// otherwise pass as "not available".
 	res, err := transport.Run(ctx, modprobeDependsCommand(name))
 	if err != nil {
 		return false, "", fmt.Errorf("check kernel_module_state: transport error: %w", err)
 	}
 	out := res.Stdout
 	if p, denied := deniedConfig(out); denied && res.ExitCode == 0 {
-		return false, "", fmt.Errorf("check kernel_module_state: the scan identity cannot read the modprobe configuration at %s", p)
+		return false, "", fmt.Errorf("check kernel_module_state: the scan identity cannot read %s, which modprobe reads to decide whether it would load the module", p)
+	}
+	if p, missing := missingIndex(out); missing && res.ExitCode == 0 {
+		return false, "", fmt.Errorf("check kernel_module_state: %s has no module index (modules.dep), so modprobe's \"not found\" would not prove the module absent", p)
 	}
 	if res.ExitCode == 126 || res.ExitCode == 127 {
 		return false, "", fmt.Errorf("check kernel_module_state: modprobe could not run (exit %d): %s",

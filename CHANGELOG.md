@@ -27,10 +27,13 @@ any pair).
     answers, is an error. A package that dpkg holds or left partly
     installed now fails.
   - `file_absent` passes only when the directory that would hold the path
-    can be searched.
+    can be read and searched and does not list it. A symbolic link is
+    followed to its target.
   - `service_state` with `enabled: false` or `active: false` passes only on
     a state `systemctl` prints, or, for `enabled`, when no unit directory
-    holds the unit's file. For `enabled`, the scan identity must also be
+    holds the unit's file, a link that enables it in a `.wants`,
+    `.requires` or `.upholds` directory, or, for an instance such as
+    `getty@tty1`, its template. For `enabled`, the scan identity must also be
     able to read every unit directory, because `systemctl` reports a unit
     as disabled when it cannot read the link that enables it. A host where
     `systemctl` is missing or cannot reach systemd is an error.
@@ -42,7 +45,10 @@ any pair).
     of `lsmod`, whose absence read as "not loaded". The `blacklisted` state
     reads `modprobe -c` and needs an exact `blacklist NAME` line; it no
     longer matches commented lines or longer names. Both states report an
-    error when a modprobe configuration file cannot be read.
+    error when a modprobe configuration file cannot be read. The `disabled`
+    state also reports an error when the module index for the running
+    kernel cannot be read, because modprobe then reports any module as not
+    found.
   - `audit_rule_exists` reports `error` when `auditctl -l` fails, and `fail`
     when `auditctl` is not installed. Both were `skipped` with reason
     `evidence_unavailable`, which no check gives now.
