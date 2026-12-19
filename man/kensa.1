@@ -193,6 +193,14 @@ Output options:
 General:
   \-h, \-\-help[=true|false]   show this help and exit
 
+Exit codes:
+  0  every rule passed, was fixed, or failed with the host left unchanged
+  1  a rule's rollback failed or Kensa could not confirm the host was
+     restored (each such rule is named on stderr); a rule was refused
+     because the host is held; or a runtime error. When a result is
+     printed on stdout, it is complete.
+  2  usage error
+
 Examples:
   kensa remediate \-H 192.168.1.211 \-u owadmin \-\-sudo \-r /path/to/rules
   kensa remediate \-H 192.168.1.211 \-s critical \-t pci \-r /path/to/rules
@@ -730,6 +738,10 @@ and
 Runtime error: subcommand started but failed to complete (rule not
 found, host unreachable, signature verification failed, partial-
 success multi-txn rollback, etc.).
+.B kensa remediate
+also exits 1 when a rule's rollback failed or Kensa could not
+confirm the host was restored. When a result is printed on stdout,
+it is complete.
 .TP
 .B 2
 Usage error: invalid invocation (bad flag, unknown subcommand,

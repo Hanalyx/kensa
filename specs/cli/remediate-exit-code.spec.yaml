@@ -1,0 +1,162 @@
+spec:
+    id: cli-remediate-exit-code
+    version: 0.1.0
+    status: draft
+    tier: 1
+
+    context:
+        system: kensa
+        feature: cli-remediate-exit-code
+        description: |
+            kensa remediate exited 0 when a rule's rollback failed, when a
+            transactional:false rule was left partially applied, and when a
+            transaction errored after it changed the host. Automation that
+            reads only the exit status took such a run as one that left the
+            host either fixed or as it was. rollback --txn, rollback --start
+            and recover already exit 1 when a restoration is incomplete.
+
+    objective:
+        summary: |
+            Once its run returns a result, remediate exits 1 when any rule
+            left the host in a state Kensa could not confirm, and the result
+            on stdout stays complete. The exit status follows one ordered
+            list, so every combination of outcomes maps to exactly one status.
+            A rule that failed or errored with the host unchanged still exits
+            0.
+        scope:
+            includes:
+                - "cmd/kensa: remediate's exit status once its run returned a result (remediateOutcome), and the mapping from a returned error to 0, 1 or 2 (exitCode)"
+                - "internal/scan: HostUnconfirmed, and the ErrEngineBeforeHost mark on the record of a rule whose run the shipped engine ended with an error and no result"
+                - "docs: the exit-code table in guide 09, kensa --help and the man page"
+            excludes:
+                - "Exit status for a rule that failed or errored with the host unchanged: stays 0"
+                - "rollback, recover, check and the read-only commands: unchanged"
+                - "A new exit code: the statuses stay 0, 1 and 2"
+
+    constraints:
+        - id: C-01
+          description: |
+              Once remediate's run returns a result and the result has been
+              written, the first of these that holds decides the exit status,
+              and every other one that holds is still written to stderr:
+                1. A record for which scan.HostUnconfirmed holds: exit 1, also
+                   when 2 or 3 below is a usage error. Each such rule is named
+                   on stderr with its status and transaction id.
+                2. The run returned an error: 2 for a usage error, else 1.
+                3. The result could not be written: 2 for a usage error, else
+                   1.
+                4. A rule refused because the host has retained deadman work
+                   or an unfinished transaction: exit 1.
+                5. Otherwise: exit 0.
+              A run that returns no result exits 2 for a usage error and 1
+              otherwise. The result on stdout is written in full before the
+              exit status is decided.
+          type: business
+          enforcement: error
+          evidence_required: true
+        - id: C-02
+          description: |
+              scan.HostUnconfirmed holds for a rollback_failed or
+              partially_applied record, never for a committed or staged
+              record, and for any other record (refused, rolled_back, errored,
+              or a status not named here) exactly when HostUnchanged is false
+              and the record's Error does not match scan.ErrEngineBeforeHost.
+          type: security
+          enforcement: error
+          evidence_required: true
+        - id: C-03
+          description: |
+              No record remediate builds for a rule without changing the host
+              may hold HostUnconfirmed: a rule gated out by platform, with no
+              implementation, with ambiguous evidence, whose check or
+              prerequisite errored, or already compliant carries HostUnchanged
+              true. A rule whose run the shipped engine ended with an error and
+              no result carries ErrEngineBeforeHost, because the shipped engine
+              returns no result only before it sends anything to the host (a
+              nil transaction, or a recover lock it could not take). A record
+              for any other engine that returned no result is not marked and
+              holds HostUnconfirmed, since such an engine may have changed the
+              host.
+          type: security
+          enforcement: error
+          evidence_required: true
+
+    acceptance_criteria:
+        - id: AC-01
+          description: |
+              HostUnconfirmed gives the value C-02 states for every
+              transaction status, with HostUnchanged true and false, and with
+              and without the ErrEngineBeforeHost mark.
+          inputs:
+              statuses: [committed, staged, rolled_back, refused, errored, rollback_failed, partially_applied, recovered, empty, unknown]
+          expected_output:
+              table: one subtest per status x HostUnchanged x mark, each matching C-02
+          references_constraints: [C-02]
+          priority: critical
+        - id: AC-02
+          description: |
+              Through the runner, the records of rules gated out by platform,
+              with no implementation, with ambiguous evidence, with a
+              malformed when, whose prerequisite got no answer, and already
+              compliant do not hold HostUnconfirmed; nor does the record of a
+              rule whose run the shipped engine ended for want of its recover
+              lock, which keeps HostUnchanged false and its error text and
+              matches ErrEngineBeforeHost and not ErrNotRun. The record of an
+              injected engine that returned an error and no result holds
+              HostUnconfirmed.
+          inputs:
+              rules: [platform gated, no implementation, ambiguous evidence, malformed when, prerequisite without an answer, already compliant, shipped engine recover lock unavailable, injected engine error without a result]
+          expected_output:
+              unconfirmed: only the injected engine's record
+          references_constraints: [C-03]
+          priority: critical
+        - id: AC-03
+          description: |
+              The shipped engine's Run returns an error and no result for a
+              nil transaction, for a recover lock that cannot be opened, and
+              for a recover lock a recover holds, and in each case sends no
+              command, file or probe to the host.
+          inputs:
+              cases: [nil transaction, recover lock cannot be opened, recover lock held]
+          expected_output:
+              transport: zero Run, Put and Get calls, no identity probe and no boot-id read
+          references_constraints: [C-03]
+          priority: critical
+        - id: AC-04
+          description: |
+              remediateOutcome and exitCode give the status C-01 states for
+              every combination of a rule left unconfirmed (yes, no), a gate
+              refusal from the real engine (yes, no), a run error (none,
+              runtime, usage) and a write error (none, runtime, usage); stderr
+              names the unconfirmed rule and the gate refusal, never a rule
+              that rolled back cleanly, and every run or write error reaches
+              stderr or the returned error. Alone, a committed, already
+              compliant, staged, cleanly rolled back, refused or unchanged
+              errored record exits 0 with nothing on stderr; a
+              partially_applied record, an errored record that changed the
+              host, and a rolled_back record without HostUnchanged exit 1.
+          inputs:
+              combinations: 36, plus each status alone
+          expected_output:
+              exit: as C-01 for each
+          references_constraints: [C-01, C-02]
+          priority: critical
+        - id: AC-05
+          description: |
+              kensa remediate -o json, run end to end through the real engine
+              on a file_content rule over the ssh stand-in, exits 1 when the
+              rollback write fails after a change that did not validate, and
+              when the apply write fails; it exits 0 when the change does not
+              validate and the rollback restores the file, and when the rule
+              is already compliant. In every case stdout is one complete JSON
+              result naming the rule and its status, and stderr names the rule
+              exactly when the exit is 1.
+          inputs:
+              cases: [rollback write fails, apply write fails, clean rollback, already compliant]
+          expected_output:
+              rollback_fails: exit 1, rollback_failed, the file left changed
+              apply_fails: exit 1, rollback_failed, the file unchanged
+              clean_rollback: exit 0, rolled_back, the file unchanged
+              already_compliant: exit 0, committed
+          references_constraints: [C-01]
+          priority: critical
