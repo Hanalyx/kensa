@@ -1,6 +1,6 @@
 spec:
     id: check-outcome-contract
-    version: 0.5.0
+    version: 0.6.0
     status: review
     tier: 1
     title: Check outcome contract
@@ -20,7 +20,7 @@ spec:
             A command whose transport call returned an error wrapping
             ErrConnectionLost, or returned neither a result nor an error, is
             not observed (no-answer C-04). Every other transport error is
-            also not observed here: for a multi check that is AC-12.
+            also not observed here.
 
             Platform gating, implementation selection and undeclared variables
             come before a check runs. They stay in scan-compliance-outcome.
@@ -37,22 +37,27 @@ spec:
             - The subject is what the requirement is about: a package, file,
               module, service or setting.
 
-            Superseded on enforcement. When a change enforces this spec, it
-            amends these in the same change:
-            - scan-compliance-outcome C-08 and AC-10, and C-10 and AC-13,
-              where a failed auditctl -l read, or the flaw-remediation-window
-              rule's failed dnf read, is not assessable;
-            - check-audit-rule-match C-08 and AC-18, where an unreadable
-              ruleset is not assessable;
+            Acceptance criteria land with the change whose tests prove them,
+            so this spec lists only criteria that a test proves today, and a
+            constraint lands with its first proven criterion. The command
+            check's exit-code order and the obligation that citations match
+            what a check tests come with the changes that prove them.
+
+            Amended with this version: scan-compliance-outcome C-08, AC-10,
+            C-10 and AC-13 for audit_rule_exists, check-audit-rule-match C-08
+            and AC-18, and the doc text of api.ComplianceSkipped,
+            api.ComplianceError and api.SkipEvidenceUnavailable. A failed or
+            denied auditctl -l read is ERROR, and an absent auditctl is FAIL
+            (C-03).
+
+            Superseded on enforcement. When a change enforces this spec for
+            them, it amends these in the same change:
+            - scan-compliance-outcome C-10 and AC-13, where the
+              flaw-remediation-window rule's failed dnf read is not
+              assessable;
             - check-kernel-module-state C-01, where install /bin/true or
               install /bin/false anywhere in the output passes, not only on
               the checked module's line;
-            - the doc text of api.ComplianceSkipped, which lists "the host
-              cannot be read for the fact" as a skip, and of
-              api.ComplianceError, which names only a check that could not
-              run;
-            - the doc text of api.SkipEvidenceUnavailable, whose example is
-              auditctl not being installed;
             - alwaysPassAllowed in internal/rule/false_pass_test.go, which
               allows rules that always exit 0.
 
@@ -71,7 +76,6 @@ spec:
                 - The outcome of a single check, for every check method, including command and config_value
                 - The outcome of a multi check, which is the AND of its children
                 - The fixture tests every check, typed method and shared reader must have
-                - Citations that match the catalog
             excludes:
                 - What makes a command observed
                 - Platform gating, implementation selection and undeclared variables (scan-compliance-outcome)
@@ -272,38 +276,6 @@ spec:
           enforcement: error
           evidence_required: true
 
-        - id: C-09
-          description: |
-              A command check reports ERROR by exiting its error_exit, a
-              parameter that mirrors not_assessable_exit. The exit code is
-              the signal, never the text of the output. The command check
-              decides in this order:
-              1. the exit code equals error_exit. Outcome: ERROR;
-              2. the exit code is 126 or 127: the program can't run or isn't
-                 found (C-03). Outcome: ERROR;
-              3. the exit code equals not_assessable_exit. Outcome: not
-                 assessable;
-              4. the exit code equals expected_exit, and any expected output
-                 matches. Outcome: PASS;
-              5. otherwise. Outcome: FAIL.
-              error_exit is a whole number from 1 to 125, and differs from
-              expected_exit and not_assessable_exit. expected_exit and
-              not_assessable_exit are never 126 or 127. Any other value
-              makes the definition invalid (C-01 row 1).
-          type: security
-          enforcement: error
-          evidence_required: true
-
-        - id: C-08
-          description: |
-              A check tests what each control it cites requires, as the
-              control's text in the catalog source states it. A citation
-              whose requirement the check doesn't test is removed, or the
-              check is changed to test it.
-          type: technical
-          enforcement: error
-          evidence_required: true
-
     acceptance_criteria:
         - id: AC-01
           description: |
@@ -325,40 +297,19 @@ spec:
               err: non-nil
               commands_run: 0
 
-        - id: AC-02
-          description: |
-              For every check method, a transport error on any command the
-              check runs gives ERROR. It never gives PASS, FAIL or not
-              assessable.
-          references_constraints: [C-01]
-          priority: critical
-          inputs:
-              methods: every method in the check dispatch
-              transport: returns an error on the first command
-          expected_output:
-              status: error
-              err: wraps the transport error
-
         - id: AC-03
           description: |
-              A read the host denies gives ERROR, whatever the file holds.
+              A read the host denies gives ERROR, whatever the subject's
+              state.
           references_constraints: [C-01, C-02]
           priority: critical
           inputs:
-              scan_identity: a non-root user with no sudo
               cases:
-                  - {method: config_value, file: "/etc/x.conf mode 0600 root, holding the compliant value"}
-                  - {method: file_absent, path: "/root/private/x, under a 0700 root directory"}
-                  - {rule: sudo-nopasswd-prohibited, host: "a file under /etc/sudoers.d lets a group run every command without a password"}
-                  - {rule: chrony-user, host: "chronyd stopped; /etc/chrony.conf unreadable to the scan identity"}
-                  - {method: audit_rule_exists, auditctl_l: "exit 1, Operation not permitted"}
+                  - {method: file_absent, path: "/root/private/x, under a directory the scan identity cannot search"}
+                  - {method: audit_rule_exists, auditctl_l: "exit 1, Operation not permitted", auditctl: installed}
           expected_output:
               status: error
               never: [pass, fail, skipped]
-          notes: |
-              Superseded on enforcement for the audit case:
-              scan-compliance-outcome C-08, AC-10, C-10 and AC-13, and
-              check-audit-rule-match C-08 and AC-18.
 
         - id: AC-04
           description: |
@@ -368,128 +319,42 @@ spec:
           priority: critical
           inputs:
               cases:
-                  - {method: sysctl_value, key: no.such.key, sysctl_exit: 1}
-                  - {method: sshd_effective_config, sshd_T: "exit 1, config error"}
                   - {method: kernel_module_state, modprobe_exit: 127}
-                  - {method: kernel_module_state, lsmod_exit: 127}
-                  - {method: kernel_module_state, params: {state: blacklisted}, modprobe_d: "unreadable to the scan identity"}
+                  - {method: kernel_module_state, proc_modules: "the read exits 1"}
+                  - {method: kernel_module_state, params: {state: blacklisted}, modprobe_d: "a configuration file unreadable to the scan identity"}
                   - {method: service_state, params: {enabled: false}, systemctl_exit: 127}
+                  - {method: service_state, params: {active: false}, systemctl: "exit 1, no unit state: systemd is not running"}
                   - {method: systemd_target, params: {not_expected: graphical.target}, get_default: "exit 1, empty output"}
                   - {method: package_state, params: {state: absent}, rpm: "exit 1, cannot open the package database"}
-                  - {method: config_value, dropin_dir: set, base_file: unreadable, dropin: "holds the compliant value"}
           expected_output:
               status: error
               never: [pass, fail, skipped]
-
-        - id: AC-05
-          description: |
-              A denied or failed read gives ERROR even when the check would
-              otherwise report not assessable. Rows 3 and 4 come before row 5.
-          references_constraints: [C-01]
-          priority: high
-          inputs:
-              rule: flaw-remediation-window
-              variables: {flaw_remediation_max_days: "30"}
-              host: "dnf can't read security advisory metadata: both dnf updateinfo commands exit 1"
-          expected_output:
-              status: error
-          notes: |
-              Superseded on enforcement: scan-compliance-outcome C-10 and
-              AC-13, which record this rule's dnf failure as skipped.
-
-        - id: AC-06
-          description: |
-              A control that can't be assessed by machine is reported not
-              assessable, never PASS or FAIL.
-          references_constraints: [C-01, C-04]
-          priority: critical
-          inputs:
-              cases:
-                  - {rule: firewall-ppsm-cal, host: any}
-                  - {rule: flaw-remediation-window, variables: "flaw_remediation_max_days left at its shipped empty value"}
-                  - {method: set_compare, authorized: undeclared}
-                  - {method: audit_rule_exists, host: "auditctl -l lists the watch as -w, so coverage can't be shown"}
-          expected_output:
-              status: skipped
-              err: nil
-              skip_reasons_in_order: [unspecified, unspecified, configuration_required, ambiguous_evidence]
-
-        - id: AC-07
-          description: |
-              A successful read of the effective value gives PASS when the
-              value is compliant and FAIL when it isn't.
-          references_constraints: [C-01, C-05]
-          priority: critical
-          inputs:
-              cases:
-                  - {method: config_value, delimiter: " ", line: "PASS_MAX_DAYS 60", expected: "60", comparator: "<="}
-                  - {method: config_value, delimiter: " ", line: "PASS_MAX_DAYS 99999", expected: "60", comparator: "<="}
-                  - {method: sysctl_value, key: net.ipv4.ip_forward, value: "0", expected: "0"}
-                  - {method: sysctl_value, key: net.ipv4.ip_forward, value: "1", expected: "0"}
-          expected_output:
-              statuses_in_order: [pass, fail, pass, fail]
-
-        - id: AC-08
-          description: |
-              Text that doesn't set the effective value is not proof. Each of
-              these host states gives FAIL.
-          references_constraints: [C-05]
-          priority: critical
-          inputs:
-              cases:
-                  - {rule: rsyslog-remote-forwarding, host: "stock rsyslog.conf, whose only forwarding line is commented out"}
-                  - {rule: ssh-approved-ciphers, host: "sshd -T reports a cipher outside the approved list"}
-                  - {rule: pam-faillock-deny, host: "deny = 0, which never locks an account"}
-                  - {rule: dns-nameservers-configured, host: "no nameserver line in effect"}
-                  - {rule: root-path-integrity, host: "root's login PATH holds an empty or '.' entry; the scan's own PATH is clean"}
-                  - {method: kernel_module_state, host: "install /bin/true is set for another module only; the checked module is loadable"}
-          expected_output:
-              status: fail
-          notes: |
-              Superseded on enforcement for the kernel_module_state case:
-              check-kernel-module-state C-01.
-
-        - id: AC-09
-          description: |
-              A check reproduces the program's own precedence. A value that
-              another source overrides is not proof.
-          references_constraints: [C-05]
-          priority: critical
-          inputs:
-              rule: pam-pwquality-minlen
-              host:
-                  pwquality_conf: "minlen = 8"
-                  pwquality_conf_d: "a drop-in holding minlen = 14"
-              program_precedence: libpwquality reads the drop-ins first and pwquality.conf last, so pwquality.conf wins
-          expected_output:
-              status: fail
 
         - id: AC-10
           description: |
               Finding no match gives PASS only when the read completed with
               success and wasn't cut short, covered the whole scope the
               program defines, and the program defines the empty result as
-              the answer. A search whose command fails gives ERROR. A search
-              that leaves out part of the scope and finds nothing gives FAIL,
-              never PASS.
+              the answer. For a package, a database answers only when it
+              lists its own package. A query that fails, or a host where no
+              package database answers, gives ERROR.
           references_constraints: [C-01, C-03, C-05]
           priority: critical
           inputs:
               cases:
                   - {method: package_state, params: {name: telnet-server, state: absent}, rpm_q: "exit 1, package telnet-server is not installed"}
-                  - {rule: system-commands-owner, host: "find completes over every listed directory; every file is owned by root"}
-                  - {rule: system-commands-owner, host: "find can't search /usr/local/sbin and exits 1 with no output"}
-                  - {rule: no-world-writable-files, host: "/var is a separate file system holding a world-writable file; the root file system holds none"}
+                  - {method: package_state, params: {name: telnet-server, state: absent}, dpkg_query: "exit 1, no packages found matching telnet-server"}
+                  - {method: package_state, params: {name: telnet-server, state: absent}, rpm: "the database can't be opened"}
+                  - {method: package_state, params: {name: telnet-server, state: absent}, host: "neither rpm nor dpkg-query is installed"}
           expected_output:
-              statuses_in_order: [pass, pass, error, fail]
+              statuses_in_order: [pass, pass, error, error]
 
         - id: AC-11
           description: |
               A multi check applies C-06 in order, and every child runs. The
               table covers every pair of child outcomes, in both orders.
               Here a child that is not observed is one whose transport call
-              returned an error wrapping ErrConnectionLost. A plain transport
-              error is AC-12.
+              returned an error wrapping ErrConnectionLost.
           references_constraints: [C-06]
           priority: critical
           inputs:
@@ -509,89 +374,25 @@ spec:
               else: pass
               every_child_command_runs: true
 
-        - id: AC-12
-          description: |
-              A child whose transport call returned an error makes the multi
-              check ERROR, even when another child reports FAIL. This applies
-              to every transport error, not only a lost connection.
-          references_constraints: [C-06]
-          priority: high
-          inputs:
-              children:
-                  - {outcome: fail}
-                  - {transport: "returns a plain error, not ErrConnectionLost"}
-              orders: both
-          expected_output:
-              status: error
-
-        - id: AC-13
-          description: |
-              A corpus test lists every check in every rule implementation,
-              including each child of a multi check and every command check.
-              For each one, it finds the C-07 fixtures and runs them through
-              the real check. A check without them fails the test. Read
-              fixtures are per source, so a check that reads two files has a
-              failed and a denied fixture for each.
-          references_constraints: [C-07]
-          priority: critical
-          inputs:
-              corpus: every rule under rules/
-              fixtures_per_check:
-                  - {state: compliant}
-                  - {state: non-compliant}
-                  - {state: "each recorded host state that fooled the check"}
-                  - {state: failed read, per: "each source and reporting program"}
-                  - {state: denied read, per: "each source and reporting program"}
-                  - {state: "only this source holds a winning non-compliant value", per: "each source"}
-              source_list: "the program's precedence, citing its man page or upstream source, plus every source a recorded review finding names"
-              manual_controls: "a not-assessable fixture in place of the PASS and FAIL fixtures"
-              not_assessable_cases_2_and_3: "every fixture above, plus a not-assessable fixture"
-              reads_nothing_list: []
-              example:
-                  script: '[ -r "$1" ] || exit 2; ! grep -qs NOPASSWD "$1" "$2"'
-                  sources: [file A, file B]
-                  host: "A is readable and clean; B is denied to the scan and holds a NOPASSWD entry"
-          expected_output:
-              checks_missing_a_fixture: 0
-              compliant_status: pass
-              non_compliant_status: fail
-              recorded_fooling_state_status: the outcome this contract assigns to it
-              failed_read_status: error, or fail where C-03 lists the method
-              denied_read_status: error
-              per_source_non_compliant_status: fail
-              source_list_cites_documentation: true
-              manual_control_status: skipped
-              manual_control_never: pass
-              checks_reading_nothing: none outside reads_nothing_list
-              example_denied_b_fixture: error. The script gives pass, so the test reports it
-          notes: |
-              Superseded on enforcement: alwaysPassAllowed in
-              internal/rule/false_pass_test.go. Each of its rules reports not
-              assessable or gets a real failure path.
-
-        - id: AC-14
-          description: |
-              Each citation of a check matches what the check tests. Take a
-              check that tests space_left_action but cites a control about
-              disk_full_action and disk_error_action. Either that citation is
-              removed, or the check tests those two settings.
-          references_constraints: [C-08]
-          priority: high
-          inputs:
-              rule: auditd-space-left-action
-              citation: the CIS control whose catalog text requires disk_full_action and disk_error_action
-          expected_output:
-              citation_matches_check: true
-
         - id: AC-15
           description: |
-              Every typed check method, and every shared reader Kensa gives
-              rules, has its own failed-read fixture and denied-read fixture.
-              Both give ERROR, or FAIL where C-03 says so.
+              Each reader this version changes has its own failed-read
+              fixture and denied-read fixture. Both give ERROR, or FAIL
+              where C-03 says so.
           references_constraints: [C-07]
           priority: critical
           inputs:
-              readers: every method in the check dispatch except command, and config_value's file reader
+              readers:
+                  - package_absent and package_state absent (rpm)
+                  - package_absent, package_state absent and dpkg_absent (dpkg)
+                  - file_absent
+                  - service_state enabled false
+                  - service_state active false
+                  - systemd_target not_expected
+                  - kernel_module_state, the /proc/modules read
+                  - kernel_module_state blacklisted, the modprobe -c read
+                  - kernel_module_state disabled, the modprobe -n read
+                  - audit_rule_exists, the auditctl -l read
               fixtures_per_reader:
                   - {read: fails, example: "the program exits 127, or exits with a status its documentation does not define as an answer"}
                   - {read: denied, example: "the scan identity cannot read the file or search the directory"}
@@ -599,22 +400,6 @@ spec:
               readers_without_both_fixtures: 0
               failed_read_status: error, or fail where C-03 says so
               denied_read_status: error
-
-        - id: AC-16
-          description: |
-              A denied read is detected from an exit status, an errno or a
-              structured probe, never from the text of error output. Every
-              check command runs with LC_ALL=C.
-          references_constraints: [C-02]
-          priority: critical
-          inputs:
-              cases:
-                  - {method: config_value, host: "the file is unreadable to the scan identity; the shell's error text is in another language"}
-                  - {method: config_value, host: "the file is readable and holds the compliant value; another command's error text contains 'Permission denied'"}
-              every_method: the command each method sends to the transport
-          expected_output:
-              statuses_in_order: [error, pass]
-              every_command_runs_with: LC_ALL=C
 
         - id: AC-17
           description: |
@@ -634,74 +419,18 @@ spec:
               statuses_in_order: [error, fail, pass]
               never: skipped
               methods_giving_fail_for_absent_reporter: [audit_rule_exists]
-          notes: |
-              Superseded on enforcement for the audit case:
-              scan-compliance-outcome C-10 and AC-13 (evidence_unavailable),
-              and check-audit-rule-match C-08 and AC-18.
-
-        - id: AC-18
-          description: |
-              The "can't prove it either way" case of C-04 is a closed list.
-              Only audit_rule_exists returns ErrAmbiguousEvidence. Any other
-              method that returns it fails the test until this spec adds it.
-          references_constraints: [C-04]
-          priority: high
-          inputs:
-              methods: every method in the check dispatch
-              fixtures: each method's own fixtures
-          expected_output:
-              methods_returning_ambiguous_evidence: [audit_rule_exists]
-
-        - id: AC-19
-          description: |
-              A command check reports ERROR by exiting its error_exit, or
-              when its program can't run or isn't found (exit 126 or 127).
-              Both are decided before not_assessable_exit and before
-              expected_exit. An invalid error_exit, or an expected_exit or
-              not_assessable_exit of 126 or 127, makes the definition
-              invalid.
-          references_constraints: [C-09, C-01]
-          priority: critical
-          inputs:
-              check: {method: command, expected_exit: 0, not_assessable_exit: 3, error_exit: 2}
-              cases:
-                  - {script_exit: 2, stdout: "anything, including text that looks like a pass"}
-                  - {script_exit: 3}
-                  - {script_exit: 0}
-                  - {script_exit: 1}
-                  - {script_exit: 126, stderr: "permission denied on the program"}
-                  - {script_exit: 127, stderr: "command not found"}
-              invalid_definitions:
-                  - {error_exit: 0, expected_exit: 0}
-                  - {error_exit: 3, not_assessable_exit: 3}
-                  - {error_exit: 127}
-                  - {error_exit: "two"}
-                  - {expected_exit: 127}
-                  - {not_assessable_exit: 126}
-          expected_output:
-              statuses_in_order: [error, skipped, pass, fail, error, error]
-              invalid_definition_status: error
-              invalid_definition_commands_run: 0
-
-        - id: AC-20
-          description: |
-              Each source on a check's source list has its own non-compliant
-              fixture, in which only that source holds a non-compliant value
-              that wins under the program's precedence. The check gives FAIL.
-              For pam-faillock-deny, a deny argument on the pam_faillock.so
-              line overrides faillock.conf.
-          references_constraints: [C-05, C-07]
-          priority: critical
-          inputs:
-              rule: pam-faillock-deny
-              host:
-                  system_auth: "auth required pam_faillock.so preauth deny=0"
-                  faillock_conf: "deny = 3"
-              program_precedence: pam_faillock module arguments override faillock.conf (pam_faillock(8), faillock.conf(5))
-          expected_output:
-              status: fail
 
     changelog:
+        - version: 0.6.0
+          date: "2026-12-18"
+          description: The first enforcing change.
+          changes:
+              - type: modification
+                detail: The spec lists only the criteria a test proves, AC-01, AC-03, AC-04, AC-10, AC-11, AC-15 and AC-17; AC-03, AC-04, AC-10 and AC-15 keep the cases and readers those tests cover. The constraints are unchanged, and the other criteria return with the changes that prove them.
+              - type: modification
+                detail: C-08 (citations) and C-09 (the command check's exit-code order and error_exit) leave this version, and return with the changes that prove them.
+              - type: modification
+                detail: The audit parts of scan-compliance-outcome and check-audit-rule-match, and the api doc text, are amended; the superseded list keeps the rest.
         - version: 0.5.0
           date: "2026-12-18"
           description: Review rulings on the fourth version.

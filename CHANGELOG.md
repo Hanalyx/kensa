@@ -16,6 +16,53 @@ any pair).
 
 ## Unreleased
 
+### Fixed
+
+- **A check no longer passes when it could not read the host.** These
+  checks passed on a read that failed or was denied, and now report
+  `error`:
+  - `package_state` with `state: absent`, `package_absent` and
+    `dpkg_absent` pass only when the rpm or dpkg database answers for the
+    package. A database that cannot be opened, or a host where neither
+    answers, is an error. A package that dpkg holds or left partly
+    installed now fails.
+  - `file_absent` passes only when the directory that would hold the path
+    can be searched.
+  - `service_state` with `enabled: false` or `active: false` passes only on
+    a state `systemctl` prints, or, for `enabled`, when no unit directory
+    holds the unit's file. For `enabled`, the scan identity must also be
+    able to read every unit directory, because `systemctl` reports a unit
+    as disabled when it cannot read the link that enables it. A host where
+    `systemctl` is missing or cannot reach systemd is an error.
+  - `systemd_target` with `not_expected` passes only when
+    `systemctl get-default` names a target and the scan identity can read
+    every unit directory. Otherwise `systemctl` can report the vendor
+    default in place of the target an administrator set.
+  - `kernel_module_state` reads loaded modules from `/proc/modules` instead
+    of `lsmod`, whose absence read as "not loaded". The `blacklisted` state
+    reads `modprobe -c` and needs an exact `blacklist NAME` line; it no
+    longer matches commented lines or longer names. Both states report an
+    error when a modprobe configuration file cannot be read.
+  - `audit_rule_exists` reports `error` when `auditctl -l` fails, and `fail`
+    when `auditctl` is not installed. Both were `skipped` with reason
+    `evidence_unavailable`, which no check gives now.
+
+- **A check that asks for nothing is refused.** A rule is refused at load,
+  and such a check reports `error` without reading the host, when
+  `service_state` sets neither `enabled` nor `active` or sets one to a value
+  that is not true or false, `mount_option` lists no options, or
+  `audit_rule_exists` holds only comment lines. A check that asked for
+  nothing passed before, and a non-boolean `enabled` or `active` was read
+  as false.
+
+### Security
+
+- **`kernel_module_state` no longer puts the module name in a shell command
+  unquoted.** The `blacklisted` state built a `grep` command with the name
+  as written in the rule. A name that is not letters, digits, `_` and `-`
+  is now refused at load and reports `error` without reading the host, and
+  the `blacklisted` read does not contain the name.
+
 ### Changed
 
 - **CI checks specs with Specter v0.16.2**, up from v0.15.0. Both Specter
