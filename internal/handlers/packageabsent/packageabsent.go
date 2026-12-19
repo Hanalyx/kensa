@@ -182,6 +182,17 @@ func refuseUnrestorable(ctx context.Context, transport api.Transport, name strin
 	if reason := pkgstate.ParseRPMRemovalCheck(nevra, res); reason != "" {
 		return handler.RefuseUnrestorable(fmt.Sprintf("package_absent: %s: %s", name, reason))
 	}
+	cfg, err := pkgstate.RPMConfigCheck(strings.Fields(nevra))
+	if err != nil {
+		return handler.RefuseUnrestorable(fmt.Sprintf("package_absent: %s: %v", name, err))
+	}
+	res, err = transport.Run(ctx, cfg)
+	if err != nil {
+		return fmt.Errorf("package_absent: configuration check transport error: %w", err)
+	}
+	if reason := pkgstate.ParseRPMConfigCheck(res); reason != "" {
+		return handler.RefuseUnrestorable(fmt.Sprintf("package_absent: %s: %s", name, reason))
+	}
 	return nil
 }
 
