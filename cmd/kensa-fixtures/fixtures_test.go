@@ -47,8 +47,11 @@ func writeData(t *testing.T, images, cases string) string {
 	return root
 }
 
+// The public digest of the ubuntu:24.04 image, not a secret.
+const ubuntuDigest = "b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18" // pragma: allowlist secret
+
 const okImages = `controller:
-  image: ubuntu@sha256:` + "b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18" + `
+  image: ubuntu@sha256:` + ubuntuDigest + `
   packages: [openssh-client]
 os:
   - id: el9
