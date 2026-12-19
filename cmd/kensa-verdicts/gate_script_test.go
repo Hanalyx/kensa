@@ -110,6 +110,7 @@ func newGateScript(t *testing.T) *gateScript {
 		"VB_VERDICTS_BIN="+verdicts,
 		"VB_SSH_TRIES=2",
 		"COMMIT=HEAD",
+		"IMAGES="+stubImages(t, tmp, 'c'),
 	)
 	return &gateScript{t: t, tmp: tmp, dir: stubDir, env: env}
 }

@@ -35,7 +35,7 @@ help:
 	@echo ""
 	@echo "  parity-containers  Quick tier: scan ubi9/Rocky/AlmaLinux containers, diff verdicts (needs docker)"
 	@echo "  parity-containers-quick  Same, one rule subtree, for a fast loop"
-	@echo "  verdict-baseline   Scan stock images of every supported OS at COMMIT, one verdict file per OS (OUT=dir; PINS=, REPIN=, OS=)"
+	@echo "  verdict-baseline   Scan stock images of every supported OS at COMMIT, one verdict file per OS (OUT=dir; PINS=, REPIN=, REFRESH=1, OS=)"
 	@echo "  verdict-diff       Compare two verdict sets; fails on an unexplained change (OLD= NEW=; EXPLAIN=, JSON=1, SUBSET=1)"
 	@echo ""
 	@echo "  roundtrip          Run rules backwards on a live host: fail -> remediate -> pass -> rollback -> fail (RT_HOST=ip)"
@@ -229,8 +229,8 @@ check-fixtures: build ## run the check fixtures in containers on one OS: OS=<id>
 	go run ./cmd/kensa-fixtures -os "$(OS)" -case "$(CASE)" -kensa "$(or $(KENSA),bin/kensa)"
 
 verdict-baseline: ## scan stock images of the supported OS matrix into OUT (needs docker)
-	@test -n "$(OUT)" || { echo "usage: make verdict-baseline OUT=dir [COMMIT=sha] [PINS=dir] [REPIN='ids'] [OS='ids']"; exit 2; }
-	COMMIT="$(or $(COMMIT),HEAD)" PINS="$(PINS)" REPIN="$(REPIN)" OS="$(OS)" bash scripts/verdict-baseline.sh "$(OUT)"
+	@test -n "$(OUT)" || { echo "usage: make verdict-baseline OUT=dir [COMMIT=sha] [PINS=dir] [REPIN='ids'] [REFRESH=1] [OS='ids']"; exit 2; }
+	COMMIT="$(or $(COMMIT),HEAD)" PINS="$(PINS)" REPIN="$(REPIN)" REFRESH="$(REFRESH)" OS="$(OS)" bash scripts/verdict-baseline.sh "$(OUT)"
 
 # Compare two verdict sets with bin/kensa-verdicts. The tool exits 0 (no
 # unexplained change), 1 (an unexplained change) or 2 (input error); make

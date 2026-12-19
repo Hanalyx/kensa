@@ -1,6 +1,6 @@
 spec:
     id: verdict-baseline
-    version: 0.3.0
+    version: 0.6.0
     status: draft
     tier: 3
 
@@ -31,6 +31,9 @@ spec:
                 - "kensa-verdicts record, skip, pin and diff, with their exit codes"
                 - "the explanations file format and its matching rules"
                 - "scripts/verdict-baseline.sh: the OS matrix, digest pinning, target identity check and skips"
+                - "scripts/verdict-images.txt: the committed digest of every matrix image"
+                - "the two-commit mode (BASE) that scans one target with a base and a head scanner"
+                - "kensa-verdicts diff -os, repeated -explain, -trailers, -fail-unused and -require-scanned"
                 - "make verdict-baseline and make verdict-diff"
             excludes:
                 - "checks a container cannot exercise (sysctl, kernel modules, mounts, SELinux, audit, systemd, bootloader); they need a live host"
@@ -68,8 +71,9 @@ spec:
               An OS that cannot be scanned MUST be written as a skipped verdict
               file with a non-empty reason and no verdicts. skip MUST refuse an
               empty reason. The baseline script MUST write a file for every
-              selected OS of the matrix, scanned or skipped, and MUST exit
-              non-zero when it cannot.
+              selected OS of the matrix, scanned or skipped, for every scanner
+              (both base and head with BASE), and MUST exit non-zero when it
+              cannot.
           type: technical
           enforcement: error
         - id: C-04
@@ -90,6 +94,22 @@ spec:
               "WARNING: SUBSET COMPARISON" line in text) and list each matrix
               OS absent from both sets as not compared. An OS present in one
               set only is still a change under -subset.
+
+              With -os ID, diff MUST compare only that OS: both sets MUST hold
+              it, their other files MUST NOT be compared, the report MUST name
+              the OS (os in JSON, a "compared: ID only" line in text), and an
+              explanation naming another exact OS MUST be out of scope: it
+              neither covers a change nor counts as unused. -explain MAY be
+              given more than once; the entries of every file are pooled.
+              -trailers FILE MUST add one explanation per line
+              COMMIT<TAB>SUBJECT<TAB>VALUE, VALUE being "RULE OS FROM->TO"
+              with single spaces and the reason the commit's first 12 sha
+              characters and subject; a malformed line or an OS outside the
+              matrix MUST exit 2. The
+              JSON report MUST list every "*" entry compared in star_use with
+              its content key (the first 12 hex characters of the SHA-256 of
+              os, rule_id, from, to and reason, each followed by a NUL byte)
+              and whether it covered a change.
           type: technical
           enforcement: error
         - id: C-05
@@ -107,7 +127,13 @@ spec:
               record, a repin record for an OS the old set scanned, a repin
               record whose previous digest is not the one the old set used,
               and a schema other than kensa-verdict-baseline/v2 (the message
-              names the schema found, so a v1 set is identified).
+              names the schema found, so a v1 set is identified). With -os
+              they also include an OS outside the matrix, an OS missing from
+              either set, and -os combined with -subset. With
+              -require-scanned, a compared OS that either set did not scan
+              (skipped or absent) MUST be an input error naming the OS, the
+              set and the skip reason, so no explanation can stand in for a
+              scan.
           type: technical
           enforcement: error
         - id: C-06
@@ -120,15 +146,28 @@ spec:
               os matches, the rule id is equal (empty for an OS-level change),
               "to" is equal and "from", when given, is equal. Unknown fields
               MUST be refused. An explanation that covers nothing MUST be
-              reported as unused and MUST NOT fail the diff.
+              reported as unused. It MUST NOT fail the diff, except under
+              -fail-unused, where an unused entry naming an exact OS MUST make
+              diff exit 1 and be counted as unused_fatal; an unused "*" entry
+              stays a warning, because under -os it may cover a change on
+              another OS.
           type: technical
           enforcement: error
         - id: C-07
           description: |
-              The baseline script MUST pin every image by digest: it records
-              the digest a tag resolves to, or with PINS pulls each OS by the
-              digest an earlier set recorded and skips the OS when the pulled
-              digest differs. Before and after each scan it MUST read the
+              The baseline script MUST pin every image by digest. By default it
+              MUST pull each OS by the digest committed in
+              scripts/verdict-images.txt (IMAGES names another file) and skip
+              the OS when the pulled digest differs. Before any scan it MUST
+              exit 2 when that file lacks a matrix OS, repeats one, names an
+              unknown OS, names a tag other than the matrix's, or holds a
+              digest that is not sha256 and 64 lowercase hex characters.
+              REFRESH=1 MUST instead record the digest each tag resolves to;
+              any other non-empty REFRESH, and REFRESH with PINS, MUST exit 2.
+              With PINS it pulls each OS by the digest an earlier set recorded
+              and skips the OS when the pulled digest differs. Image pulls and
+              target builds MAY be retried up to VB_BUILD_TRIES times (1 to 9,
+              default 1); a scan MUST NOT be retried. Before and after each scan it MUST read the
               target's hostname over SSH and match it to the unique hostname
               given to that container, and skip the OS on a mismatch. It MUST
               refuse an output directory that is not empty.
@@ -145,7 +184,7 @@ spec:
         - id: C-08
           description: |
               make verdict-baseline MUST require OUT and pass COMMIT, PINS,
-              REPIN and OS to the script. make verdict-diff MUST require OLD
+              REPIN, REFRESH and OS to the script. make verdict-diff MUST require OLD
               and NEW, build bin/kensa-verdicts with go build (not go run,
               which reports every failure as 1) and pass EXPLAIN and JSON=1 to
               it, and -subset only when SUBSET is exactly 1 (an exported
@@ -173,6 +212,24 @@ spec:
               records config embedded-defaults. A non-zero kensa check exit
               MUST be recorded as a skip naming the status and kensa's last
               error line; failing rules do not make kensa check exit non-zero.
+          type: technical
+          enforcement: error
+
+        - id: C-11
+          description: |
+              The commits MUST come from SUBJECT_REPO (default the
+              repository holding the script), while kensa-verdicts, the
+              container helpers and the default image pins MUST come from the
+              repository holding the script.
+              With BASE, the baseline script MUST build a second scanner from
+              BASE (checked for +g and the first 12 characters of BASE like
+              the first), write BASE's files to OUT/base and COMMIT's to
+              OUT/head, build each OS's target image once and scan it with
+              each scanner in a fresh container with its own hostname, base
+              first. Each scanner MUST use the rules of its own commit. BASE
+              MUST NOT be combined with PINS, REPIN or REFRESH (exit 2). An OS
+              whose image or target cannot be prepared MUST be skipped on both
+              sides with the same reason.
           type: technical
           enforcement: error
 
@@ -367,7 +424,7 @@ spec:
                   - make verdict-diff with no OLD
           expected_output:
               matrix: exactly these 15 ids, equal in the script and in kensa-verdicts
-              verdict_baseline: COMMIT="c" PINS="p" REPIN="" OS="rhel-9" bash scripts/verdict-baseline.sh "o"
+              verdict_baseline: COMMIT="c" PINS="p" REPIN="" REFRESH="" OS="rhel-9" bash scripts/verdict-baseline.sh "o"
               verdict_diff: bin/kensa-verdicts diff -explain "e" -format json "a" "b"
               missing_old: exit non-zero with usage
           references_constraints: [C-08]
@@ -520,5 +577,92 @@ spec:
               subset_values: -subset passed only for SUBSET=1
           references_constraints: [C-08]
           priority: high
+
+        - id: AC-20
+          description: |
+              The committed images file pins every matrix OS, and the script
+              pulls by it: a matching digest is scanned, a different pulled
+              digest is skipped naming the pin, and a malformed file or a
+              misused REFRESH stops the run before any pull.
+          inputs:
+              committed: scripts/verdict-images.txt
+              stub_registry_digest: sha256 of 64 x c
+              matching: IMAGES with every digest sha256 of 64 x c, OS=alma-9
+              mismatching: IMAGES with every digest sha256 of 64 x d, OS=alma-9
+              refresh: REFRESH=1, OS=alma-9, no IMAGES file readable
+              malformed: [missing alma-10 line, alma-9 twice, unknown debian-12, alma-9 with tag almalinux:latest, alma-9 digest sha256:abc, a fourth field]
+              misuse: [REFRESH=yes, REFRESH=1 with PINS, BASE with REFRESH=1]
+          expected_output:
+              committed: {ids: the 15 matrix ids in matrix order, tags: the script's matrix images, digests: sha256 and 64 lowercase hex}
+              matching: {exit: 0, alma-9: {status: scanned, image_digest: sha256 of 64 x c}, pull: almalinux@sha256 of 64 x c}
+              mismatching: {exit: 0, alma-9: {status: skipped, skip_reason_contains: differs from pin}}
+              refresh: {exit: 0, pull: almalinux:9, alma-9: scanned}
+              malformed: {each: exit 2, docker_pull: never called}
+              misuse: {each: exit 2}
+          references_constraints: [C-07]
+          priority: critical
+        - id: AC-21
+          description: |
+              With BASE, one target build serves a base scan and a head scan
+              in fresh containers, each scanner's files land in its own
+              directory, a failing build is retried up to VB_BUILD_TRIES, and
+              a failing scan is never retried.
+          inputs:
+              run: BASE=HEAD COMMIT=HEAD OS=alma-9 with distinct base and head stub scanners
+              flaky_build: OS=alma-9, docker build fails twice then succeeds, VB_BUILD_TRIES=3
+              broken_build: OS=alma-9, docker build always fails, VB_BUILD_TRIES=3
+              failing_scan: OS=rocky-9, the head scanner exits 3
+          expected_output:
+              run: {exit: 0, files: [base/alma-9.json, head/alma-9.json], docker_build_calls: 1, docker_run_calls: 2, hostnames: distinct, scan_order: [base, head]}
+              flaky_build: {exit: 0, docker_build_calls: 3, alma-9: scanned on both sides}
+              broken_build: {exit: 0, docker_build_calls: 3, alma-9: skipped on both sides, skip_reason_prefix: cannot prepare SSH target}
+              failing_scan: {head_scanner_calls: 1, head/rocky-9: skipped, skip_reason_prefix: kensa check exited 3}
+          references_constraints: [C-03, C-07, C-11]
+          priority: critical
+        - id: AC-22
+          description: |
+              diff -os compares one OS and scopes the explanations to it;
+              -explain repeats; -fail-unused fails on an unused exact-OS entry
+              but not on an unused "*" entry; -require-scanned refuses an OS
+              that a side did not scan.
+          inputs:
+              sets: {old: {rhel-9: {a: pass}, ubuntu-24.04: {a: pass}}, new: {rhel-9: {a: fail}, ubuntu-24.04: {a: pass}}}
+              os_rhel9_no_explain: -os rhel-9
+              os_ubuntu: -os ubuntu-24.04
+              two_files: -os rhel-9 -explain covering.json -explain other.json, covering.json covers rhel-9 a, other.json names ubuntu-24.04 rule z
+              unused_exact: -os rhel-9 -fail-unused, explanations cover rhel-9 a and name rhel-9 rule z
+              unused_star: -os rhel-9 -fail-unused, explanations cover rhel-9 a and name "*" rule z
+              other_os_entry: -os rhel-9 -fail-unused, explanations cover rhel-9 a and name ubuntu-24.04 rule z
+              require_scanned: -os rhel-9 -require-scanned, new rhel-9 skipped with reason "image unavailable"
+              bad_os: [-os debian-12, -os alma-9 (absent from both), -os rhel-9 -subset]
+          expected_output:
+              os_rhel9_no_explain: {exit: 1, json: {os: rhel-9, changes: 1, not_compared: the other 14 ids}, text: 'contains "compared: rhel-9 only"'}
+              os_ubuntu: {exit: 0, changes: 0}
+              two_files: {exit: 0, unused: 0}
+              unused_exact: {exit: 1, unexplained: 0, unused_fatal: 1}
+              unused_star: {exit: 0, unused: 1, unused_fatal: 0, text: contains warning}
+              other_os_entry: {exit: 0, unused: 0}
+              require_scanned: {exit: 2, stderr: names rhel-9 and image unavailable}
+              bad_os: {each: exit 2}
+          references_constraints: [C-04, C-05, C-06]
+          priority: critical
+        - id: AC-23
+          description: |
+              -trailers explains changes from commit trailers, refuses a
+              malformed one, and the report lists each "*" trailer by content
+              key with whether it was used.
+          inputs:
+              sets: {old: {rhel-9: {a: pass, b: pass}}, new: {rhel-9: {a: fail, b: fail}}}
+              one: ["a rhel-9 pass->fail"]
+              both: ["a rhel-9 pass->fail", "b * pass->fail"]
+              malformed: ["a rhel-9 pass to fail", "a plan9 pass->fail", "A rhel-9 pass->fail", "a  rhel-9 pass->fail", "a rhel-9 pass->fail extra", a line without a 40-hex commit]
+              star_case: ["a rhel-9 pass->fail", "b * pass->fail", "z * pass->fail"]
+          expected_output:
+              one: {exit: 1, unexplained: 1}
+              both: {exit: 0, changes: 2, each explained}
+              malformed: {each: exit 2}
+              star_case: {exit: 0, star_use: [{key: key of b, used: true}, {key: key of z, used: false}]}
+          references_constraints: [C-04, C-06]
+          priority: critical
 
     tags: [test, parity, containers, verdicts, tier-3]

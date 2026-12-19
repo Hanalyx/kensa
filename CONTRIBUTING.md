@@ -145,6 +145,76 @@ For each step in the remediation:
 
 Merge is blocked if this section is missing for a `transactional: true` rule.
 
+## Verdict changes
+
+On every pull request, CI scans a stock container of each of the 15 supported
+OSes twice: with the base the pull request merges into, and with the merge
+result. The images are pinned by digest in `scripts/verdict-images.txt`. The
+check **Verdict diff (15 OS)** fails when any rule's verdict changes and no
+`Verdict-change` trailer in the pull request's own commits explains it. A pull
+request that touches only documentation, specs, Go tests and their `testdata`
+(outside `rules/`), the man page or GitHub configuration other than `ci.yml`
+skips the scans and passes. Any change under `rules/` scans.
+
+Each leg, **Verdict scan (OS)**, lists the changed verdicts in its job
+summary. Nothing is uploaded; run the leg locally (below) for the full output.
+
+When a change is intended, explain it with a trailer in the last paragraph of
+one of the pull request's own commit messages, one trailer per change:
+
+```text
+Flag non-FIPS SSH ciphers on RHEL 9
+
+Stock RHEL 9 enables non-FIPS ciphers; the check now reports them.
+
+Verdict-change: ssh-ciphers-fips rhel-9 pass->fail
+```
+
+- The form is `Verdict-change: RULE OS FROM->TO`, single spaces. `OS` is one
+  OS id from `scripts/verdict-images.txt`, or `*` for every OS. `FROM` and
+  `TO` are `pass`, `fail`, `skipped`, `error`, or `absent` for a rule that is
+  added or removed.
+- The commit message is the reason; the job summary shows the commit's short
+  sha and subject next to each change it explains.
+- Only the commits between the base and the pull request's head count, so a
+  trailer already on `main` never explains a later change. A trailer cannot be
+  withdrawn by a later commit: amend or rebase the commit that carries it.
+- A malformed trailer, or a `Verdict-change:` line outside the message's last
+  paragraph, fails the leg with an error.
+- A trailer that names an OS and covers nothing fails that OS's leg. A `*`
+  trailer that covers nothing on any OS fails the gate. Remove trailers that
+  do not apply, or name the OSes instead of `*`.
+
+Maintainers: when squash-merging, set the merge commit's message yourself and
+leave the `Verdict-change` trailers out, so none collect in `main`'s history.
+
+A leg that cannot compare, because a scan did not complete or the image pull
+or target build failed after three tries, reports an error rather than a
+verdict change. No explanation can stand in for a scan; rerun the job.
+
+The comparison measures with the tools of the base commit, not the pull
+request's: `scripts/verdict-ci-paths.sh`, `scripts/verdict-ci-leg.sh`,
+`scripts/verdict-baseline.sh`, the container helpers,
+`scripts/verdict-images.txt` and `kensa-verdicts`. Only the scanner, the rules
+and the commit messages come from the pull request. A change to those tools
+or to the image pins takes effect for the pull requests after it merges.
+
+To see the same comparison locally (needs Docker):
+
+```sh
+BASE=main scripts/verdict-ci-leg.sh rhel-9 /tmp/verdicts
+```
+
+The leg compares `main` with `HEAD` and writes `report.txt` and the verdict
+sets under `/tmp/verdicts`. To measure with the tools of `main`, as CI does,
+run the leg from a worktree of `main` with `VERDICT_SUBJECT` set to your
+checkout:
+
+```sh
+git worktree add --detach /tmp/verdict-tools main
+VERDICT_SUBJECT="$PWD" BASE=main /tmp/verdict-tools/scripts/verdict-ci-leg.sh rhel-9 /tmp/verdicts
+```
+
 ## Commit messages
 
 - **Imperative, present tense** in the subject (`fix(check): reject empty stdout`,

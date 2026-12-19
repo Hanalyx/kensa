@@ -486,7 +486,91 @@ type Report struct {
 	DetailChanges []DetailChange `json:"detail_changes"`
 	Unused        []Explanation  `json:"unused_explanations"`
 	Unexplained   int            `json:"unexplained"`
+	// OS is the single OS compared under Options.OS, empty otherwise.
+	OS string `json:"os,omitempty"`
+	// UnusedFatal counts the unused explanations that fail the diff: those
+	// naming an exact OS when Options.FailUnused is set.
+	UnusedFatal int `json:"unused_fatal"`
+	// StarUse lists every "*" entry compared, with whether it covered a
+	// change here. CI fails an entry that no OS used.
+	StarUse []StarUse `json:"star_use"`
 }
+
+// StarUse records whether one "*" explanation covered a change.
+type StarUse struct {
+	Key    string `json:"key"`
+	RuleID string `json:"rule_id"`
+	To     string `json:"to"`
+	Used   bool   `json:"used"`
+}
+
+// Key identifies an explanation by its content: the first 12 hex characters
+// of the SHA-256 of its fields, each followed by a NUL byte.
+func (e Explanation) Key() string {
+	h := sha256.Sum256([]byte(e.OS + "\x00" + e.RuleID + "\x00" + e.From + "\x00" + e.To + "\x00" + e.Reason + "\x00"))
+	return hex.EncodeToString(h[:])[:12]
+}
+
+// trailerValue is the value of one Verdict-change commit trailer:
+// RULE OS FROM->TO, single spaces.
+var commitSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+var trailerValue = regexp.MustCompile(`^([a-z0-9][a-z0-9._-]*) (\*|[a-z0-9][a-z0-9.-]*) ([a-z][a-z_]*)->([a-z][a-z_]*)$`)
+
+// LoadTrailers reads Verdict-change trailers collected from commits, one per
+// line as COMMIT<TAB>SUBJECT<TAB>VALUE, and returns them as explanations
+// whose reason is the commit's short sha and subject. A malformed line or
+// an OS outside the matrix is an input error.
+func LoadTrailers(path string) ([]Explanation, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var out []Explanation
+	for n, line := range strings.Split(string(b), "\n") {
+		if line == "" {
+			continue
+		}
+		f := strings.Split(line, "\t")
+		if len(f) != 3 || !commitSHA.MatchString(f[0]) {
+			return nil, fmt.Errorf("%s:%d: want COMMIT<TAB>SUBJECT<TAB>VALUE", path, n+1)
+		}
+		m := trailerValue.FindStringSubmatch(f[2])
+		if m == nil {
+			return nil, fmt.Errorf("commit %.12s: Verdict-change %q: want RULE OS FROM->TO, for example etc-passwd-permissions rhel-9 pass->fail", f[0], f[2])
+		}
+		if m[2] != "*" && !inMatrix(m[2]) {
+			return nil, fmt.Errorf("commit %.12s: Verdict-change %q: os %q is not in the supported matrix", f[0], f[2], m[2])
+		}
+		out = append(out, Explanation{OS: m[2], RuleID: m[1], From: m[3], To: m[4], Reason: f[0][:12] + " " + f[1]})
+	}
+	return out, nil
+}
+
+// Failed reports whether the diff fails: an unexplained change, or an
+// unused explanation that Options.FailUnused makes fatal.
+func (r *Report) Failed() bool { return r.Unexplained > 0 || r.UnusedFatal > 0 }
+
+// Options selects how Diff compares two sets.
+type Options struct {
+	// Subset allows a deliberate subset of the matrix (see Diff).
+	Subset bool
+	// OS compares only this matrix OS. Both sets must hold it; their other
+	// files are not compared, and an explanation naming another exact OS is
+	// out of scope: it neither covers a change nor counts as unused.
+	OS string
+	// FailUnused makes an unused explanation that names an exact OS fail the
+	// diff. An unused "*" entry stays a warning, because under OS it may
+	// cover a change on another OS.
+	FailUnused bool
+	// RequireScanned refuses, as an input error, any compared OS that was
+	// not scanned on both sides, so no explanation can stand in for a scan.
+	RequireScanned bool
+}
+
+// ErrNotScanned reports a compared OS that was not scanned on both sides
+// while Options.RequireScanned is set.
+var ErrNotScanned = errors.New("not scanned on both sides")
 
 // ErrNotComparable reports two sets that scanned an OS from different
 // images without a recorded re-pin, so a verdict change could come from the
@@ -498,12 +582,60 @@ var ErrNotComparable = errors.New("verdict sets are not comparable")
 // a matrix OS absent from both is reported in NotCompared, and one absent
 // from a single set is a change.
 func Diff(oldSet, newSet *Set, expl []Explanation, subset bool) (*Report, error) {
-	r := &Report{OldCommit: oldSet.Commit, NewCommit: newSet.Commit, Subset: subset, NotCompared: []string{},
-		Changes: []Change{}, DetailChanges: []DetailChange{}, Unused: []Explanation{}}
+	return DiffWith(oldSet, newSet, expl, Options{Subset: subset})
+}
 
-	for _, id := range Matrix {
+// DiffWith is Diff with every option. See Options.
+func DiffWith(oldSet, newSet *Set, expl []Explanation, opt Options) (*Report, error) {
+	subset := opt.Subset
+	r := &Report{OldCommit: oldSet.Commit, NewCommit: newSet.Commit, Subset: subset, NotCompared: []string{},
+		Changes: []Change{}, DetailChanges: []DetailChange{}, Unused: []Explanation{}, OS: opt.OS,
+		StarUse: []StarUse{}}
+
+	ids := Matrix
+	if opt.OS != "" {
+		if subset {
+			return nil, errors.New("-os and -subset cannot be combined")
+		}
+		if !inMatrix(opt.OS) {
+			return nil, fmt.Errorf("os %q is not in the supported matrix", opt.OS)
+		}
+		for _, s := range []*Set{oldSet, newSet} {
+			if s.ByOS[opt.OS] == nil {
+				return nil, fmt.Errorf("%s has no verdict file for %s", s.Dir, opt.OS)
+			}
+		}
+		ids = []string{opt.OS}
+		for _, id := range Matrix {
+			if id != opt.OS {
+				r.NotCompared = append(r.NotCompared, id)
+			}
+		}
+		scoped := make([]Explanation, 0, len(expl))
+		for _, e := range expl {
+			if e.OS == "*" || e.OS == opt.OS {
+				scoped = append(scoped, e)
+			}
+		}
+		expl = scoped
+	}
+
+	for _, id := range ids {
 		o, n := oldSet.ByOS[id], newSet.ByOS[id]
-		if !subset {
+		if opt.RequireScanned {
+			for _, side := range []struct {
+				set *Set
+				vf  *VerdictFile
+			}{{oldSet, o}, {newSet, n}} {
+				switch {
+				case side.vf == nil:
+					return nil, fmt.Errorf("%w: %s has no verdict file for %s", ErrNotScanned, side.set.Dir, id)
+				case side.vf.Status != StatusScanned:
+					return nil, fmt.Errorf("%w: %s in %s is %s: %s", ErrNotScanned, id, side.set.Dir, side.vf.Status, side.vf.SkipReason)
+				}
+			}
+		}
+		if !subset && opt.OS == "" {
 			for _, side := range []struct {
 				set *Set
 				vf  *VerdictFile
@@ -555,8 +687,14 @@ func Diff(oldSet, newSet *Set, expl []Explanation, subset bool) (*Report, error)
 		}
 	}
 	for j, e := range expl {
+		if e.OS == "*" {
+			r.StarUse = append(r.StarUse, StarUse{Key: e.Key(), RuleID: e.RuleID, To: e.To, Used: used[j]})
+		}
 		if !used[j] {
 			r.Unused = append(r.Unused, e)
+			if opt.FailUnused && e.OS != "*" {
+				r.UnusedFatal++
+			}
 		}
 	}
 	return r, nil
