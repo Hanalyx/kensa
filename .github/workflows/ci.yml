@@ -676,6 +676,56 @@ jobs:
         run: make build
       - name: Run cli-smoke.sh
         run: make cli-smoke
+      # The rule validator over the whole corpus. The engine refuses at
+      # preflight every remediation of a transactional:true rule with a
+      # non-capturable step, and no test catches that before a rule ships.
+      # It runs in this job because CLI Smoke Tests is a required check.
+      - name: Validate the rule corpus
+        run: make rules-validate
+
+  check-fixtures:
+    # The check fixtures (testdata/check-fixtures) on each supported OS. Each
+    # case starts a fresh container from a digest-pinned image, writes its
+    # state as root, and scans as root and as a non-root user; every outcome
+    # must equal the case's expectation. The packages installed into each
+    # image are not pinned: the job log lists their versions, every scan runs
+    # with no network, and a failed install is reported as infrastructure, not
+    # as a verdict. Only the install is retried.
+    name: Check fixtures (${{ matrix.os }})
+    runs-on: ubuntu-latest
+    if: github.event_name != 'schedule'
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [el8, el9, el10, ubuntu-22.04, ubuntu-24.04, ubuntu-26.04]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Assert no Git credential persisted
+        run: ./scripts/assert-no-git-credentials.sh
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - name: Run the check fixtures
+        run: make check-fixtures OS=${{ matrix.os }}
+
+  check-fixtures-gate:
+    # The one stable check name for the fixtures. It always runs, so a failed,
+    # cancelled or skipped leg fails it rather than leaving it pending.
+    name: Check fixtures
+    runs-on: ubuntu-latest
+    needs: check-fixtures
+    if: always() && github.event_name != 'schedule'
+    timeout-minutes: 5
+    steps:
+      - name: Require every OS leg to succeed
+        env:
+          RESULT: ${{ needs.check-fixtures.result }}
+        run: |
+          echo "check-fixtures result: $RESULT"
+          test "$RESULT" = success
 
   post-merge-verification:
     name: Post-merge verification

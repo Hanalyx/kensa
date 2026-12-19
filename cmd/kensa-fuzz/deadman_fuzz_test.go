@@ -141,7 +141,7 @@ func TestFuzz_DeadmanFiresOnTimer(t *testing.T) {
 	}
 	defer tr.Close()
 
-	c, cleanup, err := dispatcher.OpenAgent(ctx, tr, cfg.Hostname, dispatcher.Options{User: cfg.User})
+	c, cleanup, err := dispatcher.OpenAgent(ctx, tr, cfg.Hostname, dispatcher.Options{User: cfg.User, LocalBinary: runningTestBinary(t)})
 	if err != nil {
 		t.Fatalf("OpenAgent: %v", err)
 	}
@@ -187,7 +187,7 @@ func TestFuzz_DeadmanCancelStopsRollback(t *testing.T) {
 	}
 	defer tr.Close()
 
-	c, cleanup, err := dispatcher.OpenAgent(ctx, tr, cfg.Hostname, dispatcher.Options{User: cfg.User})
+	c, cleanup, err := dispatcher.OpenAgent(ctx, tr, cfg.Hostname, dispatcher.Options{User: cfg.User, LocalBinary: runningTestBinary(t)})
 	if err != nil {
 		t.Fatalf("OpenAgent: %v", err)
 	}
@@ -242,7 +242,7 @@ func TestFuzz_DeadmanFiresOnSSHKill(t *testing.T) {
 		t.Fatalf("bootstrap ssh: %v", err)
 	}
 
-	c, cleanup, err := dispatcher.OpenAgent(ctx, bootstrapTransport, cfg.Hostname, dispatcher.Options{User: cfg.User})
+	c, cleanup, err := dispatcher.OpenAgent(ctx, bootstrapTransport, cfg.Hostname, dispatcher.Options{User: cfg.User, LocalBinary: runningTestBinary(t)})
 	if err != nil {
 		_ = bootstrapTransport.Close()
 		t.Fatalf("OpenAgent: %v", err)
@@ -306,7 +306,7 @@ func TestFuzz_DeadmanFiresAfterSuspend(t *testing.T) {
 	}
 	defer tr.Close()
 
-	c, cleanup, err := dispatcher.OpenAgent(ctx, tr, cfg.Hostname, dispatcher.Options{User: cfg.User})
+	c, cleanup, err := dispatcher.OpenAgent(ctx, tr, cfg.Hostname, dispatcher.Options{User: cfg.User, LocalBinary: runningTestBinary(t)})
 	if err != nil {
 		t.Fatalf("OpenAgent: %v", err)
 	}
@@ -369,7 +369,7 @@ func TestFuzz_DeadmanDoesNotFireAfterClockJump(t *testing.T) {
 	}
 	defer tr.Close()
 
-	c, cleanup, err := dispatcher.OpenAgent(ctx, tr, cfg.Hostname, dispatcher.Options{User: cfg.User})
+	c, cleanup, err := dispatcher.OpenAgent(ctx, tr, cfg.Hostname, dispatcher.Options{User: cfg.User, LocalBinary: runningTestBinary(t)})
 	if err != nil {
 		t.Fatalf("OpenAgent: %v", err)
 	}
@@ -403,4 +403,15 @@ func TestFuzz_DeadmanDoesNotFireAfterClockJump(t *testing.T) {
 	if jumped {
 		t.Errorf("deadman fired after wall-clock jump (CLOCK_BOOTTIME should be wall-clock-immune): witness file %s exists", witnessFile)
 	}
+}
+
+// runningTestBinary is the binary these tests push: the test binary itself,
+// which OpenAgent used by default before it required one.
+func runningTestBinary(t *testing.T) string {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("cannot find the test binary to push: %v", err)
+	}
+	return exe
 }

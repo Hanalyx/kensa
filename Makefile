@@ -1,4 +1,4 @@
-.PHONY: help build test test-root test-recheck-rollback test-no-pidfd lint comment-lint comment-lint-all cli-smoke spec-sync spec-parse spec-check spec-coverage spec-coverage-strict spec-coverage-loopback spec-ingest spec-graph spec-watch spec-doctor spec-explain manpage manpage-check proto proto-check vuln mod-tidy-check catalog catalog-check catalog-baseline docs-check docs-style docs-style-all docs-style-sync parity-containers parity-containers-quick verdict-baseline verdict-diff roundtrip roundtrip-check roundtrip-baseline viewer hooks status clean
+.PHONY: help build test test-root test-recheck-rollback test-no-pidfd lint comment-lint comment-lint-all cli-smoke spec-sync spec-parse spec-check spec-coverage spec-coverage-strict spec-coverage-loopback spec-ingest spec-graph spec-watch spec-doctor spec-explain manpage manpage-check proto proto-check vuln mod-tidy-check catalog catalog-check rules-validate catalog-baseline docs-check docs-style docs-style-all docs-style-sync parity-containers parity-containers-quick verdict-baseline verdict-diff check-fixtures roundtrip roundtrip-check roundtrip-baseline viewer hooks status clean
 
 help:
 	@echo "Kensa — common targets"
@@ -195,6 +195,9 @@ BASE ?= origin/main
 comment-lint:
 	go run ./cmd/comment-lint -base $(BASE)
 
+rules-validate: ## validate every rule under rules/ with kensa-validate; any error fails
+	go run ./cmd/kensa-validate --rules-dir rules
+
 docs-check: ## verify front-door docs (README/CONTRIBUTING/CHANGELOG/SECURITY) present, well-formed, and version-consistent
 	bash scripts/docs_check.sh
 
@@ -222,6 +225,9 @@ parity-containers-quick: ## same, one rule subtree, for a fast loop
 # PINS=<earlier OUT> reuses that set's image digests; OS="rhel-9 ubuntu-24.04"
 # limits the matrix; REPIN="ids" resolves those OSes afresh under PINS. An OS
 # that cannot be scanned is written as a skip.
+check-fixtures: build ## run the check fixtures in containers on one OS: OS=<id> [CASE=<regex>] [KENSA=<binary>] (needs docker)
+	go run ./cmd/kensa-fixtures -os "$(OS)" -case "$(CASE)" -kensa "$(or $(KENSA),bin/kensa)"
+
 verdict-baseline: ## scan stock images of the supported OS matrix into OUT (needs docker)
 	@test -n "$(OUT)" || { echo "usage: make verdict-baseline OUT=dir [COMMIT=sha] [PINS=dir] [REPIN='ids'] [OS='ids']"; exit 2; }
 	COMMIT="$(or $(COMMIT),HEAD)" PINS="$(PINS)" REPIN="$(REPIN)" OS="$(OS)" bash scripts/verdict-baseline.sh "$(OUT)"

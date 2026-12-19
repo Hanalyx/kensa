@@ -1,6 +1,6 @@
 spec:
     id: agent-live-host-parity
-    version: 0.2.0
+    version: 0.2.1
     status: draft
     tier: 2
 
@@ -36,7 +36,8 @@ spec:
 
                 Controller binary → SSH ControlMaster →
                 bootstrap.EnsureAgent (real scp) → spawn
-                `ssh <host> <cachePath> agent --stdio` →
+                verified start of the cached binary
+                (agent-bootstrap C-08), `agent --stdio` →
                 client.Handshake over SSH → real
                 file_permissions Apply on a real target
                 file → result returned over wire → engine

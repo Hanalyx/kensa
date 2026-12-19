@@ -1,0 +1,28 @@
+id: fx-target-not-graphical
+title: Fixture rule fx-target-not-graphical
+description: >
+  Fixture rule for the denied-read container test.
+rationale: >
+  Fixture.
+severity: low
+transactional: false
+category: system
+tags: [fixture]
+
+references:
+  nist_800_53: ["CM-6"]
+
+platforms:
+  - family: rhel
+    min_version: 8
+  - family: ubuntu
+    min_version: 22
+
+implementations:
+  - default: true
+    check:
+      method: systemd_target
+      not_expected: "graphical.target"
+    remediation:
+      mechanism: manual
+      note: fixture

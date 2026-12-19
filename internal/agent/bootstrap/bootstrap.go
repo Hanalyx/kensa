@@ -1,4 +1,4 @@
-// Agent-binary push and SHA-cache layer. L-013 deliverable
+// Agent-binary push and verified SHA cache. L-013 deliverable
 // per spec agent-bootstrap.
 //
 // **Why this exists.** Agent-mode requires the kensa binary
@@ -27,127 +27,181 @@ import (
 	"github.com/Hanalyx/kensa/api"
 )
 
-// systemCacheDir is the FHS-correct system-wide variable-cache
-// path for the agent binary. Root-owned; the kensa-rpm
-// packaging deliverable creates it at install time. The
-// per-binary SHA in the filename is the cache key — different
-// kensa versions coexist in this directory without conflict.
+// systemCacheDir is the system-wide cache for the agent binary. The
+// per-binary SHA-256 in the file name is the cache key, so different kensa
+// versions coexist here. The scripts in host.go check this directory and
+// its parents before every use; the constant is repeated in hostHeader.
 const systemCacheDir = "/var/cache/kensa"
 
-// stageDir is the user-writable staging area for the
-// scp-then-sudo-install dance. /var/tmp is world-writable +
-// sticky on every supported distro AND (unlike /tmp on
-// CIS-hardened RHEL hosts) is not typically mounted noexec.
-// The staged file is removed once installed.
-const stageDir = "/var/tmp"
-
-// EnsureAgent pushes the kensa binary at localBinaryPath to
-// the target via transport, caches it by SHA-256 at a
-// root-owned system path, and returns the absolute target
-// path the controller invokes as `<remotePath> agent --stdio`.
+// EnsureAgent makes sure the target holds a verified copy of the kensa
+// binary at localBinaryPath and returns the absolute path of the cache
+// entry, /var/cache/kensa/agent-<sha>, for SpawnCommand.
 //
-// **Cache layout: `/var/cache/kensa/agent-<sha>` on the target.**
-// Root-owned so an attacker who compromises the SSH user
-// can't tamper with the binary between the cache-hit check
-// and the sudo invocation. The kensa-rpm packaging deliverable
-// pre-creates `/var/cache/kensa/` at install time; this
-// function creates it on demand (via `mkdir -p` which is
-// sudo-wrapped when the transport is sudo-configured).
+// The controller runs that file as root, so nothing about it is assumed:
 //
-// **The stage-then-install dance.** `api.Transport.Put` is
-// implemented via scp/sftp, which runs as the SSH user — not
-// root, even when the transport is sudo-configured (sudo
-// wraps the Run interactive path only). To land a binary in
-// a root-owned cache, EnsureAgent:
+//  1. The local binary's SHA-256 is the expected digest, and its ELF
+//     machine must match the target's `uname -m` (C-07).
+//  2. A root command verifies the cache directory, its parents and the
+//     entry: owners, modes, no symbolic links, and the entry's digest
+//     (C-04). A verified entry is a hit and returns at once.
+//  3. A missing entry is a miss. A root command makes a private stage
+//     directory for the SSH login user; Put uploads into it, as that user,
+//     because scp does not run under sudo; a root command installs the
+//     staged file to a root-only temporary name, hashes that copy, and
+//     renames it onto the cache name only if the digest matches. The
+//     rename replaces the entry in one step, so a concurrent installer can
+//     only put another verified file of the same digest there (C-05).
+//  4. Step 2 runs again; only its pass returns the path.
 //
-//  1. Stages the upload at `/var/tmp/kensa-stage-<sha>` (any
-//     SSH user can write there; sticky-bit dirs).
-//  2. Runs `install -m 0755 <stage> <cache>` (Run uses sudo
-//     so install executes as root; the file lands
-//     root-owned).
-//  3. Removes the stage file.
-//  4. Verifies via `test -x <cache>`.
+// Every other result refuses. An entry that fails verification is left in
+// place for the operator to inspect, and every later start refuses too;
+// Kensa never deletes or replaces it (C-09).
 //
-// Pre-B1 (2026-05-13) the bootstrap put the binary at
-// `$HOME/.cache/kensa/agent-<sha>` where $HOME was resolved
-// via a sudo'd `printf '%s' "$HOME"` — under --sudo that
-// returned `/root`, but the subsequent scp ran as the SSH
-// user (e.g., owadmin) and failed with "Permission denied"
-// trying to write to /root/.cache. The asymmetry was
-// surfaced by the live test on 192.168.1.211.
-//
-// On cache hit (target file exists + executable), no push;
-// returns immediately. On cache miss, runs the stage→install
-// dance + verification.
-//
-// Concurrent-session race: two parallel calls targeting the
-// same host may both hit the cache-miss path. The `install`
-// step is atomic (rename under the hood); both succeed and
-// write byte-identical content (the SHA is the cache key).
+// The start re-verifies on its own (SpawnCommand), because it runs in a
+// later SSH session.
 func EnsureAgent(ctx context.Context, transport api.Transport, localBinaryPath string) (string, error) {
 	sha, err := sha256Hex(localBinaryPath)
 	if err != nil {
 		return "", fmt.Errorf("bootstrap: hash local binary %s: %w", localBinaryPath, err)
 	}
-
-	cachePath := systemCacheDir + "/agent-" + sha
-	stagePath := stageDir + "/kensa-stage-" + sha
-
-	// Cache hit check.
-	probe, err := transport.Run(ctx, fmt.Sprintf("test -x %s", shellQuote(cachePath)))
+	arch, err := elfArch(localBinaryPath)
 	if err != nil {
-		return "", fmt.Errorf("bootstrap: cache probe failed: %w", err)
+		return "", err
 	}
-	if probe.ExitCode == 0 {
+	return ensure(ctx, transport, localBinaryPath, sha, arch)
+}
+
+// ensure is EnsureAgent once the digest and architecture are known.
+func ensure(ctx context.Context, transport api.Transport, localBinaryPath, sha, arch string) (string, error) {
+	if err := checkDigest(sha); err != nil {
+		return "", err
+	}
+	cachePath := systemCacheDir + "/agent-" + sha
+
+	hit, err := verify(ctx, transport, sha, arch)
+	if err != nil {
+		return "", err
+	}
+	if hit {
 		return cachePath, nil
 	}
 
-	// Cache miss: ensure the cache dir exists. mkdir -p under
-	// sudo creates /var/cache/kensa as root:root mode 0755.
-	mkResult, err := transport.Run(ctx, fmt.Sprintf("mkdir -p %s", shellQuote(systemCacheDir)))
+	stage, err := makeStage(ctx, transport)
 	if err != nil {
-		return "", fmt.Errorf("bootstrap: mkdir %s: %w", systemCacheDir, err)
+		return "", err
 	}
-	if mkResult.ExitCode != 0 {
-		return "", fmt.Errorf("bootstrap: mkdir %s failed (exit %d): %s",
-			systemCacheDir, mkResult.ExitCode, mkResult.Stderr)
-	}
-
-	// Stage upload. transport.Put runs as the SSH user (scp/sftp
-	// does not honor sudo); /var/tmp is universally writable +
-	// sticky so this works for any non-root SSH user.
+	stagePath := stage + "/agent"
 	if err := transport.Put(ctx, localBinaryPath, stagePath, fs.FileMode(0o755)); err != nil {
-		return "", fmt.Errorf("bootstrap: stage %s → %s: %w",
-			localBinaryPath, stagePath, err)
+		// stage matched stageForm, so it is safe to quote into a command.
+		_, _ = transport.Run(ctx, "rm -rf -- "+shellQuote(stage))
+		return "", fmt.Errorf("bootstrap: stage %s → %s: %w", localBinaryPath, stagePath, err)
+	}
+	if err := install(ctx, transport, sha, stage); err != nil {
+		return "", err
 	}
 
-	// Install + cleanup in one sudo'd pipeline so a partial
-	// state (staged-but-not-installed) doesn't survive.
-	installCmd := fmt.Sprintf("install -m 0755 %s %s && rm -f %s",
-		shellQuote(stagePath), shellQuote(cachePath), shellQuote(stagePath))
-	installRes, err := transport.Run(ctx, installCmd)
+	hit, err = verify(ctx, transport, sha, arch)
 	if err != nil {
-		// Best-effort cleanup of stage file.
-		_, _ = transport.Run(ctx, fmt.Sprintf("rm -f %s", shellQuote(stagePath)))
-		return "", fmt.Errorf("bootstrap: install %s → %s: %w",
-			stagePath, cachePath, err)
+		return "", fmt.Errorf("bootstrap: the binary installed at %s failed verification: %w", cachePath, err)
 	}
-	if installRes.ExitCode != 0 {
-		_, _ = transport.Run(ctx, fmt.Sprintf("rm -f %s", shellQuote(stagePath)))
-		return "", fmt.Errorf("bootstrap: install %s → %s failed (exit %d): %s",
-			stagePath, cachePath, installRes.ExitCode, installRes.Stderr)
-	}
-
-	// Final exec-bit verification at the cache path.
-	final, err := transport.Run(ctx, fmt.Sprintf("test -x %s", shellQuote(cachePath)))
-	if err != nil {
-		return "", fmt.Errorf("bootstrap: post-install verify failed: %w", err)
-	}
-	if final.ExitCode != 0 {
-		return "", fmt.Errorf("bootstrap: installed binary at %s is not executable (test -x exit %d): %s",
-			cachePath, final.ExitCode, final.Stderr)
+	if !hit {
+		return "", fmt.Errorf("bootstrap: the binary installed at %s is missing after the install", cachePath)
 	}
 	return cachePath, nil
+}
+
+// verify runs verifyScript and reports a hit. A miss is (false, nil); every
+// other result is an error.
+func verify(ctx context.Context, transport api.Transport, sha, arch string) (bool, error) {
+	cachePath := systemCacheDir + "/agent-" + sha
+	res, err := transport.Run(ctx, hostCommand(verifyScript, "kensa-verify", sha))
+	if err != nil {
+		return false, fmt.Errorf("bootstrap: verify %s: %w", cachePath, err)
+	}
+	got, perr := markers(res.Stdout, "kensa-arch", "kensa-miss", "kensa-digest")
+	if perr == nil {
+		if a, ok := got["kensa-arch"]; ok && a != arch {
+			return false, fmt.Errorf("bootstrap: the target runs %s and the local kensa binary is built for %s; nothing was uploaded", a, arch)
+		}
+	}
+	if res.ExitCode == exitRefused {
+		if r := refusal(res.Stderr); r != "" {
+			return false, fmt.Errorf("bootstrap: cached runtime failed verification: %s; nothing was run", r)
+		}
+	}
+	if res.ExitCode != 0 || perr != nil {
+		return false, fmt.Errorf("bootstrap: verify %s gave no clear answer (exit %d): %s",
+			cachePath, res.ExitCode, brief(res.Stdout, res.Stderr, perr))
+	}
+	if _, ok := got["kensa-arch"]; !ok {
+		return false, fmt.Errorf("bootstrap: verify %s did not report the target architecture", cachePath)
+	}
+	_, miss := got["kensa-miss"]
+	found, hashed := got["kensa-digest"]
+	switch {
+	case miss && !hashed:
+		return false, nil
+	case hashed && !miss && found == sha:
+		return true, nil
+	case hashed && !miss && digestForm.MatchString(found):
+		return false, fmt.Errorf("bootstrap: cached runtime failed verification: %s has digest %s, expected %s; "+
+			"inspect it, then remove it as root; nothing was run", cachePath, found, sha)
+	}
+	return false, fmt.Errorf("bootstrap: verify %s gave no clear answer: %s", cachePath, brief(res.Stdout, res.Stderr, nil))
+}
+
+// makeStage runs stageScript and returns the stage directory it made.
+func makeStage(ctx context.Context, transport api.Transport) (string, error) {
+	res, err := transport.Run(ctx, hostCommand(stageScript, "kensa-stage"))
+	if err != nil {
+		return "", fmt.Errorf("bootstrap: make a stage directory: %w", err)
+	}
+	got, perr := markers(res.Stdout, "kensa-stage")
+	stage := got["kensa-stage"]
+	if res.ExitCode != 0 || perr != nil || !stageForm.MatchString(stage) {
+		return "", fmt.Errorf("bootstrap: make a stage directory under /var/tmp failed (exit %d): %s",
+			res.ExitCode, brief(res.Stdout, res.Stderr, perr))
+	}
+	return stage, nil
+}
+
+// install runs installScript, which also removes the stage directory.
+func install(ctx context.Context, transport api.Transport, sha, stage string) error {
+	cachePath := systemCacheDir + "/agent-" + sha
+	res, err := transport.Run(ctx, hostCommand(installScript, "kensa-install", sha, stage))
+	if err != nil {
+		_, _ = transport.Run(ctx, "rm -rf -- "+shellQuote(stage))
+		return fmt.Errorf("bootstrap: install %s → %s: %w", stage, cachePath, err)
+	}
+	if res.ExitCode == exitRefused {
+		if r := refusal(res.Stderr); r != "" {
+			return fmt.Errorf("bootstrap: install %s → %s refused: %s", stage, cachePath, r)
+		}
+	}
+	got, perr := markers(res.Stdout, "kensa-created", "kensa-installed")
+	if _, ok := got["kensa-installed"]; res.ExitCode != 0 || perr != nil || !ok {
+		return fmt.Errorf("bootstrap: install %s → %s failed (exit %d): %s",
+			stage, cachePath, res.ExitCode, brief(res.Stdout, res.Stderr, perr))
+	}
+	return nil
+}
+
+// brief joins a command's output for an error message.
+func brief(stdout, stderr string, perr error) string {
+	parts := []string{}
+	if s := strings.TrimSpace(stderr); s != "" {
+		parts = append(parts, s)
+	}
+	if s := strings.TrimSpace(stdout); s != "" {
+		parts = append(parts, "output: "+s)
+	}
+	if perr != nil {
+		parts = append(parts, perr.Error())
+	}
+	if len(parts) == 0 {
+		return "no output"
+	}
+	return strings.Join(parts, "; ")
 }
 
 // sha256Hex computes the lower-hex SHA-256 of a file via
@@ -173,11 +227,8 @@ func sha256Hex(path string) (string, error) {
 // single-quote-end-quote-backslash-quote-start-quote: `O'Brien`
 // becomes `'O'\”Brien'`.
 //
-// Note: in practice all paths used by L-013 are
-// SHA-256-hex-suffixed under $HOME/.cache/kensa, so neither
-// space nor quote chars appear. The quoting is defense-in-
-// depth against a future code path that constructs paths
-// from operator input.
+// Every argument quoted here is a validated digest, a stage directory that
+// matched stageForm, or a constant script.
 func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

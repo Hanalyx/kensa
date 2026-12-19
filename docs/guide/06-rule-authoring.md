@@ -366,11 +366,12 @@ ID, and the violated constraint, for example `exactly one implementation must
 have default:true` if you forgot the fallback, or a `transactional: true` rule
 that contains a non-capturable mechanism. Fix every error before opening a PR.
 
-CI does not run this binary over the corpus. What it runs is a Go test,
-`TestLoadRules_ProductionCorpus`, which loads every rule on the built-in
-defaults and fails if any variable has no default. The two overlap for the
-shipped corpus and are not the same gate, so a clean local run is the check
-that matters for a rule you are about to submit.
+CI runs the validator over the whole corpus with `make rules-validate`, in the
+required CLI Smoke Tests job, and fails on any error; warnings do not fail it.
+The unit suite runs it too, so `make test` catches the same errors locally. CI
+also runs `TestLoadRules_ProductionCorpus`, which loads every rule on the
+built-in defaults and fails if any variable has no default; that is a separate
+check.
 
 ### Unresolved variables
 
@@ -399,6 +400,57 @@ For the shipped corpus, the standing gate is a Go test,
 `TestVariableRefs_ShippedCorpusIsClean`, which runs the validator in process
 and fails if any rule produces a `W006`. It does not pass `--strict`, because
 the assertion is that the corpus produces no such warning at all.
+
+## Test a check in containers
+
+The check fixtures run real scans. Each case starts a fresh container from a
+pinned image of a supported OS and writes a host state as root. It then runs
+`kensa check` over SSH as root and as the non-root user `kfx`. Every outcome
+must equal the case's expected status. The fixtures are data under
+`testdata/check-fixtures/`:
+
+- `images.yaml` lists each OS id, its image pinned by digest, and the
+  packages installed into it.
+- `rules/` holds small fixture rules for checks that no corpus rule isolates.
+- `cases/*.yaml` holds the cases. Each case names its rules, the OS it applies
+  to, a setup script, and the expected status of each rule for each identity.
+
+```yaml
+- id: denied
+  os: [all]
+  rules: [testdata/check-fixtures/rules/fx-file-absent.yml]
+  setup: |
+    mkdir -p /root/private
+    chmod 700 /root/private
+  expect:
+    root: {fx-file-absent: PASS}
+    kfx: {fx-file-absent: ERROR}
+```
+
+A status can differ by family or by OS, for example
+`{el: ERROR, ubuntu: PASS}`. Run one OS with Docker:
+
+```bash
+make check-fixtures OS=el9
+make check-fixtures OS=ubuntu-24.04 CASE='^denied$'
+```
+
+`make check-fixtures` exits 0 when every outcome matches and non-zero
+otherwise. Its output says which kind of failure it was: a mismatch or failed
+step, a data error, or `infrastructure: install failed` when an image could not
+be built. CI runs every OS in the Check fixtures job on every pull request. The
+job summary shows pass or fail for each case. The job also runs the
+`config_value` reader tests inside each image, as root and as uid 65534.
+
+The images are pinned, but the packages installed into them are not. The job
+installs them once per image, lists their versions in the job log, and
+runs every scan with no network. A failed install is reported as
+`infrastructure: install failed`, not as a verdict. The fixtures leave out
+states whose result depends on the runner's kernel, such as the kernel module
+index and sysctl keys.
+
+When a change alters what a check reports, update the expected statuses in the
+same pull request. When it adds a behavior, add a case for it.
 
 ## Next
 
