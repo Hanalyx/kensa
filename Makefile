@@ -1,4 +1,4 @@
-.PHONY: help build test test-root test-no-pidfd lint comment-lint comment-lint-all cli-smoke spec-sync spec-parse spec-check spec-coverage spec-coverage-strict spec-coverage-loopback spec-ingest spec-graph spec-watch spec-doctor spec-explain manpage manpage-check proto proto-check vuln mod-tidy-check catalog catalog-check catalog-baseline docs-check docs-style docs-style-all docs-style-sync parity-containers parity-containers-quick roundtrip roundtrip-check roundtrip-baseline viewer hooks status clean
+.PHONY: help build test test-root test-recheck-rollback test-no-pidfd lint comment-lint comment-lint-all cli-smoke spec-sync spec-parse spec-check spec-coverage spec-coverage-strict spec-coverage-loopback spec-ingest spec-graph spec-watch spec-doctor spec-explain manpage manpage-check proto proto-check vuln mod-tidy-check catalog catalog-check catalog-baseline docs-check docs-style docs-style-all docs-style-sync parity-containers parity-containers-quick roundtrip roundtrip-check roundtrip-baseline viewer hooks status clean
 
 help:
 	@echo "Kensa — common targets"
@@ -113,6 +113,25 @@ test-root: build
 		-e GOFLAGS=-buildvcs=false -e GOPROXY=off -e GOTOOLCHAIN=local -e CGO_ENABLED=0 \
 		-e KENSA_REQUIRE_AUGENRULES=1 \
 		$(ROOT_TEST_AUDIT_IMAGE) sh -c 'test "$$(id -u)" = 0 && /goroot/bin/go test -count=1 -skip "^TestInvoke_BuildsSudoArgv$$" $$(/goroot/bin/go list ./internal/... | grep -v "/internal/supplychain$$")'
+
+# test-recheck-rollback drives a clean post-apply re-check FAIL for one rule of
+# each mechanism class a container can exercise, over the agent and the shell
+# transport, and checks the host ends restored with no deadman left. The tests
+# change /etc and queue real at(1) jobs, so they run only as root in this
+# disposable container with no network, with atd running. The image adds at(1)
+# in a build step that has network.
+RECHECK_TEST_IMAGE ?= kensa-test-recheck-rollback:local
+
+test-recheck-rollback: build
+	go mod download
+	printf 'FROM %s\nRUN dnf -y install at && dnf clean all\n' '$(ROOT_TEST_IMAGE)' | docker build -q -t $(RECHECK_TEST_IMAGE) -
+	docker run --rm --init --network none \
+		-v "$$(go env GOROOT)":/goroot:ro -v "$$(go env GOMODCACHE)":/gomod:ro \
+		-v "$(CURDIR)":/src -w /src \
+		-e GOROOT=/goroot -e GOMODCACHE=/gomod -e GOCACHE=/tmp/gocache \
+		-e GOFLAGS=-buildvcs=false -e GOPROXY=off -e GOTOOLCHAIN=local -e CGO_ENABLED=0 \
+		-e KENSA_RECHECK_ROLLBACK_CONTAINER=1 \
+		$(RECHECK_TEST_IMAGE) sh -c 'test "$$(id -u)" = 0 && /usr/sbin/atd && /goroot/bin/go test -count=1 -v -run "^TestRecheckFail" ./internal/engine/'
 
 # test-no-pidfd runs the agent's process-ownership tests with pidfd_open
 # answering ENOSYS through a seccomp filter, as a RHEL 8 kernel does. The
