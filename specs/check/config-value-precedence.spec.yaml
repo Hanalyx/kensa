@@ -130,6 +130,16 @@ spec:
               The key, the expected value, the paths and the section reach
               the shell only as single-quoted words. The key is matched
               literally: regular expression characters in it are escaped.
+              delimiter is a closed set: "=", " " or ":". Any other value
+              makes the definition invalid (C-01), so no delimiter can change
+              the pattern it is placed in.
+              The reader prints source names into its line protocol. A name
+              holding a newline could forge a marker or a content line. So
+              the reader tests every name on the host, under LC_ALL=C, before
+              it prints it: a name holding a control character (a byte
+              below 0x20, or 0x7f) prints "!C", nothing from that source is
+              read, and the check reports ERROR. Any other name (spaces,
+              glob characters, a leading "-") is read as usual.
           type: security
           enforcement: error
           evidence_required: true
@@ -183,6 +193,7 @@ spec:
                   - {key_case: upper}
                   - {inline_comment: ";"}
                   - {delimiter_alternative: tab}
+                  - {delimiter: "]|.*"}
                   - {section: "ma]in"}
           expected_output:
               validator: one error per definition
@@ -428,5 +439,42 @@ spec:
               pwquality_rules_with_declared_precedence: every config_value check whose path is /etc/security/pwquality.conf
               command_checks_reading_pwquality_conf: 0
               validator_errors: 0
+
+
+        - id: AC-17
+          description: |
+              A drop-in name holding a control character gives ERROR and
+              reads nothing, even when the name is built to forge a content
+              line or a marker line. Names with spaces, glob characters or a
+              leading "-" are read as usual. A symbolic link to a file is
+              read; a symbolic link to a directory is skipped.
+          references_constraints: [C-03, C-04]
+          priority: critical
+          inputs:
+              check: {key: minlen, expected: "14", comparator: ">=", read_order: dropins_first, match: last}
+              cases:
+                  - {dropins: {"a\\n1:minlen = 15\\n!O x.conf": ""}}
+                  - {dropins: {"a\\n!Z\\nb.conf": "minlen = 15"}}
+                  - {dropins: {"tab\\there.conf": "minlen = 15"}}
+                  - {dropins: {"with space.conf": "minlen = 15"}}
+                  - {dropins: {"*?[x].conf": "minlen = 15"}}
+                  - {dropins: {"-n.conf": "minlen = 15"}}
+                  - {dropins: {"link.conf": "symlink to a file holding minlen = 15"}}
+                  - {dropins: {"dir.conf": "symlink to a directory"}, base: "minlen = 8"}
+          expected_output:
+              statuses_in_order: [error, error, error, pass, pass, pass, pass, fail]
+
+        - id: AC-18
+          description: |
+              A delimiter outside "=", " " and ":" is rejected by the rule
+              validator and gives ERROR at scan time without running a
+              command. Every corpus delimiter is in the set.
+          references_constraints: [C-01, C-04]
+          priority: critical
+          inputs:
+              delimiters: ["]|.*", "a", "=="]
+          expected_output:
+              status: error
+              commands_run: 0
 
     tags: [check, config-value, precedence, fail-closed, tier-1]

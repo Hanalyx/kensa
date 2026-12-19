@@ -31,6 +31,9 @@ var configValueEnums = map[string][]string{
 	"key_case":              {"sensitive", "insensitive"},
 	"inline_comment":        {"#"},
 	"delimiter_alternative": {"colon", "whitespace", "none"},
+	// delimiter reaches a regular-expression bracket expression unescaped
+	// in the original pattern, so it is a closed set too.
+	"delimiter": {"=", " ", ":"},
 }
 
 // configValueSpec is a validated config_value definition.
@@ -211,10 +214,19 @@ func (s *configValueSpec) keyPattern() string {
 //	!S path  drop-in entry skipped: not a regular file
 //	!D path  denied: the scan can't read it or search its directory
 //	!E path  failed: wrong type, or grep could not read it
+//	!C       a source name holds a control character; nothing was read
 //	!Z       end of output
+//
+// A name with a newline could forge a marker or content line, so every name
+// passes kv_safe before it is printed. Under LC_ALL=C, [[:cntrl:]] is every
+// byte below 0x20 and 0x7f.
 //
 // Reader shell functions. readerCommand includes only those a check uses.
 const (
+	kvFuncSafe = `kv_safe() {
+case $1 in *[[:cntrl:]]*) printf '!C\n'; return 1 ;; esac
+}
+`
 	kvFuncAbsent = `kv_absent() {
 kv_d=${1%/*}; [ -n "$kv_d" ] || kv_d=/
 while :; do
@@ -236,18 +248,21 @@ else printf '!D %s\n' "$1"; fi
 }
 `
 	kvFuncFile = `kv_file() {
+kv_safe "$1" || return 0
 if [ -f "$1" ]; then kv_read "$1" B
 elif [ -e "$1" ] || [ -L "$1" ]; then printf '!E %s\n' "$1"
 else kv_absent "$1"; fi
 }
 `
 	kvFuncEntry = `kv_entry() {
+kv_safe "$1" || return 0
 if [ -f "$1" ]; then kv_read "$1" F
 elif [ -e "$1" ] || [ -L "$1" ]; then printf '!S %s\n' "$1"
 fi
 }
 `
 	kvFuncDropins = `kv_dropins() {
+kv_safe "$1" || return 0
 if [ -d "$1" ]; then
 if [ -r "$1" ] && [ -x "$1" ]; then
 printf '!O %s\n' "$1"
@@ -263,6 +278,7 @@ else kv_absent "$1"; fi
 }
 `
 	kvFuncScan = `kv_scan() {
+kv_safe "$1" || return 0
 if [ -d "$1" ]; then
 if [ -r "$1" ] && [ -x "$1" ]; then
 printf '!O %s\n' "$1"
@@ -288,7 +304,7 @@ func (s *configValueSpec) readerCommand() string {
 	} else {
 		b.WriteString("kv_i=\n")
 	}
-	b.WriteString(kvFuncAbsent + kvFuncRead)
+	b.WriteString(kvFuncSafe + kvFuncAbsent + kvFuncRead)
 	switch {
 	case s.scanPattern != "":
 		b.WriteString(kvFuncEntry + kvFuncScan)
@@ -338,6 +354,9 @@ func (s *configValueSpec) parseReaderOutput(res *api.CommandResult) ([]configVal
 		if ln == "!Z" {
 			ended = true
 			continue
+		}
+		if ln == "!C" {
+			return nil, fmt.Errorf("check config_value: read failed: a source name holds a control character")
 		}
 		if len(ln) >= 3 && ln[0] == '!' && ln[2] == ' ' {
 			p := ln[3:]

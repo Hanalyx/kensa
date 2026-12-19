@@ -34,6 +34,7 @@ func TestValidateConfigValuePrecedence(t *testing.T) {
 		"key_case outside its set":          {"key_case": "upper"},
 		"inline_comment outside its set":    {"inline_comment": ";"},
 		"delimiter_alternative outside set": {"delimiter_alternative": "tab"},
+		"delimiter outside its set":         {"delimiter": "]|.*"},
 		"section holding ]":                 {"section": "ma]in"},
 	}
 	for name, extra := range invalid {

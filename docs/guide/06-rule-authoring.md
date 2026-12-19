@@ -133,8 +133,8 @@ Each implementation has a `check` and a `remediation`:
   required fields; for example `config_value` needs `path`, `key`, and
   `expected`, and takes an optional `comparator` (`==`, `!=`, `<`, `<=`, `>`,
   `>=`; use `<=`/`>=` for thresholds like `PASS_MAX_DAYS <= 365`) and
-  `delimiter`. Set `delimiter: " "` for whitespace-separated files such as
-  `/etc/login.defs` (`KEY value`); the default delimiter is `=`.
+  `delimiter` (`=`, the default, `" "` or `:`). Set `delimiter: " "` for
+  whitespace-separated files such as `/etc/login.defs` (`KEY value`).
   A `config_value` check can declare how its program reads its files:
   `read_order` (`base_first` or `dropins_first`) and `match` (`first` or
   `last`), both required with `dropin_dir`; `key_case` (`sensitive` or
