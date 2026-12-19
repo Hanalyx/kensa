@@ -33,8 +33,9 @@ const (
 	// distinguished from [ComplianceError] so consumers do not record it as
 	// an error. [RuleOutcome.SkipReason] says why: the rule does not apply
 	// to the host's platform, no implementation applies to the host, the
-	// operator has not declared a value the check needs, the host cannot be
-	// read for the fact, or the evidence cannot show the state either way.
+	// operator has not declared a value the check needs, or the evidence
+	// cannot show the state either way. A read of the host that failed or
+	// was denied is not a skip: it is [ComplianceError].
 	// Only [SkipPlatformNotApplicable] says the rule is out of scope; every
 	// other skip is in scope and not assessed.
 	//
@@ -44,8 +45,10 @@ const (
 	// than [SkipImplementationUnavailable].
 	ComplianceSkipped ComplianceStatus = "skipped"
 
-	// ComplianceError: the check could not run — a transport error, an
-	// unsupported check method, or a structurally invalid rule. The host's
+	// ComplianceError: the check could not reach a verdict — a transport
+	// error, an unsupported check method, an invalid check definition, or a
+	// read of the host that failed or was denied (a program that could not
+	// run, a database or file the scan identity could not read). The host's
 	// compliance with the rule is unknown. [RuleOutcome.Err] carries the cause.
 	ComplianceError ComplianceStatus = "error"
 )
@@ -85,9 +88,11 @@ const (
 	SkipConfigurationRequired SkipReason = "configuration_required"
 
 	// SkipEvidenceUnavailable: the host cannot be read for the fact the
-	// check needs, for example the loaded audit ruleset when auditctl is not
-	// installed. Reporting the rule non-compliant would report the missing
-	// tool as missing configuration.
+	// check needs. No check gives this reason now: a read that failed or was
+	// denied is [ComplianceError]. An audit_rule_exists check that cannot
+	// list the loaded ruleset is an error when auditctl is installed, and a
+	// fail when it is not, because no audit rule can then be loaded. The
+	// value stays declared so a consumer that recorded it can still read it.
 	SkipEvidenceUnavailable SkipReason = "evidence_unavailable"
 
 	// SkipAmbiguousEvidence: the host was read and holds something that may

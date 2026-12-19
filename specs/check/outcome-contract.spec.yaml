@@ -1,0 +1,489 @@
+spec:
+    id: check-outcome-contract
+    version: 0.6.0
+    status: review
+    tier: 1
+    title: Check outcome contract
+
+    context:
+        system: kensa
+        feature: check-outcome-contract
+        description: |
+            This spec decides which outcome a check reports once Kensa has run
+            it: PASS, FAIL, ERROR or not assessable. A scan reports not
+            assessable as api.ComplianceSkipped with a SkipReason other than
+            platform_not_applicable, and with Err nil.
+
+            It does not decide whether a command was observed. The transport
+            and the scan's observation layer decide that. This spec uses one
+            fact from them: whether every command the check ran was observed.
+            A command whose transport call returned an error wrapping
+            ErrConnectionLost, or returned neither a result nor an error, is
+            not observed (no-answer C-04). Every other transport error is
+            also not observed here.
+
+            Platform gating, implementation selection and undeclared variables
+            come before a check runs. They stay in scan-compliance-outcome.
+
+            Terms used below:
+            - A read is one command or file read whose result the verdict
+              depends on.
+            - The effective value is the value the program in question uses
+              when the scan runs.
+            - A source is a file, directory or program the effective value
+              comes from.
+            - A reporting program is a program the check runs to learn the
+              fact, such as auditctl, sysctl or modprobe.
+            - The subject is what the requirement is about: a package, file,
+              module, service or setting.
+
+            Acceptance criteria land with the change whose tests prove them,
+            so this spec lists only criteria that a test proves today, and a
+            constraint lands with its first proven criterion. The command
+            check's exit-code order and the obligation that citations match
+            what a check tests come with the changes that prove them.
+
+            Amended with this version: scan-compliance-outcome C-08, AC-10,
+            C-10 and AC-13 for audit_rule_exists, check-audit-rule-match C-08
+            and AC-18, and the doc text of api.ComplianceSkipped,
+            api.ComplianceError and api.SkipEvidenceUnavailable. A failed or
+            denied auditctl -l read is ERROR, and an absent auditctl is FAIL
+            (C-03).
+
+            Superseded on enforcement. When a change enforces this spec for
+            them, it amends these in the same change:
+            - scan-compliance-outcome C-10 and AC-13, where the
+              flaw-remediation-window rule's failed dnf read is not
+              assessable;
+            - check-kernel-module-state C-01, where install /bin/true or
+              install /bin/false anywhere in the output passes, not only on
+              the checked module's line;
+            - alwaysPassAllowed in internal/rule/false_pass_test.go, which
+              allows rules that always exit 0.
+
+            Tier 1: a wrong outcome here is a wrong compliance report. An
+            auditor can't tell a false PASS from a real one.
+
+    objective:
+        summary: |
+            Every check decides its outcome from one ordered list, and the
+            first row that matches wins. A check reports PASS only on positive
+            proof that the effective value is compliant. A read that fails or
+            is denied gives ERROR. A control a machine can't check is reported
+            not assessable, never PASS.
+        scope:
+            includes:
+                - The outcome of a single check, for every check method, including command and config_value
+                - The outcome of a multi check, which is the AND of its children
+                - The fixture tests every check, typed method and shared reader must have
+            excludes:
+                - What makes a command observed
+                - Platform gating, implementation selection and undeclared variables (scan-compliance-outcome)
+                - How remediate acts on a pre-check or re-check outcome (remediation-outcome, no-answer)
+                - Which identity or privilege a scan runs with
+
+    depends_on:
+        - spec_id: scan-compliance-outcome
+          relationship: requires
+        - spec_id: no-answer
+          relationship: requires
+
+    constraints:
+        - id: C-01
+          description: |
+              A single check takes the outcome of the first row that matches:
+              1. The check's definition is invalid: an unknown method, a
+                 required parameter that is missing or malformed, or a
+                 definition that asks for nothing to be checked. Outcome:
+                 ERROR.
+              2. A command the check ran was not observed. Outcome: ERROR.
+              3. A read was denied (C-02). Outcome: ERROR.
+              4. A read failed (C-03). Outcome: ERROR, except FAIL where
+                 C-03 lists the method for an absent reporting program.
+              5. The control can't be assessed by machine (C-04). Outcome:
+                 not assessable.
+              6. The check has positive proof that the effective value is
+                 compliant (C-05). Outcome: PASS.
+              7. Otherwise. Outcome: FAIL.
+              Finding no match is positive proof under row 6 only when all
+              three of these hold:
+              (i) the read completed with success status and wasn't cut
+              short;
+              (ii) it covered the whole scope the program defines;
+              (iii) the program itself defines that empty result as the
+              answer, as rpm -q reporting a package is not installed does.
+              Otherwise an empty result gives FAIL under row 7, or ERROR
+              under rows 3 and 4.
+          type: technical
+          enforcement: error
+          evidence_required: true
+
+        - id: C-02
+          description: |
+              A read is denied when the host refuses it for lack of privilege.
+              For example, the scan's identity can't open a file or search a
+              directory the read needs. This holds when the denial happens
+              inside a command that otherwise completed. Discarding the error
+              output, for example with 2>/dev/null, doesn't turn a denied read
+              into a successful one.
+
+              The check method or the shared reader detects a denied read
+              from an exit status, an errno, or a structured probe of access.
+              It never detects one by parsing the text of error output. Every
+              check command runs with LC_ALL=C.
+          type: security
+          enforcement: error
+          evidence_required: true
+
+        - id: C-03
+          description: |
+              A read fails when any of these holds:
+              - the reporting program is absent or couldn't run (exit 126
+                or 127);
+              - it exits with a status that its documentation doesn't define
+                as an answer;
+              - it returns empty output where a successful read always prints
+                something;
+              - its output was cut short;
+              - one of several sources the effective value depends on
+                couldn't be read.
+              A check never judges the readable part of a partial read.
+
+              An absent reporting program gives one outcome, however the
+              check is written. It gives ERROR, except for the check methods
+              listed here, where the program is part of the requirement and
+              its absence gives FAIL. The list is closed. Today it has one
+              member: audit_rule_exists, because audit rules can't be loaded
+              without the audit tools. A new member needs a change to this
+              spec. An absent reporting program never gives not assessable.
+
+              An absent subject is not a failed read. A package that isn't
+              installed, a file that doesn't exist, or a module that isn't
+              loaded is an answer, judged under rows 6 and 7.
+          type: security
+          enforcement: error
+          evidence_required: true
+
+        - id: C-04
+          description: |
+              A control can't be assessed by machine in exactly three cases:
+              - the rule declares it a manual control;
+              - it needs a value only the operator can supply, and none is
+                declared;
+              - the host was read and holds something that may satisfy the
+                rule, and the check can't prove it either way. This case is
+                a closed list, per method. Today it has one member:
+                audit_rule_exists returning ErrAmbiguousEvidence for a loaded
+                line that may cover the requirement, which the listing can't
+                show. A new member needs a change to this spec.
+              An absent reporting program is never one of these (C-03).
+              A command check reports not assessable by exiting its
+              not_assessable_exit. A typed method returns ErrNotAssessable,
+              with the skip reason that scan-compliance-outcome C-10 gives.
+              A manual control never reports PASS or FAIL.
+          type: technical
+          enforcement: error
+          evidence_required: true
+
+        - id: C-05
+          description: |
+              Positive proof means the check read the effective value and it
+              meets the requirement.
+              - The check gets the effective value from the program itself
+                where the program can report it, as sshd -T does. Otherwise
+                it reproduces the program's own precedence exactly: which
+                sources it reads and in what order, whether the first or the
+                last match wins, whether keys are case-sensitive, and how
+                comments and sections work.
+              - None of these is proof: a commented-out line, a value that
+                another source overrides, a setting in a file the program
+                doesn't read, and a setting the running service hasn't
+                loaded.
+              - Finding no match is never proof by itself. It is proof only
+                under the three conditions in C-01. A search that leaves out
+                part of the scope, such as find / -xdev on a host where /var
+                is a separate file system, proves nothing about the part it
+                left out.
+          type: security
+          enforcement: error
+          evidence_required: true
+
+        - id: C-06
+          description: |
+              A multi check's children are independent requirements, all of
+              which must hold. They are not partial reads of one value.
+              Every child runs; none is skipped because of another child's
+              outcome. The multi check then takes the outcome of the first
+              row that matches, over all its children:
+              1. A child ran a command that was not observed. Outcome: ERROR.
+              2. A child reports FAIL. Outcome: FAIL.
+              3. A child reports ERROR. Outcome: ERROR.
+              4. A child reports not assessable. Outcome: not assessable,
+                 with the reason scan-compliance-outcome C-10 gives.
+              5. Otherwise, every child reports PASS. Outcome: PASS.
+          type: technical
+          enforcement: error
+          evidence_required: true
+
+        - id: C-07
+          description: |
+              Every check in the corpus, command checks included, has these
+              fixture tests, each run through the real check against a host
+              state:
+              - a compliant state, which must give PASS;
+              - a non-compliant state, which must give FAIL;
+              - every host state a review has recorded as fooling the check,
+                each of which must give the outcome this contract assigns to
+                it (for example ERROR for a denied read, FAIL for a
+                commented-out setting);
+              - for EACH source and each reporting program the effective
+                value depends on, a failed read and a denied read of that one
+                source, each of which must give ERROR (or FAIL where C-03
+                lists the method). A drop-in or include directory the scan
+                can't search is its own source.
+              A check's source list is the program's own precedence (C-05),
+              not the rule author's choice. The fixture record cites the
+              program's documentation for that precedence: its man page or
+              its upstream source. The list includes every source a recorded
+              review finding names as the place the check should read
+              instead. When the program has a built-in default, that default
+              is a source on the list. For example, login.defs(5) says a
+              missing PASS_MAX_DAYS means -1, which disables the limit, so a
+              missing key is judged against that default and is never
+              treated as compliant. Each source on the list also gets its own
+              non-compliant fixture: only that source holds a non-compliant
+              value, the value wins under the precedence, and the fixture
+              must give FAIL. The independent review of each change to a
+              check verifies its source list against the cited
+              documentation.
+              A check skips the read fixtures only when it is on the closed
+              list of checks that read nothing. That list is in this
+              constraint and is empty today. Adding a check to it needs a
+              change to this spec.
+              A manual control (C-04 case 1) has no PASS or FAIL fixture. It
+              has a fixture that must give not assessable, and no fixture may
+              give PASS. Its read fixtures still apply if it reads anything.
+              A check that can be not assessable under C-04 case 2 or 3 keeps
+              every fixture above and adds one that must give not assessable.
+              A check that can't give FAIL on any host, and isn't a manual
+              control, fails this constraint.
+
+              Every typed check method, and every shared reader Kensa gives
+              rules (such as config_value's file reader), also has its own
+              failed-read and denied-read fixtures, each giving ERROR (or
+              FAIL where C-03 lists the method).
+          type: technical
+          enforcement: error
+          evidence_required: true
+
+    acceptance_criteria:
+        - id: AC-01
+          description: |
+              A check whose definition is invalid reports ERROR, and its
+              command never runs. A definition that asks for nothing to be
+              checked is invalid.
+          references_constraints: [C-01]
+          priority: critical
+          inputs:
+              checks:
+                  - {method: no_such_method}
+                  - {method: config_value, params: {path: /etc/x.conf, expected: "1"}}
+                  - {method: file_permissions, params: {path: /etc/shadow}}
+                  - {method: service_state, params: {name: sshd}}
+                  - {method: mount_option, params: {mount_point: /tmp, options: []}}
+                  - {method: audit_rule_exists, params: {rule: "# a comment and no rule line"}}
+          expected_output:
+              status: error
+              err: non-nil
+              commands_run: 0
+
+        - id: AC-03
+          description: |
+              A read the host denies gives ERROR, whatever the subject's
+              state.
+          references_constraints: [C-01, C-02]
+          priority: critical
+          inputs:
+              cases:
+                  - {method: file_absent, path: "/root/private/x, under a directory the scan identity cannot search"}
+                  - {method: audit_rule_exists, auditctl_l: "exit 1, Operation not permitted", auditctl: installed}
+          expected_output:
+              status: error
+              never: [pass, fail, skipped]
+
+        - id: AC-04
+          description: |
+              A read that fails gives ERROR, for each kind of failure that
+              C-03 names.
+          references_constraints: [C-01, C-03]
+          priority: critical
+          inputs:
+              cases:
+                  - {method: kernel_module_state, modprobe_exit: 127}
+                  - {method: kernel_module_state, proc_modules: "the read exits 1"}
+                  - {method: kernel_module_state, params: {state: blacklisted}, modprobe_d: "a configuration file unreadable to the scan identity"}
+                  - {method: service_state, params: {enabled: false}, systemctl_exit: 127}
+                  - {method: service_state, params: {active: false}, systemctl: "exit 1, no unit state: systemd is not running"}
+                  - {method: systemd_target, params: {not_expected: graphical.target}, get_default: "exit 1, empty output"}
+                  - {method: package_state, params: {state: absent}, rpm: "exit 1, cannot open the package database"}
+          expected_output:
+              status: error
+              never: [pass, fail, skipped]
+
+        - id: AC-10
+          description: |
+              Finding no match gives PASS only when the read completed with
+              success and wasn't cut short, covered the whole scope the
+              program defines, and the program defines the empty result as
+              the answer. For a package, a database answers only when it
+              lists its own package. A query that fails, or a host where no
+              package database answers, gives ERROR.
+          references_constraints: [C-01, C-03, C-05]
+          priority: critical
+          inputs:
+              cases:
+                  - {method: package_state, params: {name: telnet-server, state: absent}, rpm_q: "exit 1, package telnet-server is not installed"}
+                  - {method: package_state, params: {name: telnet-server, state: absent}, dpkg_query: "exit 1, no packages found matching telnet-server"}
+                  - {method: package_state, params: {name: telnet-server, state: absent}, rpm: "the database can't be opened"}
+                  - {method: package_state, params: {name: telnet-server, state: absent}, host: "neither rpm nor dpkg-query is installed"}
+          expected_output:
+              statuses_in_order: [pass, pass, error, error]
+
+        - id: AC-11
+          description: |
+              A multi check applies C-06 in order, and every child runs. The
+              table covers every pair of child outcomes, in both orders.
+              Here a child that is not observed is one whose transport call
+              returned an error wrapping ErrConnectionLost.
+          references_constraints: [C-06]
+          priority: critical
+          inputs:
+              children: 2
+              child_outcomes:
+                  pass: "the child's command exits 0"
+                  fail: "the child's command exits 1"
+                  error: "an observed read that failed"
+                  not_assessable: "the child's command exits its not_assessable_exit"
+                  not_observed: "the transport returns an error wrapping ErrConnectionLost"
+              orders: both
+          expected_output:
+              any_not_observed: error
+              else_any_fail: fail
+              else_any_error: error
+              else_any_not_assessable: skipped
+              else: pass
+              every_child_command_runs: true
+
+        - id: AC-15
+          description: |
+              Each reader this version changes has its own failed-read
+              fixture and denied-read fixture. Both give ERROR, or FAIL
+              where C-03 says so.
+          references_constraints: [C-07]
+          priority: critical
+          inputs:
+              readers:
+                  - package_absent and package_state absent (rpm)
+                  - package_absent, package_state absent and dpkg_absent (dpkg)
+                  - file_absent
+                  - service_state enabled false
+                  - service_state active false
+                  - systemd_target not_expected
+                  - kernel_module_state, the /proc/modules read
+                  - kernel_module_state blacklisted, the modprobe -c read
+                  - kernel_module_state disabled, the modprobe -n read
+                  - audit_rule_exists, the auditctl -l read
+              fixtures_per_reader:
+                  - {read: fails, example: "the program exits 127, or exits with a status its documentation does not define as an answer"}
+                  - {read: denied, example: "the scan identity cannot read the file or search the directory"}
+          expected_output:
+              readers_without_both_fixtures: 0
+              failed_read_status: error, or fail where C-03 says so
+              denied_read_status: error
+
+        - id: AC-17
+          description: |
+              An absent reporting program gives ERROR, or FAIL for a method
+              on the closed list in C-03, which today holds only
+              audit_rule_exists. It never gives not assessable. An absent
+              subject is an answer, not a failed read. No other method gives
+              FAIL for an absent reporting program.
+          references_constraints: [C-03, C-04]
+          priority: critical
+          inputs:
+              cases:
+                  - {method: kernel_module_state, host: "modprobe is not installed"}
+                  - {method: audit_rule_exists, host: "a RHEL 10 host with no audit tools installed"}
+                  - {method: package_state, params: {name: telnet-server, state: absent}, host: "rpm answers that telnet-server is not installed"}
+          expected_output:
+              statuses_in_order: [error, fail, pass]
+              never: skipped
+              methods_giving_fail_for_absent_reporter: [audit_rule_exists]
+
+    changelog:
+        - version: 0.6.0
+          date: "2026-12-18"
+          description: The first enforcing change.
+          changes:
+              - type: modification
+                detail: The spec lists only the criteria a test proves, AC-01, AC-03, AC-04, AC-10, AC-11, AC-15 and AC-17; AC-03, AC-04, AC-10 and AC-15 keep the cases and readers those tests cover. The constraints are unchanged, and the other criteria return with the changes that prove them.
+              - type: modification
+                detail: C-08 (citations) and C-09 (the command check's exit-code order and error_exit) leave this version, and return with the changes that prove them.
+              - type: modification
+                detail: The audit parts of scan-compliance-outcome and check-audit-rule-match, and the api doc text, are amended; the superseded list keeps the rest.
+        - version: 0.5.0
+          date: "2026-12-18"
+          description: Review rulings on the fourth version.
+          changes:
+              - type: modification
+                detail: C-07 and AC-13 tie a check's source list to the program's documented precedence and recorded findings, and require a winning non-compliant fixture per source; new AC-20 gives the pam_faillock example.
+              - type: modification
+                detail: C-09 and AC-19 give ERROR for exits 126 and 127 before not_assessable_exit and expected_exit, and make 126 or 127 invalid for those two parameters.
+        - version: 0.4.0
+          date: "2026-12-18"
+          description: Review rulings on the third version.
+          changes:
+              - type: modification
+                detail: C-07 and AC-13 require failed-read and denied-read fixtures per source and reporting program, with a two-file example; a recorded fooling state gives the outcome this contract assigns.
+              - type: modification
+                detail: C-07 exempts only manual controls from the PASS and FAIL fixtures; the other not-assessable cases keep them and add a not-assessable fixture. The list of checks that read nothing is closed and empty.
+              - type: modification
+                detail: C-03 and AC-17 make the methods for which an absent reporting program gives FAIL a closed list, today audit_rule_exists only.
+              - type: addition
+                detail: C-09 and AC-19 add error_exit, through which a command check reports ERROR by exit code.
+              - type: modification
+                detail: The superseded list adds the api.SkipEvidenceUnavailable doc text.
+        - version: 0.3.0
+          date: "2026-12-18"
+          description: Review rulings on the second version.
+          changes:
+              - type: modification
+                detail: C-03, C-04, AC-04, AC-06 and new AC-17 separate an absent reporting program (ERROR, or FAIL when the rule declares it part of the requirement, never not assessable) from an absent subject.
+              - type: modification
+                detail: C-04 makes the "can't prove it either way" case a closed list per method, locked by new AC-18.
+              - type: modification
+                detail: C-07, AC-13 and AC-15 require failed-read and denied-read fixtures for every check that reads, command checks included, exempt manual controls from the FAIL fixture, and require a not-assessable fixture for them.
+              - type: modification
+                detail: C-02 and new AC-16 require denied-read detection from an exit status, errno or probe, never from error text, and LC_ALL=C for check commands.
+              - type: modification
+                detail: C-06 and AC-11 state that children are independent requirements and that every child runs; AC-11 limits not observed to a lost connection.
+              - type: modification
+                detail: AC-01, AC-03, AC-04, AC-05 and AC-10 name concrete rules and methods as fixtures; the context lists every criterion superseded on enforcement.
+        - version: 0.2.0
+          date: "2026-12-18"
+          description: Review rulings on the first version.
+          changes:
+              - type: modification
+                detail: C-01 and AC-10 state the three conditions under which finding no match is proof, with a partial-search example that must not pass.
+              - type: addition
+                detail: C-07 and AC-15 require failed-read and denied-read fixtures for every typed method and shared reader.
+              - type: addition
+                detail: AC-03 and AC-06 name the criteria in other specs that are superseded when this spec is enforced.
+        - version: 0.1.0
+          date: "2026-12-18"
+          description: First version, for review before any check changes.
+          changes:
+              - type: addition
+                detail: The single-check and multi-check outcome order, with definitions of a denied read, a failed read, not assessable and positive proof, and the corpus test and citation obligations.
+
+    tags: [check, scan, outcome, tier-1]

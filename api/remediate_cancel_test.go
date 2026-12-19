@@ -192,11 +192,16 @@ func failingRule(id, key string) *api.Rule {
 }
 
 // installedPackage is the dpkg_absent query for telnet; the host answers that
-// telnet is installed.
-const installedPackage = "dpkg -l 'telnet' 2>/dev/null | grep -q '^ii'"
+// telnet is installed (installedAnswer).
+const installedPackage = "LC_ALL=C; export LC_ALL; command -v dpkg-query >/dev/null 2>&1 || { echo kensa-no-tool; exit 0; }; dpkg-query -W -f='kensa-db ${db:Status-Abbrev}\\n' dpkg 2>&1; echo \"kensa-db-exit $?\"; dpkg-query -W -f='kensa-pkg ${db:Status-Abbrev}|${Package}\\n' -- 'telnet' 2>&1; echo \"kensa-exit $?\""
 
-// absentRule wants telnet absent. Its check passes on any nonzero exit, so a
-// query the context kills reads as compliant if a verdict is taken from it.
+// installedAnswer is the dpkg database listing telnet as installed.
+var installedAnswer = api.CommandResult{Stdout: "kensa-db ii \nkensa-db-exit 0\nkensa-pkg ii |telnet\nkensa-exit 0\n"}
+
+// absentRule wants telnet absent. Before its check required the dpkg database
+// to answer, it passed on any nonzero exit, so a query the context killed read
+// as compliant if a verdict was taken from it. The cases keep that check
+// polarity as the one under test.
 func absentRule(id string) *api.Rule {
 	return &api.Rule{ID: id, Severity: "high", Transactional: true, Implementations: []api.Implementation{{
 		Default:     true,
@@ -468,7 +473,7 @@ func runCancelCase(t *testing.T, tc cancelCase, endErr error, killErr bool) {
 	end := func() { ctx.end(endErr) }
 	host := &cancelHost{
 		sysctl:    map[string]string{"net.first": "1", "net.second": "1", "net.third": "1", "net.multi": "0", "kernel.compliant": "0"},
-		results:   map[string]api.CommandResult{installedPackage: {}, "auditctl -l": {Stdout: "-w /etc/passwd -p wa -k identity"}},
+		results:   map[string]api.CommandResult{installedPackage: installedAnswer, "auditctl -l": {Stdout: "-w /etc/passwd -p wa -k identity"}},
 		defaultOK: tc.defaultOK, killErr: killErr, endOn: tc.endOn, end: end,
 	}
 	engine := &cancelEngine{end: end, steps: tc.steps}
