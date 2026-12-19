@@ -247,10 +247,11 @@ spec:
               and leaves the operator .bak byte-identical with mode 0600.
           inputs:
               fixture: |
-                  Eleven malformed legacy pre-states run against a recording fake
-                  transport, five of them multi-line with the bad line second
-                  (range address, line 0, indented number), first (range address)
-                  or in the middle (line 0); a temporary directory with an applied system-auth
+                  Twelve malformed legacy pre-states run against a recording fake
+                  transport, six of them multi-line with the bad line second
+                  (range address, line 0, indented number), first (range address),
+                  in the middle (line 0) or fourth after a blank line (line 0);
+                  a temporary directory with an applied system-auth
                   and an operator system-auth.bak (mode 0600) for the real-shell runs.
           expected_output:
               assertions: |
