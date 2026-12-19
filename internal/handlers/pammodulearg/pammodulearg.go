@@ -1,7 +1,8 @@
 // Package pammodulearg implements the pam_module_arg handler:
 // ensure or remove an argument from a PAM module line across one or
-// more PAM configuration files. Uses sed with a backup (-i.bak) and
-// captures the pre-edit lines for rollback.
+// more PAM configuration files. Captures each file's whole prior content and
+// restores it on rollback. It never creates, reads or restores a backup file
+// beside a PAM file: <file>.bak may be an operator's own.
 // Spec: specs/handlers/pam_module_arg.spec.yaml.
 package pammodulearg
 
@@ -10,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -180,9 +182,8 @@ func (h *Handler) Capturable() bool { return true }
 //   - "ensure": if the module line does not already have the arg, append it.
 //   - "remove": strip the arg (or regex match) from lines containing the module.
 //
-// Uses sed -i.bak so the original files are preserved on the host for
-// manual recovery. The .bak copy is not part of the rollback path —
-// rollback restores from the captured line snapshot instead.
+// The direct-SSH path edits with sed -i and no backup suffix, so it writes no
+// file beside the PAM file. Rollback restores from the captured content.
 func (h *Handler) Apply(ctx context.Context, transport api.Transport, params api.Params, _ *api.PreState) (*api.StepResult, error) {
 	p, err := decodeParams(params)
 	if err != nil {
@@ -230,7 +231,11 @@ func (h *Handler) applyKernel(ctx context.Context, ft kernelio.FileTransport, p 
 	}, nil
 }
 
-// applyShell is the direct-SSH fallback: per-file sed -i.bak edits, unchanged.
+// applyShell is the direct-SSH fallback: per-file sed -i edits. GNU sed writes
+// the result to a temporary file in the same directory, gives it the file's
+// mode and owner, and renames it over the file. There is no
+// backup suffix: sed -i.bak would replace any <file>.bak, which may be an
+// operator's own, with the pre-edit bytes, and nothing would remove it again.
 func (h *Handler) applyShell(ctx context.Context, transport api.Transport, p *Params) (*api.StepResult, error) {
 	// Check every file before the first edit: a refusal on a later file
 	// after an earlier one was edited would leave the host changed, because
@@ -347,7 +352,7 @@ func buildEnsureAppendCmd(file, typeFilter, modulePattern, appendArg string) str
 	// quoting and inject a command. The kernelio agent path is pure-Go and
 	// unaffected; this hardens the SSH-shell fallback.
 	prog := fmt.Sprintf("/%s/s/$/ %s/", matchPart, appendArg)
-	return fmt.Sprintf("sed -i.bak %s %s", shellEscape(prog), shellEscape(file))
+	return fmt.Sprintf("sed -i %s %s", shellEscape(prog), shellEscape(file))
 }
 
 // buildRemoveCmd returns a sed command that strips arg (or regex) from
@@ -366,12 +371,12 @@ func buildRemoveCmd(file, typeFilter, modulePattern, arg string, isRegex bool) s
 		// Extended regex: use -E and strip the arg pattern.
 		argPat = arg
 		prog := fmt.Sprintf("/%s/s/ %s//g", lineMatch, argPat)
-		return fmt.Sprintf("sed -E -i.bak %s %s", shellEscape(prog), shellEscape(file))
+		return fmt.Sprintf("sed -E -i %s %s", shellEscape(prog), shellEscape(file))
 	}
 	// Literal: escape for BRE sed.
 	argPat = shellEscapeForSed(arg)
 	prog := fmt.Sprintf("/%s/s/ %s//g", lineMatch, argPat)
-	return fmt.Sprintf("sed -i.bak %s %s", shellEscape(prog), shellEscape(file))
+	return fmt.Sprintf("sed -i %s %s", shellEscape(prog), shellEscape(file))
 }
 
 // Capture records the WHOLE prior content and existence of each PAM file
@@ -481,8 +486,9 @@ func (h *Handler) readFile(ctx context.Context, transport api.Transport, file st
 // pre-states from the whole-file capture model (files_content) it rewrites the
 // captured content verbatim — byte-perfect, dual-path (kernelio funnel on the
 // agent, printf/rm on the shell). For legacy pre-states (files_snapshot, the
-// grep-line model) it falls back to the prior sed line-restore so in-flight
-// transactions captured before this change still roll back.
+// grep-line model of versions before v0.6.0) it falls back to the sed
+// line-restore. A legacy pre-state that records no lines for a file carries
+// nothing to restore that file from; see refuseUnrestorableLegacy.
 func (h *Handler) Rollback(ctx context.Context, transport api.Transport, pre *api.PreState) (*api.RollbackResult, error) {
 	if pre == nil || pre.Data == nil {
 		return nil, errors.New("pam_module_arg: rollback called with nil pre-state")
@@ -504,6 +510,9 @@ func (h *Handler) Rollback(ctx context.Context, transport api.Transport, pre *ap
 	if !ok {
 		return nil, errors.New("pam_module_arg: pre-state 'files_snapshot' has unexpected type")
 	}
+	if refused := refuseUnrestorableLegacy(snapshot); refused != nil {
+		return refused, nil
+	}
 	if refused, err := refuseLinkedFiles(ctx, transport, snapshot); refused != nil || err != nil {
 		return refused, err
 	}
@@ -511,25 +520,8 @@ func (h *Handler) Rollback(ctx context.Context, transport api.Transport, pre *ap
 
 	var details []string
 	for file, contentRaw := range snapshot {
+		// refuseUnrestorableLegacy has checked every entry's lines.
 		content, _ := contentRaw.(string)
-		if content == "" {
-			// No affected lines captured — restore from .bak if present.
-			restoreCmd := pathguard.Wrap(fmt.Sprintf("test -f %s.bak && cp -f %s.bak %s || true",
-				shellEscape(file), shellEscape(file), shellEscape(file)), guards...)
-			res, err := transport.Run(ctx, restoreCmd)
-			if err != nil {
-				return nil, fmt.Errorf("pam_module_arg: rollback transport error for %s: %w", file, err)
-			}
-			if !res.OK() {
-				return &api.RollbackResult{
-					Success:    false,
-					Detail:     fmt.Sprintf("pam_module_arg: rollback bak-restore failed for %s (exit %d): %s", file, res.ExitCode, strings.TrimSpace(res.Stderr)),
-					ExecutedAt: time.Now().UTC(),
-				}, nil
-			}
-			details = append(details, fmt.Sprintf("%s: restored from .bak", file))
-			continue
-		}
 
 		// Parse the grep -n output (format: "linenum:content") and
 		// restore each line via sed address replacement.
@@ -549,7 +541,7 @@ func (h *Handler) Rollback(ctx context.Context, transport api.Transport, pre *ap
 			// sed program via shellEscape so a single quote in the captured
 			// line cannot break out of the shell quoting.
 			prog := fmt.Sprintf("%ss/.*/%s/", lineNum, escapedContent)
-			sedCmd := pathguard.Wrap(fmt.Sprintf("sed -i.bak %s %s", shellEscape(prog), shellEscape(file)), guards...)
+			sedCmd := pathguard.Wrap(fmt.Sprintf("sed -i %s %s", shellEscape(prog), shellEscape(file)), guards...)
 			res, err := transport.Run(ctx, sedCmd)
 			if err != nil {
 				return nil, fmt.Errorf("pam_module_arg: rollback sed transport error for %s line %s: %w", file, lineNum, err)
@@ -571,6 +563,46 @@ func (h *Handler) Rollback(ctx context.Context, transport api.Transport, pre *ap
 		ExecutedAt: time.Now().UTC(),
 	}, nil
 }
+
+// refuseUnrestorableLegacy refuses a legacy files_snapshot pre-state before
+// any restore unless every entry holds grep -n lines ("N:content", N a line
+// number) to put back. Versions before v0.6.0 restored a file with no recorded
+// lines by copying <file>.bak over it. Kensa never captured that copy and
+// cannot tell it from an operator's own file, and an empty entry can also mean
+// the capture read failed, so that file's prior content is unknown. An entry
+// that is not such lines cannot be restored either. Every entry is checked
+// before the first restore, so a refusal never comes after another file was
+// rewritten.
+func refuseUnrestorableLegacy(snapshot map[string]interface{}) *api.RollbackResult {
+	names := make([]string, 0, len(snapshot))
+	for f := range snapshot {
+		names = append(names, f)
+	}
+	sort.Strings(names)
+	refused := func(reason string) *api.RollbackResult {
+		return &api.RollbackResult{
+			Success:    false,
+			Detail:     "pam_module_arg: rollback refused before any restore: " + reason,
+			ExecutedAt: time.Now().UTC(),
+		}
+	}
+	for _, f := range names {
+		lines, _ := snapshot[f].(string)
+		if strings.TrimSpace(lines) == "" {
+			return refused(fmt.Sprintf("the pre-state records no lines for %s, so its prior content is unknown; "+
+				"Kensa does not read %s.bak, which it did not capture; check %s by hand", f, f, f))
+		}
+		for _, l := range strings.Split(strings.TrimSpace(lines), "\n") {
+			if l != "" && !legacyLine.MatchString(l) {
+				return refused(fmt.Sprintf("the pre-state for %s holds a line that is not a numbered line: %q", f, l))
+			}
+		}
+	}
+	return nil
+}
+
+// legacyLine matches one grep -n output line: a line number, a colon, content.
+var legacyLine = regexp.MustCompile(`^[1-9][0-9]*:`)
 
 // refuseLinkedFiles checks every captured file for a symbolic link before the
 // first is restored, so a link found on a later file cannot leave an earlier
