@@ -230,6 +230,21 @@ func TestPresentRollbackNamesThePathsLeft(t *testing.T) {
 				t.Errorf("the rollback run again did not list the archive with %q: %q", archive, run.model.Runs()[marker:])
 			}
 		})
+		t.Run("handler-package-present/AC-17/"+kind+": a directory left inside another", func(t *testing.T) {
+			run := runPackageStep(t, rpm, true, "aide", nil, func(m *pkgstatetest.Model) {
+				m.Adds["aide"] = adds
+				m.Files = map[string][]string{"aide": {"/etc/aide", "/etc/aide/rules.d"}}
+				m.Leaves = map[string]pkgstatetest.Leftover{
+					"/etc/aide":         {Dir: true, Contents: []string{"/etc/aide/rules.d"}},
+					"/etc/aide/rules.d": {Dir: true},
+				}
+			})
+			d := run.rollbackDetail(t)
+			if strings.Contains(d, "(holding") || strings.Contains(d, "first remove") {
+				t.Errorf("a directory left inside another is named as its contents: %s", d)
+			}
+			wantInOrder(t, d, "/etc/aide; /etc/aide/rules.d.", "rmdir -- '/etc/aide/rules.d'; rmdir -- '/etc/aide';")
+		})
 		t.Run("handler-package-present/AC-17/"+kind+": the listing fails", func(t *testing.T) {
 			run := runPackageStep(t, rpm, true, "aide", nil, func(m *pkgstatetest.Model) {
 				files(m)

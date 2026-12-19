@@ -187,11 +187,22 @@ func LeftResidue(left []LeftPath) (named string, commands []string) {
 	}
 	sorted := append([]LeftPath(nil), left...)
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Path > sorted[j].Path })
+	isLeft := map[string]bool{}
+	for _, l := range left {
+		isLeft[l.Path] = true
+	}
 	var parts []string
 	for _, l := range left {
 		s := l.Path
-		if len(l.Contents) > 0 {
-			s += " (holding " + strings.Join(l.Contents, ", ") + ")"
+		var holds []string
+		for _, c := range l.Contents {
+			// A directory left inside another is named, and removed, on its own.
+			if !isLeft[c] {
+				holds = append(holds, c)
+			}
+		}
+		if len(holds) > 0 {
+			s += " (holding " + strings.Join(holds, ", ") + ")"
 		}
 		parts = append(parts, s)
 	}

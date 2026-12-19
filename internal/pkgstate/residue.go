@@ -36,11 +36,8 @@ func (r Residue) Detail() string {
 	}
 	commands := append(append([]string(nil), r.AccountCommands...), leftCommands...)
 	out := "the host is not as captured: " + strings.Join(named, "; ") + ". To clear it,"
-	for _, l := range r.Left {
-		if len(l.Contents) > 0 {
-			out += " first remove what the install added from each directory left, then"
-			break
-		}
+	if strings.Contains(leftNamed, " (holding ") {
+		out += " first remove what the install added from each directory left, then"
 	}
 	if len(commands) > 0 {
 		out += " run as root: " + strings.Join(commands, "; ") + ";"
