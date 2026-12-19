@@ -448,7 +448,9 @@ spec:
               restored only when the post-state Kensa reads back for it after the rollback
               equals its captured pre-state. The comparison covers every key of the step's
               PreState Data, compared directly or by JSON encoding, and nothing else:
-              CapturedAt, StepIndex, Mechanism and Capturable are not compared. A step whose
+              CapturedAt, StepIndex, Mechanism and Capturable are not compared. A key that
+              C-29 lists for the step's mechanism is compared in the form C-29 gives it; every
+              other key is compared exactly. A step whose
               read-back differs, or could not be read back, is not restored. It stays pending
               in the resolution marker, the transaction ends rollback_failed with
               HostUnchanged=false and an Error naming the step, and its RollbackResult, in the
@@ -488,6 +490,23 @@ spec:
               state of active, inactive, failed or none (systemd printed none, which the
               read-back reports alike); every other state, including one systemd adds later,
               is refused.
+          type: security
+          enforcement: error
+          evidence_required: true
+        - id: C-29
+          description: |
+              A mechanism may declare a restoration equivalence: a form in which the read-back
+              compares a key its rollback restores to an equivalent, not identical, value. Only
+              the keys listed here are compared in another form, and every other key of every
+              mechanism is compared exactly. (1) service_disabled, service_enabled and
+              service_masked compare prior_active on the running axis: active, activating and
+              reloading are running; inactive, failed and deactivating are not running; any
+              other value, the empty one included, equals only itself. A rollback starts a unit
+              that was running and leaves stopped one that was not; how a stopped unit
+              stopped is runtime state it does not recreate. (2) file_permissions, for a
+              find-based pre-state only, compares files over the members it captured, in path
+              order: a member the find matches now that was not captured is left out, and a
+              captured member that is missing or differs still differs.
           type: security
           enforcement: error
           evidence_required: true
@@ -1800,6 +1819,42 @@ spec:
                   A pair of an accepted unit-file state and an accepted active state passes;
                   every other pair is refused with ErrNotRestorable.
           references_constraints: [C-28]
+          priority: critical
+        - id: AC-75
+          description: |
+              A service step's read-back compares prior_active on the running axis and every
+              other key exactly.
+          inputs:
+              fixture: |
+                  Every pair of prior_active values systemd reports, the empty one and an
+                  unknown one; and inline rollbacks of a service_disabled step over a D-Bus fake
+                  whose unit reads back failed as inactive, active as activating, active as
+                  inactive, and enabled and failed as disabled and inactive.
+          expected_output:
+              assertions: |
+                  A pair is equivalent exactly when both values are running, both are not
+                  running, or the values are equal. Failed read back inactive and active read
+                  back activating end rolled_back with HostUnchanged true; active read back
+                  inactive and enabled read back disabled end rollback_failed with a failed
+                  rollback result.
+          references_constraints: [C-29, C-27]
+          priority: critical
+        - id: AC-76
+          description: |
+              A find-based file_permissions step's read-back is compared over the files it
+              captured.
+          inputs:
+              fixture: |
+                  Two world-writable files in a directory, a find-based step removing o+w with a
+                  forced validation failure over a local transport; after the production
+                  rollback, nothing changes, a new world-writable file appears, a captured file
+                  is left 0664, or a captured file is removed.
+          expected_output:
+              assertions: |
+                  Nothing changes and a new file appears: rolled_back with HostUnchanged true.
+                  A captured file left changed or removed: rollback_failed, HostUnchanged false
+                  and a failed rollback result.
+          references_constraints: [C-29, C-27]
           priority: critical
 
     depends_on:

@@ -9,4 +9,5 @@ import (
 func init() {
 	handler.Register(New())
 	handler.RegisterRestorability(mechanism, servicedbus.Restorable)
+	handler.RegisterEquivalence(mechanism, servicedbus.Equivalent)
 }

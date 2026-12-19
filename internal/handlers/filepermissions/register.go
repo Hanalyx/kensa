@@ -7,4 +7,5 @@ import "github.com/Hanalyx/kensa/internal/handler"
 // fires before any rule references the mechanism.
 func init() {
 	handler.Register(New())
+	handler.RegisterEquivalence(mechanism, Equivalent)
 }

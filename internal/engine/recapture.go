@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/handler"
 	"github.com/Hanalyx/kensa/internal/rollbackoutcome"
 )
 
@@ -99,7 +100,10 @@ func unobservedPost(step api.Step, now time.Time, detail string) api.PreState {
 // no entry at all), in which case matched is meaningless.
 //
 // Every key of the step's Data is compared, and nothing else: the
-// PreState's CapturedAt, StepIndex, Mechanism and Capturable are not. The
+// PreState's CapturedAt, StepIndex, Mechanism and Capturable are not. A key
+// the step's mechanism declares a restoration equivalence for is compared
+// in the declared form (see [handler.RegisterEquivalence]); every other key
+// is compared as captured. The
 // Data are compared as [sameStateData] compares them, directly or by JSON
 // encoding, because a pre-state that went through a plan or the recovery
 // journal is decoded from JSON (a list of strings comes back as a list of
@@ -115,7 +119,8 @@ func postMatchesPre(pre, post []api.PreState, stepIndex int) (matched, observed 
 	if v, ok := poState.Data[postStateUnobservedKey]; ok && v == "unobserved" {
 		return false, false
 	}
-	return sameStateData(prState.Data, poState.Data), true
+	preForm, postForm := handler.ComparableForms(prState, poState)
+	return sameStateData(preForm, postForm), true
 }
 
 // refusalReadBackMatches is postMatchesPre for a refusal's confirming

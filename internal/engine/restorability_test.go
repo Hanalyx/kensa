@@ -69,3 +69,67 @@ func TestAnUnrestorablePriorStateIsRefusedBeforeAnyChange(t *testing.T) {
 		}
 	})
 }
+
+// unitSequence answers each unit-state read with the next state in states,
+// repeating the last: the capture reads the first, the read-back after the
+// rollback the second.
+type unitSequence struct {
+	*servicedbus.FakeTransport
+	states []systemd.UnitState
+	reads  int
+}
+
+func (u *unitSequence) UnitState(_ context.Context, _ string) (*systemd.Response, error) {
+	i := u.reads
+	if i >= len(u.states) {
+		i = len(u.states) - 1
+	}
+	u.reads++
+	s := u.states[i]
+	return &systemd.Response{UnitState: &s}, nil
+}
+
+// A service step's inline rollback is judged on the running axis: a unit
+// that read back stopped where it was failed, or starting where it was
+// active, is restored; a unit left stopped where it was running is not,
+// and the unit-file state is still compared exactly.
+//
+// @spec engine-transaction
+// @ac AC-75
+func TestAServiceRollbackIsJudgedOnTheRunningAxis(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		name      string
+		pre, post systemd.UnitState
+		restored  bool
+	}{
+		{"failed read back inactive is restored", systemd.UnitState{UnitFileState: "enabled", ActiveState: "failed"}, systemd.UnitState{UnitFileState: "enabled", ActiveState: "inactive"}, true},
+		{"active read back activating is restored", systemd.UnitState{UnitFileState: "enabled", ActiveState: "active"}, systemd.UnitState{UnitFileState: "enabled", ActiveState: "activating"}, true},
+		{"active left stopped is not restored", systemd.UnitState{UnitFileState: "enabled", ActiveState: "active"}, systemd.UnitState{UnitFileState: "enabled", ActiveState: "inactive"}, false},
+		{"enabled read back disabled is not restored", systemd.UnitState{UnitFileState: "enabled", ActiveState: "failed"}, systemd.UnitState{UnitFileState: "disabled", ActiveState: "inactive"}, false},
+	}
+	for _, c := range cases {
+		t.Run("engine-transaction/AC-75/"+c.name, func(t *testing.T) {
+			f := newCancellationFixture(t)
+			reg := handler.NewRegistry()
+			reg.Register(servicedisabled.New())
+			e := engine.New(engine.WithStore(f.store), engine.WithRegistry(reg), engine.WithForceValidateFail())
+			tr := &unitSequence{FakeTransport: servicedbus.NewFake(), states: []systemd.UnitState{c.pre, c.post}}
+			txn := &api.Transaction{ID: uuid.New(), RuleID: "r", HostID: "h", Transactional: true,
+				Steps: []api.Step{{Index: 0, Mechanism: "service_disabled", Params: api.Params{"name": "unit-under-test"}}}}
+			r, err := e.Run(ctx, tr, txn, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tr.reads < 2 {
+				t.Fatalf("the unit state was read %d times; the read-back never ran", tr.reads)
+			}
+			if c.restored && (r.Status != api.StatusRolledBack || !r.HostUnchanged) {
+				t.Fatalf("status=%s unchanged=%v err=%v, want rolled_back and true", r.Status, r.HostUnchanged, r.Error)
+			}
+			if !c.restored && (r.Status != api.StatusRollbackFailed || r.HostUnchanged || len(r.RollbackResults) != 1 || r.RollbackResults[0].Success) {
+				t.Fatalf("status=%s unchanged=%v results=%+v, want rollback_failed, false and a failed step", r.Status, r.HostUnchanged, r.RollbackResults)
+			}
+		})
+	}
+}
