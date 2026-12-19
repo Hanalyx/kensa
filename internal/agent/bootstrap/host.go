@@ -111,16 +111,22 @@ printf 'kensa-stage %s\n' "$kensa_s"
 // installScript installs the staged binary for the digest in $1 from the
 // stage directory in $2 (C-05 step 3). It hashes the root-owned copy, so a
 // swap of the staged file is caught, and renames only a verified file onto
-// the cache name. The stage directory is removed whatever happens. Output:
-// "kensa-created" when it made the cache directory, then "kensa-installed".
+// the cache name. The stage directory is removed whatever happens. A
+// concurrent installer may create the cache directory between the absence
+// check and mkdir; mkdir then fails, and the install goes on when the
+// directory exists, which kensa_check validates. Output: "kensa-created"
+// when it made the cache directory, then "kensa-installed".
 const installScript = hostHeader + hostLib + `kensa_digest_ok "$1"
 kensa_s=$2
 case $kensa_s in "$kensa_stage_parent"/kensa-stage.*) ;; *) kensa_refuse "unexpected stage directory $kensa_s";; esac
 trap 'rm -rf -- "$kensa_s"' EXIT
 kensa_tree
 if kensa_absent "$kensa_cache"; then
-	mkdir -m 0700 -- "$kensa_cache" || kensa_refuse "cannot create $kensa_cache"
-	echo kensa-created
+	if mkdir -m 0700 -- "$kensa_cache"; then
+		echo kensa-created
+	elif kensa_absent "$kensa_cache"; then
+		kensa_refuse "cannot create $kensa_cache"
+	fi
 fi
 kensa_check "$kensa_cache" d yes
 kensa_t=$(mktemp "$kensa_cache/.agent-$1.XXXXXX") || kensa_refuse "cannot make a temporary file in $kensa_cache"

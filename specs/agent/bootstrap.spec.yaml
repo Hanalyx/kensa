@@ -75,7 +75,7 @@ spec:
             `EnsureAgent(ctx, transport, localBinaryPath)
             (remotePath, error)` hashes the local binary, checks the
             target's architecture, verifies or installs the cache entry,
-            and returns the invocable path. `SpawnArgs` gives the root
+            and returns the invocable path. `SpawnCommand` gives the root
             command that re-verifies the entry and runs the verified
             bytes. Any failed check refuses before anything runs.
         scope:
@@ -149,7 +149,10 @@ spec:
                  enter it;
               2. Put uploads the binary into that directory;
               3. as root: /var/cache/kensa is created with
-                 `mkdir -m 0700` if absent; the C-04 directory checks
+                 `mkdir -m 0700` if absent; a failed mkdir refuses only
+                 when the directory is still absent, because a
+                 concurrent installer may have made it; the C-04
+                 directory checks
                  run; the staged file is installed with
                  `install -o 0 -g 0 -m 0755` to a name made by
                  `mktemp /var/cache/kensa/.agent-<sha>.XXXXXX`; that
@@ -382,6 +385,19 @@ spec:
               with the marking's error before anything else.
           references_constraints: [C-10]
           priority: critical
+        - id: AC-14
+          description: |
+              An install whose mkdir of the cache directory fails
+              because another installer made the directory in between
+              goes on, checks the directory and installs the entry. A
+              failed mkdir that leaves the directory absent refuses
+              with exit 97 and installs nothing.
+          inputs:
+              cases: [mkdir loses the race to a concurrent installer, mkdir fails and the directory stays absent]
+          expected_output:
+              result: the first installs agent-<sha>; the second refuses with "cannot create" and leaves no stage
+          references_constraints: [C-05, C-09]
+          priority: high
     tags: [agent, bootstrap, binary-push, ssh, ll-phase-1, l-013]
 
     changelog:
@@ -392,6 +408,6 @@ spec:
               - type: modification
                 detail: C-04 replaces the `test -x` cache hit with a tree and digest verification; C-05 replaces the fixed staging name with a private stage and a hashed install.
               - type: addition
-                detail: C-07 architecture check, C-08 verified start through one open file, C-09 refusal and no repair, C-10 inherited descriptors close-on-exec at agent start; AC-07 to AC-13.
+                detail: C-07 architecture check, C-08 verified start through one open file, C-09 refusal and no repair, C-10 inherited descriptors close-on-exec at agent start; AC-07 to AC-14.
               - type: modification
                 detail: C-02 requires the digest form before any host command; AC-01, AC-02, AC-04 and AC-06 reworded for the new sequence.

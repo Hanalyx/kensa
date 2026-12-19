@@ -410,3 +410,53 @@ func mkdir(t *testing.T, p string) {
 	}
 	chmod(t, p, 0o755)
 }
+
+// A concurrent installer can create the cache directory between the absence
+// check and mkdir. The install that loses that race goes on; an mkdir that
+// fails with the directory still absent refuses.
+//
+// @spec agent-bootstrap
+// @ac AC-14
+func TestInstall_CacheDirectoryRace(t *testing.T) {
+	t.Run("agent-bootstrap/AC-14", func(t *testing.T) {})
+	realMkdir, err := exec.LookPath("mkdir")
+	if err != nil {
+		t.Skip("needs mkdir")
+	}
+	local, sha := writeFixture(t, []byte("good"))
+	for _, c := range []struct {
+		name, stub string
+		ok         bool
+	}{
+		// Another installer makes the directory first; this mkdir fails.
+		{"mkdir loses the race", realMkdir + " \"$@\"; echo \"mkdir: cannot create directory: File exists\" >&2; exit 1\n", true},
+		{"mkdir fails, directory absent", "echo \"mkdir: cannot create directory: Permission denied\" >&2; exit 1\n", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			bin := t.TempDir()
+			if err := os.WriteFile(filepath.Join(bin, "mkdir"), []byte("#!/bin/sh\n"+c.stub), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			tr := newTree(t)
+			// The test tree's stage directory comes from mktemp -d, not mkdir.
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			got, err := EnsureAgent(context.Background(), tr, local)
+			cache, stage := tr.entries(t)
+			if len(stage) != 0 {
+				t.Errorf("stage left behind: %v", stage)
+			}
+			if c.ok {
+				if err != nil || got == "" || len(cache) != 1 || cache[0] != "agent-"+sha {
+					t.Fatalf("want an install, got path %q err %v cache %v", got, err, cache)
+				}
+				return
+			}
+			if got != "" || err == nil || !strings.Contains(err.Error(), "cannot create") {
+				t.Fatalf("want a refusal, got path %q err %v", got, err)
+			}
+			if len(cache) != 0 {
+				t.Errorf("cache holds %v", cache)
+			}
+		})
+	}
+}
