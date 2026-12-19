@@ -186,26 +186,38 @@ spec:
                    and subgid, read as root: each file present or missing; each user and group
                    by name with a SHA-256 of its passwd uid:gid:home:shell or its group gid;
                    each group member by group and user name; the names in shadow and gshadow;
-                   the subuid and subgid lines. No other field leaves the host, so no password
-                   hash, gecos, home, shell or ID reaches the pre-state, the evidence, a log
-                   or a result. A file that cannot be read, an answer without its exit marker
+                   the subuid and subgid lines. Names are recorded as they are; the other
+                   passwd and group fields only as those hashes, which can be guessed for these
+                   world-readable fields; subuid and subgid ranges as they are. No password
+                   hash or gecos field is read into the pre-state, the evidence, a log or a
+                   result. A file that cannot be read, an answer without its exit marker
                    or with a line Kensa cannot read is api.ErrCaptureIncomplete.
                 2. Just before the removal the rollback lists the paths the packages it
                    removes own (rpm -ql, dpkg -L). When it has nothing to remove (a rollback
                    run again), it lists them from the archives of the plan members the
-                   capture did not list (dnf repoquery -l; apt-get download to a temporary
-                   directory and dpkg-deb). After the removal it reports each listed path that
-                   still exists and is owned by no installed package, and for a directory
-                   what it holds.
+                   capture did not list (dnf repoquery; apt-get download to a temporary
+                   directory and dpkg-deb), and requires a found line for each member: dnf
+                   answers nothing, with exit 0, for a build no enabled repository carries, so
+                   a member not found, or a listing with no path, is a listing that failed.
+                   After the removal it reports each listed path that still exists and is owned
+                   by no installed package, for a directory what it holds, and each saved copy
+                   of a listed path that exists and no package owns (.rpmsave, .rpmnew,
+                   .rpmorig; .dpkg-old, .dpkg-dist, .dpkg-new, .dpkg-bak, .ucf-old, .ucf-new,
+                   .ucf-dist).
                 3. It then reads the accounts again. Any difference from the capture, or any
-                   path left, fails the rollback (Success false). The Detail names what it
-                   removed, every account, group, membership and path left, and the commands
-                   that clear them, in order: gpasswd -d for an added member of a group the
-                   capture had, usermod for an added subordinate ID range of a user the
-                   capture had, userdel for an added user, groupdel (when the group still
-                   exists) for an added group, rmdir for each directory left, deepest first;
-                   a removed or changed entry, a file left and a directory's contents are
-                   named to clear by hand. It ends with the kensa rollback command naming the
+                   path or saved copy left, fails the rollback (Success false). The Detail
+                   names the accounts, groups and memberships as added or changed since the
+                   remediation, says the package's scripts may or may not have made them and
+                   to check each before running anything, and only then gives, for each one
+                   the install added, the commands that remove it, in order: gpasswd -d for an
+                   added member of a group the capture had, usermod for an added subordinate
+                   ID range of a user the capture had, userdel for an added user, groupdel
+                   (when the group still exists) for an added group. It names the paths left,
+                   says they may predate the install, and gives rmdir for each directory the
+                   install created, deepest first. It names the saved copies to keep or
+                   remove by hand. A removed or changed entry, a file left and a directory's
+                   contents are named to clear by hand. No command is given as a bare
+                   instruction. It ends with the kensa rollback command naming the
                    host and the transaction, which, run after the residue is cleared, finds
                    nothing left and succeeds.
                 4. A listing or check that fails fails the rollback, after any removal, naming
@@ -440,7 +452,8 @@ spec:
                   rollback_failed with HostUnchanged false; the rollback result fails and
                   names user aide, group aide and member aide of group mail, with
                   "gpasswd -d 'aide' 'mail'", "userdel 'aide'" and the groupdel of aide in
-                  that order, then "kensa rollback --host web1 --txn ID". The manual
+                  that order, after "Accounts added or changed since the remediation" and the
+                  advice to check each, then "kensa rollback --host web1 --txn ID". The manual
                   rollback after clearing sends no removal and ends rolled_back. With no
                   script change: rolled_back.
           references_constraints: [C-03, C-08]
@@ -449,19 +462,25 @@ spec:
           description: |
               Through the engine, a path the removed packages owned that is left on disk,
               owned by no package, fails the rollback naming it, a directory with what it
-              holds and an rmdir; a listing that fails fails the rollback after the
-              removal; a rollback run again lists the paths from the archives.
+              holds and an rmdir; a saved copy of an edited configuration file fails it
+              naming the copy; a listing that fails fails the rollback after the removal;
+              a rollback run again lists the paths from the archives, and fails when a
+              member is not found or no path is listed.
           inputs:
               steps: |
                   aide owning /etc/aide.conf and /var/lib/aide, the directory left holding
-                  aide.db.gz; the same with listing the files failing; a rollback with nothing
-                  left to remove and the directory still there.
+                  aide.db.gz; /etc/aide.conf edited so the removal keeps /etc/aide.conf.rpmsave
+                  or .dpkg-old; the same with listing the files failing; a rollback with
+                  nothing left to remove and the directory still there; the same with no
+                  repository offering the build, and with the archives listing no file.
           expected_output:
               assertions: |
                   rollback_failed naming /var/lib/aide holding /var/lib/aide/aide.db.gz with
                   "rmdir -- '/var/lib/aide'"; with the listing failing, the packages removed and
-                  the rollback failed naming the listing; the rerun sends dnf repoquery -l or
-                  apt-get download for the plan members and names the directory.
+                  the rollback failed naming the listing; the saved copy named and the removed
+                  file not; the rerun sends dnf repoquery or apt-get download for the plan
+                  members and names the directory; with the build not offered or no file
+                  listed, the rerun fails naming why.
           references_constraints: [C-08]
           priority: critical
         - id: AC-18

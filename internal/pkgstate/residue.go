@@ -21,41 +21,38 @@ type Residue struct {
 // Empty reports whether nothing was left.
 func (r Residue) Empty() bool { return r.Accounts == "" && len(r.Left) == 0 }
 
-// Detail names everything left and the commands that clear it, then the
-// command that runs the rollback again ([handler.RollbackAgain]), which
-// finds the host restored once the residue is gone. It names no field of an
+// Detail names everything left, then the command that runs the rollback
+// again ([handler.RollbackAgain]), which finds the host restored once the
+// residue is gone. Every command it gives removes something only the
+// operator can tell came from the install, so each comes after the advice
+// to check it, never as a bare instruction. It names no field of an
 // account, only names.
 func (r Residue) Detail() string {
-	var named []string
+	out := "the host is not as captured."
 	if r.Accounts != "" {
-		named = append(named, "account files changed since capture: "+r.Accounts)
+		out += " Accounts added or changed since the remediation: " + r.Accounts +
+			". The package's scripts may or may not have made them: check each before you run anything."
+		if len(r.AccountCommands) > 0 {
+			out += " For each one the install added, these remove it, as root: " + strings.Join(r.AccountCommands, "; ") + "."
+		}
 	}
-	leftNamed, leftCommands := LeftResidue(r.Left)
-	if leftNamed != "" {
-		named = append(named, leftNamed)
+	owned, saved, dirs, contents := LeftResidue(r.Left)
+	if owned != "" {
+		out += " Paths the removed packages owned are still on disk, owned by no package: " + owned +
+			". They may have existed before the install: check each."
+		if len(dirs) > 0 {
+			lead := " For each directory the install created, once it is empty"
+			if contents {
+				lead += " (remove what the install put in it first)"
+			}
+			out += lead + ", this removes it, as root: " + strings.Join(dirs, "; ") + "."
+		}
 	}
-	commands := append(append([]string(nil), r.AccountCommands...), leftCommands...)
-	out := "the host is not as captured: " + strings.Join(named, "; ") + ". To clear it,"
-	if strings.Contains(leftNamed, " (holding ") {
-		out += " first remove what the install added from each directory left, then"
+	if saved != "" {
+		out += " The removal saved configuration files that differed from the package: " + saved +
+			". They hold changes made after the install: keep what you need, then remove them."
 	}
-	if len(commands) > 0 {
-		out += " run as root: " + strings.Join(commands, "; ") + ";"
-	}
-	hasFile := false
-	for _, l := range r.Left {
-		hasFile = hasFile || !l.Dir
-	}
-	switch {
-	case strings.Contains(r.Accounts, "(restore by hand)") && hasFile:
-		out += " restore by hand what is marked so, and remove each file left if the install created it;"
-	case strings.Contains(r.Accounts, "(restore by hand)"):
-		out += " restore by hand what is marked so;"
-	case hasFile:
-		out += " remove each file left if the install created it;"
-	}
-	out += " then"
-	return out + " run " + handler.RollbackAgain
+	return out + " Then run " + handler.RollbackAgain
 }
 
 // ResidueAfter reads what a rollback of the step captured in data left: the

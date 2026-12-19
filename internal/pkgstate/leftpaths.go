@@ -177,27 +177,43 @@ func ParseOwnedPaths(res *api.CommandResult) ([]string, error) {
 	return out, nil
 }
 
+// savedSuffixes are the copies a removal, or an upgrade, keeps beside a
+// configuration file that differs from the package: rpm's .rpmsave,
+// .rpmnew and .rpmorig; dpkg's and ucf's copies.
+var (
+	rpmSaved = []string{".rpmsave", ".rpmnew", ".rpmorig"}
+	debSaved = []string{".dpkg-old", ".dpkg-dist", ".dpkg-new", ".dpkg-bak", ".ucf-old", ".ucf-new", ".ucf-dist"}
+)
+
 // LeftPathsQuery reports which of paths still exist and are owned by no
-// installed package, and for each such directory, its entries.
+// installed package, with each such directory's entries, and every saved
+// copy (savedSuffixes) of any of them that exists and no package owns.
 func LeftPathsQuery(rpm bool, paths []string) string {
-	owned := "dpkg -S -- \"$p\" >/dev/null 2>&1"
+	own := "own() { dpkg -S -- \"$1\" >/dev/null 2>&1; }; "
+	saved := debSaved
 	if rpm {
-		owned = "rpm -qf -- \"$p\" >/dev/null 2>&1"
+		own = "own() { rpm -qf -- \"$1\" >/dev/null 2>&1; }; "
+		saved = rpmSaved
 	}
 	q := make([]string, len(paths))
 	for i, p := range paths {
 		q[i] = quote(p)
 	}
-	return "LC_ALL=C; export LC_ALL; (for p in " + strings.Join(q, " ") + "; do " +
-		"if [ -e \"$p\" ] || [ -L \"$p\" ]; then if ! " + owned + "; then if [ -d \"$p\" ] && [ ! -L \"$p\" ]; then printf '" + leftMark + "d %s\\n' \"$p\"; for e in \"$p\"/* \"$p\"/.[!.]*; do if [ -e \"$e\" ] || [ -L \"$e\" ]; then printf '" + inMark + "%s\\n' \"$e\"; fi; done; else printf '" + leftMark + "f %s\\n' \"$p\"; fi; fi; fi; done; exit 0); " +
+	return "LC_ALL=C; export LC_ALL; (" + own + "for p in " + strings.Join(q, " ") + "; do " +
+		"if [ -e \"$p\" ] || [ -L \"$p\" ]; then if ! own \"$p\"; then if [ -d \"$p\" ] && [ ! -L \"$p\" ]; then printf '" + leftMark + "d %s\\n' \"$p\"; for e in \"$p\"/* \"$p\"/.[!.]*; do if [ -e \"$e\" ] || [ -L \"$e\" ]; then printf '" + inMark + "%s\\n' \"$e\"; fi; done; else printf '" + leftMark + "f %s\\n' \"$p\"; fi; fi; fi; " +
+		"for s in " + strings.Join(saved, " ") + "; do c=\"$p$s\"; if { [ -e \"$c\" ] || [ -L \"$c\" ]; } && ! own \"$c\"; then printf '" + leftMark + "s %s\\n' \"$c\"; fi; done; " +
+		"done; exit 0); " +
 		"echo \"" + leftExit + "$?\""
 }
 
 // LeftPath is a path the removed packages owned that still exists, owned by
-// no package, and, for a directory, what it holds.
+// no package, and, for a directory, what it holds; or, Saved, a copy the
+// removal kept of one of their configuration files that differed from the
+// package.
 type LeftPath struct {
 	Path     string
 	Dir      bool
+	Saved    bool
 	Contents []string
 }
 
@@ -211,10 +227,10 @@ func ParseLeftPaths(res *api.CommandResult) ([]LeftPath, error) {
 	for _, l := range lines {
 		if rest, found := strings.CutPrefix(l, leftMark); found {
 			kind, p, _ := strings.Cut(rest, " ")
-			if (kind != "d" && kind != "f") || !strings.HasPrefix(p, "/") {
+			if (kind != "d" && kind != "f" && kind != "s") || !strings.HasPrefix(p, "/") {
 				return nil, fmt.Errorf("the check of the files left printed %.80q", l)
 			}
-			out = append(out, LeftPath{Path: p, Dir: kind == "d"})
+			out = append(out, LeftPath{Path: p, Dir: kind == "d", Saved: kind == "s"})
 			continue
 		}
 		if e, found := strings.CutPrefix(l, inMark); found && len(out) > 0 && out[len(out)-1].Dir {
@@ -227,41 +243,44 @@ func ParseLeftPaths(res *api.CommandResult) ([]LeftPath, error) {
 	return out, nil
 }
 
-// LeftResidue names the paths left and gives, deepest first, the rmdir
-// that removes each directory once it is empty. A directory's contents and
-// a file left are named, but no command removes them: they may predate the
-// install, so the operator decides.
-func LeftResidue(left []LeftPath) (named string, commands []string) {
-	if len(left) == 0 {
-		return "", nil
-	}
-	sorted := append([]LeftPath(nil), left...)
-	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Path > sorted[j].Path })
+// LeftResidue names the paths left: those the packages owned (with each
+// directory's contents, but not a directory left inside another, which is
+// named on its own) and the saved copies. dirs is the rmdir of each
+// directory, deepest first. No command removes a file or a directory's
+// contents: they may predate the install, or hold changes made after it,
+// so the operator decides.
+func LeftResidue(left []LeftPath) (owned, saved string, dirs []string, contents bool) {
 	isLeft := map[string]bool{}
 	for _, l := range left {
 		isLeft[l.Path] = true
 	}
-	var parts []string
+	var parts, saves []string
 	for _, l := range left {
+		if l.Saved {
+			saves = append(saves, l.Path)
+			continue
+		}
 		s := l.Path
 		var holds []string
 		for _, c := range l.Contents {
-			// A directory left inside another is named, and removed, on its own.
 			if !isLeft[c] {
 				holds = append(holds, c)
 			}
 		}
 		if len(holds) > 0 {
 			s += " (holding " + strings.Join(holds, ", ") + ")"
+			contents = true
 		}
 		parts = append(parts, s)
 	}
+	sorted := append([]LeftPath(nil), left...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Path > sorted[j].Path })
 	for _, l := range sorted {
 		if l.Dir {
-			commands = append(commands, "rmdir -- "+quote(l.Path))
+			dirs = append(dirs, "rmdir -- "+quote(l.Path))
 		}
 	}
-	return "paths the removed packages owned are still on disk, owned by no package: " + strings.Join(parts, "; "), commands
+	return strings.Join(parts, "; "), strings.Join(saves, ", "), dirs, contents
 }
 
 // leftBatch bounds the quoted paths in one LeftPathsQuery, well under the

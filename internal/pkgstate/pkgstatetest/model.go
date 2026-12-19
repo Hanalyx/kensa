@@ -77,6 +77,10 @@ type Model struct {
 	Files map[string][]string
 	// Leaves are the paths a removal leaves on disk.
 	Leaves map[string]Leftover
+	// Saves maps a configuration file a package owns to the suffix of the
+	// copy its removal keeps (".rpmsave", ".dpkg-old"), as for a file
+	// edited after the install.
+	Saves map[string]string
 	// ListFail makes listing the files packages own fail.
 	ListFail bool
 	// Unoffered are packages no repository carries any more: an archive

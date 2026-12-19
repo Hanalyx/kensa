@@ -25,7 +25,8 @@ const (
 
 // AccountsQuery reads the six local account files as root. Only these leave
 // the host: each account and group name; a SHA-256 of a passwd entry's
-// uid:gid:home:shell and of a group's gid; each group's member names; the
+// uid:gid:home:shell and of a group's gid, which can be guessed since those
+// fields are world-readable; each group's member names; the
 // names in shadow and gshadow, whose other fields are read into a shell
 // variable and dropped; and the subuid and subgid lines, which hold names
 // and numbers. A file that does not exist is reported missing; one that

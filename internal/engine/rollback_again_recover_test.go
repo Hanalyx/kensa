@@ -24,7 +24,7 @@ func TestRecoveryNamesTheRollbackToRunAgain(t *testing.T) {
 			HandlerName:  "rec_mech",
 			IsCapturable: true,
 			RollbackResult: &api.RollbackResult{Success: false,
-				Detail: "rec_mech: user x is left. To clear it, run as root: userdel 'x'; then run " + handler.RollbackAgain},
+				Detail: "rec_mech: accounts added or changed since the remediation: user x. Check it before you run anything; if the install added it, this removes it, as root: userdel 'x'. Then run " + handler.RollbackAgain},
 			CapturePreState: crashedPreState(),
 		}
 		e := durabilityEngine(t, js, nil, h)

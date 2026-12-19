@@ -69,6 +69,12 @@ func (m *Model) dropped(name string) {
 		if _, stays := m.Leaves[p]; !stays {
 			delete(m.onDisk, p)
 		}
+		if suffix := m.Saves[p]; suffix != "" {
+			if m.onDisk == nil {
+				m.onDisk = map[string]bool{}
+			}
+			m.onDisk[p+suffix] = true
+		}
 	}
 }
 
@@ -126,33 +132,47 @@ func (m *Model) ownedList(cmd string, args []string) *api.CommandResult {
 func (m *Model) leftCheck(args []string) *api.CommandResult {
 	installed := m.installedNames()
 	var b strings.Builder
+	suffixes := []string{".dpkg-old", ".dpkg-dist", ".dpkg-new", ".dpkg-bak", ".ucf-old", ".ucf-new", ".ucf-dist"}
+	if m.RPM {
+		suffixes = []string{".rpmsave", ".rpmnew", ".rpmorig"}
+	}
 	for _, p := range args {
-		if !strings.HasPrefix(p, "/") || !m.onDisk[p] {
+		if !strings.HasPrefix(p, "/") {
 			continue
 		}
-		owned := false
-		for name, files := range m.Files {
-			for _, f := range files {
-				owned = owned || (installed[name] && f == p)
+		m.leftOne(&b, installed, p)
+		for _, s := range suffixes {
+			if m.onDisk[p+s] {
+				fmt.Fprintf(&b, "kensa-left s %s\n", p+s)
 			}
-		}
-		if owned {
-			continue
-		}
-		l := m.Leaves[p]
-		if !l.Dir {
-			fmt.Fprintf(&b, "kensa-left f %s\n", p)
-			continue
-		}
-		fmt.Fprintf(&b, "kensa-left d %s\n", p)
-		contents := append([]string(nil), l.Contents...)
-		sort.Strings(contents)
-		for _, c := range contents {
-			fmt.Fprintf(&b, "kensa-in %s\n", c)
 		}
 	}
 	b.WriteString("kensa-left-exit 0")
 	return &api.CommandResult{Stdout: b.String()}
+}
+
+func (m *Model) leftOne(b *strings.Builder, installed map[string]bool, p string) {
+	if !m.onDisk[p] {
+		return
+	}
+	for name, files := range m.Files {
+		for _, f := range files {
+			if installed[name] && f == p {
+				return
+			}
+		}
+	}
+	l := m.Leaves[p]
+	if !l.Dir {
+		fmt.Fprintf(b, "kensa-left f %s\n", p)
+		return
+	}
+	fmt.Fprintf(b, "kensa-left d %s\n", p)
+	contents := append([]string(nil), l.Contents...)
+	sort.Strings(contents)
+	for _, c := range contents {
+		fmt.Fprintf(b, "kensa-in %s\n", c)
+	}
 }
 
 // changeCheck answers rpm -V for the quoted NAME-VERSION-RELEASE.ARCH

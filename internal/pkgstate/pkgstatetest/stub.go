@@ -266,7 +266,7 @@ func (s *Shell) Close() error { return nil }
 
 // rpmScript stands in for `rpm -q [--whatprovides] [--qf FORMAT] [--] NAME...`,
 // `rpm -qa [--qf FORMAT]` and `rpm -V --nomtime --nodeps --noscripts
-// --configfiles -- NEVRA...` of unchanged packages.
+// [--configfiles] -- NEVRA...` of unchanged packages.
 const rpmScript = `#!/bin/sh
 fmt=''
 prov=0

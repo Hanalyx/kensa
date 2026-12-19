@@ -168,6 +168,14 @@ func TestPresentRollbackNamesTheAccountsItsScriptsLeft(t *testing.T) {
 			if strings.Contains(d, handler.RollbackAgain) {
 				t.Fatalf("the token was not replaced: %s", d)
 			}
+			// Another program may have made any account change since the
+			// remediation: every command follows the advice to check.
+			wantInOrder(t, d, "Accounts added or changed since the remediation: ",
+				"The package's scripts may or may not have made them: check each before you run anything.",
+				"For each one the install added, these remove it, as root: gpasswd -d")
+			if strings.Contains(d, "To clear it") || strings.Index(d, "userdel") < strings.Index(d, "check each before you run anything") {
+				t.Fatalf("a command is given as a bare instruction: %s", d)
+			}
 			for _, k := range []string{"aide:amd64", "libdep:amd64", inAide, libdep} {
 				if v, ok := run.model.Snapshot()[k]; ok && (rpm || v[1] != 'c') {
 					t.Errorf("%s still installed (%s)", k, v)
@@ -232,6 +240,26 @@ func TestPresentRollbackNamesThePathsLeft(t *testing.T) {
 				t.Errorf("the rollback run again did not list the archive with %q: %q", archive, run.model.Runs()[marker:])
 			}
 		})
+		t.Run("handler-package-present/AC-17/"+kind+": an edited configuration file is saved by the removal", func(t *testing.T) {
+			saved := ".rpmsave"
+			if !rpm {
+				saved = ".dpkg-old"
+			}
+			run := runPackageStep(t, rpm, true, "aide", nil, func(m *pkgstatetest.Model) {
+				m.Adds["aide"] = adds
+				m.Files = map[string][]string{"aide": {"/etc/aide.conf", "/usr/sbin/aide"}}
+				m.Saves = map[string]string{"/etc/aide.conf": saved}
+			})
+			d := run.rollbackDetail(t)
+			if run.res.Status != api.StatusRollbackFailed || run.res.RollbackResults[0].Success {
+				t.Fatalf("status %s: %s", run.res.Status, d)
+			}
+			wantInOrder(t, d, "The removal saved configuration files that differed from the package: /etc/aide.conf"+saved+".",
+				"keep what you need, then remove them.", "Then run kensa rollback --host web1 --txn ")
+			if strings.Contains(d, "Paths the removed packages owned") {
+				t.Errorf("a removed file is named as left: %s", d)
+			}
+		})
 		t.Run("handler-package-present/AC-17/"+kind+": a directory left inside another", func(t *testing.T) {
 			run := runPackageStep(t, rpm, true, "aide", nil, func(m *pkgstatetest.Model) {
 				m.Adds["aide"] = adds
@@ -245,7 +273,7 @@ func TestPresentRollbackNamesThePathsLeft(t *testing.T) {
 			if strings.Contains(d, "(holding") || strings.Contains(d, "first remove") {
 				t.Errorf("a directory left inside another is named as its contents: %s", d)
 			}
-			wantInOrder(t, d, "/etc/aide; /etc/aide/rules.d.", "rmdir -- '/etc/aide/rules.d'; rmdir -- '/etc/aide';")
+			wantInOrder(t, d, "/etc/aide; /etc/aide/rules.d.", "rmdir -- '/etc/aide/rules.d'; rmdir -- '/etc/aide'.")
 		})
 		t.Run("handler-package-present/AC-17/"+kind+": a package owning thousands of paths", func(t *testing.T) {
 			var many []string
