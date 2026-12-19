@@ -72,16 +72,31 @@ func TestRollback_NoOpWhenWasInstalled(t *testing.T) {
 	}
 }
 
+// Rollback removes exactly the packages the install added and purges those
+// dpkg did not know at capture; a dependency installed before stays.
+//
+// @spec handler-package-present
+// @ac AC-05
 func TestRollback_RemovesWhenWasAbsent(t *testing.T) {
-	tp := engine.NewFakeTransport()
-	h := aptpresent.New()
-	pre := &api.PreState{Data: map[string]interface{}{"name": "aide", "pkg_installed": false}}
-	res, err := h.Rollback(context.Background(), tp, pre)
+	t.Log("// @spec handler-package-present\n// @ac AC-05")
+	pre := &api.PreState{Data: map[string]interface{}{
+		"name": "aide", "pkg_installed": false, "prior_version": "",
+		"installed_set": []interface{}{"dpkg:amd64 ii 1.22.6ubuntu6", "libpre:all ii 2.0-1"},
+		"install_plan":  []interface{}{"aide:amd64 0.18.6-2build2", "libdep:amd64 1.0-1"},
+	}}
+	m := pkgstatetest.NewModel(t, false, map[string]string{"libpre:all": "ii 2.0-1", "aide:amd64": "ii 0.18.6-2build2", "libdep:amd64": "ii 1.0-1"})
+	res, err := aptpresent.New().Rollback(context.Background(), m, pre)
 	if err != nil || !res.Success {
-		t.Fatalf("Rollback: err=%v success=%v", err, res.Success)
+		t.Fatalf("Rollback: err=%v result=%+v", err, res)
 	}
-	if len(tp.Runs) != 1 || !strings.Contains(tp.Runs[0], "apt-get remove") {
-		t.Errorf("expected apt-get remove; got %v", tp.Runs)
+	runs := m.Runs()
+	want := "LC_ALL=C; export LC_ALL; DEBIAN_FRONTEND=noninteractive; export DEBIAN_FRONTEND; apt-get remove -y 'aide' 'libdep' && dpkg --purge 'aide' 'libdep'"
+	if len(runs) != 3 || !strings.Contains(runs[1], "apt-get -s remove 'aide' 'libdep'") || runs[2] != want {
+		t.Fatalf("got %q, want the package list, the removal simulation, then %q", runs, want)
+	}
+	after := m.Snapshot()
+	if _, ok := after["libpre:all"]; !ok || len(after) != 2 {
+		t.Errorf("after the rollback: %v", after)
 	}
 }
 

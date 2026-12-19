@@ -18,6 +18,7 @@ import (
 	"github.com/Hanalyx/kensa/internal/handlers/aptpresent"
 	"github.com/Hanalyx/kensa/internal/handlers/packageabsent"
 	"github.com/Hanalyx/kensa/internal/handlers/packagepresent"
+	"github.com/Hanalyx/kensa/internal/pkgstate"
 	"github.com/Hanalyx/kensa/internal/pkgstate/pkgstatetest"
 	"github.com/Hanalyx/kensa/internal/store"
 )
@@ -132,8 +133,18 @@ var dpkgCases = []captureCase{
 	{"a provides entry that only starts with the name", debHost(pkgstatetest.DBOK, inetTelnet), "telnet-c", outcome{}, false},
 }
 
-// mutating reports whether cmd could change a host's packages.
+// mutating reports whether cmd could change a host's packages. The two
+// install plans, exactly as pkgstate builds them, do not: apt-get -s only
+// simulates, and the dnf script resolves without running a transaction
+// (TestTheInstallPlanOnlyResolves).
 func mutating(cmd string) bool {
+	if name, ok := plannedName(cmd); ok {
+		rpmPlan, _ := pkgstate.RPMInstallPlan(name)
+		debPlan, _ := pkgstate.DpkgInstallPlan(name)
+		if cmd == rpmPlan || cmd == debPlan {
+			return false
+		}
+	}
 	for _, w := range []string{"dnf", "yum", "apt-get", "apt ", "dpkg -i", "dpkg -r", "dpkg -P", "rpm -e", "rpm -i", "rpm -U"} {
 		if strings.Contains(cmd, w) {
 			return true
@@ -339,4 +350,18 @@ func TestAbsentStopsBeforeRemoveWithoutADefiniteAnswer(t *testing.T) {
 		{"package_absent", packageabsent.New(), rpmHost(pkgstatetest.DBOK, sNail), "mailx"},
 		{"apt_absent", aptabsent.New(), debHost(pkgstatetest.DBOK, inetTelnet), "telnet"},
 	})
+}
+
+// plannedName is the last single-quoted word of cmd, the package an
+// install plan names.
+func plannedName(cmd string) (string, bool) {
+	end := strings.LastIndex(cmd, "'")
+	if end < 1 {
+		return "", false
+	}
+	start := strings.LastIndex(cmd[:end], "'")
+	if start < 0 {
+		return "", false
+	}
+	return cmd[start+1 : end], true
 }
