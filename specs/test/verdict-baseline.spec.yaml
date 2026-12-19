@@ -1,0 +1,524 @@
+spec:
+    id: verdict-baseline
+    version: 0.3.0
+    status: draft
+    tier: 3
+
+    context:
+        system: kensa
+        feature: verdict-baseline
+        description: |
+            A change to a check can move verdicts on operating systems its
+            author never ran. Reviewers need to see every verdict that moved,
+            on every supported OS, between the commit before a change and the
+            commit after it, and a reason for each one.
+
+            scripts/verdict-baseline.sh builds Kensa from one commit and scans
+            a stock container of each supported OS with it, one image at a
+            time, over the SSH transport that make parity-containers uses. It
+            writes one verdict file per OS. cmd/kensa-verdicts records those
+            files and compares two sets; the comparison fails on any change
+            that an explanations file does not cover.
+
+    objective:
+        summary: |
+            Record per-OS rule verdicts from digest-pinned stock images at a
+            commit, and compare two such sets so every changed verdict is
+            listed and either explained or failed.
+        scope:
+            includes:
+                - "the verdict file format, one file per OS"
+                - "kensa-verdicts record, skip, pin and diff, with their exit codes"
+                - "the explanations file format and its matching rules"
+                - "scripts/verdict-baseline.sh: the OS matrix, digest pinning, target identity check and skips"
+                - "make verdict-baseline and make verdict-diff"
+            excludes:
+                - "checks a container cannot exercise (sysctl, kernel modules, mounts, SELinux, audit, systemd, bootloader); they need a live host"
+                - "comparing sets scanned from different image digests"
+                - "remediation; the scans are read-only kensa check runs"
+
+    constraints:
+        - id: C-01
+          description: |
+              A verdict file MUST carry the schema name
+              kensa-verdict-baseline/v2, the OS id, the image reference, the
+              image digest (sha256 and 64 lowercase hex characters), the full
+              40-character commit, the Kensa version, the scanner source
+              (commit or override), the config "embedded-defaults", a status
+              of scanned or skipped, an optional repin record holding the
+              digest it replaced, and the verdicts sorted by rule id. Each verdict MUST
+              hold the rule id, a verdict among pass, fail, skipped and error,
+              and a detail hash: the first 12 hex characters of the SHA-256 of
+              the detail, a NUL byte and the skip reason.
+          type: technical
+          enforcement: error
+        - id: C-02
+          description: |
+              record MUST refuse, with exit 2 and no file written, a scan that
+              is not Kensa JSON, has no outcomes, repeats a rule, carries an
+              unknown verdict or an empty rule id, or reports a platform other
+              than the expected one. It MUST refuse a digest or commit of the
+              wrong form, a config other than embedded-defaults, and a source
+              of commit whose version lacks +g and the first 12 characters of
+              the commit. It MUST NOT replace an existing file.
+          type: technical
+          enforcement: error
+        - id: C-03
+          description: |
+              An OS that cannot be scanned MUST be written as a skipped verdict
+              file with a non-empty reason and no verdicts. skip MUST refuse an
+              empty reason. The baseline script MUST write a file for every
+              selected OS of the matrix, scanned or skipped, and MUST exit
+              non-zero when it cannot.
+          type: technical
+          enforcement: error
+        - id: C-04
+          description: |
+              diff MUST list, per OS in matrix order, every rule whose verdict
+              changed and every rule present on only one side (as absent on
+              the other). It MUST list as an OS change every OS that was not
+              scanned on both sides: skipped on either side, including skipped
+              on both, or absent from either set. It MUST list a re-pinned OS
+              as a pin change from the old digest to the new one. Each of these
+              fails the diff unless explained. A detail hash that moved while
+              the verdict held MUST be reported as informational and MUST NOT
+              fail the diff.
+
+              By default every OS of the fifteen-entry matrix MUST be present
+              in both sets. The -subset flag allows a deliberate subset: the
+              report MUST then say so (subset true in JSON, a leading
+              "WARNING: SUBSET COMPARISON" line in text) and list each matrix
+              OS absent from both sets as not compared. An OS present in one
+              set only is still a change under -subset.
+          type: technical
+          enforcement: error
+        - id: C-05
+          description: |
+              diff MUST exit 0 when every change is explained or there is
+              none, 1 when any change is unexplained, and 2 for a usage or
+              input error. Input errors include an unreadable or invalid
+              verdict file, a set that mixes commits or repeats an OS, an
+              invalid explanations file, an OS outside the matrix, a matrix OS
+              missing from either set without -subset, a file whose
+              kensa_source is override, a file whose kensa_version lacks
+              +g and the first 12 characters of its commit, a config other than
+              embedded-defaults, trailing data after a JSON value, an OS that
+              both sets scanned from different image digests without a repin
+              record, a repin record for an OS the old set scanned, a repin
+              record whose previous digest is not the one the old set used,
+              and a schema other than kensa-verdict-baseline/v2 (the message
+              names the schema found, so a v1 set is identified).
+          type: technical
+          enforcement: error
+        - id: C-06
+          description: |
+              An explanation MUST name an os, a "to" value and a non-empty
+              reason. "*" (every OS) is allowed only for a rule change; an
+              explanation for an OS change or a pin change MUST name the exact
+              os, and "*" without a rule id MUST be refused. An os outside the
+              matrix MUST be refused. It covers a change only when the
+              os matches, the rule id is equal (empty for an OS-level change),
+              "to" is equal and "from", when given, is equal. Unknown fields
+              MUST be refused. An explanation that covers nothing MUST be
+              reported as unused and MUST NOT fail the diff.
+          type: technical
+          enforcement: error
+        - id: C-07
+          description: |
+              The baseline script MUST pin every image by digest: it records
+              the digest a tag resolves to, or with PINS pulls each OS by the
+              digest an earlier set recorded and skips the OS when the pulled
+              digest differs. Before and after each scan it MUST read the
+              target's hostname over SSH and match it to the unique hostname
+              given to that container, and skip the OS on a mismatch. It MUST
+              refuse an output directory that is not empty.
+
+              REPIN, given with PINS, MUST resolve the named OSes afresh from
+              their tags and record a repin holding the digest PINS recorded
+              (none when it had none or has no file for the OS), so a skipped
+              OS can rejoin the baseline as a listed pin change. Only an OS
+              that PINS did not scan may be re-pinned. Before any scan the
+              script MUST exit 2 for REPIN without PINS, for REPIN of an OS
+              that PINS scanned, and for a PINS set that does not load.
+          type: security
+          enforcement: error
+        - id: C-08
+          description: |
+              make verdict-baseline MUST require OUT and pass COMMIT, PINS,
+              REPIN and OS to the script. make verdict-diff MUST require OLD
+              and NEW, build bin/kensa-verdicts with go build (not go run,
+              which reports every failure as 1) and pass EXPLAIN and JSON=1 to
+              it, and -subset only when SUBSET is exactly 1 (an exported
+              SUBSET=0 MUST NOT enable it). On failure the recipe MUST print
+              "kensa-verdicts diff exited N" with the tool's status; GNU make
+              itself exits 2 for any failed recipe, so callers that branch on
+              0, 1 or 2 run bin/kensa-verdicts directly.
+          type: technical
+          enforcement: error
+        - id: C-09
+          description: |
+              The baseline script MUST refuse (exit 2) a scanner whose version
+              lacks +g and the first 12 characters of COMMIT, unless
+              VB_ALLOW_FOREIGN_BIN=1, which MUST mark every file kensa_source
+              override. diff MUST refuse override sets.
+          type: security
+          enforcement: error
+        - id: C-10
+          description: |
+              Each scan MUST see only the scanner's embedded variable
+              defaults: kensa check runs with --config-dir pointing at an empty
+              directory, with KENSA_CONFIG_DIR and XDG_CONFIG_HOME unset and
+              HOME set to a scratch directory. The script MUST skip the OS if
+              that directory is no longer empty after the scan, and each file
+              records config embedded-defaults. A non-zero kensa check exit
+              MUST be recorded as a skip naming the status and kensa's last
+              error line; failing rules do not make kensa check exit non-zero.
+          type: technical
+          enforcement: error
+
+    acceptance_criteria:
+        - id: AC-01
+          description: |
+              record turns a Kensa scan into a verdict file with the full
+              provenance, verdicts sorted by rule id, and the defined detail
+              hash.
+          inputs:
+              meta:
+                  os: rhel-9
+                  image: redhat/ubi9:latest
+                  digest: sha256 followed by 64 lowercase hex characters
+                  commit: 40 lowercase hex characters
+                  kensa_version: kensa 0.14.0
+              scan_outcomes:
+                  - {RuleID: zeta, Status: fail, Detail: "x"}
+                  - {RuleID: alpha, Status: skipped, Detail: "", SkipReason: platform}
+              platform: {Family: rhel, Version: "9.6"}
+              expect: {family: rhel, version: "9"}
+          expected_output:
+              schema: kensa-verdict-baseline/v2
+              v1_file_in_a_set: {diff_exit: 2, stderr: names kensa-verdict-baseline/v1}
+              status: scanned
+              verdict_order: [alpha, zeta]
+              alpha_detail_hash: first 12 hex of sha256("" + NUL + "platform")
+              written_file_exit: 0
+          references_constraints: [C-01]
+          priority: high
+        - id: AC-02
+          description: |
+              record refuses each untrustworthy input with exit 2 and writes
+              no file, and never replaces an existing file.
+          inputs:
+              cases:
+                  - scan output that is not JSON
+                  - scan with no outcomes
+                  - two outcomes for the same rule
+                  - an outcome with verdict "unknown"
+                  - an outcome with an empty rule id
+                  - platform ubuntu 24.04 when rhel 9 is expected
+                  - platform rhel 90.1 when rhel 9 is expected
+                  - digest sha256:abc
+                  - commit 25f5fae2
+                  - an output path that already exists
+          expected_output:
+              every_case: exit 2, error on stderr
+              output_file: not created, or left unchanged when it existed
+          references_constraints: [C-02]
+          priority: critical
+        - id: AC-03
+          description: |
+              skip writes a skipped file with its reason and no verdicts, and
+              refuses an empty reason.
+          inputs:
+              valid: {os: ubuntu-26.04, reason: "image unavailable: not found", digest: omitted}
+              invalid: {reason: "   "}
+          expected_output:
+              valid: {exit: 0, status: skipped, skip_reason: "image unavailable: not found", verdicts: []}
+              invalid: {exit: 2, file: not created}
+          references_constraints: [C-03]
+          priority: high
+        - id: AC-04
+          description: |
+              diff -subset lists verdict changes, added and removed rules, and
+              OS status changes in matrix order, and reports a detail-only
+              change without failing.
+          inputs:
+              old: {rhel-9: {a: pass, b: fail, c: pass, d: pass (hash h1)}, ubuntu-24.04: scanned, oracle-9: scanned}
+              new: {rhel-9: {a: fail, b: fail, e: pass, d: pass (hash h2)}, ubuntu-24.04: skipped, alma-9: scanned}
+          expected_output:
+              changes:
+                  - {os: rhel-9, rule: a, from: pass, to: fail}
+                  - {os: rhel-9, rule: c, from: pass, to: absent}
+                  - {os: rhel-9, rule: e, from: absent, to: pass}
+                  - {os: alma-9, from: absent, to: scanned}
+                  - {os: oracle-9, from: scanned, to: absent}
+                  - {os: ubuntu-24.04, from: scanned, to: skipped}
+              detail_changes: [{os: rhel-9, rule: d}]
+              unexplained: 6
+              exit: 1
+          references_constraints: [C-04, C-05]
+          priority: critical
+        - id: AC-05
+          description: |
+              diff exits 0 for identical sets and for sets whose only
+              difference is a detail hash.
+          inputs:
+              identical: the same set on both sides
+              detail_only: one rule's detail hash differs, verdict equal
+          expected_output:
+              identical: {exit: 0, changes: 0}
+              detail_only: {exit: 0, changes: 0, detail_changes: 1}
+          references_constraints: [C-04, C-05]
+          priority: high
+        - id: AC-06
+          description: |
+              An explanations file that covers every change makes diff exit 0;
+              an entry with a wrong "to" or "from" does not cover, and an
+              entry that covers nothing is reported as unused.
+          inputs:
+              change: {os: rhel-9, rule: a, from: pass, to: fail}
+              explanations:
+                  covering: {os: "*", rule_id: a, to: fail, reason: "check fixed"}
+                  wrong_to: {os: rhel-9, rule_id: a, to: error, reason: "r"}
+                  wrong_from: {os: rhel-9, rule_id: a, from: skipped, to: fail, reason: "r"}
+                  unused_extra: {os: rhel-8, rule_id: z, to: pass, reason: "r"}
+          expected_output:
+              covering_plus_unused_extra: {exit: 0, unused: 1}
+              wrong_to_only: {exit: 1}
+              wrong_from_only: {exit: 1}
+          references_constraints: [C-05, C-06]
+          priority: critical
+        - id: AC-07
+          description: |
+              diff refuses invalid inputs with exit 2.
+          inputs:
+              cases:
+                  - an OS scanned from different image digests in the two sets
+                  - a set whose files name two different commits
+                  - a set with the same OS in two files
+                  - a verdict file with an unknown field or the wrong schema
+                  - a skipped file without a reason
+                  - an empty directory
+                  - an explanation with an unknown field
+                  - an explanation without a reason, without "to", or without os
+                  - a format other than text or json
+          expected_output:
+              every_case: exit 2
+          references_constraints: [C-05, C-06]
+          priority: critical
+        - id: AC-08
+          description: |
+              diff -format json emits the report as JSON with the changes, the
+              detail changes, the unused explanations and the unexplained
+              count; text output tags each change explained or UNEXPLAINED.
+          inputs:
+              sets: the AC-04 sets
+              formats: [json, text]
+          expected_output:
+              json_keys: [old_commit, new_commit, changes, detail_changes, unused_explanations, unexplained]
+              text: one line per change tagged "[UNEXPLAINED]" or "[explained]", then "N change(s), M unexplained"
+          references_constraints: [C-04]
+          priority: medium
+        - id: AC-09
+          description: |
+              pin prints the image reference pinned by the digest an earlier
+              set recorded, and fails for an OS the set lacks or skipped
+              without a digest.
+          inputs:
+              set: {rhel-9: {image: "redhat/ubi9:latest", digest: "sha256:<d>"}, ubuntu-26.04: skipped without digest}
+          expected_output:
+              rhel-9: {stdout: "redhat/ubi9@sha256:<d>", exit: 0}
+              ubuntu-26.04: {exit: 2}
+              missing_os: {exit: 2}
+          references_constraints: [C-07]
+          priority: high
+        - id: AC-10
+          description: |
+              The baseline script, run with stub docker and ssh commands,
+              writes a skipped file with a reason for an image that cannot be
+              pulled, for an image whose target cannot be built, and for a
+              target that answers with the wrong hostname, and exits 0 because
+              every selected OS has a file. It refuses a non-empty output
+              directory and an unknown OS id with exit 2.
+          inputs:
+              selection: "OS=rhel-8 rhel-9 rhel-10"
+              stubs:
+                  rhel-8: docker pull fails
+                  rhel-9: docker build fails
+                  rhel-10: ssh reports hostname "other-host"
+          expected_output:
+              files: [rhel-8.json, rhel-9.json, rhel-10.json]
+              rhel-8: {status: skipped, reason_prefix: "image unavailable"}
+              rhel-9: {status: skipped, reason_prefix: "cannot prepare SSH target", digest: recorded}
+              rhel-10: {status: skipped, reason_prefix: "identity check failed"}
+              exit: 0
+              non_empty_out: exit 2
+              unknown_os: exit 2
+          references_constraints: [C-03, C-07]
+          priority: critical
+        - id: AC-11
+          description: |
+              The baseline matrix lists the fifteen supported images, and the
+              Make targets pass their variables through.
+          inputs:
+              matrix_os_ids: [rhel-8, rhel-9, rhel-10, rocky-8, rocky-9, rocky-10, alma-8, alma-9, alma-10, oracle-8, oracle-9, oracle-10, ubuntu-22.04, ubuntu-24.04, ubuntu-26.04]
+              make_dry_runs:
+                  - make -n verdict-baseline OUT=o COMMIT=c PINS=p OS=rhel-9
+                  - make -n verdict-diff OLD=a NEW=b EXPLAIN=e JSON=1
+                  - make verdict-diff with no OLD
+          expected_output:
+              matrix: exactly these 15 ids, equal in the script and in kensa-verdicts
+              verdict_baseline: COMMIT="c" PINS="p" REPIN="" OS="rhel-9" bash scripts/verdict-baseline.sh "o"
+              verdict_diff: bin/kensa-verdicts diff -explain "e" -format json "a" "b"
+              missing_old: exit non-zero with usage
+          references_constraints: [C-08]
+          priority: medium
+
+        - id: AC-12
+          description: |
+              An OS skipped on both sides, or scanned on one side and skipped
+              on the other, is listed as an OS change and fails the diff until
+              an explanation naming that exact os covers it; "*" for an OS
+              change is refused.
+          inputs:
+              both_skipped: {old: {ubuntu-26.04: skipped}, new: {ubuntu-26.04: skipped}, others: scanned, unchanged}
+              scanned_to_skipped: {old: {rhel-9: scanned}, new: {rhel-9: skipped}}
+              explanations:
+                  exact: {os: ubuntu-26.04, to: skipped, reason: "no 26.04 image yet"}
+                  wildcard: {os: "*", to: skipped, reason: r}
+          expected_output:
+              both_skipped: {exit: 1, changes: [{os: ubuntu-26.04, kind: os, from: skipped, to: skipped}]}
+              both_skipped_with_exact: {exit: 0}
+              wildcard: {exit: 2, stderr: names the exact-os rule}
+              scanned_to_skipped: {exit: 1, changes: [{os: rhel-9, to: skipped}]}
+          references_constraints: [C-04, C-05, C-06]
+          priority: critical
+        - id: AC-13
+          description: |
+              diff requires all fifteen matrix OSes in both sets unless
+              -subset is given; -subset is reported loudly; an OS outside the
+              matrix is refused.
+          inputs:
+              missing_from_both: oracle-10 absent from both sets
+              missing_from_one: oracle-10 absent from the old set only
+              subset: both sets hold only rhel-9 and ubuntu-24.04, flag -subset
+              subset_one_sided: as subset, with ubuntu-24.04 absent from the new set
+              outside_matrix: a debian-12 file in the new set
+          expected_output:
+              missing_from_both: {exit: 2, stderr: names oracle-10 and -subset}
+              missing_from_one: {exit: 2, stderr: names oracle-10}
+              subset: {exit: 0, json: {subset: true, not_compared: 13 ids}, text_first_line: "WARNING: SUBSET COMPARISON ..."}
+              subset_one_sided: {exit: 1, changes: [{os: ubuntu-24.04, to: absent}]}
+              outside_matrix: {exit: 2, stderr: names debian-12}
+          references_constraints: [C-04, C-05]
+          priority: critical
+        - id: AC-14
+          description: |
+              A re-pinned OS rejoins the baseline as a listed pin change: the
+              script resolves the tag afresh under PINS and REPIN and records
+              the digest it replaced, and diff lists the pin change and any
+              status change for explanation. A digest change without a
+              matching repin record is refused, and so is a repin of an OS
+              that was scanned, by the script and by diff.
+          inputs:
+              script: {first: OS=rocky-9 skipped with digest c, second: PINS=first REPIN=rocky-9 with digest d, third: REPIN without PINS}
+              script_scanned: {first: alma-9 scanned, second: PINS=first REPIN=alma-9}
+              script_corrupt_pins: {first: rocky-9 skipped, then rocky-9.json truncated, second: PINS=first REPIN=rocky-9}
+              diff_repin_of_scanned: {old: {rhel-9: scanned, digest a}, new: {rhel-9: digest b, repin previous_digest a}, explanation: exact os for the pin change}
+              diff_repin: {old: {rhel-10: skipped without digest}, new: {rhel-10: scanned, digest b, repin previous_digest ""}}
+              diff_unrecorded: {old: {rhel-9: digest a}, new: {rhel-9: digest b, no repin}}
+              diff_mismatched: {old: {rhel-9: digest a}, new: {rhel-9: digest b, repin previous_digest c}}
+          expected_output:
+              script_second: {image_digest: sha256 of d, repin: {previous_digest: sha256 of c}}
+              script_third: {exit: 2}
+              script_scanned: {exit: 2, output: names the scanned pin}
+              script_corrupt_pins: {exit: 2, output: names rocky-9.json}
+              diff_repin_of_scanned: {exit: 2, stderr: names the scanned old side}
+              diff_repin: {exit: 1, changes: [{os: rhel-10, kind: pin, to: sha256 of b}, {os: rhel-10, kind: os, from: skipped, to: scanned}]}
+              diff_repin_explained_by_exact_os: {exit: 0}
+              diff_unrecorded: {exit: 2, stderr: not comparable}
+              diff_mismatched: {exit: 2, stderr: names the repin}
+          references_constraints: [C-04, C-05, C-07]
+          priority: critical
+        - id: AC-15
+          description: |
+              Scanner provenance is enforced: record refuses a commit-sourced
+              version without +g<12>; the script refuses a foreign scanner
+              unless VB_ALLOW_FOREIGN_BIN=1 and then marks files override;
+              diff refuses override files and version/commit mismatches.
+          inputs:
+              record: {commit: bbbbbbbbbbbb..., kensa_version: "kensa 0.14.0+gaaaaaaaaaaaa", kensa_source: commit}
+              script_foreign: STUB_VERSION "kensa 0.14.0+g000000000000", OS=alma-9
+              script_allowed: as script_foreign with VB_ALLOW_FOREIGN_BIN=1
+              diff_override: one file with kensa_source override
+              diff_mismatch: one file whose kensa_version names another commit
+          expected_output:
+              record: {exit: 2, stderr: names +gbbbbbbbbbbbb}
+              script_foreign: {exit: 2, output: names VB_ALLOW_FOREIGN_BIN}
+              script_allowed: {exit: 0, kensa_source: override}
+              diff_override: {exit: 2, stderr: names override}
+              diff_mismatch: {exit: 2, stderr: names the expected +g prefix}
+          references_constraints: [C-02, C-05, C-09]
+          priority: critical
+        - id: AC-16
+          description: |
+              Operator configuration cannot reach a scan: with
+              KENSA_CONFIG_DIR holding defaults.yml that sets
+              login_defs_pass_max_days to 99999, and XDG_CONFIG_HOME set, the
+              scanner runs with an empty --config-dir and neither variable,
+              and the file records config embedded-defaults. diff refuses any
+              other config value.
+          inputs:
+              environment: {KENSA_CONFIG_DIR: dir with defaults.yml login_defs_pass_max_days 99999, XDG_CONFIG_HOME: set}
+              selection: OS=alma-9 rocky-9 (stubbed scans)
+              diff_case: a file with config "operator"
+          expected_output:
+              kensa_invocation: {config_dir: a scratch directory with 0 entries, KENSA_CONFIG_DIR: unset, XDG_CONFIG_HOME: unset}
+              alma-9: {status: scanned, config: embedded-defaults, kensa_source: commit}
+              diff_case: {exit: 2, stderr: names embedded-defaults}
+          references_constraints: [C-10, C-05]
+          priority: critical
+        - id: AC-17
+          description: |
+              A scan whose kensa check exits non-zero is recorded as a skip
+              with the status and kensa's last error line, even when it wrote
+              JSON.
+          inputs:
+              rocky-9: "kensa check writes JSON, prints kensa: transport lost on stderr and exits 3"
+          expected_output:
+              rocky-9: {status: skipped, skip_reason_prefix: "kensa check exited 3", skip_reason_contains: transport lost}
+              script_exit: 0
+          references_constraints: [C-10, C-03]
+          priority: critical
+        - id: AC-18
+          description: |
+              Verdict files and explanations files must hold exactly one JSON
+              value; trailing data, including a stray closing brace or
+              bracket, is refused.
+          inputs:
+              decode: ['{"a":1}}', '{"a":1}]', '{"a":1} {}', '{"a":1} 3', '{"a":1} plus newline']
+              files: a valid verdict file and a valid explanations file, each with "}", "]" or " {}" appended
+          expected_output:
+              decode: trailing-data error for the first four, success for the last
+              files: {exit: 2, stderr: names trailing data}
+          references_constraints: [C-05]
+          priority: high
+        - id: AC-19
+          description: |
+              make verdict-diff runs a built bin/kensa-verdicts, not go run,
+              and prints the tool's exit status when it fails.
+          inputs:
+              dry_run: make -n verdict-diff OLD=a NEW=b
+              unexplained: full sets with one changed verdict
+              input_error: NEW is an empty directory
+              no_change: OLD and NEW the same set
+              subset_values: [SUBSET=1, SUBSET=0, SUBSET=yes, SUBSET empty, SUBSET=0 exported in the environment]
+          expected_output:
+              dry_run: contains "go build -o bin/kensa-verdicts ./cmd/kensa-verdicts", no "go run"
+              unexplained: {make: fails, prints: "kensa-verdicts diff exited 1"}
+              input_error: {make: fails, prints: "kensa-verdicts diff exited 2"}
+              no_change: {make: succeeds}
+              subset_values: -subset passed only for SUBSET=1
+          references_constraints: [C-08]
+          priority: high
+
+    tags: [test, parity, containers, verdicts, tier-3]

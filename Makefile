@@ -1,4 +1,4 @@
-.PHONY: help build test test-root test-recheck-rollback test-no-pidfd lint comment-lint comment-lint-all cli-smoke spec-sync spec-parse spec-check spec-coverage spec-coverage-strict spec-coverage-loopback spec-ingest spec-graph spec-watch spec-doctor spec-explain manpage manpage-check proto proto-check vuln mod-tidy-check catalog catalog-check catalog-baseline docs-check docs-style docs-style-all docs-style-sync parity-containers parity-containers-quick roundtrip roundtrip-check roundtrip-baseline viewer hooks status clean
+.PHONY: help build test test-root test-recheck-rollback test-no-pidfd lint comment-lint comment-lint-all cli-smoke spec-sync spec-parse spec-check spec-coverage spec-coverage-strict spec-coverage-loopback spec-ingest spec-graph spec-watch spec-doctor spec-explain manpage manpage-check proto proto-check vuln mod-tidy-check catalog catalog-check catalog-baseline docs-check docs-style docs-style-all docs-style-sync parity-containers parity-containers-quick verdict-baseline verdict-diff roundtrip roundtrip-check roundtrip-baseline viewer hooks status clean
 
 help:
 	@echo "Kensa — common targets"
@@ -35,6 +35,8 @@ help:
 	@echo ""
 	@echo "  parity-containers  Quick tier: scan ubi9/Rocky/AlmaLinux containers, diff verdicts (needs docker)"
 	@echo "  parity-containers-quick  Same, one rule subtree, for a fast loop"
+	@echo "  verdict-baseline   Scan stock images of every supported OS at COMMIT, one verdict file per OS (OUT=dir; PINS=, REPIN=, OS=)"
+	@echo "  verdict-diff       Compare two verdict sets; fails on an unexplained change (OLD= NEW=; EXPLAIN=, JSON=1, SUBSET=1)"
 	@echo ""
 	@echo "  roundtrip          Run rules backwards on a live host: fail -> remediate -> pass -> rollback -> fail (RT_HOST=ip)"
 	@echo "  roundtrip-check    Gate the last round-trip run against scripts/roundtrip_baseline.json"
@@ -214,6 +216,26 @@ parity-containers: ## quick tier: scan version-matched ubi9/Rocky/AlmaLinux cont
 
 parity-containers-quick: ## same, one rule subtree, for a fast loop
 	bash scripts/container-parity.sh rules/logging
+
+# Stock-image verdict baseline: build Kensa at COMMIT (default HEAD) and scan a
+# stock container of every supported OS, one at a time, writing OUT/<os>.json.
+# PINS=<earlier OUT> reuses that set's image digests; OS="rhel-9 ubuntu-24.04"
+# limits the matrix; REPIN="ids" resolves those OSes afresh under PINS. An OS
+# that cannot be scanned is written as a skip.
+verdict-baseline: ## scan stock images of the supported OS matrix into OUT (needs docker)
+	@test -n "$(OUT)" || { echo "usage: make verdict-baseline OUT=dir [COMMIT=sha] [PINS=dir] [REPIN='ids'] [OS='ids']"; exit 2; }
+	COMMIT="$(or $(COMMIT),HEAD)" PINS="$(PINS)" REPIN="$(REPIN)" OS="$(OS)" bash scripts/verdict-baseline.sh "$(OUT)"
+
+# Compare two verdict sets with bin/kensa-verdicts. The tool exits 0 (no
+# unexplained change), 1 (an unexplained change) or 2 (input error); make
+# turns any failure into its own status 2, so the recipe prints the tool's
+# status. Scripts that branch on it should run bin/kensa-verdicts directly.
+# SUBSET=1 (exactly 1) compares a deliberate subset of the OS matrix.
+verdict-diff: ## compare two verdict sets (OLD=dir NEW=dir [EXPLAIN=file] [JSON=1] [SUBSET=1])
+	@test -n "$(OLD)" -a -n "$(NEW)" || { echo "usage: make verdict-diff OLD=dir NEW=dir [EXPLAIN=file] [JSON=1] [SUBSET=1]"; exit 2; }
+	go build -o bin/kensa-verdicts ./cmd/kensa-verdicts
+	@bin/kensa-verdicts diff $(if $(EXPLAIN),-explain "$(EXPLAIN)") -format $(if $(JSON),json,text) $(if $(filter 1,$(SUBSET)),-subset) "$(OLD)" "$(NEW)"; \
+	rc=$$?; [ $$rc = 0 ] || echo "kensa-verdicts diff exited $$rc" >&2; exit $$rc
 
 # Round-trip: run each rule backwards through the engine on a live host and
 # assert the verdict tracks the state change in both directions. Needs a VM,
