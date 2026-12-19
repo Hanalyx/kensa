@@ -260,7 +260,7 @@ func (m *Model) install(name string) *api.CommandResult {
 
 // DefaultSigner is the key ID of Rocky 8's signing key, as rpm 4.14.3
 // printed it for zsh on Rocky 8.10.
-const DefaultSigner = "15af5dac6d745a60"
+const DefaultSigner = "15af5dac6d745a60" // pragma: allowlist secret (a public rpm signing key ID)
 
 // signers answers the signature query for the named packages (the format's
 // argument comes first among the quoted words), as rpm 4.14 to 4.19 print
