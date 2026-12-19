@@ -19,8 +19,9 @@ var runningAxis = map[string]string{
 
 // Equivalent is the service mechanisms' restoration equivalence (see
 // [handler.RestorationEquivalence]): prior_active on both sides is
-// compared on the running axis; every other key is returned unchanged.
-func Equivalent(pre, post map[string]interface{}) (preForm, postForm map[string]interface{}) {
+// compared on the running axis; every other key is returned unchanged. The
+// rollback's Detail is not used.
+func Equivalent(pre, post map[string]interface{}, _ string) (preForm, postForm map[string]interface{}) {
 	return onRunningAxis(pre), onRunningAxis(post)
 }
 

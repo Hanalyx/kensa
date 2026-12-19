@@ -51,7 +51,7 @@ func (e *Engine) finalize(
 	// or was not observed, pending, so the status is rollback_failed.
 	if status == api.StatusRolledBack || status == api.StatusRollbackFailed || status == api.StatusPartiallyApplied || status == api.StatusRecovered {
 		for i := range rollbacks {
-			matched, observed := postMatchesPre(preStates, postStates, rollbacks[i].StepIndex)
+			matched, observed := postMatchesPre(preStates, postStates, rollbacks[i].StepIndex, rollbacks[i].Detail)
 			switch {
 			case !observed:
 				rollbacks[i].Detail += " [post-state: unobserved]"

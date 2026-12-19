@@ -7,7 +7,7 @@ import (
 
 func sameForm(t *testing.T, pre, post map[string]interface{}) bool {
 	t.Helper()
-	a, b := Equivalent(pre, post)
+	a, b := Equivalent(pre, post, "")
 	ja, err := json.Marshal(a)
 	if err != nil {
 		t.Fatal(err)

@@ -505,8 +505,21 @@ spec:
               that was running and leaves stopped one that was not; how a stopped unit
               stopped is runtime state it does not recreate. (2) file_permissions, for a
               find-based pre-state only, compares files over the members it captured, in path
-              order: a member the find matches now that was not captured is left out, and a
-              captured member that is missing or differs still differs.
+              order: a member the find matches now that was not captured is left out; a captured
+              member missing from the read-back is left out only when the step's own rollback
+              reported it removed since capture; any other missing member, and a captured member
+              that reads back different, still differs. Its rollback checks each captured member's
+              exact path with lstat semantics (stat without following a link): only "No such file
+              or directory" (ENOENT) is a removed member, which it skips without error, since no
+              attribute is left to restore and file_permissions never deletes a file; a path that
+              now holds a link or any other type is restored (and a link refused); any other stat
+              error, and any other restore failure, fails the rollback. It lists every removed
+              member in its Detail after "removed since capture: " as a JSON list. The equivalence
+              is given the step's own rollback Detail for this and for nothing else, and reads it
+              strictly: the marker exactly once, after exactly the rollback's own sentence, a list
+              of as many distinct non-empty paths as that sentence counts, every one a captured
+              member, followed by nothing or an engine annotation; any other Detail excuses no
+              missing member.
           type: security
           enforcement: error
           evidence_required: true
@@ -1842,18 +1855,34 @@ spec:
         - id: AC-76
           description: |
               A find-based file_permissions step's read-back is compared over the files it
-              captured.
+              captured, and a member removed since capture is excused only by its own
+              rollback's report.
           inputs:
               fixture: |
                   Two world-writable files in a directory, a find-based step removing o+w with a
-                  forced validation failure over a local transport; after the production
-                  rollback, nothing changes, a new world-writable file appears, a captured file
-                  is left 0664, or a captured file is removed.
+                  forced validation failure over a local transport. After the production
+                  rollback: nothing changes, a new world-writable file appears, a captured file
+                  is left 0664 (out of the find's filter) or 0667 (within it). Before the
+                  production rollback: a captured file is removed; replaced by a symbolic link
+                  to a file or by a dangling one;
+                  or removed with the rollback's Detail then truncated or given a wrong count. A
+                  rollback of a root-owned member as an unprivileged user (EPERM), and of a member
+                  whose parent was replaced by a file (ENOTDIR). The equivalence over a missing
+                  member with the member reported, with no Detail, with another path reported,
+                  with an undecodable list, with the member reported but read back changed, with
+                  an engine annotation or other text after the list, with the marker twice, under
+                  another sentence, with a duplicate, and with a path never captured.
           expected_output:
               assertions: |
-                  Nothing changes and a new file appears: rolled_back with HostUnchanged true.
-                  A captured file left changed or removed: rollback_failed, HostUnchanged false
-                  and a failed rollback result.
+                  Nothing changes, a new file appears, or a member is removed before the
+                  rollback: rolled_back with HostUnchanged true; the removal case's rollback
+                  succeeds, its Detail lists exactly that member after "removed since capture: ",
+                  and the other member is restored. A captured file left 0664 or 0667, replaced
+                  by a link, or removed with a malformed report: rollback_failed, HostUnchanged
+                  false and a failed rollback result. The EPERM and ENOTDIR rollbacks fail and do
+                  not call the member removed; the ENOTDIR Detail names the stat error. The
+                  equivalence excuses the missing member only when it is reported by a
+                  well-formed list (an engine annotation after it allowed) and absent.
           references_constraints: [C-29, C-27]
           priority: critical
 

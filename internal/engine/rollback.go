@@ -121,6 +121,7 @@ func (e *Engine) rollbackSteps(ctx context.Context, transport api.Transport, app
 		if state != nil {
 			x.mu.Lock()
 			state.restored = rr.Success && !rr.PartialRestore && !unknown
+			state.rollbackDetail = rr.Detail
 			x.mu.Unlock()
 		}
 	}
@@ -538,7 +539,7 @@ func (e *Engine) verifyManualRestoration(ctx context.Context, transport api.Tran
 		if !r.Success || r.PartialRestore || !readable[r.StepIndex] || (!journalKept && findState(post, r.StepIndex) == nil) {
 			continue
 		}
-		matched, observed := postMatchesPre(record.PreStates, post, r.StepIndex)
+		matched, observed := postMatchesPre(record.PreStates, post, r.StepIndex, r.Detail)
 		if matched && observed {
 			continue
 		}

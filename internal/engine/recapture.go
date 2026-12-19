@@ -110,7 +110,7 @@ func unobservedPost(step api.Step, now time.Time, detail string) api.PreState {
 // interfaces, an integer as a float), and the same state must not read as
 // different for that. A divergence is real, or a concurrent external
 // mutation; either way the host is not shown to be in its pre-state.
-func postMatchesPre(pre, post []api.PreState, stepIndex int) (matched, observed bool) {
+func postMatchesPre(pre, post []api.PreState, stepIndex int, rollbackDetail string) (matched, observed bool) {
 	prState := findState(pre, stepIndex)
 	poState := findState(post, stepIndex)
 	if prState == nil || poState == nil {
@@ -119,7 +119,7 @@ func postMatchesPre(pre, post []api.PreState, stepIndex int) (matched, observed 
 	if v, ok := poState.Data[postStateUnobservedKey]; ok && v == "unobserved" {
 		return false, false
 	}
-	preForm, postForm := handler.ComparableForms(prState, poState)
+	preForm, postForm := handler.ComparableForms(prState, poState, rollbackDetail)
 	return sameStateData(preForm, postForm), true
 }
 
@@ -127,7 +127,7 @@ func postMatchesPre(pre, post []api.PreState, stepIndex int) (matched, observed 
 // read-back, compared as ExecutePlan's staleness check compares a plan's
 // pre-state with a fresh capture: by JSON encoding.
 func refusalReadBackMatches(pre, post []api.PreState, stepIndex int) (matched, observed bool) {
-	return postMatchesPre(pre, post, stepIndex)
+	return postMatchesPre(pre, post, stepIndex, "")
 }
 
 // sameStateData reports whether two captured states are equal, directly or

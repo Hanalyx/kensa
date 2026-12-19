@@ -812,6 +812,9 @@ type attemptedStep struct {
 	qualified  bool
 	unknown    bool
 	restored   bool
+	// rollbackDetail is the Detail the step's rollback reported, which a
+	// mechanism's restoration equivalence may read.
+	rollbackDetail string
 	// refused records that the step's handler declined before changing
 	// anything (its Apply returned an error wrapping api.ErrRefused) and
 	// that its completion is known. refusalConfirmed records that

@@ -126,7 +126,7 @@ func (x *execution) verifyRestoration(before, after []api.PreState) {
 		if state == nil || !state.restored {
 			continue
 		}
-		matched, observed := postMatchesPre(before, after, index)
+		matched, observed := postMatchesPre(before, after, index, state.rollbackDetail)
 		if matched && observed {
 			continue
 		}
@@ -173,7 +173,7 @@ func (x *execution) recordUnrestored(before, after []api.PreState, results []api
 		if state == nil || state.restored {
 			continue
 		}
-		matched, observed := postMatchesPre(before, after, r.StepIndex)
+		matched, observed := postMatchesPre(before, after, r.StepIndex, r.Detail)
 		if matched && observed {
 			continue
 		}
