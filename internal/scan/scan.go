@@ -619,7 +619,11 @@ func (r *Runner) remediate(ctx context.Context, transport api.Transport, rules [
 			if errors.Is(runErr, api.ErrRecoverActive) {
 				return stop(runErr)
 			}
-			result.Transactions = append(result.Transactions, erroredResult(rl, runErr, false))
+			rec := erroredResult(rl, runErr, false)
+			if _, shipped := r.engine.(*engine.Engine); shipped {
+				rec.Error = beforeHostError{rec.Error}
+			}
+			result.Transactions = append(result.Transactions, rec)
 			result.Outcomes = append(result.Outcomes, errorOutcome(base, runErr.Error(), runErr))
 			r.emit(progress.Update{
 				Kind: progress.RuleChecked, RuleID: rl.ID,
@@ -821,6 +825,39 @@ func erroredResult(rl *api.Rule, err error, hostUnchanged bool) api.TransactionR
 // session or roll back. errors.Is matches it; the record's error text is
 // unchanged.
 var ErrNotRun = errors.New("scan: the rule was refused before the engine ran")
+
+// ErrEngineBeforeHost marks the Error of a record for a rule whose run the
+// shipped engine ended with an error and no result. The shipped engine does
+// that only before it sends anything to the host: a nil transaction, or a
+// host or recover lock it could not take. The record keeps HostUnchanged
+// false, because an injected engine can fail that way after a change; a record
+// from an injected engine is never marked. errors.Is matches it; the record's
+// error text is unchanged.
+var ErrEngineBeforeHost = errors.New("scan: the engine stopped before it reached the host")
+
+// beforeHostError carries [ErrEngineBeforeHost] beside a record's own error.
+type beforeHostError struct{ err error }
+
+func (e beforeHostError) Error() string        { return e.err.Error() }
+func (e beforeHostError) Unwrap() error        { return e.err }
+func (e beforeHostError) Is(target error) bool { return target == ErrEngineBeforeHost }
+
+// HostUnconfirmed reports whether a remediation record leaves the host in a
+// state Kensa could not confirm: changed when it should not be, or not known
+// to be restored. A rollback_failed or partially_applied record always does.
+// A committed or staged record is a change Kensa made on purpose and never
+// does. Any other record does unless HostUnchanged is true or the shipped
+// engine stopped before it reached the host ([ErrEngineBeforeHost]). A
+// record with a status this list does not name falls to that last rule.
+func HostUnconfirmed(t api.TransactionResult) bool {
+	switch t.Status {
+	case api.StatusCommitted, api.StatusStaged:
+		return false
+	case api.StatusRollbackFailed, api.StatusPartiallyApplied:
+		return true
+	}
+	return !t.HostUnchanged && !errors.Is(t.Error, ErrEngineBeforeHost)
+}
 
 // notRunError carries [ErrNotRun] beside a record's own error.
 type notRunError struct{ err error }

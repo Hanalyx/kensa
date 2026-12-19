@@ -70,6 +70,10 @@ and
 Runtime error: subcommand started but failed to complete (rule not
 found, host unreachable, signature verification failed, partial-
 success multi-txn rollback, etc.).
+.B kensa remediate
+also exits 1 when a rule's rollback failed or Kensa could not
+confirm the host was restored; its result on stdout is still
+complete.
 .TP
 .B 2
 Usage error: invalid invocation (bad flag, unknown subcommand,

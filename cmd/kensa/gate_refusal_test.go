@@ -22,7 +22,7 @@ import (
 // A rule the retained-deadman gate refuses makes remediate exit 1, and the
 // refusal, with each retained leg it names, reaches stderr whatever the
 // output format; JSON on stdout stays valid. A rule that errors for any
-// other reason keeps the existing exit status.
+// other reason with the host unchanged keeps exit 0.
 //
 // @spec engine-transaction
 // @ac AC-52
@@ -72,9 +72,9 @@ func TestRemediateReportsAGateRefusalAndCannotProceed(t *testing.T) {
 		}
 	}
 
-	other := &api.RemediationResult{HostID: "h", Transactions: []api.TransactionResult{{TransactionID: uuid.New(), Status: api.StatusErrored, Error: errors.New("capture failed")}}}
+	other := &api.RemediationResult{HostID: "h", Transactions: []api.TransactionResult{{TransactionID: uuid.New(), Status: api.StatusErrored, HostUnchanged: true, Error: errors.New("capture failed")}}}
 	stderr.Reset()
-	if err := reportGateRefusals(&stderr, other); err != nil || stderr.Len() != 0 {
+	if err := remediateOutcome(&stderr, other, nil, nil); err != nil || stderr.Len() != 0 {
 		t.Fatalf("an ordinary errored rule changed remediate's exit status or output: %v %q", err, stderr.String())
 	}
 }

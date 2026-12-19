@@ -248,16 +248,22 @@ func runCLI(argv []string) int {
 			sink = diagnostic.Stderr{}
 		}
 		fmt.Fprintf(sink, "kensa %s: %v\n", cmd, err)
-		// UsageError → exit 2 (GNU/POSIX: invocation was wrong).
-		// Anything else → exit 1 (something went wrong doing what
-		// you asked). pflag.ErrHelp is handled separately and would
-		// have returned 0 before reaching here.
-		if IsUsageError(err) {
-			return 2
-		}
-		return 1
 	}
-	return 0
+	return exitCode(err)
+}
+
+// exitCode maps a subcommand's returned error to the process exit status:
+// nil → 0; UsageError → 2 (GNU/POSIX: the invocation was wrong); anything
+// else → 1 (something went wrong doing what you asked). pflag.ErrHelp is
+// handled before a subcommand runs and never reaches here.
+func exitCode(err error) int {
+	switch {
+	case err == nil:
+		return 0
+	case IsUsageError(err):
+		return 2
+	}
+	return 1
 }
 
 // warnDeprecatedFlag emits a one-line deprecation warning to stderr
@@ -475,7 +481,8 @@ Run "kensa <command> --help" for subcommand flags.
 
 Exit codes:
   0  success (or --help / --version)
-  1  runtime error
+  1  runtime error, including a remediate run that left a host Kensa
+     could not confirm was restored
   2  usage error (bad flag, unknown subcommand, missing required arg)
 `)
 }
@@ -1645,17 +1652,69 @@ func runRemediate(ctx context.Context, dbPath string, args []string) error {
 		fmt.Fprintf(os.Stderr, "kensa remediate: a result could not be written; this run's rollback session is %s (see kensa rollback --info %s)\n", sessID, sessID)
 	}
 
-	refusedErr := reportGateRefusals(os.Stderr, result)
-	switch {
-	case runErr != nil:
-		if writeErr != nil {
-			fmt.Fprintf(os.Stderr, "kensa remediate: %v\n", writeErr)
+	return remediateOutcome(os.Stderr, result, runErr, writeErr)
+}
+
+// remediateOutcome decides what remediate returns once its run produced a
+// result and the result was written, and so its exit status. The first of
+// these that holds decides; every other one that holds is still written to
+// w:
+//
+//  1. Any rule left the host in a state Kensa could not confirm
+//     ([scan.HostUnconfirmed]): exit 1, even when 3 below is a usage error,
+//     because the host may have changed.
+//  2. The run returned an error: its own status.
+//  3. The result could not be written: its own status (2 for an -o format
+//     with no remediation writer).
+//  4. Any rule was refused because the host has retained deadman work or an
+//     unfinished transaction: exit 1.
+//  5. Otherwise: exit 0, also when rules failed or errored with the host
+//     unchanged.
+//
+// A run that returns no result exits with the run error's own status before
+// this is reached.
+func remediateOutcome(w io.Writer, result *api.RemediationResult, runErr, writeErr error) error {
+	unconfirmedErr := reportUnconfirmedHosts(w, result)
+	refusedErr := reportGateRefusals(w, result)
+	var first error
+	for _, err := range []error{unconfirmedErr, runErr, writeErr, refusedErr} {
+		switch {
+		case err == nil:
+		case first == nil:
+			first = err
+		case err != refusedErr:
+			fmt.Fprintf(w, "kensa remediate: %v\n", err)
 		}
-		return runErr
-	case writeErr != nil:
-		return writeErr
 	}
-	return refusedErr
+	return first
+}
+
+// reportUnconfirmedHosts writes to w one line for every rule whose record
+// leaves the host in a state Kensa could not confirm, and returns an error
+// when there is any, so remediate exits 1. stdout is left as it was.
+func reportUnconfirmedHosts(w io.Writer, result *api.RemediationResult) error {
+	if result == nil {
+		return nil
+	}
+	n := 0
+	for i, txr := range result.Transactions {
+		if !scan.HostUnconfirmed(txr) {
+			continue
+		}
+		n++
+		rule := txr.TransactionID.String()
+		switch {
+		case txr.Envelope != nil && txr.Envelope.RuleID != "":
+			rule = txr.Envelope.RuleID
+		case i < len(result.Outcomes) && result.Outcomes[i].RuleID != "":
+			rule = result.Outcomes[i].RuleID
+		}
+		fmt.Fprintf(w, "kensa remediate: %s %s: Kensa could not confirm the host was restored (transaction %s)\n", rule, txr.Status, txr.TransactionID)
+	}
+	if n > 0 {
+		return fmt.Errorf("%d rule(s) left the host in a state Kensa could not confirm; see the lines above", n)
+	}
+	return nil
 }
 
 // resultToStdout reports whether remediate writes its result to stdout: with
@@ -1720,6 +1779,14 @@ atomic transaction; on validation failure, the engine rolls back
 to captured pre-state.
 
 %s
+
+Exit codes:
+  0  every rule passed, was fixed, or failed with the host left unchanged
+  1  a rule's rollback failed or Kensa could not confirm the host was
+     restored (each such rule is named on stderr); a rule was refused
+     because the host is held; or a runtime error. The result on stdout
+     is still complete.
+  2  usage error
 
 Examples:
   kensa remediate -H 192.168.1.211 -u owadmin --sudo -r /path/to/rules

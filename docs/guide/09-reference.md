@@ -59,11 +59,20 @@ Run `kensa <command> --help` for a subcommand's own flags.
 | `1` | Runtime error |
 | `2` | Usage error (bad flag, unknown subcommand, missing required arg) |
 
-`remediate` uses exit `1` when any rule is refused because the host has
-retained deadman work from an earlier transaction, or another unfinished
-transaction; each refused rule is printed to stderr with the command that
-finishes it, and the result on stdout is still complete. Other
-failing or errored rules still exit `0`.
+`remediate` uses exit `1` when any rule's rollback failed or Kensa could
+not confirm the host was restored: a `rollback_failed` or
+`partially_applied` rule, or a rule that errored or rolled back with the
+host left changed. Each such rule is printed to stderr with its status and
+transaction id. This exit `1` holds even when the result could not be
+written in the format asked for.
+
+`remediate` also uses exit `1` when any rule is refused because the host
+has retained deadman work from an earlier transaction, or another
+unfinished transaction; each refused rule is printed to stderr with the
+command that finishes it.
+
+In every case the result on stdout is still complete. Rules that failed or
+errored with the host left unchanged still exit `0`.
 
 `rollback --txn` uses exit `1` when the rollback is incomplete or only
 partly restored a step; the JSON result is still printed on stdout.
