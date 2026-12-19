@@ -437,13 +437,9 @@ func TestCheckPackageInstalled_Fail(t *testing.T) {
 }
 
 // TestCheckPackageAbsent_Pass verifies that package_absent passes when
-// the composite absent probe exits 0 (absent from both rpm and dpkg).
+// the rpm database answers that the package is not installed.
 func TestCheckPackageAbsent_Pass(t *testing.T) {
-	ft := &fakeTransport{
-		cmdResult: map[string]api.CommandResult{
-			"! rpm -q 'telnet' >/dev/null 2>&1 && ! (command -v dpkg >/dev/null 2>&1 && dpkg -l 'telnet' 2>/dev/null | grep -q '^ii')": result(0, ""),
-		},
-	}
+	ft := &fakeTransport{cmdResult: rpmHostAnswer("telnet", rpmNotInst("telnet"))}
 	chk := api.Check{
 		Method: "package_absent",
 		Params: api.Params{"name": "telnet"},
@@ -458,13 +454,9 @@ func TestCheckPackageAbsent_Pass(t *testing.T) {
 }
 
 // TestCheckPackageAbsent_Fail verifies that package_absent fails when
-// the composite absent probe exits non-zero (package is present).
+// the rpm database lists the package.
 func TestCheckPackageAbsent_Fail(t *testing.T) {
-	ft := &fakeTransport{
-		cmdResult: map[string]api.CommandResult{
-			"! rpm -q 'telnet' >/dev/null 2>&1 && ! (command -v dpkg >/dev/null 2>&1 && dpkg -l 'telnet' 2>/dev/null | grep -q '^ii')": result(1, ""),
-		},
-	}
+	ft := &fakeTransport{cmdResult: rpmHostAnswer("telnet", rpmInst("telnet"))}
 	chk := api.Check{
 		Method: "package_absent",
 		Params: api.Params{"name": "telnet"},
@@ -517,11 +509,11 @@ func TestCheckFileExists_Fail(t *testing.T) {
 }
 
 // TestCheckFileAbsent_Pass verifies that file_absent passes when the
-// negated test exits 0 (file does not exist).
+// probe proves the path is missing.
 func TestCheckFileAbsent_Pass(t *testing.T) {
 	ft := &fakeTransport{
 		cmdResult: map[string]api.CommandResult{
-			"[ ! -e '/tmp/gone' ]": result(0, ""),
+			fileAbsentCommand("/tmp/gone"): result(0, "absent"),
 		},
 	}
 	chk := api.Check{
@@ -538,9 +530,11 @@ func TestCheckFileAbsent_Pass(t *testing.T) {
 }
 
 // TestCheckFileAbsent_Fail verifies that file_absent fails when the
-// negated test exits non-zero (file exists).
+// probe finds the path.
 func TestCheckFileAbsent_Fail(t *testing.T) {
-	ft := &fakeTransport{cmdResult: map[string]api.CommandResult{}}
+	ft := &fakeTransport{cmdResult: map[string]api.CommandResult{
+		fileAbsentCommand("/tmp/gone"): result(0, "present"),
+	}}
 	chk := api.Check{
 		Method: "file_absent",
 		Params: api.Params{"path": "/tmp/gone"},
@@ -779,6 +773,8 @@ func TestCheckServiceState_EnabledDirection(t *testing.T) {
 	for _, c := range cases {
 		ft := &fakeTransport{cmdResult: map[string]api.CommandResult{
 			"systemctl is-enabled 'svc'": result(0, c.status+"\n"),
+			// Every unit directory readable, so systemctl's answer is complete.
+			unitFileCommand("svc"): result(0, "present\nabsent\n"),
 		}}
 		chk := api.Check{Method: "service_state", Params: api.Params{"name": "svc", "enabled": c.want}}
 		passed, _, err := runForTest(context.Background(), ft, chk)
@@ -1008,8 +1004,8 @@ func TestCheckKernelModuleState_DisabledFormsAndNotFound(t *testing.T) {
 		// @spec check-kernel-module-state
 		// @ac AC-01
 		mod := "atm"
-		lsmod := "lsmod 2>/dev/null | grep -qw '" + mod + "'" // exit!=0 => not loaded
-		depends := "modprobe -n --show-depends '" + mod + "' 2>&1"
+		lsmod := procModulesCommand // the loaded-module read
+		depends := modprobeDependsCommand(mod)
 		chk := api.Check{Method: "kernel_module_state", Params: api.Params{"name": mod, "state": "disabled"}}
 
 		// Exit statuses are kmod's: 0 for a dependency listing, 1 when the module
@@ -1028,7 +1024,7 @@ func TestCheckKernelModuleState_DisabledFormsAndNotFound(t *testing.T) {
 		for _, c := range cases {
 			t.Run(c.name, func(t *testing.T) {
 				ft := &fakeTransport{cmdResult: map[string]api.CommandResult{
-					lsmod:   result(1, ""), // not currently loaded
+					lsmod:   result(0, ""), // not currently loaded
 					depends: result(c.exit, c.stdout),
 				}}
 				passed, detail, err := runForTest(context.Background(), ft, chk)
@@ -1044,7 +1040,7 @@ func TestCheckKernelModuleState_DisabledFormsAndNotFound(t *testing.T) {
 		// A loaded module always fails regardless of modprobe output.
 		t.Run("loaded", func(t *testing.T) {
 			ft := &fakeTransport{cmdResult: map[string]api.CommandResult{
-				lsmod:   result(0, mod), // currently loaded
+				lsmod:   result(0, mod+" 16384 0 - Live 0x0"), // currently loaded
 				depends: result(0, "install /bin/false"),
 			}}
 			if passed, _, _ := runForTest(context.Background(), ft, chk); passed {
@@ -1069,8 +1065,8 @@ func TestCheckKernelModuleState_ModprobeMissingIsAnError(t *testing.T) {
 		// @spec check-kernel-module-state
 		// @ac AC-02
 		mod := "atm"
-		lsmod := "lsmod 2>/dev/null | grep -qw '" + mod + "'"
-		depends := "modprobe -n --show-depends '" + mod + "' 2>&1"
+		lsmod := procModulesCommand
+		depends := modprobeDependsCommand(mod)
 		chk := api.Check{Method: "kernel_module_state", Params: api.Params{"name": mod, "state": "disabled"}}
 
 		cases := []struct {
@@ -1086,7 +1082,7 @@ func TestCheckKernelModuleState_ModprobeMissingIsAnError(t *testing.T) {
 		for _, c := range cases {
 			t.Run(c.name, func(t *testing.T) {
 				ft := &fakeTransport{cmdResult: map[string]api.CommandResult{
-					lsmod:   result(1, ""),
+					lsmod:   result(0, ""),
 					depends: result(c.exit, c.stdout),
 				}}
 				passed, detail, err := runForTest(context.Background(), ft, chk)
@@ -1106,7 +1102,7 @@ func TestCheckKernelModuleState_ModprobeMissingIsAnError(t *testing.T) {
 		// the module is absent, so a zero exit with that text is not that case.
 		t.Run("not-found-text-with-zero-exit", func(t *testing.T) {
 			ft := &fakeTransport{cmdResult: map[string]api.CommandResult{
-				lsmod:   result(1, ""),
+				lsmod:   result(0, ""),
 				depends: result(0, "modprobe: FATAL: Module atm not found in directory /lib/modules/x"),
 			}}
 			if passed, detail, _ := runForTest(context.Background(), ft, chk); passed {
@@ -1123,7 +1119,7 @@ func TestCheckKernelModuleState_ModprobeMissingIsAnError(t *testing.T) {
 		} {
 			t.Run("foreign-not-found-line", func(t *testing.T) {
 				ft := &fakeTransport{cmdResult: map[string]api.CommandResult{
-					lsmod:   result(1, ""),
+					lsmod:   result(0, ""),
 					depends: result(1, out),
 				}}
 				if passed, detail, _ := runForTest(context.Background(), ft, chk); passed {
@@ -1199,44 +1195,39 @@ func TestAuditMatch_NoPrefixPathFalseMatch(t *testing.T) {
 	}
 }
 
-// TestCheckAuditRuleExists_UnreadableRulesetIsNotAssessable locks the
-// distinction between "the rule is not loaded" and "we could not look".
+// TestCheckAuditRuleExists_UnreadableRuleset locks the distinction between
+// "the rule is not loaded", "we could not look" and "nothing could load it".
 //
 // On RHEL 10 auditctl moved out of the `audit` package into `audit-rules`,
-// which a stock install does not pull in. The command is then missing, stdout
-// is empty, and every audit rule on the host reported non-compliant for a
-// reason that had nothing to do with its audit configuration. `rpm -q audit`
-// still reports the package present, so the host does not make the cause
-// obvious either.
-//
-// Reporting FAIL there states something the check never measured. It must
-// report not-assessable, which the scan surfaces as skipped.
-func TestCheckAuditRuleExists_UnreadableRulesetIsNotAssessable(t *testing.T) {
+// which a stock install does not pull in. With auditctl absent, no audit rule
+// is loaded: contract C-03 lists audit_rule_exists as the one method where an
+// absent reporting program is FAIL. With auditctl installed and its listing
+// failing, the read failed: ERROR. Neither is not assessable.
+func TestCheckAuditRuleExists_UnreadableRuleset(t *testing.T) {
 	chk := api.Check{Method: "audit_rule_exists", Params: api.Params{
 		"rule": "-w /etc/passwd -p wa -k identity",
 	}}
 
-	// auditctl absent: the shell reports 127 and says why on stderr.
+	// auditctl absent: the shell reports 127, and the probe finds no auditctl.
 	missing := &fakeTransport{cmdResult: map[string]api.CommandResult{
-		"auditctl -l": {ExitCode: 127, Stderr: "sh: auditctl: command not found"},
+		"auditctl -l":          {ExitCode: 127, Stderr: "sh: auditctl: command not found"},
+		auditctlPresentCommand: result(1, ""),
 	}}
-	passed, _, err := runForTest(context.Background(), missing, chk)
-	if !errors.Is(err, ErrNotAssessable) {
-		t.Fatalf("auditctl missing must be not-assessable, got passed=%v err=%v", passed, err)
+	passed, detail, err := runForTest(context.Background(), missing, chk)
+	if err != nil || passed {
+		t.Fatalf("auditctl missing must FAIL (C-03), got passed=%v err=%v", passed, err)
 	}
-	if passed {
-		t.Error("a check that could not read the ruleset must not report passed")
-	}
-	if !strings.Contains(err.Error(), "audit-rules") {
-		t.Errorf("the reason should name the package that provides auditctl; got %v", err)
+	if !strings.Contains(detail, "audit-rules") {
+		t.Errorf("the detail should name the package that provides auditctl; got %q", detail)
 	}
 
-	// Any other non-zero exit is equally unreadable, even with no stderr.
+	// auditctl installed, listing fails, even with no stderr: ERROR.
 	silent := &fakeTransport{cmdResult: map[string]api.CommandResult{
-		"auditctl -l": {ExitCode: 1},
+		"auditctl -l":          {ExitCode: 1},
+		auditctlPresentCommand: result(0, ""),
 	}}
-	if _, _, err := runForTest(context.Background(), silent, chk); !errors.Is(err, ErrNotAssessable) {
-		t.Errorf("non-zero exit must be not-assessable; got %v", err)
+	if _, _, err := runForTest(context.Background(), silent, chk); err == nil || errors.Is(err, ErrNotAssessable) {
+		t.Errorf("a failed listing must be an error, not a verdict or a skip; got %v", err)
 	}
 
 	// Contrast: a readable but EMPTY ruleset is a real verdict, not a skip.

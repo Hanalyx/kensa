@@ -82,6 +82,10 @@ func Run(ctx context.Context, transport api.Transport, chk api.Check) (Result, e
 // dispatch routes a single check to its method implementation. The check
 // functions are unchanged; they each return (passed, detail, error).
 func dispatch(ctx context.Context, transport api.Transport, chk api.Check) (bool, string, error) {
+	// An invalid definition is ERROR before any command is sent.
+	if problems := DefinitionProblems(chk.Method, chk.Params); len(problems) > 0 {
+		return false, "", definitionError(chk.Method, problems)
+	}
 	switch chk.Method {
 	case "config_value":
 		return checkConfigValue(ctx, transport, chk.Params)
@@ -302,29 +306,64 @@ func checkPackageInstalled(ctx context.Context, transport api.Transport, params 
 	return true, fmt.Sprintf("package_installed: %s is installed", name), nil
 }
 
-// checkPackageAbsent checks whether a package is absent from both rpm
-// and dpkg databases. Params: name.
+// checkPackageAbsent checks that a package is installed in neither the rpm
+// nor the dpkg database. Params: name.
+//
+// A database answers only when it lists its own package (rpm or dpkg); one
+// that does not, on a host that keeps its packages in the other family, is
+// left out. The package is absent when at least one database answered and
+// none lists it. A query that failed, or a host where no database answered,
+// is an error: "not installed" from a database that could not be read is not
+// an answer (check-outcome-contract C-01).
 func checkPackageAbsent(ctx context.Context, transport api.Transport, params api.Params) (bool, string, error) {
 	name, err := stringParam(params, "name")
 	if err != nil {
 		return false, "", err
 	}
-	// A package is absent only when it appears in neither rpm nor dpkg.
-	// On RHEL, dpkg is absent so the second clause is always false — rpm
-	// result is authoritative. On Ubuntu, rpm is absent or returns
-	// nonzero for all packages, so dpkg is authoritative.
-	cmd := fmt.Sprintf(
-		`! rpm -q %[1]s >/dev/null 2>&1 && ! (command -v dpkg >/dev/null 2>&1 && dpkg -l %[1]s 2>/dev/null | grep -q '^ii')`,
-		shellQuote(name),
-	)
-	res, err := transport.Run(ctx, cmd)
-	if err != nil {
-		return false, "", fmt.Errorf("check package_absent: transport error: %w", err)
+	return packageAbsence(ctx, transport, "package_absent", name, true)
+}
+
+// packageAbsence runs the dpkg query, and the rpm query when withRPM, and
+// decides as checkPackageAbsent describes.
+func packageAbsence(ctx context.Context, transport api.Transport, method, name string, withRPM bool) (bool, string, error) {
+	type reader struct {
+		tool  string
+		cmd   string
+		parse func(string, *api.CommandResult) (pkgFamily, error)
 	}
-	if res.ExitCode != 0 {
-		return false, fmt.Sprintf("package_absent: %s is installed but should be absent", name), nil
+	var readers []reader
+	if withRPM {
+		readers = append(readers, reader{"rpm", rpmAbsenceCommand(name), parseRPMAbsence})
 	}
-	return true, fmt.Sprintf("package_absent: %s is not installed", name), nil
+	readers = append(readers, reader{"dpkg", dpkgAbsenceCommand(name), parseDpkgAbsence})
+	var errs []string
+	var answered, installedIn []string
+	for _, r := range readers {
+		res, err := transport.Run(ctx, r.cmd)
+		if err != nil {
+			return false, "", fmt.Errorf("check %s: transport error: %w", method, err)
+		}
+		fam, err := r.parse(name, res)
+		switch {
+		case err != nil:
+			errs = append(errs, err.Error())
+		case fam == famInstalled:
+			answered = append(answered, r.tool)
+			installedIn = append(installedIn, r.tool)
+		case fam == famAbsent:
+			answered = append(answered, r.tool)
+		}
+	}
+	if len(errs) > 0 {
+		return false, "", fmt.Errorf("check %s: cannot read the package database for %s: %s", method, name, strings.Join(errs, "; "))
+	}
+	if len(answered) == 0 {
+		return false, "", fmt.Errorf("check %s: no package database on the host answered for %s", method, name)
+	}
+	if len(installedIn) > 0 {
+		return false, fmt.Sprintf("%s: %s is installed but should be absent (%s)", method, name, strings.Join(installedIn, ", ")), nil
+	}
+	return true, fmt.Sprintf("%s: %s is not installed (%s)", method, name, strings.Join(answered, ", ")), nil
 }
 
 // checkDpkgInstalled checks whether a dpkg package is installed.
@@ -346,22 +385,14 @@ func checkDpkgInstalled(ctx context.Context, transport api.Transport, params api
 	return true, fmt.Sprintf("dpkg_installed: %s is installed", name), nil
 }
 
-// checkDpkgAbsent checks whether a dpkg package is NOT installed.
-// Params: name.
+// checkDpkgAbsent checks that a package is not installed in the dpkg
+// database, which must answer for it. Params: name.
 func checkDpkgAbsent(ctx context.Context, transport api.Transport, params api.Params) (bool, string, error) {
 	name, err := stringParam(params, "name")
 	if err != nil {
 		return false, "", err
 	}
-	cmd := fmt.Sprintf("dpkg -l %s 2>/dev/null | grep -q '^ii'", shellQuote(name))
-	res, err := transport.Run(ctx, cmd)
-	if err != nil {
-		return false, "", fmt.Errorf("check dpkg_absent: transport error: %w", err)
-	}
-	if res.ExitCode == 0 {
-		return false, fmt.Sprintf("dpkg_absent: %s is installed but should be absent", name), nil
-	}
-	return true, fmt.Sprintf("dpkg_absent: %s is not installed", name), nil
+	return packageAbsence(ctx, transport, "dpkg_absent", name, false)
 }
 
 // checkApparmorState checks whether AppArmor is loaded and enforcing.
@@ -406,20 +437,32 @@ func checkFileExists(ctx context.Context, transport api.Transport, params api.Pa
 	return true, fmt.Sprintf("file_exists: %s exists", path), nil
 }
 
-// checkFileAbsent checks whether a path does NOT exist on the remote
-// host. Params: path.
+// checkFileAbsent checks that a path does not exist on the remote host.
+// Params: path.
+//
+// `[ ! -e PATH ]` is also true when a directory above PATH cannot be
+// searched or PATH's attributes cannot be read, so the check passes only on
+// kensa_absent's proof that the path is missing (a listing that could be
+// read and does not hold it), and a path it cannot prove either way is an
+// error (check-outcome-contract C-01).
 func checkFileAbsent(ctx context.Context, transport api.Transport, params api.Params) (bool, string, error) {
 	path, err := stringParam(params, "path")
 	if err != nil {
 		return false, "", err
 	}
-	cmd := fmt.Sprintf("[ ! -e %s ]", shellQuote(path))
-	res, err := transport.Run(ctx, cmd)
+	res, err := transport.Run(ctx, fileAbsentCommand(path))
 	if err != nil {
 		return false, "", fmt.Errorf("check file_absent: transport error: %w", err)
 	}
-	if res.ExitCode != 0 {
+	answers, err := parsePathAnswers(res, 1)
+	if err != nil {
+		return false, "", fmt.Errorf("check file_absent: cannot tell whether %s exists: %w", path, err)
+	}
+	switch answers[0] {
+	case pathPresent:
 		return false, fmt.Sprintf("file_absent: %s exists but should be absent", path), nil
+	case pathDenied:
+		return false, "", fmt.Errorf("check file_absent: the scan identity cannot read or search the directory that would hold %s, so it cannot tell whether the path exists", path)
 	}
 	return true, fmt.Sprintf("file_absent: %s is absent", path), nil
 }
@@ -697,15 +740,23 @@ func checkFileContent(ctx context.Context, transport api.Transport, params api.P
 }
 
 // checkServiceState checks a service's enabled and/or active state.
-// Params: name, enabled (bool, optional), active (bool, optional).
-// All specified conditions must pass (AND semantics).
+// Params: name, enabled (bool, optional), active (bool, optional); at least
+// one of the two. All specified conditions must pass (AND semantics).
+//
+// Both conditions are read before either decides, so a read that failed
+// gives ERROR even when the other condition fails (check-outcome-contract
+// C-01). A "must not be enabled" or "must not be active" condition passes
+// only on an answer: a state word systemctl documents, or, for enabled, proof
+// that the unit has no unit file. Before, any systemctl that did not answer
+// (not installed, no running systemd) passed both. The "must be" directions
+// keep their behavior: a missing answer fails them.
 func checkServiceState(ctx context.Context, transport api.Transport, params api.Params) (bool, string, error) {
 	name, err := stringParam(params, "name")
 	if err != nil {
 		return false, "", err
 	}
 
-	var details []string
+	var details, fails []string
 
 	if wantEnabled, ok := params["enabled"]; ok {
 		want, _ := wantEnabled.(bool)
@@ -715,21 +766,36 @@ func checkServiceState(ctx context.Context, transport api.Transport, params api.
 			return false, "", fmt.Errorf("check service_state: transport error: %w", err)
 		}
 		out := strings.TrimSpace(res.Stdout)
+		// "Must not be enabled" passes only on an answer that covers every
+		// unit directory. No state, or "not-found", also needs proof that
+		// no directory holds the unit's file (unitFilesReadable).
+		if !want && !serviceExplicitlyEnabled(out) {
+			noState := !isEnabledStates[out] || out == "not-found"
+			if noState && (res.ExitCode == 0 || res.ExitCode == 126 || res.ExitCode == 127 || (out != "" && out != "not-found")) {
+				return false, "", fmt.Errorf("check service_state: cannot read whether %s is enabled: systemctl is-enabled exited %d with no unit state: %s",
+					name, res.ExitCode, brief(res.Stdout, res.Stderr))
+			}
+			if err := unitFilesReadable(ctx, transport, name, noState); err != nil {
+				return false, "", fmt.Errorf("check service_state: cannot read whether %s is enabled: %w", name, err)
+			}
+			if noState {
+				out = "not-found"
+			}
+		}
 		// want=enabled is satisfied by static/generated units (on-by-design, no
 		// [Install]); indirect/alias are NOT (the queried unit isn't itself
 		// enabled). want=disabled fails only on units enabled via an [Install]
 		// section. See serviceCountsAsEnabled / serviceExplicitlyEnabled.
-		if want && !serviceCountsAsEnabled(out) {
-			return false, fmt.Sprintf("service_state: %s is not enabled (status: %q)", name, out), nil
+		switch {
+		case want && !serviceCountsAsEnabled(out):
+			fails = append(fails, fmt.Sprintf("service_state: %s is not enabled (status: %q)", name, out))
+		case !want && serviceExplicitlyEnabled(out):
+			fails = append(fails, fmt.Sprintf("service_state: %s is enabled but should not be (status: %q)", name, out))
+		case want:
+			details = append(details, name+" enabled")
+		default:
+			details = append(details, name+" not enabled")
 		}
-		if !want && serviceExplicitlyEnabled(out) {
-			return false, fmt.Sprintf("service_state: %s is enabled but should not be (status: %q)", name, out), nil
-		}
-		enabled := "enabled"
-		if !want {
-			enabled = "not enabled"
-		}
-		details = append(details, fmt.Sprintf("%s %s", name, enabled))
 	}
 
 	if wantActive, ok := params["active"]; ok {
@@ -739,22 +805,51 @@ func checkServiceState(ctx context.Context, transport api.Transport, params api.
 		if err != nil {
 			return false, "", fmt.Errorf("check service_state: transport error: %w", err)
 		}
+		out := strings.TrimSpace(res.Stdout)
+		if !want && !isActiveStates[out] {
+			return false, "", fmt.Errorf("check service_state: cannot read whether %s is active: systemctl is-active exited %d with no unit state: %s",
+				name, res.ExitCode, brief(res.Stdout, res.Stderr))
+		}
 		isActive := res.ExitCode == 0
-		if want && !isActive {
-			out := strings.TrimSpace(res.Stdout)
-			return false, fmt.Sprintf("service_state: %s is not active (status: %q)", name, out), nil
+		switch {
+		case want && !isActive:
+			fails = append(fails, fmt.Sprintf("service_state: %s is not active (status: %q)", name, out))
+		case !want && isActive:
+			fails = append(fails, fmt.Sprintf("service_state: %s is active but should not be", name))
+		case want:
+			details = append(details, "active")
+		default:
+			details = append(details, "not active")
 		}
-		if !want && isActive {
-			return false, fmt.Sprintf("service_state: %s is active but should not be", name), nil
-		}
-		active := "active"
-		if !want {
-			active = "not active"
-		}
-		details = append(details, active)
 	}
 
+	if len(fails) > 0 {
+		return false, strings.Join(fails, "; "), nil
+	}
 	return true, fmt.Sprintf("service_state: %s %s", name, strings.Join(details, ", ")), nil
+}
+
+// unitFilesReadable returns nil when the scan identity can read every unit
+// directory, so systemctl's answer covers all of them. When needAbsent, it
+// also requires that no directory holds the unit's file: systemd before 254
+// answers is-enabled for a unit with no file with nothing on stdout and
+// exit 1, the same as for a read that failed, and later versions print
+// "not-found" also for a file they could not reach, so the absence is
+// proved from the directories.
+func unitFilesReadable(ctx context.Context, transport api.Transport, name string, needAbsent bool) error {
+	answers, err := readUnitFiles(ctx, transport, name)
+	if err != nil {
+		return err
+	}
+	for _, a := range answers {
+		switch {
+		case a == pathDenied:
+			return fmt.Errorf("the scan identity cannot read every unit directory, so systemctl's answer may leave out what it could not see")
+		case a == pathPresent && needAbsent:
+			return fmt.Errorf("systemctl gave no state for a unit whose file exists")
+		}
+	}
+	return nil
 }
 
 // checkAuditRuleExists verifies that an audit rule is present in the
@@ -804,36 +899,36 @@ func checkAuditRuleExists(ctx context.Context, transport api.Transport, params a
 		return false, "", fmt.Errorf("check audit_rule_exists: transport error: %w", err)
 	}
 	// A non-zero exit means the loaded ruleset could not be READ, which is not
-	// the same as the rule being absent. Reporting "rule line not loaded" here
-	// would state something the check never measured.
+	// the same as the rule being absent. What it is depends on whether
+	// auditctl is installed, which a probe decides, not the error text
+	// (check-outcome-contract C-02):
 	//
-	// The case that forced this: on RHEL 10 `auditctl` moved out of the `audit`
-	// package into `audit-rules`, which a stock install does not pull in. The
-	// command is then missing, stdout is empty, and every audit rule on the
-	// host reported non-compliant for a reason that had nothing to do with its
-	// audit configuration. `rpm -q audit` still says the package is present,
-	// so the cause is not obvious from the host either.
+	//   - auditctl is installed: the read failed or was denied. ERROR.
+	//   - auditctl is not installed: no audit rule is loaded, because
+	//     auditctl is what loads them. Contract C-03 lists audit_rule_exists
+	//     as the one method where an absent reporting program is FAIL.
+	//
+	// The case that forced the distinction: on RHEL 10 `auditctl` moved out of
+	// the `audit` package into `audit-rules`, which a stock install does not
+	// pull in. This used to be a skip (not assessable), which hid an audit
+	// configuration with no rules loaded.
 	if !res.OK() {
-		detail := strings.TrimSpace(res.Stderr)
-		if detail == "" {
-			detail = fmt.Sprintf("auditctl -l exited %d with no message", res.ExitCode)
+		probe, err := transport.Run(ctx, auditctlPresentCommand)
+		if err != nil {
+			return false, "", fmt.Errorf("check audit_rule_exists: transport error: %w", err)
 		}
-		return false, "", notAssessableFor(api.SkipEvidenceUnavailable, fmt.Errorf(
-			"%w: cannot read the loaded audit ruleset (%s); on RHEL 10 auditctl "+
-				"ships in the 'audit-rules' package, which a stock install omits",
-			ErrNotAssessable, detail))
+		if probe.ExitCode == 0 {
+			return false, "", fmt.Errorf("check audit_rule_exists: cannot read the loaded audit ruleset: auditctl -l exited %d: %s",
+				res.ExitCode, brief(res.Stdout, res.Stderr))
+		}
+		return false, "audit_rule_exists: auditctl is not installed, so no audit rule is loaded; " +
+			"on RHEL 10 auditctl ships in the 'audit-rules' package, which a stock install omits", nil
 	}
 	loaded := strings.Split(res.Stdout, "\n")
 
 	// A rule may carry several lines — e.g. a syscall control's b32 + b64
 	// variants, or EPERM + EACCES pairs. Every line must be present.
-	var reqs []string
-	for _, line := range strings.Split(rule, "\n") {
-		line = strings.TrimSpace(line)
-		if line != "" && !strings.HasPrefix(line, "#") {
-			reqs = append(reqs, line)
-		}
-	}
+	reqs := auditRequirementLines(rule)
 	target, err := readAuditCoverageTarget(ctx, transport, append(append([]string{}, reqs...), loaded...))
 	if err != nil {
 		return false, "", fmt.Errorf("check audit_rule_exists: read the host facts audit rules depend on: %w", err)
@@ -1335,8 +1430,19 @@ func checkMountOption(ctx context.Context, transport api.Transport, params api.P
 // blacklisted. Params: name, state ("disabled" or "blacklisted").
 //
 // "disabled" means modprobe would refuse to load it (install /bin/true or
-// similar in modprobe.d). "blacklisted" means it appears in a blacklist
-// directive. Both states imply the module is not currently loaded.
+// similar in modprobe.d). "blacklisted" means the effective modprobe
+// configuration holds a blacklist line for it. Both states imply the module
+// is not currently loaded.
+//
+// Both reads run before either decides, so a read that failed gives ERROR
+// even when the module is loaded (check-outcome-contract C-01). The loaded
+// read is /proc/modules, matched by exact name; it replaced
+// `lsmod | grep -qw`, which read a missing lsmod as "not loaded". The
+// blacklist read is `modprobe -c`, the configuration kmod applies, matched by
+// exact name on a "blacklist NAME" line; it replaced a grep of
+// /etc/modprobe.d that took the module name unquoted into the shell, matched
+// commented lines and longer names, and read an unreadable directory as "not
+// blacklisted".
 func checkKernelModuleState(ctx context.Context, transport api.Transport, params api.Params) (bool, string, error) {
 	name, err := stringParam(params, "name")
 	if err != nil {
@@ -1344,62 +1450,92 @@ func checkKernelModuleState(ctx context.Context, transport api.Transport, params
 	}
 	state := optionalStringParam(params, "state", "disabled")
 
-	// Check that the module is not currently loaded.
-	lsmodCmd := fmt.Sprintf("lsmod 2>/dev/null | grep -qw %s", shellQuote(name))
-	res, err := transport.Run(ctx, lsmodCmd)
+	res, err := transport.Run(ctx, procModulesCommand)
 	if err != nil {
 		return false, "", fmt.Errorf("check kernel_module_state: transport error: %w", err)
 	}
-	if res.ExitCode == 0 {
-		return false, fmt.Sprintf("kernel_module_state: module %s is currently loaded", name), nil
-	}
+	loaded, loadErr := parseProcModules(name, res)
 
+	var ok bool
+	var detail string
+	var readErr error
 	switch state {
 	case "blacklisted":
-		cmd := fmt.Sprintf(`grep -rq 'blacklist\s\+%s' /etc/modprobe.d/ 2>/dev/null`, name)
-		res, err := transport.Run(ctx, cmd)
+		res, err := transport.Run(ctx, modprobeConfigCommand())
 		if err != nil {
 			return false, "", fmt.Errorf("check kernel_module_state: transport error: %w", err)
 		}
-		if res.ExitCode != 0 {
-			return false, fmt.Sprintf("kernel_module_state: module %s is not blacklisted in /etc/modprobe.d/", name), nil
+		ok, readErr = parseModprobeBlacklist(name, res)
+		detail = fmt.Sprintf("kernel_module_state: %s is blacklisted and not loaded", name)
+		if !ok {
+			detail = fmt.Sprintf("kernel_module_state: module %s is not blacklisted in the modprobe configuration", name)
 		}
-		return true, fmt.Sprintf("kernel_module_state: %s is blacklisted and not loaded", name), nil
 	default: // "disabled"
-		// A module is effectively "not available" when modprobe would not load
-		// it. `modprobe -n --show-depends <mod>` prints either:
-		//   - `install /bin/true` or `install /bin/false` — an install override
-		//     redirects the load to a no-op (both forms are used by CIS/STIG
-		//     hardening; this check must accept EITHER), or
-		//   - a `modprobe: ... not found` error with a non-zero exit — the module
-		//     is absent from the kernel tree and cannot be loaded at all, which
-		//     satisfies "not available",
-		//   - `insmod /lib/modules/.../<mod>.ko` lines — the module IS loadable.
-		// Match in Go (not a shell `grep`) so both no-op forms and the not-found
-		// case are recognized and the logic is unit-testable.
-		//
-		// The shell reports a missing or unrunnable modprobe as "not found" too
-		// (dash: `sh: 1: modprobe: not found`, bash: `sh: line 1: modprobe:
-		// command not found`), with exit 127 or 126. That says nothing about the
-		// module, so it is a check error, never a verdict.
-		cmd := fmt.Sprintf("modprobe -n --show-depends %s 2>&1", shellQuote(name))
-		res, err := transport.Run(ctx, cmd)
-		if err != nil {
-			return false, "", fmt.Errorf("check kernel_module_state: transport error: %w", err)
+		ok, detail, readErr = modprobeDisabled(ctx, transport, name)
+		if readErr != nil {
+			return false, "", readErr
 		}
-		out := res.Stdout
-		if res.ExitCode == 126 || res.ExitCode == 127 {
-			return false, "", fmt.Errorf("check kernel_module_state: modprobe could not run (exit %d): %s",
-				res.ExitCode, strings.TrimSpace(out))
-		}
-		if strings.Contains(out, "install /bin/true") || strings.Contains(out, "install /bin/false") {
-			return true, fmt.Sprintf("kernel_module_state: %s is disabled (install no-op) and not loaded", name), nil
-		}
-		if res.ExitCode != 0 && modprobeModuleNotFound(out) {
-			return true, fmt.Sprintf("kernel_module_state: %s is not available (module not present) and not loaded", name), nil
-		}
-		return false, fmt.Sprintf("kernel_module_state: module %s is loadable (no install /bin/true|/bin/false override)", name), nil
 	}
+	if loadErr != nil {
+		return false, "", fmt.Errorf("check kernel_module_state: %w", loadErr)
+	}
+	if readErr != nil {
+		return false, "", fmt.Errorf("check kernel_module_state: %w", readErr)
+	}
+	if loaded {
+		return false, fmt.Sprintf("kernel_module_state: module %s is currently loaded", name), nil
+	}
+	return ok, detail, nil
+}
+
+// modprobeDisabled reads whether modprobe would load name.
+func modprobeDisabled(ctx context.Context, transport api.Transport, name string) (bool, string, error) {
+	// A module is effectively "not available" when modprobe would not load
+	// it. `modprobe -n --show-depends <mod>` prints either:
+	//   - `install /bin/true` or `install /bin/false` — an install override
+	//     redirects the load to a no-op (both forms are used by CIS/STIG
+	//     hardening; this check must accept EITHER), or
+	//   - a `modprobe: ... not found` error with a non-zero exit — the module
+	//     is absent from the kernel tree and cannot be loaded at all, which
+	//     satisfies "not available",
+	//   - `insmod /lib/modules/.../<mod>.ko` lines — the module IS loadable.
+	// Match in Go (not a shell `grep`) so both no-op forms and the not-found
+	// case are recognized and the logic is unit-testable.
+	//
+	// The shell reports a missing or unrunnable modprobe as "not found" too
+	// (dash: `sh: 1: modprobe: not found`, bash: `sh: line 1: modprobe:
+	// command not found`), with exit 127 or 126. That says nothing about the
+	// module, so it is a check error, never a verdict.
+	//
+	// The command first checks that every modprobe configuration file is
+	// readable (modprobeConfigProbe): modprobe skips one it cannot read, and
+	// would then report a module disabled there as loadable.
+	// It then checks that the module index for the running kernel is
+	// readable or absent (moduleIndexProbe): modprobe reports a module it
+	// cannot look up in an unreadable index as "not found", which would
+	// otherwise pass as "not available".
+	res, err := transport.Run(ctx, modprobeDependsCommand(name))
+	if err != nil {
+		return false, "", fmt.Errorf("check kernel_module_state: transport error: %w", err)
+	}
+	out := res.Stdout
+	if p, denied := deniedConfig(out); denied && res.ExitCode == 0 {
+		return false, "", fmt.Errorf("check kernel_module_state: the scan identity cannot read %s, which modprobe reads to decide whether it would load the module", p)
+	}
+	if p, missing := missingIndex(out); missing && res.ExitCode == 0 {
+		return false, "", fmt.Errorf("check kernel_module_state: %s has no module index (modules.dep), so modprobe's \"not found\" would not prove the module absent", p)
+	}
+	if res.ExitCode == 126 || res.ExitCode == 127 {
+		return false, "", fmt.Errorf("check kernel_module_state: modprobe could not run (exit %d): %s",
+			res.ExitCode, strings.TrimSpace(out))
+	}
+	if strings.Contains(out, "install /bin/true") || strings.Contains(out, "install /bin/false") {
+		return true, fmt.Sprintf("kernel_module_state: %s is disabled (install no-op) and not loaded", name), nil
+	}
+	if res.ExitCode != 0 && modprobeModuleNotFound(out) {
+		return true, fmt.Sprintf("kernel_module_state: %s is not available (module not present) and not loaded", name), nil
+	}
+	return false, fmt.Sprintf("kernel_module_state: module %s is loadable (no install /bin/true|/bin/false override)", name), nil
 }
 
 // modprobeModuleNotFound reports whether out holds modprobe's own
@@ -1492,6 +1628,9 @@ func checkSelinuxState(ctx context.Context, transport api.Transport, params api.
 	return true, fmt.Sprintf("selinux_state: %s", got), nil
 }
 
+// defaultTarget is one systemd target unit name, as get-default prints it.
+var defaultTarget = regexp.MustCompile(`^[A-Za-z0-9:_.@\\-]+\.target$`)
+
 // checkSystemdTarget checks the default systemd target. Params:
 // expected (exact target name, e.g. "multi-user.target") or
 // not_expected (target that must NOT be the default).
@@ -1512,6 +1651,17 @@ func checkSystemdTarget(ctx context.Context, transport api.Transport, params api
 
 	if notExpected, ok := params["not_expected"]; ok {
 		bad, _ := notExpected.(string)
+		// "Must not be" passes only on an answer: get-default exited 0 and
+		// printed one target name. An empty or failed read used to pass.
+		if res.ExitCode != 0 || !defaultTarget.MatchString(got) {
+			return false, "", fmt.Errorf("check systemd_target: cannot read the default target: systemctl get-default exited %d and printed %q",
+				res.ExitCode, brief(got))
+		}
+		// get-default reads default.target from the unit directories and
+		// skips one it cannot read, falling back to the vendor default.
+		if err := unitFilesReadable(ctx, transport, "default.target", false); err != nil {
+			return false, "", fmt.Errorf("check systemd_target: cannot read the default target: %w", err)
+		}
 		if strings.EqualFold(got, bad) {
 			return false, fmt.Sprintf("systemd_target: default is %q (must not be %q)", got, bad), nil
 		}

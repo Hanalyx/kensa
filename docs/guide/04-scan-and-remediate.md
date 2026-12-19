@@ -344,7 +344,7 @@ scan:
 | `pass` | The host satisfies the rule. |
 | `fail` | The host does not satisfy the rule. |
 | `skipped` | The rule has no verdict on this host, and nothing went wrong. The skip reason says why (below). |
-| `error` | The check could not be completed (a command failed, the host was unreachable mid-scan, a capability could not be probed). |
+| `error` | The check could not be completed (a command failed, a read of the host failed or was denied, the host was unreachable mid-scan, a capability could not be probed). |
 
 On `remediate` the same four outcomes have the meanings in
 [Outcomes after `remediate`](#outcomes-after-remediate).
@@ -358,7 +358,7 @@ evidence output). The key is left out when there is no reason:
 | `platform_not_applicable` | The rule's platforms do not include this host's OS (see [Platform gating](#platform-gating)). The rule is out of scope for this host. |
 | `implementation_unavailable` | No implementation of the rule could be selected for this host. |
 | `configuration_required` | The check needs a value only you can declare, such as the members of an authorized set. Declare it and the rule gets a verdict. |
-| `evidence_unavailable` | The host cannot be read for the fact the check needs, for example the loaded audit ruleset when `auditctl` is not installed. |
+| `evidence_unavailable` | The host cannot be read for the fact the check needs. No check gives this reason now: a read that failed or was denied is `error`. An `audit_rule_exists` check that cannot list the loaded audit ruleset reports `error` when `auditctl` is installed, and `fail` when it is not. |
 | `ambiguous_evidence` | The host holds something that may already satisfy the rule, and the check cannot prove it either way. |
 
 Only `platform_not_applicable` means the rule is out of scope. Every
@@ -576,13 +576,16 @@ A scan that completes but finds failing rules still exits `0`; the
 failures are in the result, not the exit status. Read the result
 document (or the rows) for the compliance verdict.
 
-`remediate` is the same, with one exception. When a rule is refused
-because the host still has deadman work retained from an earlier
-transaction, or another transaction there is unfinished, `remediate`
-prints each refused rule to stderr, with the retained timers or the
-unfinished transaction and the command that finishes it, and exits `1`
-("could not proceed"). The result document on stdout is still complete
-and valid in every output format. A host holds one unfinished transaction
+`remediate` exits `0` when every rule passed, was fixed, or failed with
+the host left unchanged. It exits `1` in two cases. The first is a rule
+whose rollback failed, or whose restore Kensa could not confirm; each
+such rule is named on stderr, and the host may differ from its state
+before the run. The second is a rule refused because the host still has
+deadman work retained from an earlier transaction, or another
+transaction there is unfinished: `remediate` prints each refused rule to
+stderr, with the retained timers or the unfinished transaction and the
+command that finishes it ("could not proceed"). When a result document
+is printed, it is complete and valid in every output format. A host holds one unfinished transaction
 at a time, apart from a gate clearance on a replacement machine: after an interruption, or a run or recovery whose own rollback
 left a step to restore, run the command the refusal names, then
 remediate again. See

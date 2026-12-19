@@ -183,8 +183,9 @@ func TestAuditIdentity_HostFactsAndGate(t *testing.T) {
 
 // A requirement the listing cannot decide is ErrAmbiguousEvidence, which is
 // also ErrNotAssessable, with a detail that names the watch case and says
-// coverage is not proven. An unreadable ruleset is not assessable but not
-// ambiguous: nothing was read, so remediate keeps its usual behavior there.
+// coverage is not proven. An unreadable ruleset is an error, neither not
+// assessable nor ambiguous: nothing was read, so remediate keeps its usual
+// behavior there.
 //
 // @spec check-audit-rule-match
 // @ac AC-18
@@ -205,11 +206,12 @@ func TestAuditIdentity_AmbiguousListingIsSkipped(t *testing.T) {
 		if strings.Contains(err.Error(), "agent") {
 			t.Errorf("detail claims an agent path that does not exist: %v", err)
 		}
-		missing := &fakeTransport{cmdResult: map[string]api.CommandResult{
-			"auditctl -l": {ExitCode: 127, Stderr: "sh: auditctl: command not found"}}}
-		_, err = Run(context.Background(), missing, chk)
-		if !errors.Is(err, ErrNotAssessable) || errors.Is(err, ErrAmbiguousEvidence) {
-			t.Errorf("unreadable ruleset: %v, want not assessable and not ambiguous", err)
+		unreadable := &fakeTransport{cmdResult: map[string]api.CommandResult{
+			"auditctl -l":          {ExitCode: 1, Stderr: "Error sending rule list data request (Operation not permitted)"},
+			auditctlPresentCommand: result(0, "")}}
+		_, err = Run(context.Background(), unreadable, chk)
+		if err == nil || errors.Is(err, ErrNotAssessable) || errors.Is(err, ErrAmbiguousEvidence) {
+			t.Errorf("unreadable ruleset: %v, want an error that is neither not assessable nor ambiguous", err)
 		}
 		// A requirement with no candidate at all fails, not ambiguous.
 		res, err := Run(context.Background(), &fakeTransport{cmdResult: map[string]api.CommandResult{

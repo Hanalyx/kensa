@@ -1,6 +1,6 @@
 spec:
     id: scan-compliance-outcome
-    version: 0.6.0
+    version: 0.7.0
     status: draft
     tier: 2
 
@@ -148,9 +148,9 @@ spec:
               is what an API reader of RemediationResult sees; only the
               Skipped progress update and the CLI row say skipped. AlreadyCompliant stays false, because
               compliance was not shown. Scan reports such a rule
-              ComplianceSkipped, as for any ErrNotAssessable. Other
-              not-assessable pre-checks, such as an unreadable ruleset, keep
-              their behavior.
+              ComplianceSkipped, as for any ErrNotAssessable. A pre-check
+              that returns another error, such as an unreadable ruleset,
+              keeps its behavior and reaches the engine.
           type: technical
           enforcement: error
         - id: C-09
@@ -178,10 +178,12 @@ spec:
               the platform gate gives platform_not_applicable; a rule with
               no applicable implementation (ErrNoImplementation) gives
               implementation_unavailable; a set_compare with no declared
-              members gives configuration_required; an audit check that
-              cannot read the loaded ruleset gives evidence_unavailable; a
+              members gives configuration_required; a
               check that reports ErrAmbiguousEvidence gives
-              ambiguous_evidence. A command check that exits its
+              ambiguous_evidence. No check gives evidence_unavailable: an
+              audit check that cannot read the loaded ruleset is an error,
+              or a fail when auditctl is not installed
+              (check-outcome-contract C-01 and C-03). A command check that exits its
               not_assessable_exit gives SkipUnspecified, because one exit
               code can stand for different causes in one script (a value
               the operator has not declared, or a host that cannot be read).
@@ -267,7 +269,7 @@ spec:
           references_constraints: [C-01]
           priority: high
         - id: AC-10
-          description: An audit watch rule whose pre-check is ambiguous, on a host that loads the same watch under the rule's own key and on one that loads it under another key, never reaches the engine (zero Run invocations), records StatusErrored with HostUnchanged true, no CommittedAt and AlreadyCompliant false, and emits a Skipped progress update. An unreadable ruleset still reaches the engine.
+          description: An audit watch rule whose pre-check is ambiguous, on a host that loads the same watch under the rule's own key and on one that loads it under another key, never reaches the engine (zero Run invocations), records StatusErrored with HostUnchanged true, no CommittedAt and AlreadyCompliant false, and emits a Skipped progress update. An unreadable ruleset, a check error, still reaches the engine.
           references_constraints: [C-08]
           priority: critical
         - id: AC-11
@@ -279,7 +281,7 @@ spec:
           references_constraints: [C-10, C-11]
           priority: critical
         - id: AC-13
-          description: A set_compare check with no declared members scans as ComplianceSkipped with configuration_required; a command check that exits its not_assessable_exit scans as skipped with an empty SkipReason, both when its output says a value is undeclared and when it says the host could not be read (the stock flaw-remediation-window rule's dnf-failure output); an audit_rule_exists check whose auditctl -l fails scans as skipped with evidence_unavailable; an ambiguous audit check scans as skipped with ambiguous_evidence. Each Detail is byte-identical to the check's error text.
+          description: A set_compare check with no declared members scans as ComplianceSkipped with configuration_required; a command check that exits its not_assessable_exit scans as skipped with an empty SkipReason, both when its output says a value is undeclared and when it says the host could not be read (the stock flaw-remediation-window rule's dnf-failure output); an audit_rule_exists check whose auditctl -l fails scans as error, and one on a host without auditctl as fail, both with an empty SkipReason; an ambiguous audit check scans as skipped with ambiguous_evidence. Each Detail is byte-identical to the check's error text.
           references_constraints: [C-10, C-11]
           priority: critical
         - id: AC-14

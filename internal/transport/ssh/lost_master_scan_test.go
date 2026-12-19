@@ -42,7 +42,8 @@ func (e *lostEngine) Connect(context.Context, api.HostConfig) (api.Transport, er
 }
 
 // lostMasterFixture is a real Transport whose stand-in ssh answers as a live
-// master while the socket file exists, and hands every call to the real ssh
+// master while the socket file exists (a disabled, inactive unit whose unit
+// directories are all readable), and hands every call to the real ssh
 // once it is removed; the returned sink removes it after the first rule is
 // checked. The rules after the first pass their check on a nonzero exit (a
 // service that should be disabled and inactive, a package that should be
@@ -68,6 +69,7 @@ sock=; for a do case "$a" in ControlPath=*) sock=${a#ControlPath=};; esac; last=
 if [ -e "$sock" ]; then
   case "$last" in
     *KENSA_OSRELEASE_ABSENT*) echo KENSA_OSRELEASE_ABSENT; exit 0;;
+    *"systemd-analyze unit-paths"*) echo present; exit 0;;
     *is-enabled*) echo disabled; exit 1;;
     *is-active*) echo inactive; exit 3;;
   esac

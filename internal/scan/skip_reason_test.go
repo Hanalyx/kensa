@@ -112,7 +112,10 @@ func TestScan_SkipReasonOfTheScanSkips(t *testing.T) {
 }
 
 // Each not-assessable check carries the reason its producer gives, and its
-// Detail is the check's error text, byte for byte.
+// Detail is the check's error text, byte for byte. An audit check whose
+// ruleset cannot be read is not one of them: it is an error when auditctl is
+// installed and a fail when it is not (check-outcome-contract C-01, C-03),
+// and either carries an empty SkipReason.
 //
 // @spec scan-compliance-outcome
 // @ac AC-13
@@ -136,9 +139,6 @@ func TestScan_SkipReasonOfNotAssessableChecks(t *testing.T) {
 			{"not_assessable_exit, host unreadable", oneCheckRule("r-advisory", advisoryCheck), "", api.SkipUnspecified,
 				"check: not assessable on this host: could not read security advisory metadata, so the age of any uncorrected\n" +
 					"flaw is unknown. Check repository access on this host."},
-			{"auditctl unreadable", oneCheckRule("r-audit", auditCheck), "", api.SkipEvidenceUnavailable,
-				"check: not assessable on this host: cannot read the loaded audit ruleset (auditctl: command not found); " +
-					"on RHEL 10 auditctl ships in the 'audit-rules' package, which a stock install omits"},
 			{"ambiguous", oneCheckRule("r-ambiguous", auditCheck), "-w /etc/passwd -p wa -k identity", api.SkipAmbiguousEvidence, ""},
 		}
 		for _, tc := range cases {
@@ -159,8 +159,31 @@ func TestScan_SkipReasonOfNotAssessableChecks(t *testing.T) {
 				}
 			})
 		}
+		for _, tc := range []struct {
+			name      string
+			installed int // the auditctl probe's exit status
+			status    api.ComplianceStatus
+		}{
+			{"auditctl installed, listing fails", 0, api.ComplianceError},
+			{"auditctl not installed", 1, api.ComplianceFail},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				tp := skipTransport("")
+				tp.results[auditctlPresent] = api.CommandResult{ExitCode: tc.installed}
+				res, err := scan.New(nil).Scan(context.Background(), tp, []*api.Rule{oneCheckRule("r-audit", auditCheck)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if o := res.Outcomes[0]; o.Status != tc.status || o.SkipReason != api.SkipUnspecified || (o.Err != nil) != (tc.status == api.ComplianceError) {
+					t.Errorf("got %s/%q err=%v (detail %q), want %s with no reason", o.Status, o.SkipReason, o.Err, o.Detail, tc.status)
+				}
+			})
+		}
 	})
 }
+
+// auditctlPresent is the probe audit_rule_exists sends when auditctl -l fails.
+const auditctlPresent = "command -v auditctl >/dev/null 2>&1 || [ -e /sbin/auditctl ] || [ -e /usr/sbin/auditctl ]"
 
 // A multi check speaks for its children only when they agree.
 //
@@ -179,6 +202,7 @@ func TestScan_SkipReasonOfMultiChecks(t *testing.T) {
 		}{
 			{"agreeing children", multi(emptySetCheck, otherSetCheck), api.ComplianceSkipped, api.SkipConfigurationRequired},
 			{"agreeing, nested", multi(emptySetCheck, multi(otherSetCheck, emptySetCheck)), api.ComplianceSkipped, api.SkipConfigurationRequired},
+			// The audit child is ambiguous: skipTransport gets a listing below.
 			{"disagreeing children", multi(emptySetCheck, auditCheck), api.ComplianceSkipped, api.SkipUnspecified},
 			{"disagreeing, nested", multi(emptySetCheck, multi(otherSetCheck, auditCheck)), api.ComplianceSkipped, api.SkipUnspecified},
 			{"a reason beside an unspecified one", multi(emptySetCheck, thresholdCheck), api.ComplianceSkipped, api.SkipUnspecified},
@@ -186,7 +210,7 @@ func TestScan_SkipReasonOfMultiChecks(t *testing.T) {
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
-				res, err := scan.New(nil).Scan(context.Background(), skipTransport(""), []*api.Rule{oneCheckRule("r-multi", tc.check)})
+				res, err := scan.New(nil).Scan(context.Background(), skipTransport("-w /etc/passwd -p wa -k identity"), []*api.Rule{oneCheckRule("r-multi", tc.check)})
 				if err != nil {
 					t.Fatal(err)
 				}
