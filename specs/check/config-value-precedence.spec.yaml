@@ -1,0 +1,483 @@
+spec:
+    id: check-config-value-precedence
+    version: 0.1.0
+    status: draft
+    tier: 1
+
+    context:
+        system: kensa
+        feature: check-config-value-precedence
+        description: |
+            config_value reads a setting from configuration files and compares
+            it with the expected value. Programs read their files in different
+            ways. libpwquality reads pwquality.conf.d/*.conf first and
+            pwquality.conf last, so the main file overrides every drop-in.
+            Some programs take the last value of a key and others the first.
+            Some match keys without regard to case, and some read keys only
+            inside one section. Before this spec, config_value applied one
+            order to every program: the base file, then its drop-ins, with
+            the last match winning. A value that the program never uses could
+            therefore pass.
+
+            This spec lets a rule declare how its program reads the files.
+            It also makes config_value report ERROR when it can't read a file
+            the value depends on. Before, it reported "key not found", which
+            the scan reports as FAIL.
+
+            The check outcome contract (spec check-outcome-contract) governs
+            the outcome. This spec follows its first-match list: an invalid
+            definition is ERROR (its C-01 row 1); a denied read is ERROR (C-02);
+            a failed read is ERROR (C-03); PASS needs the effective value,
+            read in the program's own precedence (C-05). The contract's rule
+            that a program's built-in default is a source (its C-07) is not
+            in this spec: a key found in no source still gives FAIL.
+
+            Rules that declare none of the new parameters keep today's
+            reading: one file, the first match, keys matched case-sensitively,
+            no sections, and a colon accepted in place of the delimiter.
+
+    objective:
+        summary: |
+            A config_value rule declares its program's read order, whether
+            the first or last match wins, key case, section, inline comments
+            and delimiter. A rule that reads drop-ins must declare its order.
+            Every source is checked before it is read, and a source that
+            can't be read gives ERROR.
+        scope:
+            includes:
+                - The config_value parameters read_order, match, key_case, section, inline_comment and delimiter_alternative
+                - Rejecting an invalid combination at rule load and at scan time
+                - Probing each source for absent, denied and failed reads
+                - The pwquality rules that read pwquality.conf and pwquality.conf.d
+            excludes:
+                - A program's built-in default for a key that no source sets
+                - Module arguments that override a configuration file (pam_pwquality.so arguments)
+                - Value ranges where 0 disables a setting
+                - Programs that merge several drop-in directories, such as systemd
+                - The rule validator requiring every config_value rule to declare match
+
+    constraints:
+        - id: C-01
+          description: |
+              A config_value check may declare these parameters. Each has a
+              closed set of values.
+              - read_order: base_first or dropins_first. It says whether the
+                base file (path) is read before or after the drop-in files.
+                It is required with dropin_dir and not allowed without it.
+              - match: first or last. It says which matching line wins over
+                every source, in read order. It is required with dropin_dir.
+                Without dropin_dir it defaults to first.
+              - key_case: sensitive or insensitive. Default: sensitive.
+              - section: a section name. Only key lines after a "[name]"
+                header in the same file count, until the next header. The
+                name holds no "]" and no line break.
+              - inline_comment: "#". The text from the first "#" on a key
+                line to the end of the line is ignored.
+              - delimiter_alternative: colon, whitespace or none. It says
+                what may separate the key from its value besides the
+                delimiter. colon is today's behavior and the default.
+                whitespace accepts one or more spaces or tabs, as
+                libpwquality does. none accepts the delimiter only.
+              A value outside these sets, read_order without dropin_dir,
+              dropin_dir without read_order or match, or scan_pattern
+              together with dropin_dir makes the definition invalid. The
+              rule validator rejects it at load, and the check reports ERROR
+              at scan time without running a command.
+          type: technical
+          enforcement: error
+          evidence_required: true
+
+        - id: C-02
+          description: |
+              The drop-in directory holds every entry whose name ends in
+              ".conf", hidden names included, as libpwquality's filter_conf
+              selects them. The check reads them in byte order of their
+              names (strcmp). An entry that is not a regular file, such as
+              a subdirectory or a dangling symbolic link, is skipped, as
+              libpwquality skips it. The check reads the drop-in files and
+              the base file in the declared read_order, and selects the
+              first or last matching line over all of them.
+          type: technical
+          enforcement: error
+          evidence_required: true
+
+        - id: C-03
+          description: |
+              Before it reads a source, the check probes it with test(1) in
+              the same command, under LC_ALL=C. It never parses error text.
+              - A source that does not exist, whose nearest existing parent
+                directory the scan can search, is absent. Absent is an
+                answer: the source holds no line.
+              - A source the scan can't read, or one whose parent directory
+                it can't search, is denied. The outcome is ERROR.
+              - A base file or drop-in directory of the wrong type, a grep
+                exit above 1, or output that lacks the end marker or holds
+                an unknown line is a failed read. The outcome is ERROR.
+              - A non-zero exit from the reader command is a failed read.
+                The outcome is ERROR.
+              One denied or failed source gives ERROR even when another
+              source holds a compliant value. This holds even where the
+              program itself skips a source it can't open, as libpwquality
+              skips a drop-in that fails to open: the check can't know a
+              value it couldn't read, so it never judges the rest
+              (check-outcome-contract C-02 and C-03).
+          type: security
+          enforcement: error
+          evidence_required: true
+
+        - id: C-04
+          description: |
+              path, dropin_dir, scan_pattern and the key pattern reach the
+              shell only as single-quoted words. The expected value, the
+              section and the enumerated parameters never reach the shell;
+              Kensa compares them in Go. The key is matched
+              literally: regular expression characters in it are escaped.
+              delimiter is a closed set: "=", " " or ":". Any other value
+              makes the definition invalid (C-01), so no delimiter can change
+              the pattern it is placed in.
+              The reader prints source names into its line protocol. A name
+              holding a newline could forge a marker or a content line. So
+              the reader tests every name on the host, under LC_ALL=C, before
+              it prints it: a name holding a control character (a byte
+              below 0x20, or 0x7f) prints "!C", nothing from that source is
+              read, and the check reports ERROR. Any other name (spaces,
+              glob characters, a leading "-") is read as usual.
+          type: security
+          enforcement: error
+          evidence_required: true
+
+        - id: C-05
+          description: |
+              A rule that declares none of the parameters in C-01 keeps
+              today's selection: the first matching line of one file,
+              case-sensitive keys, no sections, no inline comments, and a
+              colon accepted in place of the delimiter. Only C-03 changes
+              its outcome: an unreadable file gives ERROR instead of FAIL.
+          type: technical
+          enforcement: error
+          evidence_required: true
+
+        - id: C-06
+          description: |
+              The pwquality rules that compare a value read
+              /etc/security/pwquality.conf with
+              dropin_dir /etc/security/pwquality.conf.d, read_order
+              dropins_first, match last, key_case insensitive,
+              inline_comment "#" and delimiter_alternative whitespace. This
+              is libpwquality's precedence (settings.c
+              pwquality_read_config and read_config_file, libpwquality
+              1.4.4 and 1.4.5), confirmed with pwscore on EL8, EL9, EL10,
+              Ubuntu 22.04 and Ubuntu 24.04. Later upstream sources also
+              merge a vendor default .d directory by name. The libraries
+              shipped on those five systems name only
+              /etc/security/pwquality.conf and its .d directory, so this
+              spec does not model a vendor directory. The rules pam-pwquality-maxrepeat,
+              pwquality-maxsequence and pwquality-root-enforce use
+              config_value, so they read in the same order.
+          type: business
+          enforcement: error
+          evidence_required: true
+
+    acceptance_criteria:
+        - id: AC-01
+          description: |
+              Each invalid combination is rejected by the rule validator and
+              reports ERROR at scan time without running a command.
+          references_constraints: [C-01]
+          priority: critical
+          inputs:
+              definitions:
+                  - {dropin_dir: /etc/x.conf.d}
+                  - {dropin_dir: /etc/x.conf.d, read_order: dropins_first}
+                  - {dropin_dir: /etc/x.conf.d, match: last}
+                  - {read_order: base_first}
+                  - {dropin_dir: /etc/x.conf.d, read_order: dropins_first, match: last, scan_pattern: conf}
+                  - {match: final}
+                  - {key_case: upper}
+                  - {inline_comment: ";"}
+                  - {delimiter_alternative: tab}
+                  - {delimiter: "]|.*"}
+                  - {section: "ma]in"}
+          expected_output:
+              validator: one error per definition
+              status: error
+              commands_run: 0
+
+        - id: AC-02
+          description: |
+              With read_order dropins_first and match last, the base file
+              wins over every drop-in, and a later drop-in wins over an
+              earlier one.
+          references_constraints: [C-02, C-06]
+          priority: critical
+          inputs:
+              check: {key: minlen, expected: "14", comparator: ">=", read_order: dropins_first, match: last}
+              cases:
+                  - {base: "minlen = 8", dropins: {50.conf: "minlen = 14"}}
+                  - {base: "minlen = 14", dropins: {50.conf: "minlen = 8"}}
+                  - {base: "", dropins: {10.conf: "minlen = 14", 90.conf: "minlen = 8"}}
+                  - {base: "", dropins: {10.conf: "minlen = 8", 90.conf: "minlen = 14"}}
+                  - {base: "", dropins: {A.conf: "minlen = 14", a.conf: "minlen = 8"}}
+          expected_output:
+              statuses_in_order: [fail, pass, fail, pass, fail]
+
+        - id: AC-03
+          description: |
+              With read_order base_first and match last, a drop-in wins over
+              the base file.
+          references_constraints: [C-02]
+          priority: high
+          inputs:
+              check: {key: minlen, expected: "14", comparator: ">=", read_order: base_first, match: last}
+              cases:
+                  - {base: "minlen = 14", dropins: {50.conf: "minlen = 8"}}
+                  - {base: "minlen = 8", dropins: {50.conf: "minlen = 14"}}
+          expected_output:
+              statuses_in_order: [fail, pass]
+
+        - id: AC-04
+          description: |
+              match first takes the first of duplicate lines and match last
+              takes the last.
+          references_constraints: [C-01]
+          priority: critical
+          inputs:
+              file: "space_left_action = email\nspace_left_action = ignore"
+              check: {key: space_left_action, expected: email}
+              cases:
+                  - {match: first}
+                  - {match: last}
+          expected_output:
+              statuses_in_order: [pass, fail]
+
+        - id: AC-05
+          description: |
+              key_case insensitive matches a key written in another case;
+              key_case sensitive does not.
+          references_constraints: [C-01]
+          priority: critical
+          inputs:
+              file: "minlen = 14\nMINLEN = 8"
+              check: {key: minlen, expected: "14", match: last}
+              cases:
+                  - {key_case: insensitive}
+                  - {key_case: sensitive}
+          expected_output:
+              statuses_in_order: [fail, pass]
+
+        - id: AC-06
+          description: |
+              With a section declared, only key lines inside that section
+              count, in every file.
+          references_constraints: [C-01]
+          priority: critical
+          inputs:
+              check: {key: gpgcheck, expected: "1", match: last, section: main}
+              cases:
+                  - {file: "[main]\ngpgcheck=1\n[repo]\ngpgcheck=0"}
+                  - {file: "[main]\ngpgcheck=0\n[repo]\ngpgcheck=1"}
+                  - {file: "gpgcheck=1\n[main]\nbest=True"}
+          expected_output:
+              statuses_in_order: [pass, fail, fail]
+
+        - id: AC-07
+          description: |
+              inline_comment "#" drops the text from "#" to the end of a key
+              line before the value is read.
+          references_constraints: [C-01, C-06]
+          priority: high
+          inputs:
+              check: {key: minlen, expected: "14", comparator: ">=", inline_comment: "#"}
+              cases:
+                  - {file: "minlen = 14 # site policy"}
+                  - {file: "minlen = 8 # was 14"}
+          expected_output:
+              statuses_in_order: [pass, fail]
+
+        - id: AC-08
+          description: |
+              delimiter_alternative whitespace accepts "key value" as well as
+              "key = value" and "key=value". none and whitespace refuse
+              "key: value". The default, colon, accepts it.
+          references_constraints: [C-01, C-05, C-06]
+          priority: critical
+          inputs:
+              check: {key: minlen, expected: "14", comparator: ">="}
+              cases:
+                  - {delimiter_alternative: whitespace, file: "minlen 14"}
+                  - {delimiter_alternative: whitespace, file: "minlen=14"}
+                  - {delimiter_alternative: whitespace, file: "minlen: 14"}
+                  - {delimiter_alternative: none, file: "minlen: 14"}
+                  - {delimiter_alternative: unset, file: "minlen: 14"}
+                  - {delimiter_alternative: whitespace, file: "minlen = 14\nminlen 8", match: last}
+          expected_output:
+              statuses_in_order: [pass, pass, fail, fail, pass, fail]
+
+        - id: AC-09
+          description: |
+              The drop-in directory holds names ending in ".conf", hidden
+              names included. Other names, subdirectories and dangling links
+              are skipped.
+          references_constraints: [C-02]
+          priority: high
+          inputs:
+              check: {key: minlen, expected: "14", comparator: ">=", read_order: dropins_first, match: last}
+              cases:
+                  - {base: "", dropins: {cis.conf.rpmsave: "minlen = 14"}}
+                  - {base: "", dropins: {-a.conf: "minlen = 14", .b.conf: "minlen = 8"}}
+                  - {base: "", dropins: {50.conf: "minlen = 14", 60.conf: "a subdirectory", 70.conf: "a dangling symbolic link"}}
+          expected_output:
+              statuses_in_order: [fail, fail, pass]
+
+        - id: AC-10
+          description: |
+              A denied read of any one source gives ERROR, whatever the other
+              sources hold. It is detected by a probe, not by error text.
+          references_constraints: [C-03]
+          priority: critical
+          inputs:
+              scan_identity: a non-root user
+              check: {key: minlen, expected: "14", comparator: ">=", read_order: dropins_first, match: last}
+              cases:
+                  - {base: "mode 0000", dropins: {50.conf: "minlen = 14"}}
+                  - {base: "minlen = 14", dropins: {50.conf: "mode 0000"}}
+                  - {base: "minlen = 14", dropin_dir: "mode 0000"}
+                  - {base: "minlen = 14, in a directory of mode 0000", single_file: true}
+              locale_of_the_shell: any
+          expected_output:
+              status: error
+              never: [pass, fail]
+
+        - id: AC-11
+          description: |
+              A failed read gives ERROR: a grep exit above 1, a base file
+              that is a directory, a non-zero reader exit, output cut before
+              the end marker, and output holding a line the reader does not
+              write.
+          references_constraints: [C-03]
+          priority: critical
+          inputs:
+              cases:
+                  - {grep_exit: 2}
+                  - {base: "a directory"}
+                  - {reader_exit: 1}
+                  - {reader_output: "no end marker"}
+                  - {reader_output: "an unknown line"}
+          expected_output:
+              status: error
+              never: [pass, fail]
+
+        - id: AC-12
+          description: |
+              An absent source is an answer. A key found in no source gives
+              FAIL. An absent base file beside a compliant drop-in gives PASS.
+          references_constraints: [C-03]
+          priority: critical
+          inputs:
+              check: {key: minlen, expected: "14", comparator: ">=", read_order: dropins_first, match: last}
+              cases:
+                  - {base: absent, dropin_dir: absent}
+                  - {base: absent, dropins: {50.conf: "minlen = 14"}}
+                  - {single_file: true, base: absent, parent: "exists and searchable"}
+          expected_output:
+              statuses_in_order: [fail, pass, fail]
+
+        - id: AC-13
+          description: |
+              Every reader command starts with LC_ALL=C, and quotes the key,
+              the paths and the pattern so a shell metacharacter in them runs
+              nothing. A key holding regular expression characters matches
+              only itself.
+          references_constraints: [C-03, C-04]
+          priority: critical
+          inputs:
+              keys: ["$(touch /tmp/x)", "a.c", "* hard core"]
+              paths: ["/etc/x'; touch /tmp/y; '.conf"]
+          expected_output:
+              command_prefix: "LC_ALL=C"
+              files_created: 0
+              a.c_matches_abc: false
+
+        - id: AC-14
+          description: |
+              A rule that declares none of the new parameters selects the
+              same line as before: the first match in one file, with
+              case-sensitive keys, and a colon accepted.
+          references_constraints: [C-05]
+          priority: critical
+          inputs:
+              check: {key: PermitRootLogin, expected: "no"}
+              cases:
+                  - {file: "PermitRootLogin no\nPermitRootLogin yes", delimiter: " "}
+                  - {file: "permitrootlogin no"}
+                  - {file: "PermitRootLogin: no"}
+          expected_output:
+              statuses_in_order: [pass, fail, pass]
+
+        - id: AC-15
+          description: |
+              A bare-key check (expected "") reads through the same probes
+              and honors section and inline comments.
+          references_constraints: [C-01, C-03]
+          priority: high
+          inputs:
+              check: {key: enforce_for_root, expected: "", inline_comment: "#", read_order: dropins_first, match: last}
+              cases:
+                  - {base: "", dropins: {50.conf: "enforce_for_root # CIS"}}
+                  - {base: "", dropins: {50.conf.rpmsave: "enforce_for_root"}}
+                  - {base: "mode 0000", dropins: {50.conf: "enforce_for_root"}, scan_identity: "a non-root user"}
+          expected_output:
+              statuses_in_order: [pass, fail, error]
+
+        - id: AC-16
+          description: |
+              Every rule that reads pwquality.conf declares libpwquality's
+              precedence, and no rule declares dropin_dir without read_order
+              and match.
+          references_constraints: [C-01, C-06]
+          priority: critical
+          inputs:
+              corpus: every rule under rules/
+          expected_output:
+              pwquality_rules_with_declared_precedence: every config_value check whose path is /etc/security/pwquality.conf
+              command_checks_reading_pwquality_conf: 0
+              validator_errors: 0
+
+
+        - id: AC-17
+          description: |
+              A drop-in name holding a control character gives ERROR and
+              reads nothing, even when the name is built to forge a content
+              line or a marker line. Names with spaces, glob characters or a
+              leading "-" are read as usual. A symbolic link to a file is
+              read; a symbolic link to a directory is skipped.
+          references_constraints: [C-03, C-04]
+          priority: critical
+          inputs:
+              check: {key: minlen, expected: "14", comparator: ">=", read_order: dropins_first, match: last}
+              cases:
+                  - {dropins: {"a\\n1:minlen = 15\\n!O x.conf": ""}}
+                  - {dropins: {"a\\n!Z\\nb.conf": "minlen = 15"}}
+                  - {dropins: {"tab\\there.conf": "minlen = 15"}}
+                  - {dropins: {"with space.conf": "minlen = 15"}}
+                  - {dropins: {"*?[x].conf": "minlen = 15"}}
+                  - {dropins: {"-n.conf": "minlen = 15"}}
+                  - {dropins: {"link.conf": "symlink to a file holding minlen = 15"}}
+                  - {dropins: {"dir.conf": "symlink to a directory"}, base: "minlen = 8"}
+          expected_output:
+              statuses_in_order: [error, error, error, pass, pass, pass, pass, fail]
+
+        - id: AC-18
+          description: |
+              A delimiter outside "=", " " and ":" is rejected by the rule
+              validator and gives ERROR at scan time without running a
+              command. Every corpus delimiter is in the set.
+          references_constraints: [C-01, C-04]
+          priority: critical
+          inputs:
+              delimiters: ["]|.*", "a", "=="]
+          expected_output:
+              status: error
+              commands_run: 0
+
+    tags: [check, config-value, precedence, fail-closed, tier-1]

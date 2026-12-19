@@ -2,53 +2,10 @@ package check
 
 import (
 	"context"
-	"io/fs"
-	"regexp"
-	"strings"
 	"testing"
 
 	"github.com/Hanalyx/kensa/api"
 )
-
-// grepRegexTransport evaluates the actual `grep -E` pattern the check builds
-// against simulated file content, using Go's regexp as a stand-in for ERE.
-// Unlike lineTransport (which returns the line for ANY grep), this exercises
-// real pattern matching — the only way to catch a key whose regex
-// metacharacters make the pattern match nothing.
-type grepRegexTransport struct{ content string }
-
-func (g *grepRegexTransport) Run(_ context.Context, cmd string) (*api.CommandResult, error) {
-	if !strings.HasPrefix(cmd, "grep") {
-		return &api.CommandResult{ExitCode: 1}, nil
-	}
-	i := strings.Index(cmd, "-E '")
-	if i < 0 {
-		return &api.CommandResult{ExitCode: 2}, nil
-	}
-	rest := cmd[i+4:]
-	j := strings.Index(rest, "'")
-	if j < 0 {
-		return &api.CommandResult{ExitCode: 2}, nil
-	}
-	pattern := rest[:j]
-	re, err := regexp.Compile(pattern)
-	if err != nil {
-		// A malformed pattern is grep's "exit 2" — mirrors an unescaped
-		// metachar key like "* hard core" producing invalid repetition.
-		return &api.CommandResult{ExitCode: 2}, nil
-	}
-	for _, line := range strings.Split(g.content, "\n") {
-		if re.MatchString(line) {
-			return &api.CommandResult{ExitCode: 0, Stdout: line + "\n"}, nil
-		}
-	}
-	return &api.CommandResult{ExitCode: 1}, nil
-}
-
-func (g *grepRegexTransport) Put(_ context.Context, _, _ string, _ fs.FileMode) error { return nil }
-func (g *grepRegexTransport) Get(_ context.Context, _, _ string) error                { return nil }
-func (g *grepRegexTransport) ControlChannelSensitive() bool                           { return false }
-func (g *grepRegexTransport) Close() error                                            { return nil }
 
 // TestConfigValueRegexMetacharKey guards the fix for keys that contain regex
 // metacharacters. Before the fix, config_value spliced the key raw into the
@@ -91,11 +48,10 @@ func TestConfigValueRegexMetacharKey(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			chk := api.Check{Method: "config_value", Params: api.Params{
-				"path": "/etc/example.conf", "key": tc.key,
-				"expected": tc.want, "delimiter": " ",
-			}}
-			passed, detail, err := runForTest(context.Background(), &grepRegexTransport{content: tc.line}, chk)
+			chk := api.Check{Method: "config_value", Params: oneFile(t, tc.line, api.Params{
+				"key": tc.key, "expected": tc.want, "delimiter": " ",
+			})}
+			passed, detail, err := runForTest(context.Background(), &shellTransport{}, chk)
 			if err != nil {
 				t.Fatalf("unexpected err: %v", err)
 			}
@@ -108,11 +64,10 @@ func TestConfigValueRegexMetacharKey(t *testing.T) {
 	// Negative control: a dotted key must NOT match a line where the dot
 	// stands in for a different character (proving the key is matched
 	// literally, not as a regex wildcard).
-	chk := api.Check{Method: "config_value", Params: api.Params{
-		"path": "/etc/example.conf", "key": "a.c",
-		"expected": "1", "delimiter": " ",
-	}}
-	passed, _, err := runForTest(context.Background(), &grepRegexTransport{content: "abc 1"}, chk)
+	chk := api.Check{Method: "config_value", Params: oneFile(t, "abc 1", api.Params{
+		"key": "a.c", "expected": "1", "delimiter": " ",
+	})}
+	passed, _, err := runForTest(context.Background(), &shellTransport{}, chk)
 	if err != nil {
 		t.Fatalf("unexpected err: %v", err)
 	}

@@ -315,24 +315,11 @@ func TestCheckAuditRuleExists_ActionDecides(t *testing.T) {
 }
 
 // TestCheckConfigValue_Pass verifies that config_value passes when the
-// grep returns a matching key=value line.
+// file holds a matching key=value line.
 func TestCheckConfigValue_Pass(t *testing.T) {
-	cmd := "grep -E '\\^\\\\s\\*PermitRootLogin\\\\s\\*[=:]\\\\s\\*' '/etc/ssh/sshd_config' 2>/dev/null"
-	_ = cmd
-	ft := &fakeTransport{
-		cmdResult: map[string]api.CommandResult{
-			"grep -E '^\\s*PermitRootLogin\\s*[=:]\\s*' '/etc/ssh/sshd_config' 2>/dev/null": result(0, "PermitRootLogin = no"),
-		},
-	}
-	chk := api.Check{
-		Method: "config_value",
-		Params: api.Params{
-			"path":     "/etc/ssh/sshd_config",
-			"key":      "PermitRootLogin",
-			"expected": "no",
-		},
-	}
-	passed, detail, err := runForTest(context.Background(), ft, chk)
+	chk := api.Check{Method: "config_value", Params: oneFile(t, "PermitRootLogin = no",
+		api.Params{"key": "PermitRootLogin", "expected": "no"})}
+	passed, detail, err := runForTest(context.Background(), &shellTransport{}, chk)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -344,20 +331,9 @@ func TestCheckConfigValue_Pass(t *testing.T) {
 // TestCheckConfigValue_Fail verifies that config_value fails when the
 // value does not match.
 func TestCheckConfigValue_Fail(t *testing.T) {
-	ft := &fakeTransport{
-		cmdResult: map[string]api.CommandResult{
-			"grep -E '^\\s*PermitRootLogin\\s*[=:]\\s*' '/etc/ssh/sshd_config' 2>/dev/null": result(0, "PermitRootLogin = yes"),
-		},
-	}
-	chk := api.Check{
-		Method: "config_value",
-		Params: api.Params{
-			"path":     "/etc/ssh/sshd_config",
-			"key":      "PermitRootLogin",
-			"expected": "no",
-		},
-	}
-	passed, _, err := runForTest(context.Background(), ft, chk)
+	chk := api.Check{Method: "config_value", Params: oneFile(t, "PermitRootLogin = yes",
+		api.Params{"key": "PermitRootLogin", "expected": "no"})}
+	passed, _, err := runForTest(context.Background(), &shellTransport{}, chk)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -367,18 +343,11 @@ func TestCheckConfigValue_Fail(t *testing.T) {
 }
 
 // TestCheckConfigValue_KeyNotFound verifies that config_value fails
-// when grep returns exit 1 (key absent).
+// when the file holds no line for the key.
 func TestCheckConfigValue_KeyNotFound(t *testing.T) {
-	ft := &fakeTransport{cmdResult: map[string]api.CommandResult{}} // default exit 1
-	chk := api.Check{
-		Method: "config_value",
-		Params: api.Params{
-			"path":     "/etc/ssh/sshd_config",
-			"key":      "PermitRootLogin",
-			"expected": "no",
-		},
-	}
-	passed, _, err := runForTest(context.Background(), ft, chk)
+	chk := api.Check{Method: "config_value", Params: oneFile(t, "Port 22",
+		api.Params{"key": "PermitRootLogin", "expected": "no"})}
+	passed, _, err := runForTest(context.Background(), &shellTransport{}, chk)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

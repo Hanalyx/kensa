@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/check"
 	"github.com/Hanalyx/kensa/internal/handlers/configset"
 )
 
@@ -74,6 +75,13 @@ func walkCheckDomains(field string, c *api.Check, add func(field, msg string)) {
 		return
 	}
 	checkValueSet(field, checkValueDomains[c.Method], c.Params, add)
+	if c.Method == "config_value" {
+		// The precedence enums and their combinations: the same function
+		// the check runs before it reads, so load and scan reject alike.
+		for _, p := range check.ConfigValueParamProblems(c.Params) {
+			add(field, p)
+		}
+	}
 }
 
 // checkValueSet validates each param's value against its domain (if any).
