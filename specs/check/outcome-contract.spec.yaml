@@ -349,7 +349,7 @@ spec:
                   - {method: sshd_effective_config, sshd_T: "exit 0, the key is missing from the output"}
                   - {method: mount_option, findmnt: "exit 2"}
                   - {method: mount_option, findmnt: "exit 1, and the mount table can't be read (the root file system isn't found either)"}
-                  - {method: grub_parameter, etc_default_grub: "a value the parser can't fully evaluate: another variable whose name starts with GRUB_CMDLINE_LINUX, a ${...:-...} expansion, a word glued to a comment or another word, +=, or a condition"}
+                  - {method: grub_parameter, etc_default_grub: "a value the parser can't fully evaluate: another variable whose name starts with GRUB_CMDLINE_LINUX, a ${...:-...} expansion, a word glued to a comment or another word, +=, a condition, or a construct that spans lines"}
                   - {method: grub_parameter, proc_cmdline: "the read exits 1"}
                   - {method: grub_parameter, proc_cmdline: "another value", etc_default_grub: "a file the scan identity cannot read"}
                   - {method: selinux_state, getenforce: "exit 0, output that is not a mode"}
@@ -520,8 +520,11 @@ spec:
               page_poison fails to parse. The persistent setting is read
               only from plain assignments of one quoted or bare word; any
               other line or value that names GRUB_CMDLINE_LINUX gives
-              ERROR, and every value it does evaluate is the one sh and
-              bash --posix leave after sourcing the file.
+              ERROR, and so does a file with a construct that spans lines
+              (a trailing backslash, a here-document, a brace group or
+              function body, or a quote left open at the end of a line).
+              For the tested files, every value it evaluates is the one sh
+              and bash --posix leave after sourcing the file.
           references_constraints: [C-05]
           priority: critical
           inputs:

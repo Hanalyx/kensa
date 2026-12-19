@@ -8,10 +8,11 @@ import (
 	"testing"
 )
 
-// The persistent grub parser either gives the words that sh and bash --posix
-// leave in GRUB_CMDLINE_LINUX and GRUB_CMDLINE_LINUX_DEFAULT after sourcing
-// the file, or reports that it cannot evaluate the file. It never gives
-// other words.
+// For each file below, the persistent grub parser either gives the words
+// that sh and bash --posix leave in GRUB_CMDLINE_LINUX and
+// GRUB_CMDLINE_LINUX_DEFAULT after sourcing the file, or reports that it
+// cannot evaluate the file. A file outside the constructs it reads is
+// refused, not guessed.
 //
 // @spec check-outcome-contract
 // @ac AC-22
@@ -57,6 +58,13 @@ func TestGrubCmdlineTokens_AgreesWithShell(t *testing.T) {
 		{"an assignment before a command", "GRUB_CMDLINE_LINUX= audit=0", refuses},
 		{"a tilde", "GRUB_CMDLINE_LINUX=~", refuses},
 		{"unclosed quote", "GRUB_CMDLINE_LINUX=\"audit=1\naudit=0\"", refuses},
+		{"a block comment", "GRUB_CMDLINE_LINUX=\"audit=0\"\n: '\nGRUB_CMDLINE_LINUX=\"audit=1\"\n'", refuses},
+		{"another variable's multi-line string", "GRUB_CMDLINE_LINUX=\"audit=0\"\nGRUB_X=\"\nGRUB_CMDLINE_LINUX=\"audit=1\"\n\"", refuses},
+		{"a here-document", "GRUB_CMDLINE_LINUX=\"audit=0\"\ncat >/dev/null <<X\nGRUB_CMDLINE_LINUX=\"audit=1\"\nX", refuses},
+		{"a continued line", "GRUB_CMDLINE_LINUX=\"audit=0\"\ntrue \\\nGRUB_CMDLINE_LINUX=\"audit=1\"", refuses},
+		{"a function body", "GRUB_CMDLINE_LINUX=\"audit=0\"\nf() {\nGRUB_CMDLINE_LINUX=\"audit=1\"\n}", refuses},
+		{"Ubuntu's distributor line", "GRUB_DISTRIBUTOR=`( . /etc/os-release; echo ${NAME:-Ubuntu} ) 2>/dev/null || echo Ubuntu`\nGRUB_CMDLINE_LINUX_DEFAULT=\"quiet splash\"\nGRUB_CMDLINE_LINUX=\"audit=1\"", evaluates},
+		{"an apostrophe in a comment", "# don't edit by hand\nGRUB_CMDLINE_LINUX=\"audit=1\" # it's set", evaluates},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "grub")

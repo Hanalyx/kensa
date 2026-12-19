@@ -254,8 +254,15 @@ func isGrubCmdlineVar(name string) bool {
 // variable is expanded. Only a plain assignment of one quoted or bare word
 // is evaluated. Any other line that names either variable (+=, a
 // condition, several commands on a line) and any value with another
-// expansion, an escape, a glued word or an unclosed quote is an error.
+// expansion, an escape, a glued word or an unclosed quote is an error. So
+// is a file with a construct that spans lines (grubMultiLine), where a
+// line that looks like an assignment may not run as one. It reads only
+// the constructs listed here; it is not a shell, and a file outside them
+// is an error rather than a guess.
 func grubCmdlineTokens(lines []string) ([]string, error) {
+	if err := grubMultiLine(lines); err != nil {
+		return nil, fmt.Errorf("%s: %w", grubDefaultFile, err)
+	}
 	vars := map[string]string{}
 	for _, l := range lines {
 		if t := strings.TrimSpace(l); t == "" || strings.HasPrefix(t, "#") {
@@ -280,6 +287,59 @@ func grubCmdlineTokens(lines []string) ([]string, error) {
 		vars[m[1]] = v
 	}
 	return strings.Fields(vars["GRUB_CMDLINE_LINUX"] + " " + vars["GRUB_CMDLINE_LINUX_DEFAULT"]), nil
+}
+
+// grubParamExpansion matches a non-nested ${...} parameter expansion, whose
+// braces are not a command group.
+var grubParamExpansion = regexp.MustCompile(`\$\{[^{}]*\}`)
+
+// grubMultiLine reports a construct that can span lines, outside comments:
+// a line that ends with a backslash, a heredoc (<<), a brace group or
+// function body ({ or } outside a ${...} expansion), or a quote left open
+// at the end of a line. Inside any of them a line that looks like an
+// assignment may be data, a comment or code that never runs.
+func grubMultiLine(lines []string) error {
+	for i, l := range lines {
+		code, open := grubCode(l)
+		switch {
+		case open:
+			return fmt.Errorf("line %d leaves a quote open across lines", i+1)
+		case strings.HasSuffix(code, "\\"):
+			return fmt.Errorf("line %d continues on the next line", i+1)
+		case strings.Contains(code, "<<"):
+			return fmt.Errorf("line %d starts a here-document", i+1)
+		case strings.ContainsAny(grubParamExpansion.ReplaceAllString(code, ""), "{}"):
+			return fmt.Errorf("line %d holds a brace group or function body", i+1)
+		}
+	}
+	return nil
+}
+
+// grubCode returns the part of line before an unquoted comment, and
+// whether a quote is still open at its end. A backslash outside single
+// quotes escapes the next character.
+func grubCode(line string) (string, bool) {
+	quote := byte(0)
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		switch {
+		case quote == '\'':
+			if c == '\'' {
+				quote = 0
+			}
+		case c == '\\':
+			i++
+		case quote == '"':
+			if c == '"' {
+				quote = 0
+			}
+		case c == '\'' || c == '"':
+			quote = c
+		case c == '#' && (i == 0 || line[i-1] == ' ' || line[i-1] == '\t'):
+			return line[:i], false
+		}
+	}
+	return line, quote != 0
 }
 
 // grubExpand expands $NAME and ${NAME} for the two variables in s. Any
