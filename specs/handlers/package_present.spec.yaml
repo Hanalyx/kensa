@@ -1,6 +1,6 @@
 spec:
     id: handler-package-present
-    version: 0.4.0
+    version: 0.5.0
     status: draft
     tier: 1
 
@@ -350,7 +350,33 @@ spec:
               answers: [rpm 4.14.3 RSAHEADER and SIGPGP, rpm 4.16.1.3 RSAHEADER, rpm 4.19.1.1 RSAHEADER, no signature tag, a short key ID, no package line, exit not zero, a stray line, no exit marker]
           expected_output:
               rollbacks: 'one rpm -e of aide, libdep and the key; one rpm -e of aide and libdep with the key left; no rpm -e, Success false, the detail naming the package whose signature could not be read; one rpm -e of aide and libdep with the later key left'
-              answers: signers 6d745a60, 350d275d and 6fedfc85; a reason for every other answer
+              answers: signers 6d745a60, 350d275d and 6fedfc85; a reason for every other answer, including a line for a package that was not asked for
+          references_constraints: [C-07]
+          priority: critical
+        - id: AC-15
+          description: |
+              The deadman arms for a package_present or apt_present step
+              from its pre-state, without reading the host: the armed script
+              removes the planned packages the capture did not list, each
+              only when it is installed, and never one the capture listed;
+              run by sh with set -eu it succeeds and removes nothing when
+              none is installed. A rule like aide-installed (a package step
+              then a command_exec step) arms the deadman and commits.
+          inputs:
+              steps: |
+                  package_present and apt_present aide on a host with libpre
+                  installed, whose install adds aide, libdep and libpre,
+                  armed with a command_exec step; the script run against
+                  stand-in rpm, dpkg-query and dpkg with all, some or none
+                  of the packages installed; the two-step rule through the
+                  engine with a deadman.
+          expected_output:
+              assertions: |
+                  Arm sends no package database query; the script names
+                  aide and libdep and not libpre; rpm -e receives only the
+                  installed members; dpkg --remove the installed ones and
+                  dpkg --purge the ones the capture did not know; nothing
+                  runs when none is installed; the rule commits.
           references_constraints: [C-07]
           priority: critical
 

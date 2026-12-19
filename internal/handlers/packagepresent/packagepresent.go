@@ -259,3 +259,15 @@ func (h *Handler) Rollback(ctx context.Context, transport api.Transport, pre *ap
 func shellEscape(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
+
+// DeadmanRollback supplies the deadman's rollback script: Rollback reads
+// the package database before it removes anything, which a script that runs
+// without Kensa cannot do (see pkgstate.UndoInstallScript).
+func (h *Handler) DeadmanRollback(ctx context.Context, transport api.Transport, pre *api.PreState) error {
+	if pre == nil || pre.Data == nil {
+		return errors.New("package_present: deadman rollback called with nil pre-state")
+	}
+	return pkgstate.DeadmanUndoInstall(ctx, transport, true, pre.Data)
+}
+
+var _ handler.DeadmanRollbacker = (*Handler)(nil)

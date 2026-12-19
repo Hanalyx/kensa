@@ -121,16 +121,21 @@ func (h *Handler) Capture(ctx context.Context, transport api.Transport, params a
 		return nil, fmt.Errorf("package_absent: %w", err)
 	}
 	installed, version := st.Installed, st.Version
-
+	data := map[string]interface{}{
+		"name":          p.Name,
+		"pkg_installed": installed,
+		"prior_version": version,
+	}
+	if installed {
+		if err := pkgstate.CaptureRemoval(ctx, transport, true, p.Name, version, data); err != nil {
+			return nil, fmt.Errorf("package_absent: %w", err)
+		}
+	}
 	return &api.PreState{
 		Mechanism:  mechanism,
 		Capturable: true,
 		CapturedAt: time.Now().UTC(),
-		Data: map[string]interface{}{
-			"name":          p.Name,
-			"pkg_installed": installed,
-			"prior_version": version,
-		},
+		Data:       data,
 	}, nil
 }
 
@@ -161,6 +166,9 @@ func refuseUnrestorable(ctx context.Context, transport api.Transport, name strin
 	}
 	if installed, _ := pre.Data["pkg_installed"].(bool); !installed {
 		return nil
+	}
+	if err := pkgstate.RefuseUnplannedReinstall(ctx, transport, true, pre.Data); err != nil {
+		return handler.RefuseUnrestorable(fmt.Sprintf("package_absent: %s: %v", name, err))
 	}
 	nevra, _ := pre.Data["prior_version"].(string)
 	cmd, err := pkgstate.RPMRemovalCheck(name, nevra)
@@ -211,7 +219,7 @@ func (h *Handler) Rollback(ctx context.Context, transport api.Transport, pre *ap
 	for i, v := range nevras {
 		quoted[i] = shellEscape(v)
 	}
-	cmd := "dnf install -y " + strings.Join(quoted, " ")
+	cmd := "dnf install -y --setopt=install_weak_deps=False " + strings.Join(quoted, " ")
 	res, err := transport.Run(ctx, cmd)
 	if err != nil {
 		return nil, fmt.Errorf("package_absent: rollback transport error: %w", err)

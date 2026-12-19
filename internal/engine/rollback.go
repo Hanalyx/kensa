@@ -480,7 +480,9 @@ func (e *Engine) rollbackTransaction(ctx context.Context, transport api.Transpor
 // back unobserved, so they fail too, as does a step the read-back returned
 // nothing for. A step whose entry holds no parameters (the entry of a
 // resolved transaction is removed with its parameters) is not read back;
-// its result keeps the handler's report.
+// its result keeps the handler's report. While the journal is kept, a
+// restored step its entry does not hold exactly once with parameters fails
+// as unobserved.
 func (e *Engine) verifyManualRestoration(ctx context.Context, transport api.Transport, record *api.TransactionRecord, results []api.RollbackResult, classes []rollbackoutcome.Class, journalKept bool) {
 	restored := map[int]bool{}
 	for _, r := range results {
@@ -520,8 +522,12 @@ func (e *Engine) verifyManualRestoration(ctx context.Context, transport api.Tran
 	}
 	txn := &api.Transaction{ID: record.ID, RuleID: record.RuleID, HostID: record.HostID}
 	seen := map[int]int{}
+	withParams := map[int]bool{}
 	for _, step := range entry.Intent {
 		seen[step.Index]++
+		if len(step.Params) > 0 {
+			withParams[step.Index] = true
+		}
 		if restored[step.Index] && len(step.Params) > 0 {
 			txn.Steps = append(txn.Steps, step)
 		}
@@ -529,6 +535,12 @@ func (e *Engine) verifyManualRestoration(ctx context.Context, transport api.Tran
 	readable := map[int]bool{}
 	for _, step := range txn.Steps {
 		readable[step.Index] = seen[step.Index] == 1
+	}
+	if journalKept {
+		// The kept journal is the record of what to read back: a restored
+		// step it does not hold exactly once with its parameters cannot be
+		// read back, so it is not taken as restored.
+		unobserved(func(index int) bool { return seen[index] != 1 || !withParams[index] })
 	}
 	if len(txn.Steps) == 0 {
 		return

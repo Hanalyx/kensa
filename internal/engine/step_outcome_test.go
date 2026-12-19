@@ -187,21 +187,25 @@ func TestTheSafetyRecordAfterARefusedOrLostCompensation(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newGateFixture(t, "fake_fail")
 			f.handlers["fake_fail"].ApplyResult = &api.StepResult{Success: false, Detail: "apply failed"}
-			h := &scripted{FakeHandler: &FakeHandler{HandlerName: "fake_scripted", IsCapturable: true}, calls: tc.calls, err: errors.New("closed")}
+			h := &scripted{FakeHandler: &FakeHandler{HandlerName: "fake_scripted", IsCapturable: true,
+				CapturePreState: &api.PreState{Data: map[string]interface{}{"before": true}}}, calls: tc.calls, err: errors.New("closed")}
 			f.e.registry.Register(h)
 			if tc.armed {
 				f.e = New(WithStore(f.s), WithRegistry(f.e.registry), WithDeadman(&retainedFailureTimer{}))
 			}
 			txn := &api.Transaction{ID: uuid.New(), HostID: "web1", RuleID: "rule-inline", Transactional: true, StartedAt: time.Now().UTC(),
-				Steps: []api.Step{{Index: 0, Mechanism: "fake_scripted"}, {Index: 1, Mechanism: "fake_fail"}}}
+				Steps: []api.Step{{Index: 0, Mechanism: "fake_scripted", Params: api.Params{"name": "x"}}, {Index: 1, Mechanism: "fake_fail", Params: api.Params{"name": "y"}}}}
 			var res *api.TransactionResult
 			if tc.armed {
 				// Run arms only for a control-channel mechanism; arm here
 				// as the existing retained-timer tests do. The failing
 				// step is compensated and restored, so the refused step is
 				// the only reason left to keep the timer.
-				f.e.registry.Register(&qualifiedFail{&FakeHandler{HandlerName: "fake_qualified_fail", IsCapturable: true}})
+				f.e.registry.Register(&qualifiedFail{&FakeHandler{HandlerName: "fake_qualified_fail", IsCapturable: true,
+					CapturePreState: &api.PreState{Data: map[string]interface{}{"before": true}}}})
 				txn.Steps[1].Mechanism = "fake_qualified_fail"
+				// A kept journal holds each step's parameters; the manual
+				// rollback reads the steps back with them.
 				pre := []api.PreState{
 					{StepIndex: 0, Mechanism: "fake_scripted", Capturable: true, Data: map[string]interface{}{"before": true}},
 					{StepIndex: 1, Mechanism: "fake_qualified_fail", Capturable: true, Data: map[string]interface{}{"before": true}},

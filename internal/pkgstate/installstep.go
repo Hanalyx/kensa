@@ -230,7 +230,7 @@ func ComparableInstall(pre, post map[string]interface{}, _ string) (map[string]i
 func withoutPlan(data map[string]interface{}) map[string]interface{} {
 	out := make(map[string]interface{}, len(data))
 	for k, v := range data {
-		if k != KeyInstallPlan && k != KeyInstallPlanError {
+		if k != KeyInstallPlan && k != KeyInstallPlanError && k != KeyReinstallPlan && k != KeyReinstallPlanError {
 			out[k] = v
 		}
 	}
@@ -243,4 +243,88 @@ func RemovedDetail(removed []string) string {
 		return "nothing the install added is installed"
 	}
 	return fmt.Sprintf("removed %d package(s) the install added: %s", len(removed), strings.Join(removed, ", "))
+}
+
+// UndoInstallScript is the deadman's form of UndoInstall: a command built
+// from the pre-state alone, since a deadman script runs on the host after
+// Kensa lost it and cannot ask. It removes each plan member the capture
+// did not list as installed and that is installed when it runs, with rpm -e
+// or dpkg --remove, which remove only the named packages and fail when that
+// would break another package; on dpkg it then purges each such member the
+// capture did not know at all. It cannot attribute signing keys: a key the
+// install imported stays, so the read-back after the deadman fired does not
+// find the host restored. An empty command means there is nothing to undo.
+func UndoInstallScript(rpm bool, plan Plan, before Set) (string, error) {
+	if rpm {
+		var targets []string
+		for _, p := range plan {
+			if _, had := before.Entries[p]; !had {
+				targets = append(targets, p)
+			}
+		}
+		if len(targets) == 0 {
+			return "", nil
+		}
+		cmd, err := RPMRemove(targets)
+		if err != nil {
+			return "", err
+		}
+		args := strings.TrimPrefix(cmd, "LC_ALL=C; export LC_ALL; rpm -e ")
+		return "( LC_ALL=C; export LC_ALL; set --; for p in " + args +
+			"; do if rpm -q --quiet \"$p\"; then set -- \"$@\" \"$p\"; fi; done; " +
+			"if [ $# -gt 0 ]; then rpm -e \"$@\"; fi )", nil
+	}
+	now := Set{Entries: make(map[string]string, len(before.Entries)+len(plan))}
+	for k, v := range before.Entries {
+		now.Entries[k] = v
+	}
+	for _, p := range plan {
+		k, v, _ := strings.Cut(p, " ")
+		now.Entries[k] = "ii " + v
+	}
+	remove, purge := DpkgRollbackTargets(plan, before, now)
+	if len(remove) == 0 && len(purge) == 0 {
+		return "", nil
+	}
+	cmd := "( LC_ALL=C; export LC_ALL; DEBIAN_FRONTEND=noninteractive; export DEBIAN_FRONTEND; set --"
+	if len(remove) > 0 {
+		q, err := debArgs(remove)
+		if err != nil {
+			return "", err
+		}
+		cmd += "; for p in " + q + "; do case \"$(dpkg-query -W -f='${db:Status-Abbrev}' \"$p\" 2>/dev/null)\" in ii*) set -- \"$@\" \"$p\";; esac; done" +
+			"; if [ $# -gt 0 ]; then dpkg --remove \"$@\"; fi"
+	}
+	if len(purge) > 0 {
+		q, err := debArgs(purge)
+		if err != nil {
+			return "", err
+		}
+		cmd += "; for p in " + q + "; do if dpkg-query -W \"$p\" >/dev/null 2>&1; then dpkg --purge \"$p\"; fi; done"
+	}
+	return cmd + " )", nil
+}
+
+// DeadmanUndoInstall runs on transport the deadman's undo of an install
+// step whose pre-state is data (UndoInstallScript). A step that installs
+// nothing (the package installed at capture, or a restricted name) and one
+// whose capture made no plan, which Apply refuses before any change, need
+// no command.
+func DeadmanUndoInstall(ctx context.Context, tr api.Transport, rpm bool, data map[string]interface{}) error {
+	if _, restricted := data["preinstalled_name"]; restricted {
+		return nil
+	}
+	if installed, _ := data["pkg_installed"].(bool); installed {
+		return nil
+	}
+	plan, before, reason := InstallPlanOf(rpm, data)
+	if reason != "" {
+		return nil
+	}
+	cmd, err := UndoInstallScript(rpm, plan, before)
+	if err != nil || cmd == "" {
+		return err
+	}
+	_, err = tr.Run(ctx, cmd)
+	return err
 }

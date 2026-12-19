@@ -1,6 +1,6 @@
 spec:
     id: handler-package-absent
-    version: 0.3.0
+    version: 0.4.0
     status: draft
     tier: 1
 
@@ -30,7 +30,8 @@ spec:
             includes:
                 - dnf remove -y (apply)
                 - rpm -q for version capture (dpkg-query for apt_absent)
-                - dnf install -y NAME-VERSION-RELEASE.ARCH for rollback (present-at-capture case)
+                - dnf install -y --setopt=install_weak_deps=False NAME-VERSION-RELEASE.ARCH for rollback (present-at-capture case)
+                - the reinstall plan and package database recorded at capture and checked before apply
                 - the removal check before apply (rpm -e --test, dnf repoquery; apt-get -s remove, apt-cache madison)
             excludes:
                 - Restoring packages a removal takes with it (such a removal is refused instead)
@@ -57,10 +58,12 @@ spec:
         - id: C-03
           description: |
               Rollback MUST reinstall exactly the captured version when
-              pkg_installed=true: `dnf install -y <prior_version>` with each
+              pkg_installed=true, with weak dependencies off: `dnf install -y
+              --setopt=install_weak_deps=False <prior_version>` with each
               recorded NAME-VERSION-RELEASE.ARCH, or `apt-get install -y
-              <name>=<prior_version>`. A capture with no recorded version is
-              not reinstalled under another version: the rollback fails.
+              --no-install-recommends <name>=<prior_version>`. A capture with
+              no recorded version is not reinstalled under another version:
+              the rollback fails.
           type: security
           enforcement: error
         - id: C-04
@@ -97,6 +100,25 @@ spec:
               be exactly the captured version. Capture does not run this
               check, because Capture also reads the state back after a
               rollback.
+          type: security
+          enforcement: error
+          evidence_required: true
+        - id: C-07
+          description: |
+              When the package is installed, Capture MUST also record the
+              whole package database (installed_set) and a reinstall plan:
+              the packages the rollback's install would add or change if the
+              package were absent, resolved with weak dependencies off
+              (a hawkey Goal erasing and reinstalling the installed
+              package; apt-get -s with a copy of the dpkg status that lacks
+              the package). Apply MUST refuse before any removal (an error
+              wrapping handler.ErrNotRestorable and api.ErrRefused, host
+              unchanged) unless the plan reinstalls exactly the removed
+              package(s) and adds, removes or replaces nothing else, and
+              unless the package database still equals the captured one.
+              A plan that could not be made is a refusal. The read-back
+              after a rollback compares the whole package database, so a
+              reinstall that adds any package is rollback_failed.
           type: security
           enforcement: error
           evidence_required: true
@@ -224,6 +246,57 @@ spec:
                   handler.ErrNotRestorable and api.ErrRefused. A restorable
                   step sends one remove and succeeds.
           references_constraints: [C-06, C-01]
+          priority: critical
+        - id: AC-11
+          description: |
+              Through the engine with validation forced to fail, a
+              package_absent or apt_absent step on a host with the package
+              removes it and reinstalls exactly it, so the package database
+              after equals the one before even when the package has weak
+              dependencies; every other reinstall is refused before the
+              removal or held by the read-back.
+          inputs:
+              steps: |
+                  package_absent bind and apt_absent avahi-daemon, each with
+                  a weak dependency, with a requirement the reinstall would
+                  add, with a plan that cannot be made, with a reinstall
+                  that adds a package its plan did not list, and with the
+                  database changed between capture and apply.
+          expected_output:
+              assertions: |
+                  Weak dependency: rolled_back, HostUnchanged true, one
+                  removal, the database equal before and after. Added
+                  requirement and no plan: refused before any removal, the
+                  host unchanged, the Detail saying a rollback could not
+                  install it again exactly. Unplanned addition:
+                  rollback_failed, HostUnchanged false, the read-back
+                  annotation in the rollback Detail. Database changed:
+                  no removal and the Detail naming the changed database.
+          references_constraints: [C-03, C-06, C-07]
+          priority: critical
+        - id: AC-12
+          description: |
+              The reinstall plan answers are read fail closed and the plan
+              commands quote only validated names and versions and run
+              Python isolated (-I, from /).
+          inputs:
+              answers: |
+                  rpm: AlmaLinux 9 bind exact, with bind-libs missing, a
+                  removal, no reinstall, another name, nothing, a resolver
+                  error, no exit marker, an unknown line. apt: Ubuntu 24.04
+                  avahi-daemon exact, with libavahi-core7 missing, another
+                  version, a removal, apt failing, no exit marker.
+              commands: names with quotes, spaces, a leading dash, a
+                  command substitution or an architecture; such versions.
+          expected_output:
+              assertions: |
+                  Only the exact answers are plans; every other answer
+                  gives a reason naming what is wrong; no command is built
+                  for an invalid name or version; the rpm plans contain
+                  "cd / || exit 1;" and run Python with -I; the apt plan
+                  uses --no-install-recommends and removes its temporary
+                  directory.
+          references_constraints: [C-07]
           priority: critical
 
     depends_on:

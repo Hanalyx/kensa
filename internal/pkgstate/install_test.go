@@ -440,6 +440,10 @@ func TestARollbackRemovesOnlyTheSignerKey(t *testing.T) {
 			{Stdout: "kensa-sig zsh-0:5.5.1-10.el8.x86_64 |RSA/SHA256, Key ID 15af5dac6d745a60 |- |- |-\nkensa-sig-exit 1"},
 			{Stdout: "error: unexpected\nkensa-sig-exit 0"},
 			{Stdout: "kensa-sig zsh-0:5.5.1-10.el8.x86_64 |RSA/SHA256, Key ID 15af5dac6d745a60 |- |- |-"},
+			// A package it was not asked for: only the requested
+			// identities are read.
+			{Stdout: "kensa-sig zsh-0:5.5.1-10.el8.x86_64 |RSA/SHA256, Key ID 15af5dac6d745a60 |- |- |-\n" +
+				"kensa-sig other-0:1-1.el8.x86_64 |RSA/SHA256, Key ID 702d426d350d275d |- |- |-\nkensa-sig-exit 0"},
 		} {
 			if got, reason := pkgstate.ParseRPMSigners(ids, res); reason == "" {
 				t.Errorf("%q read as signers %v", res.Stdout, got)

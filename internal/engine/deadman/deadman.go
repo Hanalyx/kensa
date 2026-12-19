@@ -716,6 +716,8 @@ func checkRollbackCommands(cmds []string, _ []api.PreState) (armable bool, err e
 // collectRollbackCommands dry-runs each capturable step's rollback handler
 // using a [recordingTransport] and returns the shell commands in rollback
 // execution order (reverse of apply order, per deadman-timer spec AC-02).
+// A handler whose Rollback reads the host first supplies its script through
+// [handler.DeadmanRollbacker] instead.
 func (a *Armer) collectRollbackCommands(preStates []api.PreState) ([]string, error) {
 	rec := &recordingTransport{}
 	ctx := context.Background()
@@ -729,11 +731,17 @@ func (a *Armer) collectRollbackCommands(preStates []api.PreState) ([]string, err
 		if !ok {
 			return nil, fmt.Errorf("unknown mechanism %q", ps.Mechanism)
 		}
+		pre := ps
+		if dh, ok := h.(handler.DeadmanRollbacker); ok {
+			if err := dh.DeadmanRollback(ctx, rec, &pre); err != nil {
+				return nil, fmt.Errorf("deadman rollback step %d (%s): %w", ps.StepIndex, ps.Mechanism, err)
+			}
+			continue
+		}
 		rh, ok := h.(api.RollbackHandler)
 		if !ok {
 			return nil, fmt.Errorf("mechanism %q does not implement RollbackHandler", ps.Mechanism)
 		}
-		pre := ps
 		if _, err := rh.Rollback(ctx, rec, &pre); err != nil {
 			return nil, fmt.Errorf("dry-run rollback step %d (%s): %w", ps.StepIndex, ps.Mechanism, err)
 		}

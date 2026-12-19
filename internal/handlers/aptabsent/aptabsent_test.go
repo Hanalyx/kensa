@@ -80,7 +80,7 @@ func TestRollback_ReinstallsWhenWasPresent(t *testing.T) {
 	if err != nil || !res.Success {
 		t.Fatalf("Rollback: err=%v success=%v", err, res.Success)
 	}
-	if len(tp.Runs) != 1 || tp.Runs[0] != "DEBIAN_FRONTEND=noninteractive apt-get install -y 'telnet=0.17-44build1'" {
+	if len(tp.Runs) != 1 || tp.Runs[0] != "DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends 'telnet=0.17-44build1'" {
 		t.Errorf("expected the captured version reinstalled; got %v", tp.Runs)
 	}
 }

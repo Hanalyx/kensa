@@ -111,6 +111,18 @@ func TestRemovalCheckIsReadFailClosed(t *testing.T) {
 	})
 }
 
+// exactReinstall answers a reinstall plan for aide with one that restores
+// exactly the installed package.
+func exactReinstall(cmd string) (*api.CommandResult, bool) {
+	switch {
+	case strings.Contains(cmd, "kensa-plan-reinstall"):
+		return &api.CommandResult{Stdout: "kensa-plan-captured aide-0:0.16-100.el9.x86_64\nkensa-plan-reinstall aide-0:0.16-100.el9.x86_64\nkensa-plan-exit 0\n"}, true
+	case strings.Contains(cmd, "Dir::State::status"):
+		return &api.CommandResult{Stdout: "Inst aide (0.18.6-2build2 Ubuntu:24.04/noble [amd64])\nConf aide (0.18.6-2build2 Ubuntu:24.04/noble [amd64])\nkensa-plan-exit 0\n"}, true
+	}
+	return nil, false
+}
+
 // removalHost answers the capture with the package stand-ins and the
 // removal check with a recorded answer.
 func removalHost(t *testing.T, host pkgstatetest.Host, check string) *engine.FakeTransport {
@@ -120,6 +132,9 @@ func removalHost(t *testing.T, host pkgstatetest.Host, check string) *engine.Fak
 	tr.Respond = func(cmd string) (*api.CommandResult, bool) {
 		if strings.Contains(cmd, "rpm -e --test") || strings.Contains(cmd, "apt-get -s remove") {
 			return &api.CommandResult{Stdout: check}, true
+		}
+		if res, ok := exactReinstall(cmd); ok {
+			return res, true
 		}
 		if mutating(cmd) {
 			return &api.CommandResult{}, true

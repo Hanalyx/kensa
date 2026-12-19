@@ -141,8 +141,14 @@ func mutating(cmd string) bool {
 	if name, ok := plannedName(cmd); ok {
 		rpmPlan, _ := pkgstate.RPMInstallPlan(name)
 		debPlan, _ := pkgstate.DpkgInstallPlan(name)
-		if cmd == rpmPlan || cmd == debPlan {
+		rpmReplan, _ := pkgstate.RPMReinstallPlan(name)
+		if cmd == rpmPlan || cmd == debPlan || cmd == rpmReplan {
 			return false
+		}
+		if n, v, ok := strings.Cut(name, "="); ok {
+			if debReplan, _ := pkgstate.DpkgReinstallPlan(n, v); cmd == debReplan {
+				return false
+			}
 		}
 	}
 	for _, w := range []string{"dnf", "yum", "apt-get", "apt ", "dpkg -i", "dpkg -r", "dpkg -P", "rpm -e", "rpm -i", "rpm -U"} {

@@ -377,3 +377,67 @@ func (s *journalReadFailsOn) LoadJournalEntry(ctx context.Context, id uuid.UUID)
 	}
 	return s.SQLite.LoadJournalEntry(ctx, id)
 }
+
+// journalMangledOn is the SQLite store whose failOn-th journal read returns
+// the entry changed by mangle.
+type journalMangledOn struct {
+	*store.SQLite
+	failOn int
+	reads  int
+	mangle func(*api.JournalEntry)
+}
+
+func (s *journalMangledOn) LoadJournalEntry(ctx context.Context, id uuid.UUID) (api.JournalEntry, error) {
+	s.reads++
+	e, err := s.SQLite.LoadJournalEntry(ctx, id)
+	if err == nil && s.reads == s.failOn {
+		s.mangle(&e)
+	}
+	return e, err
+}
+
+// A manual rollback of a step whose kept journal entry does not hold it
+// exactly once with its parameters is a failure: the step cannot be read
+// back, so it is not taken as restored.
+//
+// @spec engine-transaction
+// @ac AC-77
+func TestManualRollbackWithAMalformedJournalIsNotClean(t *testing.T) {
+	ctx := context.Background()
+	for _, c := range []struct {
+		name   string
+		mangle func(*api.JournalEntry)
+	}{
+		{"the step appears twice", func(e *api.JournalEntry) { e.Intent = append(e.Intent, e.Intent[0]) }},
+		{"the step has no parameters", func(e *api.JournalEntry) { e.Intent[0].Params = nil }},
+		{"the step is missing", func(e *api.JournalEntry) { e.Intent = nil }},
+	} {
+		t.Run("engine-transaction/AC-77/"+c.name, func(t *testing.T) {
+			f, h := readBackFixture(t, restoreFails, engine.WithForceValidateFail())
+			if first := f.run(ctx, t, f.transport); first.Status != api.StatusRollbackFailed {
+				t.Fatalf("set-up run status=%s, want rollback_failed", first.Status)
+			}
+			h.set(restoreCorrect)
+			record, err := f.store.Get(ctx, f.txn.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			registry := handler.NewRegistry()
+			registry.Register(h)
+			mangled := &journalMangledOn{SQLite: f.store, failOn: 2, mangle: c.mangle}
+			res, err := engine.New(engine.WithStore(mangled), engine.WithRegistry(registry)).RollbackTransaction(ctx, f.transport, record)
+			if err != nil || res == nil {
+				t.Fatalf("manual rollback: %+v %v", res, err)
+			}
+			if mangled.reads < 2 {
+				t.Fatalf("the journal was read %d times; the read-back's read never happened", mangled.reads)
+			}
+			if res.Success || !strings.Contains(res.Detail, "its state could not be read back") {
+				t.Fatalf("manual result: %+v, want a failure: the step could not be read back", res)
+			}
+			if m := loadMarker(t, f); m.Resolved || len(m.Pending) != 1 || m.Pending[0] != 0 {
+				t.Fatalf("marker: %+v, want unresolved with pending [0]", m)
+			}
+		})
+	}
+}

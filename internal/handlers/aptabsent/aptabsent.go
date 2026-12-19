@@ -109,15 +109,21 @@ func (h *Handler) Capture(ctx context.Context, transport api.Transport, p api.Pa
 		return nil, fmt.Errorf("apt_absent: %w", err)
 	}
 	installed, version := st.Installed, st.Version
+	data := map[string]interface{}{
+		"name":          pr.Name,
+		"pkg_installed": installed,
+		"prior_version": version,
+	}
+	if installed {
+		if err := pkgstate.CaptureRemoval(ctx, transport, false, pr.Name, version, data); err != nil {
+			return nil, fmt.Errorf("apt_absent: %w", err)
+		}
+	}
 	return &api.PreState{
 		Mechanism:  mechanism,
 		Capturable: true,
 		CapturedAt: time.Now().UTC(),
-		Data: map[string]interface{}{
-			"name":          pr.Name,
-			"pkg_installed": installed,
-			"prior_version": version,
-		},
+		Data:       data,
 	}, nil
 }
 
@@ -148,6 +154,9 @@ func refuseUnrestorable(ctx context.Context, transport api.Transport, name strin
 	}
 	if installed, _ := pre.Data["pkg_installed"].(bool); !installed {
 		return nil
+	}
+	if err := pkgstate.RefuseUnplannedReinstall(ctx, transport, false, pre.Data); err != nil {
+		return handler.RefuseUnrestorable(fmt.Sprintf("apt_absent: %s: %v", name, err))
 	}
 	ver, _ := pre.Data["prior_version"].(string)
 	cmd, err := pkgstate.DpkgRemovalCheck(name, ver)
@@ -191,7 +200,7 @@ func (h *Handler) Rollback(ctx context.Context, transport api.Transport, pre *ap
 			ExecutedAt: time.Now().UTC(),
 		}, nil
 	}
-	cmd := fmt.Sprintf("DEBIAN_FRONTEND=noninteractive apt-get install -y %s", shellEscape(name+"="+ver))
+	cmd := fmt.Sprintf("DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends %s", shellEscape(name+"="+ver))
 	res, err := transport.Run(ctx, cmd)
 	if err != nil {
 		return nil, fmt.Errorf("apt_absent: rollback transport error: %w", err)

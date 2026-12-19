@@ -103,8 +103,8 @@ func TestRollback_AC05_ReinstallsPackageWhenPresentAtCapture(t *testing.T) {
 	if !res.Success {
 		t.Errorf("Success=false: %s", res.Detail)
 	}
-	if len(tp.Runs) != 1 || tp.Runs[0] != "dnf install -y 'telnet-0.17-85.el9.x86_64'" {
-		t.Errorf("got %q, want the captured version reinstalled: dnf install -y telnet-0.17-85.el9.x86_64", tp.Runs)
+	if len(tp.Runs) != 1 || tp.Runs[0] != "dnf install -y --setopt=install_weak_deps=False 'telnet-0.17-85.el9.x86_64'" {
+		t.Errorf("got %q, want the captured version reinstalled: dnf install -y --setopt=install_weak_deps=False telnet-0.17-85.el9.x86_64", tp.Runs)
 	}
 }
 

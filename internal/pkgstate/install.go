@@ -204,15 +204,12 @@ for p in rem:
 `
 
 // RPMInstallPlan returns the command that resolves installing name with
-// dnf's resolver, without changing the host. EL 8 runs dnf on
-// platform-python; later releases on python3.
+// dnf's resolver, without changing the host (see pyPrefix).
 func RPMInstallPlan(name string) (string, error) {
 	if !rpmName.MatchString(name) {
 		return "", fmt.Errorf("package name %q is not a plain package name", name)
 	}
-	return "LC_ALL=C; export LC_ALL; " +
-		"if [ -x /usr/libexec/platform-python ]; then _kpy=/usr/libexec/platform-python; else _kpy=python3; fi; " +
-		"\"$_kpy\" -c '" + rpmPlanScript + "' '" + name + "'; echo \"" + planExit + "$?\"", nil
+	return pyPrefix + "\"$_kpy\" -I -c '" + rpmPlanScript + "' '" + name + "'; echo \"" + planExit + "$?\"", nil
 }
 
 // Plan is the packages an install will add: rpm identities, or dpkg
@@ -757,11 +754,16 @@ func RPMSignerQuery(idents []string) (string, error) {
 // ParseRPMSigners reads RPMSignerQuery's answer for idents. It returns each
 // package's signer as the last 8 hex digits of its key ID, the form a
 // gpg-pubkey's VERSION takes, or a reason when the answer is incomplete or
-// any package's signature cannot be read: then no key may be attributed.
+// any package's signature cannot be read, or rpm lists a package it was not
+// asked for: then no key may be attributed.
 func ParseRPMSigners(idents []string, res *api.CommandResult) (map[string]string, string) {
 	lines, code, ok := markedLines(sigExit, res)
 	if !ok || code != 0 {
 		return nil, fmt.Sprintf("rpm could not read the package signatures (exit %d): %s", code, brief(append(lines, res.Stderr)))
+	}
+	asked := map[string]bool{}
+	for _, id := range idents {
+		asked[id] = true
 	}
 	signer := map[string]string{}
 	for _, l := range lines {
@@ -770,6 +772,9 @@ func ParseRPMSigners(idents []string, res *api.CommandResult) (map[string]string
 			return nil, fmt.Sprintf("rpm printed %q", l)
 		}
 		ident, tags, _ := strings.Cut(rest, " ")
+		if !asked[ident] {
+			return nil, "rpm listed " + ident + ", which was not asked for"
+		}
 		m := sigKeyID.FindStringSubmatch(tags)
 		if m == nil {
 			// No key ID: the package is left without a signer, which the

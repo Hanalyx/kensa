@@ -1,6 +1,6 @@
 spec:
     id: engine-transaction
-    version: 0.15.0
+    version: 0.16.0
     status: draft
     tier: 1
 
@@ -1884,6 +1884,23 @@ spec:
                   equivalence excuses the missing member only when it is reported by a
                   well-formed list (an engine annotation after it allowed) and absent.
           references_constraints: [C-29, C-27]
+          priority: critical
+        - id: AC-77
+          description: |
+              While a transaction's journal entry is kept, a manual rollback of a step the
+              entry does not hold exactly once with its parameters is a failure: the step
+              cannot be read back, so it is not taken as restored.
+          inputs:
+              fixture: |
+                  A transaction whose inline rollback failed, leaving step 0 pending with its
+                  journal entry kept; a manual rollback with the production rollback whose
+                  read-back journal read returns the entry with step 0 twice, with no
+                  parameters, or without step 0.
+          expected_output:
+              assertions: |
+                  Each case: the result is not a success, its Detail says the state could not
+                  be read back, and the marker stays unresolved with step 0 pending.
+          references_constraints: [C-27, C-22]
           priority: critical
 
     depends_on:

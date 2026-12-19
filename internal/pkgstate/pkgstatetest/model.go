@@ -56,6 +56,17 @@ type Model struct {
 	AfterPlan func(m *Model)
 	// Stuck are packages a removal reports removed but leaves installed.
 	Stuck map[string]bool
+	// Requires maps a package name to the packages installing it again
+	// needs; those not installed are added and the reinstall plan lists
+	// them.
+	Requires map[string][]string
+	// Recommends maps a package name to its weak dependencies: a reinstall
+	// adds them unless it turns weak dependencies off.
+	Recommends map[string][]string
+	// ReinstallDrift is installed by a reinstall besides its plan.
+	ReinstallDrift []string
+
+	removed map[string]map[string]string
 
 	tid  int
 	runs []string
@@ -138,6 +149,9 @@ func (m *Model) Run(ctx context.Context, cmd string) (*api.CommandResult, error)
 	last := ""
 	if len(args) > 0 {
 		last = args[len(args)-1]
+	}
+	if res, ok := m.absentCommand(cmd, args, last); ok {
+		return res, nil
 	}
 	switch {
 	case strings.Contains(cmd, "kensa-plan-install"):
