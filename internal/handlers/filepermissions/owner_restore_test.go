@@ -3,6 +3,7 @@ package filepermissions_test
 import (
 	"context"
 	"fmt"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -25,6 +26,7 @@ func chownTrap(t *testing.T) string {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 	return log
 }
 

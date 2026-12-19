@@ -2,6 +2,7 @@ package mountoptionset
 
 import (
 	"context"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -82,8 +83,12 @@ func TestShell_FstabLabelCopiedOrRefused(t *testing.T) {
 	}
 	write("mount", "exit 0")
 	write("findmnt", "echo rw,relatime")
-	write("chcon", `echo "$@" >> `+log+`; [ -z "$KENSA_TEST_CHCON_FAIL" ]`)
+	// The stub runs with a clean environment, so a marker file, not a
+	// variable, makes it fail.
+	failMark := filepath.Join(bin, "chcon.fail")
+	write("chcon", `echo "$@" >> `+log+`; [ ! -e `+failMark+` ]`)
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 
 	file := filepath.Join(t.TempDir(), "fstab")
 	const content = "/dev/sda1 /tmp xfs defaults 0 0\n"
@@ -108,7 +113,9 @@ func TestShell_FstabLabelCopiedOrRefused(t *testing.T) {
 		t.Errorf("chcon --reference must run on Apply and Rollback; log:\n%s", b)
 	}
 
-	t.Setenv("KENSA_TEST_CHCON_FAIL", "1")
+	if err := os.WriteFile(failMark, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	res, err := h.Apply(ctx, tr, params, pre)
 	if err != nil {
 		t.Fatal(err)
@@ -147,6 +154,7 @@ func TestShell_FstabOwnerCopiedBeforeMode(t *testing.T) {
 		}
 	}
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 	file := filepath.Join(t.TempDir(), "fstab")
 	if err := os.WriteFile(file, []byte("/dev/sda1 /tmp xfs defaults 0 0\n"), 0o644); err != nil {
 		t.Fatal(err)

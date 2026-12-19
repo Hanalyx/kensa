@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 	"os"
 	"path/filepath"
 	"strings"
@@ -90,6 +91,7 @@ func panelIncompleteRollbackFixture(t *testing.T, stepCount int, residual bool) 
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 	t.Setenv("KENSA_NO_AGENT", "1")
 	t.Setenv("KENSA_SIGNING_KEY", "")
 	return dbPath, paths, id
@@ -137,6 +139,7 @@ func panelUnknownCLIFixture(t *testing.T) (dbPath string, path string, id uuid.U
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 	t.Setenv("KENSA_NO_AGENT", "1")
 	t.Setenv("KENSA_SIGNING_KEY", "")
 	return dbPath, path, id

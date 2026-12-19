@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -126,6 +127,7 @@ func installTargetSSH(t *testing.T, name string) func() targetSSHFile {
 	}
 	t.Setenv(targetSSHState, state)
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 	read := func() targetSSHFile {
 		var st targetSSHFile
 		data, err := os.ReadFile(state)

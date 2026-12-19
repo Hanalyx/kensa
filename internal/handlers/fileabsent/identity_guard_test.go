@@ -3,6 +3,7 @@ package fileabsent_test
 import (
 	"context"
 	"errors"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 	"os"
 	"path/filepath"
 	"strings"
@@ -32,6 +33,7 @@ func fakeTools(t *testing.T, getfattr, getcap string) {
 		}
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 }
 
 const selinuxOnly = `printf '# file: %s\nsecurity.selinux="system_u:object_r:etc_t:s0"\n' "$6"`

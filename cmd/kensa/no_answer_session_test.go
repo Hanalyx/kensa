@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/Hanalyx/kensa/internal/targetenv"
 	"os"
 	"path/filepath"
 	"strings"
@@ -63,6 +64,7 @@ implementations:
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 	t.Setenv("KENSA_NO_AGENT", "1")
 	t.Setenv("KENSA_SIGNING_KEY", "")
 	t.Setenv("HOME", t.TempDir())

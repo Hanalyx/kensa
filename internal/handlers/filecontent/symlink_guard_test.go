@@ -3,6 +3,7 @@ package filecontent_test
 import (
 	"context"
 	"errors"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 	"os"
 	"path/filepath"
 	"strings"
@@ -140,6 +141,7 @@ func fakeGetcap(t *testing.T, body string) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 }
 
 // Over the shell, writing a file makes the kernel clear its file capability,

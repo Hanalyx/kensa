@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 	"os"
 	"path/filepath"
 	"sort"
@@ -304,6 +305,7 @@ func twoTransactionCLIFixture(t *testing.T) (dbPath, path string, finished, othe
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 	t.Setenv("KENSA_NO_AGENT", "1")
 	t.Setenv("KENSA_SIGNING_KEY", "")
 	return dbPath, path, finished, other

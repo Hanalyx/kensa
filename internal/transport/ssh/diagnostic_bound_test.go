@@ -3,6 +3,7 @@ package ssh
 import (
 	"context"
 	"fmt"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 	"io"
 	"os"
 	"path/filepath"
@@ -22,6 +23,7 @@ func TestMasterPIDRefusalHidesNumericCredentials(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 	for _, raw := range []string{digits, strings.Repeat("0", 80) + "12345"} {
 		if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte("#!/bin/sh\necho 'Master running (pid="+raw+")' >&2\n"), 0o700); err != nil {
 			t.Fatal(err)
@@ -99,6 +101,7 @@ func TestMarkedMasterDiagnosticHidesZeroPrefixedPID(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 	for _, cfg := range []Config{{Password: raw}, {SudoPassword: raw}, {Password: "pid=" + raw}, {SudoPassword: "pid=" + raw}} {
 		marked, err := checkOwnMaster(context.Background(), cfg, "/tmp/nonexistent/m", mark)
 		if !marked || err == nil {
@@ -144,6 +147,7 @@ func TestMalformedMasterReplyBoundsRenderedStderr(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 	_, err := checkOwnMaster(context.Background(), Config{Password: "a"}, "/tmp/nonexistent/m", "mark")
 	if err == nil {
 		t.Fatal("expected refusal")

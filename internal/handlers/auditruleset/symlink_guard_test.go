@@ -2,6 +2,7 @@ package auditruleset_test
 
 import (
 	"context"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 	"os"
 	"path/filepath"
 	"strings"
@@ -39,6 +40,7 @@ func stubAudit(t *testing.T) {
 		}
 	}
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 }
 
 // printf > path follows a link at the rules.d drop-in; a dangling one was

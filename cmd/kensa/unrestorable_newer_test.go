@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -363,6 +364,7 @@ func TestRollback_TxnChecksTheAcceptanceBeforeReachingTheHost(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 	t.Setenv("KENSA_NO_AGENT", "")
 	err := runRollback(context.Background(), filepath.Join(t.TempDir(), "store.db"),
 		[]string{"--txn", uuid.NewString(), "--accept-unrestorable=not-an-id", "--host=fixture.invalid"})

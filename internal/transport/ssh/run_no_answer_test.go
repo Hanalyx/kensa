@@ -133,7 +133,7 @@ func clientCheck(t *testing.T, failure string) *Transport {
 		}
 	})
 	runClient = func(cmd *exec.Cmd) error {
-		command := cmd.Args[len(cmd.Args)-1]
+		command := remoteScript(t, cmd.Args[len(cmd.Args)-1])
 		switch {
 		case command == "check-fixture":
 			calls++

@@ -3,6 +3,7 @@ package auditruleset_test
 import (
 	"context"
 	"errors"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -36,6 +37,7 @@ func labelStat(t *testing.T, out string, code int) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 }
 
 // labelRoot is an /etc/audit with both outputs, and a file that stands for

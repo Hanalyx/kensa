@@ -3,6 +3,7 @@ package ssh
 import (
 	"context"
 	"errors"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,6 +22,7 @@ func TestSSHCompletionClassifiesExit255(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 	tr := &Transport{cfg: Config{Host: "fixture.invalid", Port: 22}}
 	for _, tc := range []struct {
 		name    string
@@ -63,6 +65,7 @@ func TestSSHExit255IsAnErrorWithCompletionUnknown(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 	tr := &Transport{cfg: Config{Host: "fixture.invalid", Port: 22}}
 	if result, err := tr.Run(context.Background(), "echo partial; printf 'first line\\nsecond line\\n' >&2; exit 255"); result != nil || !errors.Is(err, ErrConnectionLost) {
 		t.Fatalf("exit 255 returned as a result: result=%+v err=%v", result, err)

@@ -2,6 +2,7 @@ package sysctlset_test
 
 import (
 	"context"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 	"os"
 	"path/filepath"
 	"strings"
@@ -27,6 +28,7 @@ func stubSysctl(t *testing.T) (log string) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 	return log
 }
 

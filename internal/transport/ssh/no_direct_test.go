@@ -3,6 +3,7 @@ package ssh
 import (
 	"context"
 	"errors"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 	"net"
 	"os"
 	"os/exec"
@@ -133,6 +134,7 @@ func TestNoDirectConnectionWhenTheControlSocketIsGone(t *testing.T) {
 					t.Fatal(err)
 				}
 				t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+				targetenv.UseTestPath(t, os.Getenv("PATH"))
 				port, accepted := countingListener(t)
 				sock := filepath.Join(short, strconv.Itoa(n))
 				prep(t, sock)

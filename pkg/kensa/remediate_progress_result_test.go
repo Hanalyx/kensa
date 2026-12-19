@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -143,6 +144,7 @@ func installRemediationSSH(t *testing.T, rejectConnect bool) {
 	}
 	t.Setenv("KENSA_KN198_SSH_FIXTURE", path)
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 	t.Cleanup(func() {
 		data, err := os.ReadFile(fixture.Unexpected)
 		if err == nil {

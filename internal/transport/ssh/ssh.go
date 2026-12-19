@@ -42,6 +42,7 @@ import (
 
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/completion"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 	"github.com/Hanalyx/kensa/internal/transport/sshmux"
 )
 
@@ -1022,11 +1023,12 @@ func (t *Transport) scpArgs(from, to string) []string {
 // transport is closed, ssh cannot start or report a status, or ssh exits
 // 255 or dies by signal, Run returns nil and wraps [ErrConnectionLost].
 //
-// When the transport is configured with sudo, the command is wrapped
-// via [sudoWrap]: `sudo -n sh -c '...'` (non-interactive — a password
-// prompt fails immediately) when no sudo password is configured, or
-// `sudo -S -p ” sh -c '...'` with the password fed over stdin when one
-// is. The password is never placed in argv; see [sudoWrap].
+// The command is wrapped via [sudoWrap] so it runs in a clean environment
+// whatever the login shell's startup file sets: `exec /usr/bin/env -i
+// PATH=... /bin/sh -c '...'`, or with sudo `... sudo -n sh -c '...'`
+// (non-interactive — a password prompt fails immediately) or
+// `... sudo -S -p ” sh -c '...'` with the password fed over stdin. The
+// password is never placed in argv; see [sudoWrap].
 func (t *Transport) Run(ctx context.Context, command string) (result *api.CommandResult, runErr error) {
 	notSent := false
 	defer func() {
@@ -1446,11 +1448,13 @@ func trimNewline(s string) string {
 // sudoWrap returns the command to execute on the host and the stdin
 // payload to feed it. It is a pure function so the wrapping (and the
 // invariant that the password never enters the command string) is
-// unit-testable without a live host.
+// unit-testable without a live host. Each form starts the command from
+// env -i with a fixed PATH ([targetenv.Remote]), so nothing the login
+// shell sets reaches it:
 //
-//   - sudo off              → (command, "")
-//   - sudo on, no password  → ("sudo -n sh -c '<command>'", "")
-//   - sudo on, with password→ ("sudo -S -p ” sh -c '<command>'", password+"\n")
+//   - sudo off              → ("exec /usr/bin/env -i PATH=... /bin/sh -c '<command>'", "")
+//   - sudo on, no password  → ("exec /usr/bin/env -i PATH=... sudo -n sh -c '<command>'", "")
+//   - sudo on, with password→ ("exec /usr/bin/env -i PATH=... sudo -S -p ” sh -c '<command>'", password+"\n")
 //
 // In the password case the secret is returned ONLY as the stdin payload,
 // never interpolated into the returned command string — so it stays out
@@ -1460,23 +1464,24 @@ func trimNewline(s string) string {
 // on stdin (compliance checks do not read stdin).
 func sudoWrap(command string, sudo bool, sudoPassword string) (wrapped, stdin string) {
 	if !sudo {
-		return command, ""
+		return targetenv.Remote(command, false, false), ""
 	}
 	if sudoPassword != "" {
-		return "sudo -S -p '' sh -c " + shellQuote(command), sudoPassword + "\n"
+		return targetenv.Remote(command, true, true), sudoPassword + "\n"
 	}
-	return "sudo -n sh -c " + shellQuote(command), ""
+	return targetenv.Remote(command, true, false), ""
 }
 
-// SudoArgument returns the single argument the remote shell receives for
-// command under --sudo: command quoted into `sudo -n sh -c '…'`. Each single
-// quote in command grows by three bytes. The kernel's single-argument limit
-// applies to this, not to the bare command. No handler calls it: the
-// find-based file_permissions handler charges the same growth itself
-// (sudoCost), and one of its tests measures its commands through this
-// function.
+// SudoArgument returns the longest single argument the remote shell can
+// receive for command: the sudo-with-password form of [sudoWrap]. Each
+// single quote in command grows by three bytes, and the env -i prefix adds
+// a fixed length. The kernel's single-argument limit applies to this, not
+// to the bare command. No handler calls it: the find-based file_permissions
+// handler charges the quote growth itself (sudoCost) against a budget that
+// leaves room for the prefix, and one of its tests measures its commands
+// through this function.
 func SudoArgument(command string) string {
-	wrapped, _ := sudoWrap(command, true, "")
+	wrapped, _ := sudoWrap(command, true, "x")
 	return wrapped
 }
 

@@ -2,6 +2,7 @@ package fileabsent_test
 
 import (
 	"context"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -74,6 +75,7 @@ func TestAgentRollback_AttributeFailureIsAFailedRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 	path := filepath.Join(t.TempDir(), "target")
 	if err := os.WriteFile(path, []byte("applied\n"), 0o644); err != nil {
 		t.Fatal(err)

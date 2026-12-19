@@ -3,6 +3,7 @@ package filepermissions_test
 import (
 	"context"
 	"errors"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -175,6 +176,7 @@ func fakeGetcap(t *testing.T, body string) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 }
 
 // chown makes the kernel clear a file capability, and rollback's chown cannot

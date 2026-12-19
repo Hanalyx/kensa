@@ -3,6 +3,7 @@ package ssh
 import (
 	"context"
 	"errors"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -81,6 +82,7 @@ exec ` + realSSH + ` "$@"
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 	port, accepted := countingListener(t)
 	tr := &Transport{cfg: Config{Host: "127.0.0.1", Port: port, User: "kensa"}, socketPath: sock}
 	rule := func(id string, chk api.Check) *api.Rule {

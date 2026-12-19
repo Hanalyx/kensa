@@ -2,6 +2,7 @@ package mountoptionset_test
 
 import (
 	"context"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 	"os"
 	"path/filepath"
 	"strings"
@@ -167,6 +168,7 @@ func TestDirect_RewriteKeepsFstabMode(t *testing.T) {
 		}
 	}
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 	ctx := context.Background()
 	file := filepath.Join(t.TempDir(), "fstab")
 	if err := os.WriteFile(file, []byte("/dev/sda1 /tmp xfs defaults 0 0\n"), 0o640); err != nil {

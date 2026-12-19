@@ -2,6 +2,7 @@ package ssh
 
 import (
 	"context"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -61,6 +62,7 @@ func TestCloseWithoutAMarkEndsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 	socket := filepath.Join(bin, "m")
 	if err := os.WriteFile(socket, []byte("foreign socket stand-in"), 0o600); err != nil {
 		t.Fatal(err)

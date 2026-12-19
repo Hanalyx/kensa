@@ -3,6 +3,7 @@ package ssh_test
 import (
 	"context"
 	"fmt"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -211,6 +212,7 @@ func TestConnect_RealHost_LateReplacement(t *testing.T) {
 	}
 	path := os.Getenv("PATH")
 	t.Setenv("PATH", dir+":"+path)
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 	t.Setenv("ORIGINAL", a)
 	t.Setenv("OTHER", b)
 	t.Setenv("EVENT", filepath.Join(dir, "event"))
@@ -226,6 +228,7 @@ exec "$REAL_CLIENT" "$@"
 	}
 	closeErr := first.Close()
 	t.Setenv("PATH", path)
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 	if _, err := os.Stat(filepath.Join(dir, "event")); err != nil {
 		t.Fatal("exit was not exercised", err)
 	}

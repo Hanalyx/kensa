@@ -2,6 +2,7 @@ package dconfset_test
 
 import (
 	"context"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 	"os"
 	"path/filepath"
 	"strings"
@@ -35,6 +36,7 @@ func TestDirect_SymlinkedLockRefusesBeforeAnyWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 	ctx := context.Background()
 	root := t.TempDir()
 	tr := rooted{Transport: local.New(), to: root}

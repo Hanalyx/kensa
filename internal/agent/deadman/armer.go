@@ -57,6 +57,7 @@ import (
 	"github.com/Hanalyx/kensa/internal/agent/deadman/timerfd"
 	"github.com/Hanalyx/kensa/internal/agent/diagnostic"
 	"github.com/Hanalyx/kensa/internal/agent/ownedexec"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 
 	"golang.org/x/sys/unix"
 )
@@ -315,12 +316,15 @@ func (a *Armer) watcherLoop(
 			return
 		}
 		a.mu.Unlock()
+		// Recovery runs from env -i with a fixed PATH, as every target
+		// script does, so the agent's own environment can't reach it.
+		argv := targetenv.Argv(command)
 		_, _, err := ownedexec.RunRecovery(ctx, a.commandTimeout, func() {
 			a.mu.Lock()
 			job.started = true
 			a.notifyLocked()
 			a.mu.Unlock()
-		}, a.commandQueued, "/bin/sh", "-c", command)
+		}, a.commandQueued, argv[0], argv[1:]...)
 		if ctx.Err() != nil {
 			a.mu.Lock()
 			started := job.started

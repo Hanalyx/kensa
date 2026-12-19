@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -32,6 +33,7 @@ func TestFindRollback_UnrestoredMembersClassifyAsFailed(t *testing.T) {
 		}
 	}
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 	dir := t.TempDir()
 	files := make([]interface{}, 4)
 	for i := range files {

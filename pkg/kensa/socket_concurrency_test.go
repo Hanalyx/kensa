@@ -3,6 +3,7 @@ package kensa
 import (
 	"context"
 	"fmt"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 	"os"
 	"path/filepath"
 	"strings"
@@ -131,6 +132,7 @@ func TestConcurrentRunsToOneHostKeepTheirOwnMasters(t *testing.T) {
 	t.Cleanup(func() { _ = os.RemoveAll(sockets) })
 	t.Setenv(socketSSHDir, dir)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 	t.Setenv("TMPDIR", sockets)
 	t.Setenv("KENSA_SIGNING_KEY", "")
 	t.Setenv("KENSA_NO_AGENT", "1")

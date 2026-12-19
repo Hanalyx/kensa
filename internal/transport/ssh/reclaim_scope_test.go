@@ -2,6 +2,7 @@ package ssh
 
 import (
 	"context"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 	"os"
 	"path/filepath"
 	"strings"
@@ -33,6 +34,7 @@ func TestOnlyAConnectThatStartsItsMasterReclaims(t *testing.T) {
 		} {
 			if cfg.Password != "" {
 				t.Setenv("PATH", t.TempDir())
+				targetenv.UseTestPath(t, os.Getenv("PATH"))
 			}
 			tr, err := Connect(context.Background(), cfg)
 			if err == nil {

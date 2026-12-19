@@ -3,6 +3,7 @@ package auditruleset_test
 import (
 	"context"
 	"fmt"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -108,6 +109,7 @@ func realAugenrules(t *testing.T) (tr api.Transport, root, tmp string) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 	return auditRooted{Transport: local.New(), to: root}, root, tmp
 }
 
@@ -509,6 +511,7 @@ func copyingAugenrules(t *testing.T, root string, enabled int) {
 		}
 	}
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 }
 
 // augenrules copies onto audit.rules.prev through its name, so a symbolic

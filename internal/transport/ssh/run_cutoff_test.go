@@ -3,6 +3,7 @@ package ssh
 import (
 	"context"
 	"errors"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,6 +25,7 @@ func TestARunTheCallerCutsOffWrapsTheContextError(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 	tr := &Transport{cfg: Config{Host: "h.invalid", User: "u"}, socketPath: filepath.Join(bin, "m")}
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
@@ -56,6 +58,7 @@ func TestACutOffRunHidesThePasswords(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 	cfg := Config{Host: "h.invalid", User: "u", Password: leakSSHPassword, Sudo: true, SudoPassword: leakSudoPassword}
 	tr := &Transport{cfg: cfg, socketPath: filepath.Join(bin, "m")}
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)

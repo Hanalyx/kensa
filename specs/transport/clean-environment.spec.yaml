@@ -1,0 +1,148 @@
+spec:
+    id: transport-clean-environment
+    version: 0.1.0
+    status: draft
+    tier: 1
+
+    context:
+        system: kensa
+        feature: transport-clean-environment
+        description: |
+            Without --sudo, the SSH transport sent each command as it was,
+            so sshd ran it in the login shell of the scan user. Bash reads
+            ~/.bashrc for such a command. Options set there (noglob,
+            failglob, nullglob, dotglob, nocaseglob, GLOBIGNORE, set -u,
+            set -e, noclobber) and shell functions defined there applied
+            to every check, remediation and rollback script. Running the
+            command under `sh -c` is not enough: bash started as sh
+            imports an exported SHELLOPTS, an exported BASHOPTS and
+            exported functions. With `set -f` in root's ~/.bashrc, a
+            config_value drop-in loop matched nothing and a weak drop-in
+            gave a false PASS on six supported releases.
+
+            The agent's local transport and its deadman recovery run
+            `sh -c` with the agent process's environment, which the agent
+            took from the shell that started it.
+
+    objective:
+        summary: |
+            Every command a transport runs on a target starts with an
+            empty environment plus a fixed PATH, in a new POSIX sh, so
+            nothing from a login shell or the agent's environment reaches
+            the script.
+        scope:
+            includes:
+                - The command the SSH transport sends, with and without --sudo
+                - The process the agent's local transport starts, with and without sudo
+                - The agent's deadman recovery commands
+                - The length the kernel sees for that command
+                - The list of places that start a process for a target script
+            excludes:
+                - A root user who replaces system binaries or edits /etc/profile to make the host lie; such a root controls every answer
+                - scp's remote side for Put and Get, which runs no script
+                - A login shell that can't parse a POSIX single-quoted string (csh, tcsh); that fails today
+                - The SSH connection itself (ControlMaster start, check and exit)
+
+    constraints:
+        - id: C-01
+          description: |
+              A target script runs under
+              `/usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin:/snap/bin`.
+              Its environment holds only that PATH, plus what sh itself
+              sets (PWD, and in bash SHLVL and _), so the locale is C. A
+              variable a script needs is added here by name with its
+              reason; there are none. Tests may add a PATH entry or a
+              variable through a seam that only test code may call.
+          type: security
+          enforcement: error
+        - id: C-02
+          description: |
+              The SSH transport sends one of these, where Q is the command
+              single-quoted with each ' written as '\'':
+              - sudo off: exec /usr/bin/env -i PATH=P /bin/sh -c Q
+              - sudo on, no password: exec /usr/bin/env -i PATH=P sudo -n sh -c Q
+              - sudo on, with a password: exec /usr/bin/env -i PATH=P sudo -S -p '' sh -c Q,
+                with the password and a newline on stdin only.
+              The environment is emptied before sudo runs, so sudo passes
+              a clean environment on whether or not sudoers keeps
+              env_reset.
+          type: security
+          enforcement: error
+        - id: C-03
+          description: |
+              The agent's local transport starts
+              /usr/bin/env -i PATH=P /bin/sh -c CMD, or with sudo
+              /usr/bin/env -i PATH=P sudo -n sh -c Q. The deadman recovery
+              starts /usr/bin/env -i PATH=P /bin/sh -c CMD.
+          type: security
+          enforcement: error
+        - id: C-04
+          description: |
+              One function gives the length of the argument the target's
+              login shell receives for a command, for the longest of the
+              three SSH forms. Every command-length budget is computed
+              from it, and it stays under MAX_ARG_STRLEN (128 KiB).
+          type: technical
+          enforcement: error
+        - id: C-05
+          description: |
+              Every place in non-test Go code that starts a process is
+              listed with its class: wraps a target script through this
+              spec, runs a local tool, or starts the connection. A new
+              place fails the list's test until it is classified.
+          type: technical
+          enforcement: error
+
+    acceptance_criteria:
+        - id: AC-01
+          description: |
+              The SSH command for each of the three forms is exactly as
+              C-02 states, the password never appears in it, and the
+              quoting of Q round-trips every byte from 0x01 to 0xff
+              through /bin/sh.
+          references_constraints: [C-01, C-02]
+          priority: critical
+        - id: AC-02
+          description: |
+              Run with a login rc that sets each hostile state, a probe
+              script sees the same as with a clean rc: globbing on, no
+              failglob, nullglob, dotglob or nocaseglob, no GLOBIGNORE,
+              no set -u, set -e or noclobber, grep is the binary, and the
+              environment holds only PATH and what sh sets. The same probe
+              sent as it was before this change sees the hostile state.
+          references_constraints: [C-01, C-02]
+          priority: critical
+          inputs:
+              hostile_states: [set -f, set -u, set -e, set -C, shopt -s failglob, shopt -s nullglob, shopt -s dotglob, shopt -s nocaseglob, GLOBIGNORE, exported SHELLOPTS, exported BASHOPTS, exported function grep, expand_aliases with an alias]
+        - id: AC-03
+          description: |
+              The local transport and the deadman recovery, started with
+              SHELLOPTS=noglob and BASH_FUNC_grep%% in their environment,
+              run a probe that sees globbing on, the grep binary and only
+              PATH.
+          references_constraints: [C-01, C-03]
+          priority: critical
+        - id: AC-04
+          description: |
+              The length function equals the real length of the longest
+              form for commands with and without single quotes, and the
+              find-based file_permissions budgets keep every command
+              under MAX_ARG_STRLEN when measured with it.
+          references_constraints: [C-04]
+          priority: high
+        - id: AC-05
+          description: |
+              The list of process starts matches the code. A start that is
+              not in the list fails the test, and so does a listed one that
+              is gone.
+          references_constraints: [C-05]
+          priority: high
+        - id: AC-06
+          description: |
+              The exit status, stdout and stderr of the script reach the
+              caller unchanged through the wrapper: exit 7 gives 7, and
+              the sudo password path still answers.
+          references_constraints: [C-02, C-03]
+          priority: high
+
+    tags: [transport, security, fail-closed, tier-1]

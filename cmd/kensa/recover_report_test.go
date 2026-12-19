@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 	"io"
 	"os"
 	"path/filepath"
@@ -181,6 +182,7 @@ func TestACutRecoveryDoesNotReportAnUnconfirmedStepAsUnrestored(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 	t.Setenv("KENSA_NO_AGENT", "1")
 	t.Setenv("KENSA_SIGNING_KEY", "")
 	oldErr := os.Stderr
@@ -249,6 +251,7 @@ func TestAManualRollbackRefusalNamesTheHostsUnfinishedTransaction(t *testing.T) 
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 	t.Setenv("KENSA_NO_AGENT", "1")
 	t.Setenv("KENSA_SIGNING_KEY", "")
 	code, _, stderr := runCLIAll(t, "--db="+dbPath, "rollback", "--host=fixture.invalid", "--txn="+target.String())
