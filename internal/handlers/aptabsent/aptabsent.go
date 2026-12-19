@@ -212,11 +212,7 @@ func (h *Handler) Rollback(ctx context.Context, transport api.Transport, pre *ap
 			ExecutedAt: time.Now().UTC(),
 		}, nil
 	}
-	return &api.RollbackResult{
-		Success:    true,
-		Detail:     fmt.Sprintf("apt_absent: reinstalled %s %s (was present at capture)", name, ver),
-		ExecutedAt: time.Now().UTC(),
-	}, nil
+	return pkgstate.ReinstalledResult(ctx, transport, fmt.Sprintf("apt_absent: reinstalled %s %s (was present at capture)", name, ver), pre.Data), nil
 }
 
 func shellEscape(s string) string {

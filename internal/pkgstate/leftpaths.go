@@ -1,0 +1,228 @@
+package pkgstate
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"strings"
+
+	"github.com/Hanalyx/kensa/api"
+)
+
+const (
+	ownMark  = "kensa-own "
+	ownExit  = "kensa-own-exit "
+	leftMark = "kensa-left "
+	inMark   = "kensa-in "
+	leftExit = "kensa-left-exit "
+)
+
+// rpmQueryArgs is plan members (rpm identities) in the NAME-VERSION-RELEASE.ARCH
+// form rpm -q takes, quoted; gpg-pubkey entries own no files and are left out.
+func rpmQueryArgs(members []string) ([]string, error) {
+	var args []string
+	for _, t := range members {
+		m := rpmIdent.FindStringSubmatch(t)
+		if m != nil && m[1] == "gpg-pubkey" {
+			continue
+		}
+		if m == nil || !version.MatchString(m[1]+"-"+m[3]) {
+			return nil, fmt.Errorf("%q is not a package identity", t)
+		}
+		args = append(args, "'"+m[1]+"-"+m[3]+"'")
+	}
+	return args, nil
+}
+
+// OwnedPathsQuery lists the paths the installed packages members own (rpm
+// identities, or dpkg names), from the package database.
+func OwnedPathsQuery(rpm bool, members []string) (string, error) {
+	var list string
+	if rpm {
+		args, err := rpmQueryArgs(members)
+		if err != nil {
+			return "", err
+		}
+		if len(args) == 0 {
+			return "", nil
+		}
+		list = "rpm -ql -- " + strings.Join(args, " ")
+	} else {
+		q, err := debArgs(members)
+		if err != nil {
+			return "", err
+		}
+		list = "dpkg -L " + q
+	}
+	return ownedFilter(list), nil
+}
+
+// ArchivePathsQuery lists the paths packages own that are no longer
+// installed, from their archives: dnf repoquery -l for rpm identities, the
+// .deb downloaded to a temporary directory for dpkg "NAME:ARCH VERSION"
+// entries. It needs the repositories the install used.
+func ArchivePathsQuery(rpm bool, members []string) (string, error) {
+	if rpm {
+		var args []string
+		for _, t := range members {
+			m := rpmIdent.FindStringSubmatch(t)
+			if m != nil && m[1] == "gpg-pubkey" {
+				continue
+			}
+			if m == nil || !version.MatchString(t) {
+				return "", fmt.Errorf("%q is not a package identity", t)
+			}
+			args = append(args, "'"+t+"'")
+		}
+		if len(args) == 0 {
+			return "", nil
+		}
+		return ownedFilter("dnf -q repoquery -l " + strings.Join(args, " ")), nil
+	}
+	var args []string
+	for _, p := range members {
+		k, ver, _ := strings.Cut(p, " ")
+		name := dpkgEntryName(k)
+		if !debName.MatchString(name) || !version.MatchString(ver) {
+			return "", fmt.Errorf("%q is not a package entry", p)
+		}
+		args = append(args, "'"+name+"="+ver+"'")
+	}
+	if len(args) == 0 {
+		return "", nil
+	}
+	list := "_kt=$(mktemp -d) || exit 1; (cd \"$_kt\" && apt-get -qq download " + strings.Join(args, " ") +
+		" && for d in ./*.deb; do dpkg-deb --fsys-tarfile \"$d\" | tar -t || exit 1; done | sed -e 's#^\\./#/#' -e 's#/$##'); _kr=$?; rm -rf \"$_kt\"; (exit $_kr)"
+	return ownedFilter(list), nil
+}
+
+// ownedFilter wraps a command that prints paths, one per line, so only
+// absolute paths are kept, marked, and its exit status follows them.
+func ownedFilter(list string) string {
+	return "LC_ALL=C; export LC_ALL; _ko=$(" + list + "); _kr=$?; " +
+		"printf '%s\\n' \"$_ko\" | while IFS= read -r p; do case $p in /|/.) ;; /*) printf '" + ownMark + "%s\\n' \"$p\";; esac; done; " +
+		"echo \"" + ownExit + "$_kr\""
+}
+
+// ParseOwnedPaths reads OwnedPathsQuery's or ArchivePathsQuery's answer: the
+// paths, sorted and distinct, or an error when the listing failed.
+func ParseOwnedPaths(res *api.CommandResult) ([]string, error) {
+	lines, code, ok := markedLines(ownExit, res)
+	if !ok || code != 0 {
+		return nil, fmt.Errorf("the packages' files could not be listed (exit %d): %s", code, brief(append(lines, res.Stderr)))
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, l := range lines {
+		p, found := strings.CutPrefix(l, ownMark)
+		if !found {
+			continue
+		}
+		if !seen[p] {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+// LeftPathsQuery reports which of paths still exist and are owned by no
+// installed package, and for each such directory, its entries.
+func LeftPathsQuery(rpm bool, paths []string) string {
+	owned := "dpkg -S -- \"$p\" >/dev/null 2>&1"
+	if rpm {
+		owned = "rpm -qf -- \"$p\" >/dev/null 2>&1"
+	}
+	q := make([]string, len(paths))
+	for i, p := range paths {
+		q[i] = quote(p)
+	}
+	return "LC_ALL=C; export LC_ALL; (for p in " + strings.Join(q, " ") + "; do " +
+		"if [ -e \"$p\" ] || [ -L \"$p\" ]; then if ! " + owned + "; then if [ -d \"$p\" ] && [ ! -L \"$p\" ]; then printf '" + leftMark + "d %s\\n' \"$p\"; for e in \"$p\"/* \"$p\"/.[!.]*; do if [ -e \"$e\" ] || [ -L \"$e\" ]; then printf '" + inMark + "%s\\n' \"$e\"; fi; done; else printf '" + leftMark + "f %s\\n' \"$p\"; fi; fi; fi; done; exit 0); " +
+		"echo \"" + leftExit + "$?\""
+}
+
+// LeftPath is a path the removed packages owned that still exists, owned by
+// no package, and, for a directory, what it holds.
+type LeftPath struct {
+	Path     string
+	Dir      bool
+	Contents []string
+}
+
+// ParseLeftPaths reads LeftPathsQuery's answer.
+func ParseLeftPaths(res *api.CommandResult) ([]LeftPath, error) {
+	lines, code, ok := markedLines(leftExit, res)
+	if !ok || code != 0 {
+		return nil, fmt.Errorf("the files left by the removed packages could not be checked (exit %d): %s", code, brief(append(lines, res.Stderr)))
+	}
+	var out []LeftPath
+	for _, l := range lines {
+		if rest, found := strings.CutPrefix(l, leftMark); found {
+			kind, p, _ := strings.Cut(rest, " ")
+			if (kind != "d" && kind != "f") || !strings.HasPrefix(p, "/") {
+				return nil, fmt.Errorf("the check of the files left printed %.80q", l)
+			}
+			out = append(out, LeftPath{Path: p, Dir: kind == "d"})
+			continue
+		}
+		if e, found := strings.CutPrefix(l, inMark); found && len(out) > 0 && out[len(out)-1].Dir {
+			last := &out[len(out)-1]
+			last.Contents = append(last.Contents, e)
+			continue
+		}
+		return nil, fmt.Errorf("the check of the files left printed %.80q", l)
+	}
+	return out, nil
+}
+
+// LeftResidue names the paths left and gives, deepest first, the rmdir
+// that removes each directory once it is empty. A directory's contents and
+// a file left are named, but no command removes them: they may predate the
+// install, so the operator decides.
+func LeftResidue(left []LeftPath) (named string, commands []string) {
+	if len(left) == 0 {
+		return "", nil
+	}
+	sorted := append([]LeftPath(nil), left...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Path > sorted[j].Path })
+	var parts []string
+	for _, l := range left {
+		s := l.Path
+		if len(l.Contents) > 0 {
+			s += " (holding " + strings.Join(l.Contents, ", ") + ")"
+		}
+		parts = append(parts, s)
+	}
+	for _, l := range sorted {
+		if l.Dir {
+			commands = append(commands, "rmdir -- "+quote(l.Path))
+		}
+	}
+	return "paths the removed packages owned are still on disk, owned by no package: " + strings.Join(parts, "; "), commands
+}
+
+// CheckLeftPaths runs LeftPathsQuery for paths and parses it.
+func CheckLeftPaths(ctx context.Context, tr api.Transport, rpm bool, paths []string) ([]LeftPath, error) {
+	if len(paths) == 0 {
+		return nil, nil
+	}
+	res, err := tr.Run(ctx, LeftPathsQuery(rpm, paths))
+	if err != nil {
+		return nil, fmt.Errorf("left-files check transport error: %w", err)
+	}
+	return ParseLeftPaths(res)
+}
+
+// listPaths runs a path listing (OwnedPathsQuery or ArchivePathsQuery).
+func listPaths(ctx context.Context, tr api.Transport, cmd string) ([]string, error) {
+	if cmd == "" {
+		return nil, nil
+	}
+	res, err := tr.Run(ctx, cmd)
+	if err != nil {
+		return nil, fmt.Errorf("file listing transport error: %w", err)
+	}
+	return ParseOwnedPaths(res)
+}

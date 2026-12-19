@@ -1,6 +1,6 @@
 spec:
     id: handler-package-present
-    version: 0.5.0
+    version: 0.6.0
     status: draft
     tier: 1
 
@@ -36,7 +36,8 @@ spec:
                 - rpm -e of what the install added for rollback (apt-get remove and dpkg --purge for apt_present)
             excludes:
                 - Version pinning (install installs latest available)
-                - Files a package's scripts create outside the package database
+                - Restoring what a package's scripts change outside the package database (accounts they add, files they create); the rollback names it and fails instead
+                - Files outside the removed packages' own paths
 
     constraints:
         - id: C-01
@@ -57,17 +58,18 @@ spec:
               (string, empty when not installed) via `rpm -q`. When the package is not
               installed it MUST also record installed_set, every package in the database
               (rpm: NAME-EPOCH:VERSION-RELEASE.ARCH; dpkg: NAME:ARCH STATUS VERSION, packages
-              dpkg lists as not installed left out), and install_plan, every package the install
-              will add, or install_plan_error, why no plan could be made. A database that cannot
-              be listed is api.ErrCaptureIncomplete.
+              dpkg lists as not installed left out), install_plan, every package the install
+              will add, or install_plan_error, why no plan could be made, and accounts (C-08). A
+              database or account file that cannot be read is api.ErrCaptureIncomplete.
           type: security
           enforcement: error
         - id: C-03
           description: |
               For name requests, when pkg_installed=false (package was absent at
               capture time) Rollback MUST remove exactly what the install added
-              (C-07) and nothing the capture listed as installed; a pre-state with
-              no install plan fails the rollback without a command. When
+              (C-07) and nothing the capture listed as installed, and then succeed
+              only when nothing is left (C-08); a pre-state with no install plan
+              fails the rollback without a command. When
               pkg_installed=true, rollback is a no-op (package was already there;
               the rule did not install it).
           type: security
@@ -149,7 +151,9 @@ spec:
                    also configured (apt), or when the plan does not install the name.
                 2. Read-back. The restoration equivalence compares everything the
                    capture records except install_plan and install_plan_error, so the
-                   whole package database must match the capture.
+                   whole package database, and the accounts, must match the capture. A
+                   pre-state that holds no accounts (captured by an earlier version) is
+                   compared without them.
                 3. Rollback, rpm: remove with one rpm -e, which removes all or none,
                    every plan member installed now that the capture did not list, and
                    every gpg-pubkey the capture did not list that is both (a) imported no
@@ -169,6 +173,43 @@ spec:
                    left; unless apt-get -s remove would remove exactly those and change
                    nothing else, fail without a change. Then apt-get remove them, and
                    dpkg --purge every plan member the capture did not list at all.
+          type: security
+          enforcement: error
+          evidence_required: true
+
+        - id: C-08
+          description: |
+              A package's scripts can change the host outside the package database, and
+              removing the package does not undo that. The rollback checks for what is left
+              and reports it; it never restores it.
+                1. Capture records accounts from /etc/passwd, group, shadow, gshadow, subuid
+                   and subgid, read as root: each file present or missing; each user and group
+                   by name with a SHA-256 of its passwd uid:gid:home:shell or its group gid;
+                   each group member by group and user name; the names in shadow and gshadow;
+                   the subuid and subgid lines. No other field leaves the host, so no password
+                   hash, gecos, home, shell or ID reaches the pre-state, the evidence, a log
+                   or a result. A file that cannot be read, an answer without its exit marker
+                   or with a line Kensa cannot read is api.ErrCaptureIncomplete.
+                2. Just before the removal the rollback lists the paths the packages it
+                   removes own (rpm -ql, dpkg -L). When it has nothing to remove (a rollback
+                   run again), it lists them from the archives of the plan members the
+                   capture did not list (dnf repoquery -l; apt-get download to a temporary
+                   directory and dpkg-deb). After the removal it reports each listed path that
+                   still exists and is owned by no installed package, and for a directory
+                   what it holds.
+                3. It then reads the accounts again. Any difference from the capture, or any
+                   path left, fails the rollback (Success false). The Detail names what it
+                   removed, every account, group, membership and path left, and the commands
+                   that clear them, in order: gpasswd -d for an added member of a group the
+                   capture had, usermod for an added subordinate ID range of a user the
+                   capture had, userdel for an added user, groupdel (when the group still
+                   exists) for an added group, rmdir for each directory left, deepest first;
+                   a removed or changed entry, a file left and a directory's contents are
+                   named to clear by hand. It ends with the kensa rollback command naming the
+                   host and the transaction, which, run after the residue is cleared, finds
+                   nothing left and succeeds.
+                4. A listing or check that fails fails the rollback, after any removal, naming
+                   why. A pre-state without accounts is not checked for accounts.
           type: security
           enforcement: error
           evidence_required: true
@@ -373,12 +414,87 @@ spec:
           expected_output:
               assertions: |
                   Arm sends no package database query; the script names
-                  aide and libdep and not libpre; rpm -e receives only the
+                  aide and libdep and not libpre, and runs no account or
+                  file-listing command; rpm -e receives only the
                   installed members; dpkg --remove the installed ones and
                   dpkg --purge the ones the capture did not know; nothing
                   runs when none is installed; the rule commits.
           references_constraints: [C-07]
           priority: critical
+
+        - id: AC-16
+          description: |
+              Through the engine, with validation forced to fail, an install whose scripts
+              add accounts ends rollback_failed with the packages removed and the residue
+              named with its clearing commands and the rollback command for the host and
+              transaction; once the residue is cleared, that manual rollback ends
+              rolled_back.
+          inputs:
+              steps: |
+                  package_present and apt_present aide whose install adds a user and group
+                  aide, a member aide of the existing group mail, and a subuid range for
+                  aide; then the accounts cleared and a manual rollback of the transaction;
+                  an install whose scripts change nothing.
+          expected_output:
+              assertions: |
+                  rollback_failed with HostUnchanged false; the rollback result fails and
+                  names user aide, group aide and member aide of group mail, with
+                  "gpasswd -d 'aide' 'mail'", "userdel 'aide'" and the groupdel of aide in
+                  that order, then "kensa rollback --host web1 --txn ID". The manual
+                  rollback after clearing sends no removal and ends rolled_back. With no
+                  script change: rolled_back.
+          references_constraints: [C-03, C-08]
+          priority: critical
+        - id: AC-17
+          description: |
+              Through the engine, a path the removed packages owned that is left on disk,
+              owned by no package, fails the rollback naming it, a directory with what it
+              holds and an rmdir; a listing that fails fails the rollback after the
+              removal; a rollback run again lists the paths from the archives.
+          inputs:
+              steps: |
+                  aide owning /etc/aide.conf and /var/lib/aide, the directory left holding
+                  aide.db.gz; the same with listing the files failing; a rollback with nothing
+                  left to remove and the directory still there.
+          expected_output:
+              assertions: |
+                  rollback_failed naming /var/lib/aide holding /var/lib/aide/aide.db.gz with
+                  "rmdir -- '/var/lib/aide'"; with the listing failing, the packages removed and
+                  the rollback failed naming the listing; the rerun sends dnf repoquery -l or
+                  apt-get download for the plan members and names the directory.
+          references_constraints: [C-08]
+          priority: critical
+        - id: AC-18
+          description: |
+              The account query, run by sh over account files, records names and hashes
+              only, and is read fail-closed; no field value reaches the pre-state, the
+              transport output, the record or the result.
+          inputs:
+              files: |
+                  passwd, group, shadow, gshadow, subuid and subgid holding marked uid, gid,
+                  home, shell, gecos, password hashes and group passwords; a missing subuid;
+                  an empty file; answers with no exit marker, exit not zero, a stray line, a
+                  malformed hash or name.
+          expected_output:
+              assertions: |
+                  Keys for every user, group, member, shadow and gshadow name and subordinate
+                  line, file present or missing; none of the marked values in the query's
+                  output, the pre-state's JSON, the transaction record's JSON or a rollback
+                  Detail; api.ErrCaptureIncomplete for every incomplete answer.
+          references_constraints: [C-02, C-08]
+          priority: critical
+        - id: AC-19
+          description: |
+              A pre-state captured before accounts were recorded is restored as before: its
+              read-back leaves the accounts out and its rollback reads no account file.
+          inputs:
+              steps: A rollback and the equivalence over a pre-state with no accounts key.
+          expected_output:
+              assertions: |
+                  The equivalence drops accounts from the post-state only when the pre-state
+                  has none; the rollback succeeds without the account query.
+          references_constraints: [C-07, C-08]
+          priority: high
 
     depends_on:
         - spec_id: handler-interface

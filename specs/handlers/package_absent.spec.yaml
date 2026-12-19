@@ -1,6 +1,6 @@
 spec:
     id: handler-package-absent
-    version: 0.4.0
+    version: 0.5.0
     status: draft
     tier: 1
 
@@ -63,7 +63,12 @@ spec:
               recorded NAME-VERSION-RELEASE.ARCH, or `apt-get install -y
               --no-install-recommends <name>=<prior_version>`. A capture with
               no recorded version is not reinstalled under another version:
-              the rollback fails.
+              the rollback fails. After a reinstall that succeeds, the
+              rollback reads the accounts again (handler-package-present
+              C-08) and fails, naming every difference from the capture with
+              the commands that clear it and the kensa rollback command for
+              the host and transaction, unless they match. A pre-state with no
+              accounts is not checked for them.
           type: security
           enforcement: error
         - id: C-04
@@ -97,7 +102,15 @@ spec:
               with no other removal or install; (3) the repository query
               (dnf repoquery --available, apt-cache madison) must exit 0, or
               the metadata could not be read; (4) one of its answers must
-              be exactly the captured version. Capture does not run this
+              be exactly the captured version; (5) rpm only: rpm -V
+              --nomtime --nodeps --noscripts --configfiles of the captured
+              version(s) must exit 0 and print nothing, because dnf remove
+              keeps a configuration file that differs from the package as
+              .rpmsave and the reinstall writes the packaged one, so a
+              changed, missing or replaced configuration file, an answer
+              that is not exit 0, and a line Kensa cannot read are refusals
+              naming the files. apt keeps a changed conffile on remove, so
+              apt_absent does not run (5). Capture does not run this
               check, because Capture also reads the state back after a
               rollback.
           type: security
@@ -116,7 +129,9 @@ spec:
               unchanged) unless the plan reinstalls exactly the removed
               package(s) and adds, removes or replaces nothing else, and
               unless the package database still equals the captured one.
-              A plan that could not be made is a refusal. The read-back
+              A plan that could not be made is a refusal. Capture also
+              records accounts (handler-package-present C-08); an account
+              file that cannot be read is api.ErrCaptureIncomplete. The read-back
               after a rollback compares the whole package database, so a
               reinstall that adds any package is rollback_failed.
           type: security
@@ -297,6 +312,41 @@ spec:
                   uses --no-install-recommends and removes its temporary
                   directory.
           references_constraints: [C-07]
+          priority: critical
+
+        - id: AC-13
+          description: |
+              Through the engine, with validation forced to fail, a removal whose
+              reinstall's scripts add an account ends rollback_failed naming it with its
+              clearing command and the rollback command for the host and transaction;
+              with no account change the removal rolls back.
+          inputs:
+              steps: |
+                  package_absent and apt_absent aide whose reinstall adds the group
+                  _aide; the same with no script.
+          expected_output:
+              assertions: |
+                  rollback_failed with HostUnchanged false and a failed rollback naming
+                  group _aide, its groupdel, and "kensa rollback --host web1 --txn ID";
+                  with no script, rolled_back.
+          references_constraints: [C-03, C-07]
+          priority: critical
+        - id: AC-14
+          description: |
+              package_absent refuses before removing a package whose configuration
+              files differ from the package, and when rpm -V gives no definite answer.
+          inputs:
+              steps: |
+                  package_absent aide with rpm -V reporting a changed and a missing
+                  configuration file; rpm -V failing; rpm -V answers measured on Rocky 8,
+                  AlmaLinux 9 and 10 for vsftpd, unchanged and changed; a stray line;
+                  no exit marker.
+          expected_output:
+              assertions: |
+                  Refused with HostUnchanged true, the reason naming the files and ending
+                  "so a rollback could not restore it", and no removal command; the
+                  unchanged answer is not a refusal; every other answer is.
+          references_constraints: [C-06]
           priority: critical
 
     depends_on:

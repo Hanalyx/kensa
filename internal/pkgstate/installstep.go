@@ -20,8 +20,8 @@ const (
 	KeyInstallPlanError = "install_plan_error"
 )
 
-// CaptureInstall records in data the package database and the plan for
-// installing name. A database that cannot be read is an error
+// CaptureInstall records in data the package database, the account files
+// (CaptureAccounts) and the plan for installing name. A database that cannot be read is an error
 // (api.ErrCaptureIncomplete); a plan that cannot be made is recorded as
 // KeyInstallPlanError, so the read-back after a rollback does not depend on
 // the repositories, and Apply refuses before any change.
@@ -46,6 +46,9 @@ func CaptureInstall(ctx context.Context, tr api.Transport, rpm bool, name string
 		plan, reason = ParseRPMInstallPlan(name, res)
 	}
 	data[KeyInstalledSet] = set.Record()
+	if err := CaptureAccounts(ctx, tr, data); err != nil {
+		return err
+	}
 	if reason != "" {
 		data[KeyInstallPlanError] = reason
 	} else {
@@ -120,23 +123,74 @@ func CheckInstalled(ctx context.Context, tr api.Transport, rpm bool, plan Plan, 
 // rpm the signing keys imported with them). It never removes a package the
 // capture listed. removed lists what it removed; failure, when not empty,
 // is why it removed nothing or did not finish.
-func UndoInstall(ctx context.Context, tr api.Transport, rpm bool, plan Plan, before Set) (removed []string, failure string, err error) {
+//
+// It also reports left: the paths the removed packages owned that still
+// exist afterwards, owned by no package. They are listed from the package
+// database just before the removal; when nothing is left to remove (a
+// rollback run again, or one after the deadman removed the packages), from
+// the archives of the plan members the capture did not list. A listing or
+// check that fails is a failure, after any removal.
+func UndoInstall(ctx context.Context, tr api.Transport, rpm bool, plan Plan, before Set) (removed []string, left []LeftPath, failure string, err error) {
 	now, err := readSet(ctx, tr, rpm)
 	if err != nil {
-		return nil, "", err
+		return nil, nil, "", err
 	}
+	var remove, purge, targets []string
 	if rpm {
 		keys, reason, err := attributedKeys(ctx, tr, plan, before, now)
 		if err != nil {
-			return nil, "", err
+			return nil, nil, "", err
 		}
 		if reason != "" {
-			return nil, "a key was imported, but " + reason + ", so no key is attributed to the install", nil
+			return nil, nil, "a key was imported, but " + reason + ", so no key is attributed to the install", nil
 		}
-		targets := RPMRollbackTargets(plan, before, now, keys)
-		if len(targets) == 0 {
-			return nil, "", nil
+		targets = RPMRollbackTargets(plan, before, now, keys)
+	} else {
+		remove, purge = DpkgRollbackTargets(plan, before, now)
+		targets = dedupe(append(append([]string(nil), remove...), purge...))
+	}
+	listCmd, lerr := OwnedPathsQuery(rpm, targets)
+	if len(targets) == 0 {
+		listCmd, lerr = ArchivePathsQuery(rpm, notCaptured(plan, before))
+	}
+	var owned []string
+	if lerr == nil {
+		owned, lerr = listPaths(ctx, tr, listCmd)
+	}
+	if len(targets) > 0 {
+		removed, failure, err = removeTargets(ctx, tr, rpm, targets, remove, purge)
+		if err != nil || failure != "" {
+			return nil, nil, failure, err
 		}
+	}
+	if lerr != nil {
+		return removed, nil, "the files the install added could not be listed, so what it left on disk is unknown: " + lerr.Error(), nil
+	}
+	left, cerr := CheckLeftPaths(ctx, tr, rpm, owned)
+	if cerr != nil {
+		return removed, nil, cerr.Error(), nil
+	}
+	return removed, left, "", nil
+}
+
+// notCaptured is the plan members the capture did not list, as the archive
+// listing takes them: rpm identities, or dpkg "NAME:ARCH VERSION" entries.
+func notCaptured(plan Plan, before Set) []string {
+	var out []string
+	for _, p := range plan {
+		k := p
+		if !before.RPM {
+			k, _, _ = strings.Cut(p, " ")
+		}
+		if _, had := before.Entries[k]; !had {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func removeTargets(ctx context.Context, tr api.Transport, rpm bool, targets, remove, purge []string) (removed []string, failure string, err error) {
+	if rpm {
 		cmd, err := RPMRemove(targets)
 		if err != nil {
 			return nil, err.Error(), nil
@@ -149,10 +203,6 @@ func UndoInstall(ctx context.Context, tr api.Transport, rpm bool, plan Plan, bef
 			return nil, fmt.Sprintf("rpm -e failed (exit %d): %s", res.ExitCode, brief([]string{res.Stdout, res.Stderr})), nil
 		}
 		return targets, "", nil
-	}
-	remove, purge := DpkgRollbackTargets(plan, before, now)
-	if len(remove) == 0 && len(purge) == 0 {
-		return nil, "", nil
 	}
 	if len(remove) > 0 {
 		sim, err := DpkgRemovalSim(remove)
@@ -175,11 +225,10 @@ func UndoInstall(ctx context.Context, tr api.Transport, rpm bool, plan Plan, bef
 	if err != nil {
 		return nil, "", fmt.Errorf("rollback transport error: %w", err)
 	}
-	removed = append(append(removed, remove...), purge...)
 	if !res.OK() {
 		return nil, fmt.Sprintf("the removal failed (exit %d): %s", res.ExitCode, brief([]string{res.Stdout, res.Stderr})), nil
 	}
-	return dedupe(removed), "", nil
+	return targets, "", nil
 }
 
 // attributedKeys is the signing keys new since the capture that the
@@ -224,7 +273,7 @@ func dedupe(list []string) []string {
 // not host state, so it is left out of the comparison; everything else,
 // including the whole package database, must match.
 func ComparableInstall(pre, post map[string]interface{}, _ string) (map[string]interface{}, map[string]interface{}) {
-	return withoutPlan(pre), withoutPlan(post)
+	return withoutPlan(pre), withoutNewAccounts(pre, withoutPlan(post))
 }
 
 func withoutPlan(data map[string]interface{}) map[string]interface{} {

@@ -512,7 +512,7 @@ func TestAptCaptureKeepsALineThatIsNotUTF8(t *testing.T) {
 				{Abbrev: "ii ", Package: "kensa-pkg", Version: "1.0-1", Summary: "caf" + "\xe0" + " description"},
 			}})
 			shell.UseInProcess(t)
-			pre, err := h.Capture(context.Background(), local.New(), api.Params{"name": "kensa-pkg"})
+			pre, err := h.Capture(context.Background(), shell.Through(local.New()), api.Params{"name": "kensa-pkg"})
 			if err != nil {
 				t.Fatal(err)
 			}

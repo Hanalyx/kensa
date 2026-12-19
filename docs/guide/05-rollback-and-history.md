@@ -191,6 +191,50 @@ so it would record them as restored. If a target-identity refusal interrupts an
 acceptance, the command it prints keeps `--accept-kept-outputs`. A program
 using Kensa as a library cannot accept the files.
 
+### Clearing what a package's scripts left
+
+Removing a package doesn't undo what its install scripts did. A script can
+add a user or group, add an existing group's member, or create files the
+package doesn't own. When a package step's rollback removes what the install
+added, it also reads the account files (`/etc/passwd`, `group`, `shadow`,
+`gshadow`, `subuid` and `subgid`) and compares them with the capture. It
+also checks whether any path those packages owned is still on disk with no
+package owning it. Kensa takes only names and hashes off the host: no
+password hash, home directory, shell or ID. A package removal checks the
+accounts after it installs the package again.
+
+If anything is left, the step's rollback fails, so the transaction ends
+`rollback_failed` with the host changed, and `kensa remediate` exits 1. The
+rollback names every user, group, membership and path left, and the
+commands that clear them, in this order:
+
+1. `gpasswd -d USER GROUP` for a member added to a group that existed before.
+2. `usermod --del-subuids` or `--del-subgids` for a subordinate ID range
+   added to a user that existed before.
+3. `userdel USER` for an added user.
+4. `groupdel GROUP` for an added group, when it still exists.
+5. `rmdir DIR` for a directory left, deepest first. First remove what the
+   install added inside it, since the rollback names the contents but
+   doesn't remove them.
+
+It names an entry that was removed or changed, and a file left, for you to
+restore or remove by hand. Then it gives the rollback command for the host
+and the transaction:
+
+```bash
+kensa rollback --host HOST --txn UUID
+```
+
+Add your usual connection flags. Run the commands as root on the host, then
+run the rollback. With the residue gone, it finds nothing left to remove and
+ends `rolled_back`. To check the paths again, the rerun lists the packages'
+files from their archives (`dnf repoquery -l`, or `apt-get download`), so it
+needs the repositories the install used. If it can't list them, the rollback
+fails and says why. Kensa never runs the clearing commands itself.
+
+A path can be left because it existed before the install. Check each one
+before you remove it.
+
 Output: `--format text` (default) or `json`; `-q/--quiet` suppresses it.
 
 Both modes check, before any inverse runs, that the host is the machine the

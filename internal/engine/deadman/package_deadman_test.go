@@ -107,6 +107,14 @@ func TestTheDeadmanArmsForAnInstallFromItsPreState(t *testing.T) {
 			if strings.Contains(script, c.keeps) {
 				t.Errorf("the script names %s, which the capture listed:\n%s", c.keeps, script)
 			}
+			if _, ok := pre.Data["accounts"]; !ok {
+				t.Errorf("the capture recorded no accounts: %v", pre.Data)
+			}
+			for _, w := range []string{"userdel", "groupdel", "gpasswd", "usermod", "/etc/passwd", "kensa-acct", "rpm -ql", "dpkg -L", "repoquery", "rmdir"} {
+				if strings.Contains(script, w) {
+					t.Errorf("the script runs %q:\n%s", w, script)
+				}
+			}
 		})
 	}
 }

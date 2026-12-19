@@ -70,7 +70,27 @@ type Host struct {
 	// Locale, when set, is the caller's LC_ALL, as a login shell would
 	// export it.
 	Locale string
+	// Etc holds the local account files (passwd, group, shadow, gshadow,
+	// subuid, subgid) by name; a file not listed does not exist. Nil holds
+	// DefaultEtc. A query that reads /etc/$f reads these instead.
+	Etc map[string]string
 }
+
+// DefaultEtc is a host's account files with root, a daemon user and the
+// mail and adm groups, and no subordinate IDs.
+func DefaultEtc() map[string]string {
+	return map[string]string{
+		"passwd":  "root:x:0:0:root:/root:/bin/bash\ndaemon:x:2:2:daemon:/sbin:/sbin/nologin\n",
+		"group":   "root:x:0:\nadm:x:4:daemon\nmail:x:12:\n",
+		"shadow":  "root:$6$salt$hash:19000:0:99999:7:::\ndaemon:*:19000:0:99999:7:::\n",
+		"gshadow": "root:::\nadm:::daemon\nmail:::\n",
+		"subuid":  "",
+		"subgid":  "",
+	}
+}
+
+// etcQuery is the account files' path in a query that reads them.
+const etcQuery = "p=/etc/$f"
 
 // Shell is an api.Transport that runs each command with sh -c on the test
 // machine, with PATH holding only the stand-ins and grep. It records every
@@ -107,6 +127,15 @@ func New(t *testing.T, host Host) *Shell {
 	}
 	if err := os.Symlink(grep, filepath.Join(dir, "grep")); err != nil {
 		t.Fatal(err)
+	}
+	for _, tool := range []string{"sha256sum", "cut"} {
+		path, err := exec.LookPath(tool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(path, filepath.Join(dir, tool)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return &Shell{dir: dir, host: host}
 }
@@ -166,6 +195,13 @@ func (s *Shell) Run(ctx context.Context, cmd string) (*api.CommandResult, error)
 	s.mu.Lock()
 	s.runs = append(s.runs, cmd)
 	s.mu.Unlock()
+	if strings.Contains(cmd, etcQuery) {
+		etc, err := s.writeEtc()
+		if err != nil {
+			return nil, err
+		}
+		cmd = strings.ReplaceAll(cmd, etcQuery, "p="+etc+"/$f")
+	}
 	c := exec.CommandContext(ctx, "/bin/sh", "-c", cmd)
 	c.Env = s.env()
 	c.Dir = s.dir
@@ -182,6 +218,27 @@ func (s *Shell) Run(ctx context.Context, cmd string) (*api.CommandResult, error)
 		return res, nil
 	}
 	return res, err
+}
+
+// writeEtc writes the host's account files to a fresh directory.
+func (s *Shell) writeEtc() (string, error) {
+	files := s.host.Etc
+	if files == nil {
+		files = DefaultEtc()
+	}
+	etc := filepath.Join(s.dir, "etc")
+	if err := os.RemoveAll(etc); err != nil {
+		return "", err
+	}
+	if err := os.Mkdir(etc, 0o755); err != nil {
+		return "", err
+	}
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(etc, name), []byte(body), 0o644); err != nil {
+			return "", err
+		}
+	}
+	return etc, nil
 }
 
 // Runs returns every command sent so far.
@@ -207,17 +264,21 @@ func (s *Shell) ControlChannelSensitive() bool { return false }
 // Close does nothing.
 func (s *Shell) Close() error { return nil }
 
-// rpmScript stands in for `rpm -q [--whatprovides] [--qf FORMAT] [--] NAME...`
-// and `rpm -qa [--qf FORMAT]`.
+// rpmScript stands in for `rpm -q [--whatprovides] [--qf FORMAT] [--] NAME...`,
+// `rpm -qa [--qf FORMAT]` and `rpm -V --nomtime --nodeps --noscripts
+// --configfiles -- NEVRA...` of unchanged packages.
 const rpmScript = `#!/bin/sh
 fmt=''
 prov=0
 all=0
+verify=0
 while [ $# -gt 0 ]; do
   case $1 in
     -q) shift ;;
     -qa) all=1; shift ;;
     --whatprovides) prov=1; shift ;;
+    -V) verify=1; shift ;;
+    --nomtime|--nodeps|--noscripts|--configfiles) shift ;;
     --qf|--queryformat) fmt=$2; shift 2 ;;
     --) shift; break ;;
     -*) echo "rpm: $1: unknown option" >&2; exit 1 ;;
@@ -255,6 +316,20 @@ if [ $all = 1 ]; then
   exit 0
 fi
 miss=0
+if [ $verify = 1 ]; then
+  # rpm -V of a package the database lists, whose configuration files are
+  # as packaged, prints nothing and exits 0.
+  [ "$KENSA_STUB_DB" = ok ] || exit 1
+  for name in "$@"; do
+    hit=0
+    for rec in $KENSA_STUB_RPMS; do
+      split
+      case $name in "$n"|"$n-$v-$r.$a") hit=1 ;; esac
+    done
+    [ $hit = 1 ] || { echo "package $name is not installed"; miss=$((miss + 1)); }
+  done
+  exit $miss
+fi
 for name in "$@"; do
   hit=0
   if [ "$KENSA_STUB_DB" = ok ]; then
@@ -395,3 +470,27 @@ if [ -n "$out" ]; then
 fi
 exit $rc
 `
+
+// Through returns inner, a real transport for a test that runs the
+// stand-ins in process (UseInProcess), except that a query that reads the
+// account files at /etc/$f reads this host's Etc instead: a test machine's
+// own /etc/gshadow is not readable without root.
+func (s *Shell) Through(inner api.Transport) api.Transport {
+	return &through{Transport: inner, s: s}
+}
+
+type through struct {
+	api.Transport
+	s *Shell
+}
+
+func (t *through) Run(ctx context.Context, cmd string) (*api.CommandResult, error) {
+	if strings.Contains(cmd, etcQuery) {
+		etc, err := t.s.writeEtc()
+		if err != nil {
+			return nil, err
+		}
+		cmd = strings.ReplaceAll(cmd, etcQuery, "p="+etc+"/$f")
+	}
+	return t.Transport.Run(ctx, cmd)
+}

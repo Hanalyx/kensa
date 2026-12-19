@@ -231,11 +231,7 @@ func (h *Handler) Rollback(ctx context.Context, transport api.Transport, pre *ap
 			ExecutedAt: time.Now().UTC(),
 		}, nil
 	}
-	return &api.RollbackResult{
-		Success:    true,
-		Detail:     fmt.Sprintf("package_absent: reinstalled %s (was present at capture)", strings.Join(nevras, ", ")),
-		ExecutedAt: time.Now().UTC(),
-	}, nil
+	return pkgstate.ReinstalledResult(ctx, transport, fmt.Sprintf("package_absent: reinstalled %s (was present at capture)", strings.Join(nevras, ", ")), pre.Data), nil
 }
 
 // shellEscape wraps s in single quotes for safe shell inclusion.
