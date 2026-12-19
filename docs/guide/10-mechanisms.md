@@ -83,10 +83,10 @@ currently targets RHEL; running it against Ubuntu skips the RHEL-only rules.
 
 | Mechanism | What it changes | Runs on | Reversal |
 |---|---|---|---|
-| `package_present` | Installs a package with `dnf` | RHEL 8–10 | Best-effort. Rollback removes exactly what the install added: the package, the dependencies it pulled in and a signing key imported with it. Kensa refuses before installing when it cannot plan the install, or when the install would upgrade or replace an installed package. |
-| `package_absent` | Removes a package with `dnf` | RHEL 8–10 | Best-effort. Rollback reinstalls the removed version. Kensa refuses before removing when that version is not available or other packages depend on it. |
-| `apt_present` | Installs a package with `apt` | Debian, Ubuntu | Best-effort. Rollback removes exactly what the install added and purges the packages that were not on the host before. Kensa refuses before installing when it cannot plan the install, or when the install would upgrade or remove an installed package. |
-| `apt_absent` | Removes a package with `apt` | Debian, Ubuntu | Best-effort. Rollback reinstalls the removed version. Kensa refuses before removing when that version is not available or the removal would change other packages. |
+| `package_present` | Installs a package with `dnf` | RHEL 8–10 | Best-effort. Rollback removes exactly what the install added to the package database: the package, the dependencies it pulled in and a signing key imported with it. Users, groups and files the package scripts created outside the package database stay. Kensa refuses before installing when it cannot plan the install, or when the install would upgrade or replace an installed package. |
+| `package_absent` | Removes a package with `dnf` | RHEL 8–10 | Best-effort. Rollback reinstalls the removed version without weak dependencies. Kensa refuses before removing when that version is not available, other packages depend on it, or reinstalling it would install any other package. |
+| `apt_present` | Installs a package with `apt` | Debian, Ubuntu | Best-effort. Rollback removes exactly what the install added to the package database and purges the packages that were not on the host before. Users, groups and files the package scripts created outside the package database stay. Kensa refuses before installing when it cannot plan the install, or when the install would upgrade or remove an installed package. |
+| `apt_absent` | Removes a package with `apt` | Debian, Ubuntu | Best-effort. Rollback reinstalls the removed version without recommended packages. Kensa refuses before removing when that version is not available, the removal would change other packages, or reinstalling it would install any other package. |
 
 Before a package change, Kensa asks `rpm` or `dpkg-query` whether the named
 package is installed. If the package database gives no clear answer, Kensa
