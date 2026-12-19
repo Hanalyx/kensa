@@ -204,7 +204,7 @@ func TestOpenAgent_CleanupOnError(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 1*time.Second)
 	defer cancel()
 
-	c, cleanup, err := OpenAgent(ctx, tr, "test-host", Options{LocalBinary: "/bin/true"})
+	c, cleanup, err := OpenAgent(ctx, tr, "test-host", Options{LocalBinary: elfBinary(t)})
 	if err == nil {
 		t.Fatal("expected error from bootstrap failure")
 	}
@@ -243,7 +243,7 @@ func TestOpenAgent_HandshakeFailure(t *testing.T) {
 	defer cancel()
 
 	c, cleanup, err := OpenAgent(ctx, tr, "host", Options{
-		LocalBinary:    "/bin/true",
+		LocalBinary:    elfBinary(t),
 		SSHCommandFunc: stubSSHCmd,
 	})
 	if err == nil {
@@ -425,4 +425,17 @@ func TestDefaultSSHCommand_NeverConnectsDirectly(t *testing.T) {
 			}
 		}
 	}
+}
+
+// elfBinary names a binary OpenAgent can push: an ELF file for this host's
+// architecture. The test binary itself is one. A system file such as
+// /bin/true is not dependable: on some images it is a shell script, which
+// the architecture check refuses before the step a test exercises.
+func elfBinary(t *testing.T) string {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return exe
 }
