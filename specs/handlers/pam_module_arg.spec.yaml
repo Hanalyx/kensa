@@ -239,15 +239,18 @@ spec:
         - id: AC-13
           description: |
               A legacy files_snapshot pre-state whose entry for some file is
-              empty, whitespace, a non-string, unnumbered, a range address or
-              line 0 is refused before any command runs. Over a real shell a
+              empty, whitespace or a non-string, or holds any line that is
+              unnumbered, indented, a range address or line 0, wherever it
+              appears in the entry, is refused before any command runs. Over a real shell a
               refused rollback leaves the file and its operator .bak unchanged,
               and a well-formed legacy pre-state restores its line with sed -i
               and leaves the operator .bak byte-identical with mode 0600.
           inputs:
               fixture: |
-                  Six malformed legacy pre-states run against a recording fake
-                  transport; a temporary directory with an applied system-auth
+                  Eleven malformed legacy pre-states run against a recording fake
+                  transport, five of them multi-line with the bad line second
+                  (range address, line 0, indented number), first (range address)
+                  or in the middle (line 0); a temporary directory with an applied system-auth
                   and an operator system-auth.bak (mode 0600) for the real-shell runs.
           expected_output:
               assertions: |

@@ -167,6 +167,9 @@ func TestLegacyRollback_NeverReadsBackupFile(t *testing.T) {
 		"second-line-range-address":   {"/etc/pam.d/a-system-auth": "2:password sufficient pam_unix.so\n1,$:auth required pam_unix.so\n"},
 		"second-line-zero":            {"/etc/pam.d/a-system-auth": "2:password sufficient pam_unix.so\n0:auth required pam_unix.so\n"},
 		"second-line-indented-number": {"/etc/pam.d/a-system-auth": "2:password sufficient pam_unix.so\n 1:auth required pam_unix.so\n"},
+		// The malformed line may also come first or in the middle.
+		"first-line-range-then-valid": {"/etc/pam.d/a-system-auth": "1,$:auth required pam_unix.so\n2:password sufficient pam_unix.so\n"},
+		"middle-line-zero":            {"/etc/pam.d/a-system-auth": "1:auth required pam_unix.so\n0:auth x\n3:password sufficient pam_unix.so\n"},
 	}
 	for name, snap := range refusals {
 		t.Run("handler-pam-module-arg/AC-13/refused/"+name, func(t *testing.T) {
