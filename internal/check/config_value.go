@@ -297,12 +297,29 @@ elif [ -L "$1" ]; then kv_dangling "$1"
 fi
 }
 `
-	// kvFuncDangling handles a link test -e can't follow. As root that means
-	// the target doesn't exist, so the link is skipped as the program skips
-	// it. As another user the target may only be out of the scan's reach
-	// while the program, running as root, reads it, so it is a denied read.
+	// kvFuncDangling handles a link test -e can't follow. It is skipped, as
+	// the program skips it, only when the reading shell's effective uid is 0
+	// (a sudo scan counts) and the target is provably absent: the target is
+	// not itself a link, and its nearest existing ancestor is a directory
+	// the shell can search. Otherwise the target may exist out of the
+	// scan's reach while the program, running as root, reads it, so the read
+	// is denied.
 	kvFuncDangling = `kv_dangling() {
-if [ "$(id -u)" = 0 ]; then printf '!S %s\n' "$1"; else printf '!D %s\n' "$1"; fi
+if [ "$(id -u)" != 0 ]; then printf '!D %s\n' "$1"; return; fi
+kv_t=$(readlink "$1") || { printf '!D %s\n' "$1"; return; }
+case $kv_t in /*) ;; *) kv_t=${1%/*}/$kv_t ;; esac
+if [ -e "$kv_t" ] || [ -L "$kv_t" ]; then printf '!D %s\n' "$1"; return; fi
+kv_a=$kv_t
+while :; do
+kv_up=${kv_a%/*}; [ -n "$kv_up" ] || kv_up=/
+if [ "$kv_up" = "$kv_a" ]; then printf '!D %s\n' "$1"; return; fi
+kv_a=$kv_up
+if [ -d "$kv_a" ]; then
+if [ -x "$kv_a" ]; then printf '!S %s\n' "$1"; else printf '!D %s\n' "$1"; fi
+return
+fi
+if [ -e "$kv_a" ] || [ -L "$kv_a" ]; then printf '!D %s\n' "$1"; return; fi
+done
 }
 `
 	// kvFuncFileSkip is kv_file for base_nonregular skip: a directory or a

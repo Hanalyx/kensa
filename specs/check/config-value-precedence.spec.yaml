@@ -116,10 +116,12 @@ spec:
               ".defs", hidden names included. The check reads them in byte order of their
               names (strcmp). A subdirectory is skipped, as libpwquality
               skips it. A symbolic link that test -e can't follow is skipped
-              only when the scan runs as root, where that means the target
-              doesn't exist; as another user the target may only be out of
-              the scan's reach while the program, running as root, reads
-              it, so the read is denied (ERROR). Any other entry that is not
+              only when the effective uid of the reading shell is 0 (a sudo
+              scan counts) and its target is provably absent: the target is
+              not itself a link, and its nearest existing ancestor is a
+              directory the shell can search. Otherwise the target may exist
+              out of the scan's reach while the program, running as root,
+              reads it, so the read is denied (ERROR). Any other entry that is not
               a regular file (a FIFO, a socket, a device, or a link to one)
               gives ERROR: libpwquality opens it, and blocks on a FIFO,
               while the check can't read it as a file. The check reads the drop-in files and
@@ -481,9 +483,11 @@ spec:
           description: |
               The drop-in directory holds names ending in ".conf", hidden
               names included. Other names and subdirectories are skipped. A
-              dangling link is skipped when the scan runs as root and gives
-              ERROR otherwise, as does a link into a directory the scan
-              can't search. A FIFO, a socket, or a link to a FIFO named
+              dangling link is skipped when the reading shell's effective
+              uid is 0 and its target is provably absent (C-02); otherwise,
+              as for a link into a directory the scan can't search, a link
+              to a dangling link, or any link on a non-root scan, it gives
+              ERROR. A FIFO, a socket, or a link to a FIFO named
               *.conf gives ERROR.
           references_constraints: [C-02]
           priority: high
@@ -495,11 +499,15 @@ spec:
                   - {base: "", dropins: {50.conf: "minlen = 14", 60.conf: "a subdirectory"}}
                   - {base: "", dropins: {50.conf: "minlen = 14", 70.conf: "a dangling symbolic link"}}
                   - {base: "minlen = 14", dropins: {90.conf: "a link to minlen = 8 in an unsearchable directory"}}
+                  - {uid: 0, base: "", dropins: {50.conf: "minlen = 14", 90.conf: "a link to an absent file in a searchable directory"}}
+                  - {uid: 0, base: "", dropins: {50.conf: "minlen = 14", 90.conf: "a link to an absent file under a missing directory"}}
+                  - {uid: 0, base: "", dropins: {50.conf: "minlen = 14", 90.conf: "a link to a dangling link"}}
+                  - {uid: 0, base: "", dropins: {50.conf: "minlen = 14", 90.conf: "a link into an unsearchable directory"}}
                   - {base: "", dropins: {50.conf: "minlen = 14", 90-f.conf: "a FIFO"}}
                   - {base: "", dropins: {50.conf: "minlen = 14", 90-s.conf: "a socket"}}
                   - {base: "", dropins: {50.conf: "minlen = 14", 90-l.conf: "a link to a FIFO"}}
           expected_output:
-              statuses_in_order: [fail, fail, pass, "pass as root, else error", "pass as root, else error", error, error, error]
+              statuses_in_order: [fail, fail, pass, "pass as root, else error", "pass as root, else error", pass, pass, error, "error when a non-root shell reports uid 0", error, error, error]
 
         - id: AC-10
           description: |

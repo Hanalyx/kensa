@@ -115,3 +115,60 @@ func TestConfigValueOtherWhitespace(t *testing.T) {
 		})
 	}
 }
+
+// TestConfigValueDanglingAsRoot covers the root branch of the dangling-link
+// rule with an id(1) on PATH that reports uid 0. A link is skipped only when
+// its target is provably absent: not a link itself, under a nearest existing
+// ancestor directory the shell can search. Anything else is a denied read.
+//
+// @spec check-config-value-precedence
+// @ac AC-09
+func TestConfigValueDanglingAsRoot(t *testing.T) {
+	fake := t.TempDir()
+	if err := os.WriteFile(filepath.Join(fake, "id"), []byte("#!/bin/sh\necho 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", fake+":"+os.Getenv("PATH"))
+	for _, tc := range []struct {
+		name   string
+		target func(root string) string // the link's target
+		setup  func(t *testing.T, root string)
+		want   string
+	}{
+		{"absent target in a searchable directory", func(root string) string { return filepath.Join(root, "nope.conf") }, nil, "pass"},
+		{"absent target under a missing directory", func(root string) string { return filepath.Join(root, "missing", "deeper", "x.conf") }, nil, "pass"},
+		{"relative absent target", func(string) string { return "../nope.conf" }, nil, "pass"},
+		{"target is itself a dangling link", func(root string) string { return filepath.Join(root, "hop") }, func(t *testing.T, root string) {
+			if err := os.Symlink(filepath.Join(root, "nowhere"), filepath.Join(root, "hop")); err != nil {
+				t.Fatal(err)
+			}
+		}, "error"},
+		{"target under an unsearchable directory", func(root string) string { return filepath.Join(root, "private", "weak.conf") }, func(t *testing.T, root string) {
+			p := filepath.Join(root, "private")
+			if err := os.MkdirAll(p, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(p, "weak.conf"), []byte("minlen = 8\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(p, 0); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(p, 0o755) })
+		}, rootOr("fail", "error")},
+	} {
+		t.Run("check-config-value-precedence/AC-09/as root: "+tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeFixture(t, root, map[string]string{"pwquality.conf": "", "pwquality.conf.d/50.conf": "minlen = 14"})
+			if tc.setup != nil {
+				tc.setup(t, root)
+			}
+			if err := os.Symlink(tc.target(root), filepath.Join(root, "pwquality.conf.d", "90.conf")); err != nil {
+				t.Fatal(err)
+			}
+			if got, detail := outcome(t, &shellTransport{}, pwqParams(root, libpwqualityOrder)); got != tc.want {
+				t.Errorf("got %s, want %s; detail=%q", got, tc.want, detail)
+			}
+		})
+	}
+}
