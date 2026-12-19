@@ -42,6 +42,7 @@ spec:
                 - scp's remote side for Put and Get, which runs no script
                 - A login shell that can't parse a POSIX single-quoted string (csh, tcsh); that fails today
                 - The SSH connection itself (ControlMaster start, check and exit)
+                - Process state that is not the environment (umask, resource limits, working directory); handlers set file modes explicitly
 
     constraints:
         - id: C-01
