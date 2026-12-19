@@ -208,6 +208,11 @@ func Validate(rule *api.Rule, opts ValidateOptions) []ValidationError {
 	// of at Capture on a live host.
 	validateValueDomains(rule, add)
 
+	// (14) Each check's definition asks for something and carries no value
+	// that would read as another requirement (check.DefinitionProblems). The
+	// check reports the same problems as ERROR before it sends a command.
+	validateCheckDefinitions(rule, add)
+
 	return errs
 }
 

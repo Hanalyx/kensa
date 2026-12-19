@@ -441,7 +441,7 @@ func addFixtureCommand(t *testing.T, cmd string, result api.CommandResult, sleep
 func TestRemediateWithProgressDeadlineKillsAPassPolarityCheck(t *testing.T) {
 	t.Run("remediation-cancellation/AC-12", func(t *testing.T) {
 		installDeadlineSSH(t)
-		query := "dpkg -l 'telnet' 2>/dev/null | grep -q '^ii'"
+		query := "LC_ALL=C; export LC_ALL; command -v dpkg-query >/dev/null 2>&1 || { echo kensa-no-tool; exit 0; }; dpkg-query -W -f='kensa-db ${db:Status-Abbrev}\\n' dpkg 2>&1; echo \"kensa-db-exit $?\"; dpkg-query -W -f='kensa-pkg ${db:Status-Abbrev}|${Package}\\n' -- 'telnet' 2>&1; echo \"kensa-exit $?\""
 		addFixtureCommand(t, query, api.CommandResult{}, 30)
 		rule := &api.Rule{ID: "telnet-absent", Severity: "high", Transactional: true, Implementations: []api.Implementation{{
 			Default:     true,

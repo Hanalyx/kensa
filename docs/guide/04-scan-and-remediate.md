@@ -344,7 +344,7 @@ scan:
 | `pass` | The host satisfies the rule. |
 | `fail` | The host does not satisfy the rule. |
 | `skipped` | The rule has no verdict on this host, and nothing went wrong. The skip reason says why (below). |
-| `error` | The check could not be completed (a command failed, the host was unreachable mid-scan, a capability could not be probed). |
+| `error` | The check could not be completed (a command failed, a read of the host failed or was denied, the host was unreachable mid-scan, a capability could not be probed). |
 
 On `remediate` the same four outcomes have the meanings in
 [Outcomes after `remediate`](#outcomes-after-remediate).
@@ -358,7 +358,7 @@ evidence output). The key is left out when there is no reason:
 | `platform_not_applicable` | The rule's platforms do not include this host's OS (see [Platform gating](#platform-gating)). The rule is out of scope for this host. |
 | `implementation_unavailable` | No implementation of the rule could be selected for this host. |
 | `configuration_required` | The check needs a value only you can declare, such as the members of an authorized set. Declare it and the rule gets a verdict. |
-| `evidence_unavailable` | The host cannot be read for the fact the check needs, for example the loaded audit ruleset when `auditctl` is not installed. |
+| `evidence_unavailable` | The host cannot be read for the fact the check needs. No check gives this reason now: a read that failed or was denied is `error`. An `audit_rule_exists` check that cannot list the loaded audit ruleset reports `error` when `auditctl` is installed, and `fail` when it is not. |
 | `ambiguous_evidence` | The host holds something that may already satisfy the rule, and the check cannot prove it either way. |
 
 Only `platform_not_applicable` means the rule is out of scope. Every

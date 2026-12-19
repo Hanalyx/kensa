@@ -1,6 +1,6 @@
 spec:
     id: check-kernel-module-state
-    version: 0.1.0
+    version: 0.2.0
     status: draft
     tier: 2
 
@@ -19,10 +19,20 @@ spec:
             other than blacklisted, including an unset one, takes the
             disabled branch.
 
+            The loaded test reads /proc/modules. It used to run lsmod with
+            stderr discarded, so a host without lsmod read as "module not
+            loaded" for every module. The blacklisted branch reads the
+            effective configuration with modprobe -c. It used to grep
+            /etc/modprobe.d with the module name unquoted in the shell
+            command, matched commented lines and longer names, and read an
+            unreadable directory as "not blacklisted". modprobe skips a
+            configuration file it cannot read and still exits 0 (captured
+            with kmod 25 to 31 on EL8, EL9, EL10, Ubuntu 22.04 and 24.04),
+            so both branches first check that the scan identity can read
+            every configuration file.
+
             Known limits, not enforced here and not covered by tests. The
-            loaded test runs lsmod with stderr discarded, so a host without
-            lsmod reads as "module not loaded" for every module. Both
-            matches below read the whole output rather than a line for the
+            two disabled-branch matches below read the whole output rather than a line for the
             checked module, which gives a false PASS for a module modprobe
             would load: a module-not-found line for another module, such as
             a missing dependency, passes; and an install override anywhere
@@ -35,15 +45,17 @@ spec:
             The disabled branch passes only on evidence from modprobe
             itself: an install override to /bin/true or /bin/false, or
             modprobe's own module-not-found message with a non-zero exit.
-            When modprobe cannot run, the check returns an error, not a
-            verdict.
+            The blacklisted branch passes only on a blacklist line for the
+            module in the effective configuration. Either passes only for
+            a module that /proc/modules does not list. When a read fails or
+            is denied, the check returns an error, not a verdict.
         scope:
             includes:
-                - the disabled branch of kernel_module_state in internal/check/check.go
-                - the loaded test that runs before it
+                - the disabled and blacklisted branches of kernel_module_state in internal/check/check.go
+                - the loaded test that runs with them
+                - the module name allowed in a definition
             excludes:
-                - the blacklisted branch
-                - a missing lsmod, which reads as "not loaded" (a known limit)
+                - the outcome order, which check-outcome-contract decides
 
     constraints:
         - id: C-01
@@ -73,6 +85,59 @@ spec:
               and never a PASS or FAIL verdict.
           type: security
           enforcement: error
+        - id: C-04
+          description: |
+              The loaded test reads /proc/modules. A module is loaded when
+              the first field of a line equals the checked name, with '-'
+              and '_' treated as equal, as kmod treats them. A read that
+              does not exit 0 is an error. The loaded read and the branch's
+              read both run before either decides, so a failed read is an
+              error even for a loaded module. lsmod is not run.
+          type: security
+          enforcement: error
+        - id: C-05
+          description: |
+              The blacklisted branch passes only when the output of
+              modprobe -c holds a line of exactly two fields, "blacklist"
+              and the checked name ('-' and '_' equal). A commented line,
+              a longer name and a line in another form do not pass. modprobe
+              -c exiting non-zero, including 126 or 127, is an error.
+          type: security
+          enforcement: error
+        - id: C-06
+          description: |
+              Before either branch runs modprobe, the command checks with
+              access(2) tests that every directory modprobe reads
+              configuration from (/etc, /run, /usr/local/lib, /lib and
+              /usr/lib modprobe.d) is searchable and readable when it
+              exists, is proved absent when it does not, and that every
+              *.conf file in it is readable. Otherwise the check returns an
+              error that names the path, not a verdict.
+          type: security
+          enforcement: error
+        - id: C-07
+          description: |
+              The module name must be letters, digits, '_' and '-' only. Any
+              other name is an invalid definition: the rule is refused at
+              load, and the check returns an error before it sends any
+              command. The blacklisted branch's command does not contain the
+              name; the disabled branch quotes it with shellQuote.
+          type: security
+          enforcement: error
+        - id: C-08
+          description: |
+              modprobe reports a module it cannot look up in an index it
+              cannot read with the same "Module NAME not found" message
+              and exit 1 as a module that is not in the index. So before
+              the disabled branch runs modprobe, the command checks
+              /lib/modules/$(uname -r): it is proved absent; or it is a
+              directory the scan identity can read and search, holding
+              modules.dep or modules.dep.bin, with every modules.* file
+              readable. A denied path gives an error that names it; a
+              directory without modules.dep or modules.dep.bin gives an
+              error. Only then can "not found" pass (C-02).
+          type: security
+          enforcement: error
 
     acceptance_criteria:
         - id: AC-01
@@ -82,6 +147,32 @@ spec:
         - id: AC-02
           description: With modprobe missing (dash and bash messages, exit 127) or not executable (exit 126), the check returns an error that says modprobe could not run, and reports neither PASS nor FAIL. Not-found text with exit 0, a not-found line from another program with exit 1, and a modprobe line with " not found" but no "Module ", do not pass.
           references_constraints: [C-02, C-03]
+          priority: critical
+
+        - id: AC-03
+          description: A module listed in /proc/modules under the kernel's '_' spelling fails a check for its '-' spelling; a module whose name only contains the checked name does not count as loaded; an empty listing passes; a /proc/modules read that exits 1 is an error; no command runs lsmod.
+          references_constraints: [C-04]
+          priority: critical
+        - id: AC-04
+          description: The blacklisted branch passes on a "blacklist usb_storage" line for usb-storage, alone or among others; fails for a loaded module, for "blacklist usb_storagex" and with no blacklist line; and returns an error for a configuration file the scan identity cannot read, for modprobe exits 127 and 1, for output with no status line, for a blacklist line with a third field, and when the command exits non-zero; the disabled branch returns an error for a configuration file the scan identity cannot read, even when modprobe would print an install override.
+          references_constraints: [C-04, C-05, C-06]
+          priority: critical
+        - id: AC-05
+          description: Names holding a quote, a space, a command substitution, a newline, a regular-expression operator, or nothing return an error in both branches, and no command is sent; the blacklisted branch's command does not contain the module name.
+          references_constraints: [C-07]
+          priority: critical
+        - id: AC-06
+          description: |
+              Run through sh against a module tree, with modprobe printing
+              "modprobe: FATAL: Module NAME not found in directory DIR" and
+              exiting 1 (kmod 31 on Ubuntu 24.04 prints this for an
+              unreadable index), the disabled branch returns an error when
+              the release directory cannot be read or searched, when a
+              modules.* file cannot be read, and when the directory holds
+              neither modules.dep nor modules.dep.bin; it passes when the
+              index is readable and when the release directory is proved
+              absent; and it fails when modprobe lists an insmod line.
+          references_constraints: [C-02, C-08]
           priority: critical
 
     tags: [check, kernel-module, tier-2]
