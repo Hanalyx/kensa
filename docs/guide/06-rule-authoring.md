@@ -443,7 +443,7 @@ job summary shows pass or fail for each case. The job also runs the
 `config_value` reader tests inside each image, as root and as uid 65534.
 
 The images are pinned, but the packages installed into them are not. The job
-installs them once per image, lists their versions in the run summary, and
+installs them once per image, lists their versions in the job log, and
 runs every scan with no network. A failed install is reported as
 `infrastructure: install failed`, not as a verdict. The fixtures leave out
 states whose result depends on the runner's kernel, such as the kernel module

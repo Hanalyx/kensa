@@ -688,7 +688,7 @@ jobs:
     # case starts a fresh container from a digest-pinned image, writes its
     # state as root, and scans as root and as a non-root user; every outcome
     # must equal the case's expectation. The packages installed into each
-    # image are not pinned: the summary lists their versions, every scan runs
+    # image are not pinned: the job log lists their versions, every scan runs
     # with no network, and a failed install is reported as infrastructure, not
     # as a verdict. Only the install is retried.
     name: Check fixtures (${{ matrix.os }})
