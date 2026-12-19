@@ -36,6 +36,12 @@ func prepareCrashedTxn(t *testing.T, js *journalRecorderStore, mechanism, hostID
 	return txnID
 }
 
+// crashedPreState is what a step of prepareCrashedTxn's entry reads back
+// as once it is restored: its journaled pre-state.
+func crashedPreState() *api.PreState {
+	return &api.PreState{Data: map[string]interface{}{"v": "pre"}}
+}
+
 // @spec recovery-replay
 // @ac AC-01
 func TestEngine_Recover_AC01_CompensatesOpenEntry(t *testing.T) {
@@ -43,9 +49,10 @@ func TestEngine_Recover_AC01_CompensatesOpenEntry(t *testing.T) {
 	t.Log("// @ac AC-01")
 	js := newJournalRecorderStore()
 	h := &engine.FakeHandler{
-		HandlerName:    "rec_mech",
-		IsCapturable:   true,
-		RollbackResult: &api.RollbackResult{Success: true, Detail: "restored"},
+		HandlerName:     "rec_mech",
+		IsCapturable:    true,
+		RollbackResult:  &api.RollbackResult{Success: true, Detail: "restored"},
+		CapturePreState: crashedPreState(),
 	}
 	e := durabilityEngine(t, js, nil, h)
 

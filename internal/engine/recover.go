@@ -405,6 +405,7 @@ func (e *Engine) recoverReport(ctx context.Context, transport api.Transport, hos
 			x.steps[ps.StepIndex] = &attemptedStep{result: s, classified: e.completionSource(transport) != nil, ack: true}
 		}
 		rb, _, _, classes := e.rollbackSteps(rc, transport, attempted, preStates, "recovery")
+		e.holdToReadBack(rc, transport, txn, preStates, rb, classes)
 		report.stepOutcomes(entry.TxnID, rb, classes)
 		if terminal {
 			report.Results = append(report.Results, e.resumeOutcome(rc, entry, record, preStates, rb))
@@ -680,7 +681,11 @@ func ResumableRestoration(record *api.TransactionRecord, marker *store.Resolutio
 // its terminal record, so the outcome is written the way a manual rollback
 // writes one: restored steps leave the pending list, and the record becomes
 // rolled_back only when nothing is left. A step whose completion is unknown
-// stays pending and the record is marked unknown again.
+// stays pending and the record is marked unknown again. A step is restored
+// only when its state read back after the rollback equals its captured
+// pre-state: the caller held rb to that read-back (see holdToReadBack)
+// before calling, so a step whose restoration does not read back stays in
+// the pending list a cut keeps.
 func (e *Engine) resumeOutcome(ctx context.Context, entry api.JournalEntry, record *api.TransactionRecord, preStates []api.PreState, rb []api.RollbackResult) *api.TransactionResult {
 	x := executionOf(ctx)
 	now := time.Now().UTC()
@@ -703,7 +708,7 @@ func (e *Engine) resumeOutcome(ctx context.Context, entry api.JournalEntry, reco
 	}
 	var restored []api.RollbackResult
 	for _, r := range rb {
-		if r.Success && !r.PartialRestore {
+		if r.Success && !r.PartialRestore && x.restoredStep(r.StepIndex) {
 			restored = append(restored, r)
 		}
 	}

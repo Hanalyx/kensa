@@ -48,6 +48,9 @@ const (
 type RPM struct {
 	Name, Version, Release, Arch string
 	Provides                     []string
+	// Epoch and InstallTID are %{EPOCHNUM} and %{INSTALLTID}; empty reads
+	// as 0 and 1700000000.
+	Epoch, InstallTID string
 }
 
 // Deb is one dpkg status entry. Abbrev is the three-character
@@ -55,7 +58,7 @@ type RPM struct {
 // Provides is the ${Provides} field as dpkg-query prints it, such as
 // "telnet, telnet-client". Summary is the description's first line; it may
 // hold any bytes but newline and "|".
-type Deb struct{ Abbrev, Package, Version, Provides, Summary string }
+type Deb struct{ Abbrev, Package, Version, Provides, Summary, Arch string }
 
 // Host is the package state of one stand-in host.
 type Host struct {
@@ -111,14 +114,25 @@ func New(t *testing.T, host Host) *Shell {
 func (s *Shell) env() []string {
 	var rpms, debs []string
 	for _, r := range s.host.RPMs {
-		rpms = append(rpms, strings.Join([]string{r.Name, r.Version, r.Release, r.Arch, strings.Join(r.Provides, ",")}, "|"))
+		epoch, tid := r.Epoch, r.InstallTID
+		if epoch == "" {
+			epoch = "0"
+		}
+		if tid == "" {
+			tid = "1700000000"
+		}
+		rpms = append(rpms, strings.Join([]string{r.Name, r.Version, r.Release, r.Arch, epoch, tid, strings.Join(r.Provides, ",")}, "|"))
 	}
 	for _, d := range s.host.Debs {
 		summary := d.Summary
 		if summary == "" {
 			summary = "stand-in package"
 		}
-		debs = append(debs, strings.Join([]string{strings.ReplaceAll(d.Abbrev, " ", "_"), d.Package, d.Version, d.Provides, summary}, "|"))
+		arch := d.Arch
+		if arch == "" {
+			arch = "amd64"
+		}
+		debs = append(debs, strings.Join([]string{strings.ReplaceAll(d.Abbrev, " ", "_"), d.Package, d.Version, d.Provides, arch, summary}, "|"))
 	}
 	env := []string{
 		"PATH=" + s.dir,
@@ -193,13 +207,16 @@ func (s *Shell) ControlChannelSensitive() bool { return false }
 // Close does nothing.
 func (s *Shell) Close() error { return nil }
 
-// rpmScript stands in for `rpm -q [--whatprovides] [--qf FORMAT] [--] NAME...`.
+// rpmScript stands in for `rpm -q [--whatprovides] [--qf FORMAT] [--] NAME...`
+// and `rpm -qa [--qf FORMAT]`.
 const rpmScript = `#!/bin/sh
 fmt=''
 prov=0
+all=0
 while [ $# -gt 0 ]; do
   case $1 in
     -q) shift ;;
+    -qa) all=1; shift ;;
     --whatprovides) prov=1; shift ;;
     --qf|--queryformat) fmt=$2; shift 2 ;;
     --) shift; break ;;
@@ -216,12 +233,33 @@ case $KENSA_STUB_DB in
     echo "error: cannot open Packages index using db5 - Permission denied (13)" >&2
     echo "error: cannot open Packages database in /var/lib/rpm" >&2 ;;
 esac
+split() {
+  n=${rec%%|*}; rest=${rec#*|}; v=${rest%%|*}; rest=${rest#*|}; r=${rest%%|*}; rest=${rest#*|}; a=${rest%%|*}; rest=${rest#*|}; e=${rest%%|*}; rest=${rest#*|}; tid=${rest%%|*}; pv=${rest#*|}
+}
+show() {
+  if [ -n "$fmt" ]; then
+    line=$(printf '%s' "$fmt" | /bin/sed -e "s#%{NAME}#$n#g" -e "s#%{VERSION}#$v#g" -e "s#%{RELEASE}#$r#g" -e "s#%{ARCH}#$a#g" -e "s#%{EPOCHNUM}#$e#g" -e "s#%{INSTALLTID}#$tid#g")
+    printf '%b' "$line"
+  else
+    printf '%s-%s-%s.%s\n' "$n" "$v" "$r" "$a"
+  fi
+}
+if [ $all = 1 ]; then
+  # Not measured on a damaged database: the stand-in prints the -q errors
+  # above and exits 1, as rpm -q does.
+  [ "$KENSA_STUB_DB" = ok ] || exit 1
+  for rec in $KENSA_STUB_RPMS; do
+    split
+    show
+  done
+  exit 0
+fi
 miss=0
 for name in "$@"; do
   hit=0
   if [ "$KENSA_STUB_DB" = ok ]; then
     for rec in $KENSA_STUB_RPMS; do
-      n=${rec%%|*}; rest=${rec#*|}; v=${rest%%|*}; rest=${rest#*|}; r=${rest%%|*}; rest=${rest#*|}; a=${rest%%|*}; pv=${rest#*|}
+      split
       if [ $prov = 1 ]; then
         case ",$n,$pv," in
           *",$name,"*) ;;
@@ -234,12 +272,7 @@ for name in "$@"; do
         esac
       fi
       hit=1
-      if [ -n "$fmt" ]; then
-        line=$(printf '%s' "$fmt" | /bin/sed -e "s#%{NAME}#$n#g" -e "s#%{VERSION}#$v#g" -e "s#%{RELEASE}#$r#g" -e "s#%{ARCH}#$a#g")
-        printf '%b' "$line"
-      else
-        printf '%s-%s-%s.%s\n' "$n" "$v" "$r" "$a"
-      fi
+      show
     done
   fi
   if [ $hit = 0 ]; then
@@ -278,11 +311,11 @@ case $KENSA_STUB_DB in
 esac
 show() {
   ab=$(printf '%s' "$ab" | /bin/sed 's/_/ /g')
-  line=$(printf '%s' "$fmt" | /bin/sed -e "s#\\\${db:Status-Abbrev}#$ab#g" -e "s#\\\${Package}#$p#g" -e "s#\\\${Version}#$v#g" -e "s#\\\${Provides}#$pv#g" -e "s#\\\${binary:Summary}#$sum#g")
+  line=$(printf '%s' "$fmt" | /bin/sed -e "s#\\\${db:Status-Abbrev}#$ab#g" -e "s#\\\${Package}#$p#g" -e "s#\\\${Version}#$v#g" -e "s#\\\${Provides}#$pv#g" -e "s#\\\${Architecture}#$arch#g" -e "s#\\\${binary:Summary}#$sum#g")
   printf '%b' "$line"
 }
 split() {
-  ab=${rec%%|*}; rest=${rec#*|}; p=${rest%%|*}; rest=${rest#*|}; v=${rest%%|*}; rest=${rest#*|}; pv=${rest%%|*}; sum=${rest#*|}
+  ab=${rec%%|*}; rest=${rec#*|}; p=${rest%%|*}; rest=${rest#*|}; v=${rest%%|*}; rest=${rest#*|}; pv=${rest%%|*}; rest=${rest#*|}; arch=${rest%%|*}; sum=${rest#*|}
 }
 if [ $# = 0 ]; then
   # No name lists every package in the database.
@@ -337,7 +370,7 @@ for name in "$@"; do
   hit=0
   if [ "$KENSA_STUB_DB" = ok ] && [ -n "$KENSA_STUB_DEBS" ]; then
     while IFS= read -r rec; do
-      ab=${rec%%|*}; rest=${rec#*|}; p=${rest%%|*}; rest=${rest#*|}; v=${rest%%|*}; rest=${rest#*|}; sum=${rest#*|}
+      ab=${rec%%|*}; rest=${rec#*|}; p=${rest%%|*}; rest=${rest#*|}; v=${rest%%|*}; rest=${rest#*|}; rest=${rest#*|}; rest=${rest#*|}; sum=${rest#*|}
       [ "$p" = "${name%%:*}" ] || continue
       hit=1
       ab=$(printf '%s' "$ab" | /bin/sed 's/_/ /g')

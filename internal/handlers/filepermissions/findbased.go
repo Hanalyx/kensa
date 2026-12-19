@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"strconv"
@@ -212,7 +213,7 @@ func (h *Handler) rollbackFindBased(ctx context.Context, transport api.Transport
 	// cannot be put back refuses the whole rollback before any change.
 	cmds := make([]string, len(files))
 	for i, f := range files {
-		c, err := findRestoreEntry(f)
+		c, err := findRestoreEntry(f, i)
 		if err != nil {
 			return &api.RollbackResult{
 				Success:    false,
@@ -272,9 +273,13 @@ func (h *Handler) rollbackFindBased(ctx context.Context, transport api.Transport
 	}
 	chunks := chunkCommands(entries, guardArgBudget-restoreWrapperBudget)
 	restored := 0
+	gone := map[int]bool{}
 	for i, chunk := range chunks {
 		nonce := markerNonce()
 		res, err := transport.Run(ctx, restoreCommand(restored, nonce, chunk))
+		if err == nil && res != nil {
+			goneMembers(res.Stdout, len(files), gone)
+		}
 		failed := ""
 		switch {
 		case err != nil:
@@ -314,9 +319,45 @@ func (h *Handler) rollbackFindBased(ctx context.Context, transport api.Transport
 	}
 	return &api.RollbackResult{
 		Success:    true,
-		Detail:     fmt.Sprintf("file_permissions: restored %d file(s) to captured pre-state", len(files)),
+		Detail:     restoredDetail(files, gone),
 		ExecutedAt: time.Now().UTC(),
 	}, nil
+}
+
+// goneMarker is what a restore entry prints, with the member's index, for a
+// captured member that no longer exists.
+const goneMarker = "kensa-removed-since-capture="
+
+// goneMembers adds to gone the index of every member restore output
+// reported removed since capture.
+func goneMembers(stdout string, members int, gone map[int]bool) {
+	for _, line := range strings.Split(stdout, "\n") {
+		v, ok := strings.CutPrefix(strings.TrimSpace(line), goneMarker)
+		if !ok {
+			continue
+		}
+		if n, err := strconv.Atoi(v); err == nil && n >= 0 && n < members {
+			gone[n] = true
+		}
+	}
+}
+
+// restoredDetail is a successful find-based rollback's Detail. Members that
+// no longer existed are listed, after removedMarker, as a JSON list the
+// restoration equivalence reads.
+func restoredDetail(files []fileState, gone map[int]bool) string {
+	if len(gone) == 0 {
+		return fmt.Sprintf("file_permissions: restored %d file(s) to captured pre-state", len(files))
+	}
+	paths := make([]string, 0, len(gone))
+	for i, f := range files {
+		if gone[i] {
+			paths = append(paths, f.Path)
+		}
+	}
+	list, _ := json.Marshal(paths)
+	return fmt.Sprintf("file_permissions: restored %d file(s) to captured pre-state; %d captured file(s) no longer exist and had nothing to restore, %s%s",
+		len(files)-len(paths), len(paths), removedMarker, list)
 }
 
 // findCommand builds `find <paths> [-type T] [-name N] <find_args> <suffix>`.
@@ -600,11 +641,15 @@ func restoredMarker(stdout, nonce string, lo, hi int) (int, bool) {
 	return 0, false
 }
 
-// findRestoreEntry restores one captured member: its owner and group when
+// findRestoreEntry restores captured member i: its owner and group when
 // they differ from the captured ones (restoreOwnerCommand), then its mode.
-// A record without an owner or group restores the mode alone.
-func findRestoreEntry(f fileState) (string, error) {
-	chmod := fmt.Sprintf("chmod %s %s", shellQuote(f.Mode), shellQuote(f.Path))
+// A record without an owner or group restores the mode alone. A member whose
+// exact path lstat reports does not exist (ENOENT) is not restored: the
+// entry prints goneMarker with i and succeeds, since there is no attribute
+// left to restore. Any other stat error, and any failure of the restore,
+// fails the entry.
+func findRestoreEntry(f fileState, i int) (string, error) {
+	chmod := fmt.Sprintf("chmod %s \"$_kp\"", shellQuote(f.Mode))
 	own, err := restoreOwnerCommand(f.Path, f.Owner, f.Group, f.UID, f.GID)
 	if err != nil {
 		return "", err
@@ -619,10 +664,18 @@ func findRestoreEntry(f fileState) (string, error) {
 	if check := shellcapture.NamesResolveCommand(f.Owner, f.Group, f.UID, f.GID); check != "" {
 		guard = check + " && " + guard
 	}
+	restore := guard + " && " + chmod
 	if own != "" {
-		return guard + " && " + own + " && " + chmod, nil
+		restore = guard + " && " + own + " && " + chmod
 	}
-	return guard + " && " + chmod, nil
+	// The path is bound once, for the existence test and the chmod, so the
+	// entry holds no more copies of it than before the test was added.
+	// stat does not follow a link (lstat), so a path that is now a symbolic
+	// link, or any other type, exists and goes on to the restore, whose guard
+	// refuses a link. Only "No such file or directory" (ENOENT) is a removed
+	// member; any other stat error (a permission, or a parent that is no
+	// longer a directory) fails the entry.
+	return fmt.Sprintf(`{ _kp=%s; if _ks=$(LC_ALL=C stat -c %%F -- "$_kp" 2>&1); then %s; else case $_ks in *": No such file or directory") echo %s%d ;; *) printf 'kensa: cannot stat %%s: %%s\n' "$_kp" "$_ks" >&2; false ;; esac; fi; }`, shellQuote(f.Path), restore, goneMarker, i), nil
 }
 
 // restoreEntryCost is the size one member's restore entry, with its progress
@@ -630,7 +683,7 @@ func findRestoreEntry(f fileState) (string, error) {
 func restoreEntryCost(f fileState) int {
 	// Capture records numeric ids for every member, so the entry builds; an
 	// entry that could not is refused at rollback, before any change.
-	e, _ := findRestoreEntry(f)
+	e, _ := findRestoreEntry(f, maxFindFiles)
 	return sudoCost(fmt.Sprintf("%s && n=%d", e, maxFindFiles)) + len(" && ")
 }
 

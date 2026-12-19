@@ -86,32 +86,46 @@ func TestCapture_AC04_RecordsNotInstalledPackage(t *testing.T) {
 	}
 }
 
+// Rollback removes exactly the packages the install added, by their exact
+// identities, with rpm -e: the package and the dependency it pulled in, not
+// the dependency installed before; a capture with no plan removes nothing.
+//
 // @spec handler-package-present
 // @ac AC-05
 func TestRollback_AC05_RemovesPackageWhenAbsentAtCapture(t *testing.T) {
 	t.Log("// @spec handler-package-present")
 	t.Log("// @ac AC-05")
-	tp := engine.NewFakeTransport()
-	h := packagepresent.New()
 	pre := &api.PreState{
 		Data: map[string]interface{}{
 			"name":          "aide",
 			"pkg_installed": false,
 			"prior_version": "",
+			"installed_set": []interface{}{"libpre-0:2.0-1.el9.x86_64", "rpm-0:4.16.1.3-39.el9.x86_64"},
+			"install_plan":  []interface{}{"aide-0:0.16-14.el9.x86_64", "libdep-1:1.0-1.el9.x86_64"},
 		},
 	}
-	res, err := h.Rollback(context.Background(), tp, pre)
+	m := pkgstatetest.NewModel(t, true, map[string]string{
+		"libpre-0:2.0-1.el9.x86_64": "1600000000", "aide-0:0.16-14.el9.x86_64": "1800000001", "libdep-1:1.0-1.el9.x86_64": "1800000001",
+	})
+	h := packagepresent.New()
+	res, err := h.Rollback(context.Background(), m, pre)
 	if err != nil {
 		t.Fatalf("Rollback: %v", err)
 	}
 	if !res.Success {
 		t.Errorf("Success=false: %s", res.Detail)
 	}
-	if len(tp.Runs) != 1 {
-		t.Fatalf("got %d Run calls, want 1", len(tp.Runs))
+	runs := m.Runs()
+	if len(runs) != 2 || runs[1] != "LC_ALL=C; export LC_ALL; rpm -e 'aide-0.16-14.el9.x86_64' 'libdep-1.0-1.el9.x86_64'" {
+		t.Fatalf("got %q, want the package list then rpm -e of aide and libdep", runs)
 	}
-	if !strings.Contains(tp.Runs[0], "dnf remove -y 'aide'") {
-		t.Errorf("got %q, want dnf remove -y aide", tp.Runs[0])
+	if _, ok := m.Snapshot()["libpre-0:2.0-1.el9.x86_64"]; !ok {
+		t.Error("the dependency installed before was removed")
+	}
+	delete(pre.Data, "install_plan")
+	m2 := pkgstatetest.NewModel(t, true, nil)
+	if res, err := h.Rollback(context.Background(), m2, pre); err != nil || res.Success || len(m2.Runs()) != 0 {
+		t.Fatalf("a capture with no plan: %+v %v %q", res, err, m2.Runs())
 	}
 }
 

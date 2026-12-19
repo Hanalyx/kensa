@@ -2,7 +2,6 @@ package packageabsent_test
 
 import (
 	"context"
-	"strings"
 	"testing"
 
 	"github.com/Hanalyx/kensa/api"
@@ -25,8 +24,8 @@ func TestApply_AC01_RunsDnfRemove(t *testing.T) {
 	if !res.Success {
 		t.Errorf("Success=false: %s", res.Detail)
 	}
-	if !strings.Contains(tp.Runs[0], "dnf remove -y 'telnet'") {
-		t.Errorf("got %q, want dnf remove -y telnet", tp.Runs[0])
+	if tp.Runs[0] != "dnf remove -y --setopt=clean_requirements_on_remove=False 'telnet'" {
+		t.Errorf("got %q, want dnf remove -y --setopt=clean_requirements_on_remove=False telnet", tp.Runs[0])
 	}
 }
 
@@ -104,8 +103,8 @@ func TestRollback_AC05_ReinstallsPackageWhenPresentAtCapture(t *testing.T) {
 	if !res.Success {
 		t.Errorf("Success=false: %s", res.Detail)
 	}
-	if !strings.Contains(tp.Runs[0], "dnf install -y 'telnet'") {
-		t.Errorf("got %q, want dnf install -y telnet", tp.Runs[0])
+	if len(tp.Runs) != 1 || tp.Runs[0] != "dnf install -y --setopt=install_weak_deps=False 'telnet-0.17-85.el9.x86_64'" {
+		t.Errorf("got %q, want the captured version reinstalled: dnf install -y --setopt=install_weak_deps=False telnet-0.17-85.el9.x86_64", tp.Runs)
 	}
 }
 

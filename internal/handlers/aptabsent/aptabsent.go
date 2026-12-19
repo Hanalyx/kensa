@@ -1,6 +1,8 @@
 // Package aptabsent implements the apt_absent handler:
 // ensure a Debian/Ubuntu package is removed via apt-get.
-// Rollback reinstalls the package when it was present at capture time.
+// Rollback reinstalls the exact version present at capture time, and Apply
+// refuses before removing anything when that version could not be
+// installed again or removing the package would change other packages.
 // This is the Ubuntu equivalent of package_absent (which uses dnf).
 // Gate rules on requires: [apt] to select this implementation on Ubuntu.
 package aptabsent
@@ -13,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/handler"
 	"github.com/Hanalyx/kensa/internal/pkgstate"
 	"github.com/Hanalyx/kensa/internal/prestate"
 )
@@ -50,10 +53,18 @@ func (h *Handler) Name() string { return mechanism }
 // Capturable reports true.
 func (h *Handler) Capturable() bool { return true }
 
-// Apply removes the package with `apt-get remove -y`. Idempotent.
-func (h *Handler) Apply(ctx context.Context, transport api.Transport, p api.Params, _ *api.PreState) (*api.StepResult, error) {
+// Apply removes the package with `apt-get remove -y`. Idempotent. When
+// the capture recorded the package installed, Apply first asks the host
+// whether the rollback could restore it and refuses, before any change,
+// when it could not: the removal would remove or install other packages,
+// or the captured version is not available from the configured
+// repositories, or their metadata cannot be read.
+func (h *Handler) Apply(ctx context.Context, transport api.Transport, p api.Params, pre *api.PreState) (*api.StepResult, error) {
 	pr, err := decodeParams(p)
 	if err != nil {
+		return nil, err
+	}
+	if err := refuseUnrestorable(ctx, transport, pr.Name, pre); err != nil {
 		return nil, err
 	}
 	cmd := fmt.Sprintf("DEBIAN_FRONTEND=noninteractive apt-get remove -y %s", shellEscape(pr.Name))
@@ -98,15 +109,21 @@ func (h *Handler) Capture(ctx context.Context, transport api.Transport, p api.Pa
 		return nil, fmt.Errorf("apt_absent: %w", err)
 	}
 	installed, version := st.Installed, st.Version
+	data := map[string]interface{}{
+		"name":          pr.Name,
+		"pkg_installed": installed,
+		"prior_version": version,
+	}
+	if installed {
+		if err := pkgstate.CaptureRemoval(ctx, transport, false, pr.Name, version, data); err != nil {
+			return nil, fmt.Errorf("apt_absent: %w", err)
+		}
+	}
 	return &api.PreState{
 		Mechanism:  mechanism,
 		Capturable: true,
 		CapturedAt: time.Now().UTC(),
-		Data: map[string]interface{}{
-			"name":          pr.Name,
-			"pkg_installed": installed,
-			"prior_version": version,
-		},
+		Data:       data,
 	}, nil
 }
 
@@ -128,7 +145,37 @@ func (h *Handler) DescribePreState(pre *api.PreState) string {
 	return name + " installed"
 }
 
-// Rollback reinstalls the package when it was present at capture time.
+// refuseUnrestorable returns the refusal for a package the rollback could
+// not restore, nil when it could or when there is nothing to restore, and
+// an error when the host could not be asked.
+func refuseUnrestorable(ctx context.Context, transport api.Transport, name string, pre *api.PreState) error {
+	if pre == nil || pre.Data == nil {
+		return nil
+	}
+	if installed, _ := pre.Data["pkg_installed"].(bool); !installed {
+		return nil
+	}
+	if err := pkgstate.RefuseUnplannedReinstall(ctx, transport, false, pre.Data); err != nil {
+		return handler.RefuseUnrestorable(fmt.Sprintf("apt_absent: %s: %v", name, err))
+	}
+	ver, _ := pre.Data["prior_version"].(string)
+	cmd, err := pkgstate.DpkgRemovalCheck(name, ver)
+	if err != nil {
+		return handler.RefuseUnrestorable(fmt.Sprintf("apt_absent: %s: %v", name, err))
+	}
+	res, err := transport.Run(ctx, cmd)
+	if err != nil {
+		return fmt.Errorf("apt_absent: removal check transport error: %w", err)
+	}
+	if reason := pkgstate.ParseDpkgRemovalCheck(name, ver, res); reason != "" {
+		return handler.RefuseUnrestorable(fmt.Sprintf("apt_absent: %s: %s", name, reason))
+	}
+	return nil
+}
+
+// Rollback reinstalls the exact version recorded at capture time
+// (name=prior_version). A capture with no recorded version is not
+// reinstalled: it fails, since no version can be named.
 func (h *Handler) Rollback(ctx context.Context, transport api.Transport, pre *api.PreState) (*api.RollbackResult, error) {
 	if pre == nil || pre.Data == nil {
 		return nil, errors.New("apt_absent: rollback called with nil pre-state")
@@ -145,7 +192,15 @@ func (h *Handler) Rollback(ctx context.Context, transport api.Transport, pre *ap
 			ExecutedAt: time.Now().UTC(),
 		}, nil
 	}
-	cmd := fmt.Sprintf("DEBIAN_FRONTEND=noninteractive apt-get install -y %s", shellEscape(name))
+	ver, _ := pre.Data["prior_version"].(string)
+	if ver == "" {
+		return &api.RollbackResult{
+			Success:    false,
+			Detail:     fmt.Sprintf("apt_absent: rollback cannot reinstall %s: the capture recorded no version", name),
+			ExecutedAt: time.Now().UTC(),
+		}, nil
+	}
+	cmd := fmt.Sprintf("DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends %s", shellEscape(name+"="+ver))
 	res, err := transport.Run(ctx, cmd)
 	if err != nil {
 		return nil, fmt.Errorf("apt_absent: rollback transport error: %w", err)
@@ -159,7 +214,7 @@ func (h *Handler) Rollback(ctx context.Context, transport api.Transport, pre *ap
 	}
 	return &api.RollbackResult{
 		Success:    true,
-		Detail:     fmt.Sprintf("apt_absent: reinstalled %s (was present at capture)", name),
+		Detail:     fmt.Sprintf("apt_absent: reinstalled %s %s (was present at capture)", name, ver),
 		ExecutedAt: time.Now().UTC(),
 	}, nil
 }

@@ -388,6 +388,11 @@ func (e *Engine) executePrepared(ctx context.Context, tr api.Transport, txn *api
 		return e.finalize(ctx, tr, txn, start, rollbackStatus(rb, txn, steps), steps, pre, validators, rechecked, rb)
 	}
 	rb := e.rollback(ctx, tr, steps, pre, "inline")
+	// Hold each restoration to a read-back before the timer is decided: a
+	// step whose state does not read back as its pre-state is not restored,
+	// so the timer stays armed for it (spec C-23). finalize records this
+	// same read-back.
+	e.holdToReadBack(ctx, tr, txn, pre, rb, nil)
 	refused := e.confirmRefusal(ctx, tr, txn, steps, pre, rb)
 	remaining := x.resolution()
 	if armed && len(remaining.DeadmanLegs) > 0 && (remaining.QuiescenceUnknown || remaining.Unrestorable || len(remaining.Pending) > 0) {

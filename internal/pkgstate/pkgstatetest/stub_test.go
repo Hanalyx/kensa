@@ -57,6 +57,10 @@ func TestStandInsMatchTheMeasuredTools(t *testing.T) {
 		{"rpm missing", Host{NoRPM: true}, "rpm -q bash", 127, "", missingTool},
 		{"rpm whatprovides a provide", Host{RPMs: []RPM{bash, snail}}, `rpm -q --whatprovides --qf 'kensa-prov %{NAME}\n' -- mailx`, 0, "kensa-prov s-nail", ""},
 		{"rpm whatprovides own name", Host{RPMs: []RPM{bash, snail}}, `rpm -q --whatprovides --qf 'kensa-prov %{NAME}\n' -- bash`, 0, "kensa-prov bash", ""},
+		{"rpm list every package (measured on Rocky 8.10)", Host{RPMs: []RPM{{Name: "apr", Version: "1.6.3", Release: "12.el8", Arch: "x86_64", InstallTID: "1797656241"}}},
+			`rpm -qa --qf '%{INSTALLTID} %{NAME}-%{EPOCHNUM}:%{VERSION}-%{RELEASE}.%{ARCH}\n'`, 0, "1797656241 apr-0:1.6.3-12.el8.x86_64", ""},
+		{"dpkg-query list with architecture (measured on Ubuntu 24.04)", Host{Debs: []Deb{{Abbrev: "ii ", Package: "adduser", Version: "3.137ubuntu1", Arch: "all"}}},
+			`dpkg-query -W -f='${db:Status-Abbrev}|${Package}:${Architecture}|${Version}\n'`, 0, "ii |adduser:all|3.137ubuntu1", ""},
 		{"rpm whatprovides nothing", Host{RPMs: []RPM{bash}}, `rpm -q --whatprovides --qf 'kensa-prov %{NAME}\n' -- nosuchpkg`, 1, "no package provides nosuchpkg", ""},
 
 		{"dpkg-query installed", Host{Debs: []Deb{deb("ii ")}}, `dpkg-query -W -f='${db:Status-Abbrev}|${Package}|${Version}\n' -- hostname`, 0, "ii |hostname|3.23+nmu2ubuntu2", ""},

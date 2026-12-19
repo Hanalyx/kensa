@@ -64,8 +64,8 @@ func TestFindBased_RoundTrip(t *testing.T) {
 	// Rollback restores EACH file to its own prior mode + owner:group, chowning
 	// by the captured numeric ids.
 	for _, want := range []string{
-		"chown '+0:+0' '/var/log/foo'", "chmod '0644' '/var/log/foo'",
-		"chown '+0:+4' '/var/log/bar'", "chmod '0640' '/var/log/bar'", // 640 padded to 0640; chown by the captured ids
+		"{ _kp='/var/log/foo'; if", "chown '+0:+0' '/var/log/foo'; } && chmod '0644' \"$_kp\"; else",
+		"{ _kp='/var/log/bar'; if", "chown '+0:+4' '/var/log/bar'; } && chmod '0640' \"$_kp\"; else", // 640 padded to 0640; chown by the captured ids
 	} {
 		if !ranContaining(tp, want) {
 			t.Errorf("rollback missing %q; Runs=%v", want, tp.Runs)

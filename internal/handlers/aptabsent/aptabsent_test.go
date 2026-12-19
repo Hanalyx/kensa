@@ -69,16 +69,19 @@ func TestRollback_NoOpWhenWasAbsent(t *testing.T) {
 	}
 }
 
+// @spec handler-package-absent
+// @ac AC-05
 func TestRollback_ReinstallsWhenWasPresent(t *testing.T) {
+	t.Log("// @spec handler-package-absent\n// @ac AC-05")
 	tp := engine.NewFakeTransport()
 	h := aptabsent.New()
-	pre := &api.PreState{Data: map[string]interface{}{"name": "telnet", "pkg_installed": true}}
+	pre := &api.PreState{Data: map[string]interface{}{"name": "telnet", "pkg_installed": true, "prior_version": "0.17-44build1"}}
 	res, err := h.Rollback(context.Background(), tp, pre)
 	if err != nil || !res.Success {
 		t.Fatalf("Rollback: err=%v success=%v", err, res.Success)
 	}
-	if len(tp.Runs) != 1 || !strings.Contains(tp.Runs[0], "apt-get install") {
-		t.Errorf("expected apt-get install; got %v", tp.Runs)
+	if len(tp.Runs) != 1 || tp.Runs[0] != "DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends 'telnet=0.17-44build1'" {
+		t.Errorf("expected the captured version reinstalled; got %v", tp.Runs)
 	}
 }
 
