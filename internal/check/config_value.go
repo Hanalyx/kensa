@@ -210,10 +210,10 @@ func (s *configValueSpec) keyPattern() string {
 //	!B path  base file opened; its matching lines follow
 //	!F path  drop-in or scanned file opened; its matching lines follow
 //	!O path  directory listed
-//	!A path  absent
+//	!A path  absent, including when an ancestor is a file, not a directory
 //	!S path  drop-in entry skipped: not a regular file
 //	!D path  denied: the scan can't read it or search its directory
-//	!E path  failed: wrong type, or grep could not read it
+//	!E path  failed: the path itself has the wrong type, or grep could not read it
 //	!C       a source name holds a control character; nothing was read
 //	!Z       end of output
 //

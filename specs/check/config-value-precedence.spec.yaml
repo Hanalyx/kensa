@@ -127,8 +127,10 @@ spec:
 
         - id: C-04
           description: |
-              The key, the expected value, the paths and the section reach
-              the shell only as single-quoted words. The key is matched
+              path, dropin_dir, scan_pattern and the key pattern reach the
+              shell only as single-quoted words. The expected value, the
+              section and the enumerated parameters never reach the shell;
+              Kensa compares them in Go. The key is matched
               literally: regular expression characters in it are escaped.
               delimiter is a closed set: "=", " " or ":". Any other value
               makes the definition invalid (C-01), so no delimiter can change
@@ -157,7 +159,8 @@ spec:
 
         - id: C-06
           description: |
-              The pwquality rules read /etc/security/pwquality.conf with
+              The pwquality rules that compare a value read
+              /etc/security/pwquality.conf with
               dropin_dir /etc/security/pwquality.conf.d, read_order
               dropins_first, match last, key_case insensitive,
               inline_comment "#" and delimiter_alternative whitespace. This
