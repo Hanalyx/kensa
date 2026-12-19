@@ -451,19 +451,43 @@ spec:
               CapturedAt, StepIndex, Mechanism and Capturable are not compared. A step whose
               read-back differs, or could not be read back, is not restored. It stays pending
               in the resolution marker, the transaction ends rollback_failed with
-              HostUnchanged=false and an Error naming the step, and its RollbackResult keeps
-              the handler's Success with a Detail that says the post-state diverges or was
-              unobserved. On the inline failure path the read-back runs before the deadman
-              timer is decided, so a timer with a durable leg stays armed for such a step
-              (C-23). Recovery replay and a resumed recovery hold their restored steps to the
-              same read-back: a diverging step stays pending, the restoration gate stays, and
-              the outcome is neither recovered nor rolled_back. A manual rollback reads back
-              each step it reports restored whose capture parameters the transaction's journal
-              entry still holds; a diverging or unreadable step makes the result a failure
-              that names it, nothing is recorded as rolled back, and the transaction keeps its
-              status. A manual rollback of a step whose parameters are no longer kept (the
+              HostUnchanged=false and an Error naming the step, and its RollbackResult, in the
+              result and in the envelope, is a failure (Success false) whose Detail keeps the
+              handler's report and adds that the post-state diverges or was unobserved, so the
+              step is not restored. The record carries the read-back's verdict, not the
+              handler's, because the store reads a RollbackResult's Success as "this step is
+              restored" (C-10). On the inline failure path the read-back runs before the
+              deadman timer is decided, so a timer with a durable leg stays armed for such a
+              step (C-23). Recovery replay and a resumed recovery hold their restored steps to
+              the same read-back before they record any step's outcome: a diverging step stays
+              pending, its outcome and RollbackResult are failures, the restoration gate
+              stays, and the outcome is neither recovered nor rolled_back. A manual rollback
+              reads back each step it reports restored whose capture parameters the
+              transaction's journal entry still holds; a diverging or unreadable step makes
+              the result a failure that names it, nothing is recorded as rolled back, and the
+              transaction keeps its status. While the transaction is unresolved its journal
+              entry is kept, so a journal that cannot be read, or a store that cannot read
+              it, makes each step the rollback reports restored unobserved, and the result a
+              failure. A manual rollback of a step whose parameters are no longer kept (the
               journal entry of a resolved transaction is removed) is not read back, and its
-              result keeps the handler's report and does not describe it as verified.
+              result keeps the handler's report and does not describe it as verified. A step
+              the resolution marker still lists as pending is never counted as restored by
+              the store, whatever a RollbackResult or a manual rollback row reports for it.
+          type: security
+          enforcement: error
+          evidence_required: true
+        - id: C-28
+          description: |
+              A mechanism may declare the captured prior states its rollback cannot restore.
+              The engine checks each step's capture, made before any change, against that
+              declaration, and refuses the transaction there: nothing is applied, the result
+              is errored with HostUnchanged=true, and the error wraps ErrNotRestorable and
+              names the step and the state. The check is never made on a read-back, which
+              records whatever state the host is in. The three service mechanisms restore a
+              unit-file state of enabled, disabled, static, masked or none, and an active
+              state of active, inactive, failed or none (systemd printed none, which the
+              read-back reports alike); every other state, including one systemd adds later,
+              is refused.
           type: security
           enforcement: error
           evidence_required: true
@@ -670,7 +694,8 @@ spec:
           description: |
               Carry the actual reverse traversal, including a compensated qualified failed step,
               in both TransactionResult.RollbackResults and Envelope.RollbackResults, preserving
-              Success, PartialRestore and Source. Keep StepResult.Success as the original Apply
+              Success, PartialRestore and Source, where Success is the handler's report as the
+              read-back confirms it (C-27). Keep StepResult.Success as the original Apply
               outcome.
           inputs:
               fixture: |
@@ -1652,8 +1677,9 @@ spec:
               assertions: |
                   Wrong: status rollback_failed, HostUnchanged false, RolledBackAt nil, Error
                   names step 0 and a read-back that differs from the captured pre-state, the
-                  RollbackResult keeps Success true and its Detail says the post-state
-                  diverges, the marker is unresolved with pending [0], the file is 0644.
+                  RollbackResult in the result and in the envelope is a failure whose Detail
+                  says the step is not restored and the post-state diverges, the marker is
+                  unresolved with pending [0], the file is 0644.
                   Control: status rolled_back, HostUnchanged true, Error nil, marker resolved.
           references_constraints: [C-27, C-09, C-11]
           priority: critical
@@ -1667,8 +1693,9 @@ spec:
           expected_output:
               assertions: |
                   Status rollback_failed, HostUnchanged false, Error says step 0's state could
-                  not be read back, the RollbackResult Detail says the post-state was
-                  unobserved, the marker is unresolved with pending [0].
+                  not be read back, the RollbackResult is a failure whose Detail says the step
+                  is not restored and the post-state was unobserved, the marker is unresolved
+                  with pending [0].
           references_constraints: [C-27, C-13]
           priority: critical
         - id: AC-69
@@ -1704,7 +1731,10 @@ spec:
                   unresolved with pending [0]. Replay control: status recovered, HostUnchanged
                   true. Resume wrong: status rollback_failed, HostUnchanged false, the marker
                   is unresolved and the record is not rolled_back. Resume control: status
-                  rolled_back, HostUnchanged true, the marker resolved.
+                  rolled_back, HostUnchanged true, the marker resolved. In each wrong case step
+                  0's RollbackResult is a failure whose Detail says the step is not restored,
+                  and the recovery report's outcome for step 0 is failed; in each control both
+                  say restored.
           references_constraints: [C-27]
           priority: critical
         - id: AC-71
@@ -1720,8 +1750,56 @@ spec:
               assertions: |
                   Wrong: the result is not a success, its Detail names a read-back that differs
                   from the captured pre-state, and the record stays rollback_failed with step 0
-                  pending. Control: the result is a success and the record is rolled_back.
+                  pending. Journal unreadable: with the production rollback and a store whose
+                  second journal read fails, the result is not a success, its Detail says the
+                  state could not be read back, and step 0 stays pending. Control: the result is
+                  a success and the record is rolled_back.
           references_constraints: [C-27, C-22]
+          priority: critical
+        - id: AC-72
+          description: |
+              The store does not count a step as restored while the resolution marker lists
+              it as pending, whether the transaction's own rollback or a manual rollback
+              reported it restored.
+          inputs:
+              fixture: |
+                  A rollback_failed transaction whose envelope reports step 0 restored, and one
+                  whose manual rollback row does; each with an unresolved marker pending [0],
+                  and again with a resolved marker.
+          expected_output:
+              assertions: |
+                  Pending: RestoredSteps does not include step 0. Resolved: it does.
+          references_constraints: [C-27]
+          priority: critical
+        - id: AC-73
+          description: |
+              A transaction whose captured prior state its mechanism's rollback cannot
+              restore is refused at capture, before any change.
+          inputs:
+              fixture: |
+                  One service_disabled step over a D-Bus fake whose unit is indirect and active,
+                  enabled-runtime and active, and enabled and activating; and a control enabled
+                  and active.
+          expected_output:
+              assertions: |
+                  Refused: status errored, HostUnchanged true, no step result, the error wraps
+                  ErrNotRestorable, and no disable was sent. Control: the disable is sent.
+          references_constraints: [C-28]
+          priority: critical
+        - id: AC-74
+          description: |
+              The service mechanisms accept exactly the unit-file states enabled, disabled,
+              static, masked and none, and the active states active, inactive, failed and
+              none.
+          inputs:
+              fixture: |
+                  Every unit-file and active state systemd documents, the empty state of each,
+                  and one unknown value of each, for each of the three service mechanisms.
+          expected_output:
+              assertions: |
+                  A pair of an accepted unit-file state and an accepted active state passes;
+                  every other pair is refused with ErrNotRestorable.
+          references_constraints: [C-28]
           priority: critical
 
     depends_on:

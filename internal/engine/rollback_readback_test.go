@@ -9,10 +9,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/engine"
 	"github.com/Hanalyx/kensa/internal/handler"
 	"github.com/Hanalyx/kensa/internal/handlers/filecontent"
+	"github.com/Hanalyx/kensa/internal/rollbackoutcome"
 	"github.com/Hanalyx/kensa/internal/store"
 )
 
@@ -131,8 +134,11 @@ func TestInlineRollbackIsHeldToItsReadBack(t *testing.T) {
 		if r.Error == nil || !strings.Contains(r.Error.Error(), "step 0: its rollback reported the step restored, but its state read back differs from the captured pre-state") {
 			t.Fatalf("error does not name the diverging read-back: %v", r.Error)
 		}
-		if len(r.RollbackResults) != 1 || !r.RollbackResults[0].Success || !strings.Contains(rollbackDetail(r, 0), "[post-state: DIVERGES from pre-state]") {
-			t.Fatalf("rollback results: %+v", r.RollbackResults)
+		if len(r.RollbackResults) != 1 || r.RollbackResults[0].Success || !strings.Contains(rollbackDetail(r, 0), "its state read back differs from the captured pre-state, so the step is not restored") || !strings.Contains(rollbackDetail(r, 0), "[post-state: DIVERGES from pre-state]") {
+			t.Fatalf("rollback results: %+v, want step 0 failed with the divergence in its Detail", r.RollbackResults)
+		}
+		if r.Envelope == nil || len(r.Envelope.RollbackResults) != 1 || r.Envelope.RollbackResults[0].Success {
+			t.Fatalf("envelope rollback results: %+v, want step 0 failed as in the result", r.Envelope)
 		}
 		if m := loadMarker(t, f); m.Resolved || len(m.Pending) != 1 || m.Pending[0] != 0 {
 			t.Fatalf("marker: %+v, want unresolved with pending [0]", m)
@@ -164,8 +170,8 @@ func TestInlineRollbackThatCannotBeReadBackIsNotClean(t *testing.T) {
 		if r.Error == nil || !strings.Contains(r.Error.Error(), "step 0: its rollback reported the step restored, but its state could not be read back") {
 			t.Fatalf("error does not name the missing read-back: %v", r.Error)
 		}
-		if !strings.Contains(rollbackDetail(r, 0), "[post-state: unobserved]") {
-			t.Fatalf("detail = %q", rollbackDetail(r, 0))
+		if len(r.RollbackResults) != 1 || r.RollbackResults[0].Success || !strings.Contains(rollbackDetail(r, 0), "its state could not be read back, so the step is not restored") || !strings.Contains(rollbackDetail(r, 0), "[post-state: unobserved]") {
+			t.Fatalf("rollback results: %+v, want step 0 failed as unobserved", r.RollbackResults)
 		}
 		if m := loadMarker(t, f); m.Resolved || len(m.Pending) != 1 || m.Pending[0] != 0 {
 			t.Fatalf("marker: %+v, want unresolved with pending [0]", m)
@@ -196,6 +202,7 @@ func prepareInterrupted(t *testing.T, f *cancellationFixture) {
 // @ac AC-70
 func TestRecoveryIsHeldToItsReadBack(t *testing.T) {
 	ctx := context.Background()
+	var lastReport *engine.RecoveryReport
 	replay := func(t *testing.T, mode string) (*cancellationFixture, *api.TransactionResult) {
 		t.Helper()
 		f, _ := readBackFixture(t, mode)
@@ -204,7 +211,23 @@ func TestRecoveryIsHeldToItsReadBack(t *testing.T) {
 		if err != nil || len(report.Results) != 1 {
 			t.Fatalf("recovery: %+v %v", report, err)
 		}
+		lastReport = report
 		return f, report.Results[0]
+	}
+	// failedRecord checks that a diverging step is recorded as not restored
+	// in the result's rollback results and in the report's step outcomes.
+	failedRecord := func(t *testing.T, f *cancellationFixture, r *api.TransactionResult, want rollbackoutcome.Class) {
+		t.Helper()
+		if len(r.RollbackResults) != 1 || (want == rollbackoutcome.Failed) == r.RollbackResults[0].Success {
+			t.Fatalf("rollback results: %+v, want step 0 class %s", r.RollbackResults, want)
+		}
+		if want == rollbackoutcome.Failed && !strings.Contains(r.RollbackResults[0].Detail, "so the step is not restored") {
+			t.Fatalf("rollback detail %q does not name the read-back", r.RollbackResults[0].Detail)
+		}
+		outcomes := lastReport.StepOutcomes[f.txn.ID]
+		if len(outcomes) != 1 || outcomes[0].Class != want {
+			t.Fatalf("step outcomes: %+v, want step 0 %s", outcomes, want)
+		}
 	}
 	t.Run("engine-transaction/AC-70/replay with a diverging restoration is not recovered", func(t *testing.T) {
 		f, r := replay(t, restoreWrongMode)
@@ -214,6 +237,7 @@ func TestRecoveryIsHeldToItsReadBack(t *testing.T) {
 		if m := loadMarker(t, f); m.Resolved || len(m.Pending) != 1 || m.Pending[0] != 0 {
 			t.Fatalf("marker: %+v, want unresolved with pending [0]", m)
 		}
+		failedRecord(t, f, r, rollbackoutcome.Failed)
 	})
 	t.Run("engine-transaction/AC-70/replay with a restoration that reads back equal is recovered", func(t *testing.T) {
 		f, r := replay(t, restoreCorrect)
@@ -221,6 +245,7 @@ func TestRecoveryIsHeldToItsReadBack(t *testing.T) {
 		if r.Status != api.StatusRecovered || !r.HostUnchanged || r.Error != nil {
 			t.Fatalf("status=%s unchanged=%v err=%v, want recovered, true and nil", r.Status, r.HostUnchanged, r.Error)
 		}
+		failedRecord(t, f, r, rollbackoutcome.Restored)
 	})
 	resume := func(t *testing.T, mode string) (*cancellationFixture, *api.TransactionResult) {
 		t.Helper()
@@ -233,6 +258,7 @@ func TestRecoveryIsHeldToItsReadBack(t *testing.T) {
 		if err != nil || len(report.Results) != 1 {
 			t.Fatalf("resume: %+v %v", report, err)
 		}
+		lastReport = report
 		return f, report.Results[0]
 	}
 	t.Run("engine-transaction/AC-70/a resumed restoration that diverges is not rolled back", func(t *testing.T) {
@@ -247,6 +273,7 @@ func TestRecoveryIsHeldToItsReadBack(t *testing.T) {
 		if m := loadMarker(t, f); m.Resolved || len(m.Pending) == 0 {
 			t.Fatalf("marker: %+v, want unresolved with a pending step", m)
 		}
+		failedRecord(t, f, r, rollbackoutcome.Failed)
 	})
 	t.Run("engine-transaction/AC-70/a resumed restoration that reads back equal is rolled back", func(t *testing.T) {
 		f, r := resume(t, restoreCorrect)
@@ -256,6 +283,7 @@ func TestRecoveryIsHeldToItsReadBack(t *testing.T) {
 		if m := loadMarker(t, f); !m.Resolved {
 			t.Fatalf("marker: %+v, want resolved", m)
 		}
+		failedRecord(t, f, r, rollbackoutcome.Restored)
 	})
 }
 
@@ -294,6 +322,34 @@ func TestManualRollbackIsHeldToItsReadBack(t *testing.T) {
 			t.Fatalf("marker: %+v, want unresolved with pending [0]", m)
 		}
 	})
+	t.Run("engine-transaction/AC-71/a manual restoration whose journal cannot be read is a failure", func(t *testing.T) {
+		f, h := readBackFixture(t, restoreFails, engine.WithForceValidateFail())
+		if first := f.run(ctx, t, f.transport); first.Status != api.StatusRollbackFailed {
+			t.Fatalf("set-up run status=%s, want rollback_failed", first.Status)
+		}
+		h.set(restoreCorrect)
+		record, err := f.store.Get(ctx, f.txn.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		registry := handler.NewRegistry()
+		registry.Register(h)
+		flaky := &journalReadFailsOn{SQLite: f.store, failOn: 2}
+		res, err := engine.New(engine.WithStore(flaky), engine.WithRegistry(registry)).RollbackTransaction(ctx, f.transport, record)
+		if err != nil || res == nil {
+			t.Fatalf("manual rollback: %+v %v", res, err)
+		}
+		if flaky.reads < 2 {
+			t.Fatalf("the journal was read %d times; the read-back's read never happened", flaky.reads)
+		}
+		f.expectFile(t, 0, true)
+		if res.Success || !strings.Contains(res.Detail, "its state could not be read back") {
+			t.Fatalf("manual result: %+v, want a failure: the read-back could not be made", res)
+		}
+		if m := loadMarker(t, f); m.Resolved || len(m.Pending) != 1 || m.Pending[0] != 0 {
+			t.Fatalf("marker: %+v, want unresolved with pending [0]", m)
+		}
+	})
 	t.Run("engine-transaction/AC-71/a manual restoration that reads back equal succeeds", func(t *testing.T) {
 		f, res := manual(t, restoreCorrect)
 		f.expectFile(t, 0, true)
@@ -305,4 +361,19 @@ func TestManualRollbackIsHeldToItsReadBack(t *testing.T) {
 			t.Fatalf("record: %+v %v, want rolled_back", record, err)
 		}
 	})
+}
+
+// journalReadFailsOn is the SQLite store whose failOn-th journal read fails.
+type journalReadFailsOn struct {
+	*store.SQLite
+	failOn int
+	reads  int
+}
+
+func (s *journalReadFailsOn) LoadJournalEntry(ctx context.Context, id uuid.UUID) (api.JournalEntry, error) {
+	s.reads++
+	if s.reads == s.failOn {
+		return api.JournalEntry{}, errors.New("journal read failed")
+	}
+	return s.SQLite.LoadJournalEntry(ctx, id)
 }

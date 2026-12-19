@@ -35,6 +35,9 @@ func (e *Engine) finalize(
 	// the transaction (a failed re-read is an "unobserved" entry).
 	postStates := e.postStates(ctx, transport, txn)
 	status = verifiedStatus(ctx, status, steps, preStates, postStates)
+	if x := executionOf(ctx); x != nil {
+		x.recordUnrestored(preStates, postStates, rollbacks, nil)
+	}
 	status = keepRefusal(ctx, status, steps)
 	physicalStatus := status
 	e.emitter.EmitPhase(txn.ID.String(), string(status), status == api.StatusCommitted)

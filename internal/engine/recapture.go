@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/rollbackoutcome"
 )
 
 // postStateUnobservedKey marks a PostStateBundle entry whose post-state could
@@ -143,6 +144,23 @@ func findState(states []api.PreState, stepIndex int) *api.PreState {
 		}
 	}
 	return nil
+}
+
+// holdToReadBack reads back the host after a rollback and holds every step
+// the rollback reported restored to it (spec C-27): a step whose state does
+// not read back as its pre-state is not restored, stays pending, and its
+// rollback result says so. finalize reuses this read-back.
+func (e *Engine) holdToReadBack(ctx context.Context, transport api.Transport, txn *api.Transaction, pre []api.PreState, results []api.RollbackResult, classes []rollbackoutcome.Class) {
+	x := executionOf(ctx)
+	if x == nil || len(results) == 0 {
+		return
+	}
+	post := e.recapture(ctx, transport, txn)
+	x.mu.Lock()
+	x.readBack = post
+	x.mu.Unlock()
+	x.verifyRestoration(pre, post)
+	x.recordUnrestored(pre, post, results, classes)
 }
 
 // postStates returns the post-states a rollback's verification or a

@@ -8,6 +8,7 @@ import (
 
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/handler"
+	"github.com/Hanalyx/kensa/internal/rollbackoutcome"
 	"github.com/Hanalyx/kensa/internal/store"
 )
 
@@ -134,11 +135,53 @@ func (x *execution) verifyRestoration(before, after []api.PreState) {
 			x.issues = errors.Join(x.issues, fmt.Errorf("step %d: failed-Apply restoration could not be verified", index))
 			continue
 		}
-		cause := "its state could not be read back"
-		if observed {
-			cause = "its state read back differs from the captured pre-state"
+		x.issues = errors.Join(x.issues, fmt.Errorf("step %d: its rollback reported the step restored, but %s, so the step is not restored", index, notRestoredCause(observed)))
+	}
+}
+
+// notRestoredCause says why a step whose rollback reported it restored is
+// not restored: its state could not be read back, or read back different
+// from its captured pre-state.
+func notRestoredCause(observed bool) string {
+	if observed {
+		return "its state read back differs from the captured pre-state"
+	}
+	return "its state could not be read back"
+}
+
+// notRestoredDetail is the text a rollback result's Detail gains when its
+// step's read-back does not confirm the restoration the rollback reported.
+func notRestoredDetail(cause string) string {
+	return "; the rollback reported the step restored, but " + cause + ", so the step is not restored"
+}
+
+// recordUnrestored makes each rollback result agree with the read-back
+// (spec C-27): a result that reports its step restored, whose step the
+// read-back left not restored because its state diverges or could not be
+// read back, is a failure, its Detail names the cause, and its class (when
+// classes is given) is failed. A result already marked failed is left as
+// it is, so a second call changes nothing.
+func (x *execution) recordUnrestored(before, after []api.PreState, results []api.RollbackResult, classes []rollbackoutcome.Class) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	for i := range results {
+		r := &results[i]
+		if !r.Success || r.PartialRestore {
+			continue
 		}
-		x.issues = errors.Join(x.issues, fmt.Errorf("step %d: its rollback reported the step restored, but %s, so the step is not restored", index, cause))
+		state := x.steps[r.StepIndex]
+		if state == nil || state.restored {
+			continue
+		}
+		matched, observed := postMatchesPre(before, after, r.StepIndex)
+		if matched && observed {
+			continue
+		}
+		r.Success = false
+		r.Detail += notRestoredDetail(notRestoredCause(observed))
+		if i < len(classes) {
+			classes[i] = rollbackoutcome.Failed
+		}
 	}
 }
 

@@ -307,7 +307,7 @@ func (e *Engine) rollbackTransaction(ctx context.Context, transport api.Transpor
 	}
 
 	rbResults, runningOnly, keptOnly, classes := e.rollbackSteps(ctx, transport, applyResults, preStates, "manual")
-	e.verifyManualRestoration(ctx, transport, record, rbResults, classes)
+	e.verifyManualRestoration(ctx, transport, record, rbResults, classes, resolution != nil && !resolution.Resolved)
 	unrestored := notRestorable(record)
 	// The caller's report, if any, learns what became of every step,
 	// whichever result is returned.
@@ -471,19 +471,16 @@ func (e *Engine) rollbackTransaction(ctx context.Context, transport api.Transpor
 // verifyManualRestoration holds each step a manual rollback reported
 // restored to a read-back of its state, where the read-back can be made: the
 // step's capture parameters are in the transaction's journal entry, which is
-// kept while the transaction is unresolved. A step whose state read back
-// differs from its captured pre-state, or could not be read back, did not
-// restore: its result is made a failure, so the rollback is not recorded as
-// done and the transaction keeps its status. A step whose parameters are no
-// longer kept (the journal entry of a resolved transaction is removed) is
-// not read back, and its result keeps the handler's report.
-func (e *Engine) verifyManualRestoration(ctx context.Context, transport api.Transport, record *api.TransactionRecord, results []api.RollbackResult, classes []rollbackoutcome.Class) {
-	js, ok := e.store.(interface {
-		LoadJournalEntry(context.Context, uuid.UUID) (api.JournalEntry, error)
-	})
-	if !ok {
-		return
-	}
+// kept while the transaction is unresolved (journalKept). A step whose state
+// read back differs from its captured pre-state, or could not be read back,
+// did not restore: its result is made a failure, so the rollback is not
+// recorded as done and the transaction keeps its status. While the entry is
+// kept, a journal that cannot be read makes every step it would have read
+// back unobserved, so they fail too, as does a step the read-back returned
+// nothing for. A step whose entry holds no parameters (the entry of a
+// resolved transaction is removed with its parameters) is not read back;
+// its result keeps the handler's report.
+func (e *Engine) verifyManualRestoration(ctx context.Context, transport api.Transport, record *api.TransactionRecord, results []api.RollbackResult, classes []rollbackoutcome.Class, journalKept bool) {
 	restored := map[int]bool{}
 	for _, r := range results {
 		if r.Success && !r.PartialRestore {
@@ -493,10 +490,31 @@ func (e *Engine) verifyManualRestoration(ctx context.Context, transport api.Tran
 	if len(restored) == 0 {
 		return
 	}
+	unobserved := func(read func(int) bool) {
+		for i := range results {
+			r := &results[i]
+			if r.Success && !r.PartialRestore && read(r.StepIndex) {
+				r.Success = false
+				r.Detail += notRestoredDetail(notRestoredCause(false))
+				classes[i] = rollbackoutcome.Failed
+			}
+		}
+	}
+	all := func(int) bool { return true }
+	js, ok := e.store.(interface {
+		LoadJournalEntry(context.Context, uuid.UUID) (api.JournalEntry, error)
+	})
+	if !ok {
+		if journalKept {
+			unobserved(all)
+		}
+		return
+	}
 	pc, done := ownedPhase(ctx, persistBudget)
 	entry, err := js.LoadJournalEntry(pc, record.ID)
 	done()
 	if err != nil {
+		unobserved(all)
 		return
 	}
 	txn := &api.Transaction{ID: record.ID, RuleID: record.RuleID, HostID: record.HostID}
@@ -507,25 +525,25 @@ func (e *Engine) verifyManualRestoration(ctx context.Context, transport api.Tran
 			txn.Steps = append(txn.Steps, step)
 		}
 	}
+	readable := map[int]bool{}
+	for _, step := range txn.Steps {
+		readable[step.Index] = seen[step.Index] == 1
+	}
 	if len(txn.Steps) == 0 {
 		return
 	}
 	post := e.recapture(ctx, transport, txn)
 	for i := range results {
 		r := &results[i]
-		if !r.Success || r.PartialRestore || seen[r.StepIndex] != 1 || findState(post, r.StepIndex) == nil {
+		if !r.Success || r.PartialRestore || !readable[r.StepIndex] || (!journalKept && findState(post, r.StepIndex) == nil) {
 			continue
 		}
 		matched, observed := postMatchesPre(record.PreStates, post, r.StepIndex)
 		if matched && observed {
 			continue
 		}
-		cause := "its state could not be read back"
-		if observed {
-			cause = "its state read back differs from the captured pre-state"
-		}
 		r.Success = false
-		r.Detail += "; the rollback reported the step restored, but " + cause + ", so the step is not restored"
+		r.Detail += notRestoredDetail(notRestoredCause(observed))
 		classes[i] = rollbackoutcome.Failed
 	}
 }
