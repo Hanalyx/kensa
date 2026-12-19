@@ -1,0 +1,235 @@
+# Config-file reader fixtures: each case writes one state into a fresh
+# target and scans one corpus rule. The expected outcomes are the intended
+# ones: each program reads its own files in its own precedence. These are
+# the cases whose program precedence main already implements; a change that
+# moves another program to its own precedence adds its cases here.
+cases:
+  - id: auditd-flush-unreadable-nonroot
+    os: [el]
+    rules: [rules/audit/auditd-flush.yml]
+    setup: |
+      sed -i '/^[[:space:]]*freq\b/Id' /etc/audit/auditd.conf
+      echo 'freq = 50' >> /etc/audit/auditd.conf
+      chmod 600 /etc/audit/auditd.conf
+    expect:
+      kfx: {auditd-flush: ERROR}
+  - id: pam-faillock-deny-upper-only
+    os: [all]
+    rules: [rules/access-control/pam-faillock-deny.yml]
+    setup: |
+      sed -i '/^[[:space:]]*deny\b/Id' /etc/security/faillock.conf
+      echo 'DENY = 3' >> /etc/security/faillock.conf
+      if command -v authselect >/dev/null; then
+        { authselect select local with-faillock --force || authselect select minimal with-faillock --force; } >/dev/null 2>&1
+        authselect current | grep -q with-faillock
+      fi
+    expect:
+      root: {pam-faillock-deny: FAIL}
+  - id: pam-faillock-audit-commented
+    os: [el]
+    rules: [rules/access-control/pam-faillock-audit.yml]
+    setup: |
+      sed -i '/^[[:space:]]*audit\b/Id' /etc/security/faillock.conf
+      echo '#audit' >> /etc/security/faillock.conf
+    expect:
+      root: {pam-faillock-audit: FAIL}
+  - id: pam-faillock-even-deny-root-bare
+    os: [all]
+    rules: [rules/access-control/pam-faillock-even-deny-root.yml]
+    setup: |
+      sed -i '/^[[:space:]]*even_deny_root\b/Id' /etc/security/faillock.conf
+      echo 'even_deny_root' >> /etc/security/faillock.conf
+    expect:
+      root: {pam-faillock-even-deny-root: PASS}
+  - id: gpgcheck-enabled-inline-comment
+    os: [el]
+    rules: [rules/system/gpgcheck-enabled.yml]
+    setup: |
+      printf '[main]\ngpgcheck=1 # STIG\n' > /etc/dnf/dnf.conf
+    expect:
+      root: {gpgcheck-enabled: FAIL}
+  - id: chrony-port0-tab
+    os: [el]
+    rules: [rules/services/chrony-server-disabled.yml]
+    setup: |
+      sed -i '/^[[:space:]]*port\b/Id' /etc/chrony.conf
+      printf 'port\t0\n' >> /etc/chrony.conf
+    expect:
+      root: {chrony-server-disabled: PASS}
+  - id: chrony-port0-unreadable-nonroot
+    os: [el]
+    rules: [rules/services/chrony-server-disabled.yml]
+    setup: |
+      sed -i '/^[[:space:]]*port\b/Id' /etc/chrony.conf
+      echo 'port 0' >> /etc/chrony.conf
+      chmod 600 /etc/chrony.conf
+    expect:
+      kfx: {chrony-server-disabled: ERROR}
+  - id: login-defs-pass-max-days-good-only
+    os: [all]
+    rules: [rules/access-control/login-defs-pass-max-days.yml]
+    setup: |
+      sed -i '/^[[:space:]]*PASS_MAX_DAYS\b/Id' /etc/login.defs
+      echo 'PASS_MAX_DAYS 60' >> /etc/login.defs
+    expect:
+      root: {login-defs-pass-max-days: PASS}
+  - id: login-defs-pass-min-len-good-only
+    os: [el]
+    rules: [rules/access-control/login-defs-pass-min-len.yml]
+    setup: |
+      sed -i '/^[[:space:]]*PASS_MIN_LEN\b/Id' /etc/login.defs
+      echo 'PASS_MIN_LEN 15' >> /etc/login.defs
+    expect:
+      root: {login-defs-pass-min-len: PASS}
+  - id: pam-faildelay-good-only
+    os: [el]
+    rules: [rules/access-control/pam-faildelay.yml]
+    setup: |
+      sed -i '/^[[:space:]]*FAIL_DELAY\b/Id' /etc/login.defs
+      echo 'FAIL_DELAY 4' >> /etc/login.defs
+    expect:
+      root: {pam-faildelay: PASS}
+  - id: password-hashing-fips-ubuntu-good-only
+    os: [ubuntu]
+    rules: [rules/access-control/password-hashing-fips-ubuntu.yml]
+    setup: |
+      sed -i '/^[[:space:]]*ENCRYPT_METHOD\b/Id' /etc/login.defs
+      echo 'ENCRYPT_METHOD SHA512' >> /etc/login.defs
+    expect:
+      root: {password-hashing-fips-ubuntu: PASS}
+  - id: password-min-age-good-only
+    os: [all]
+    rules: [rules/access-control/password-min-age.yml]
+    setup: |
+      sed -i '/^[[:space:]]*PASS_MIN_DAYS\b/Id' /etc/login.defs
+      echo 'PASS_MIN_DAYS 1' >> /etc/login.defs
+    expect:
+      root: {password-min-age: PASS}
+  - id: password-warn-age-good-only
+    os: [all]
+    rules: [rules/access-control/password-warn-age.yml]
+    setup: |
+      sed -i '/^[[:space:]]*PASS_WARN_AGE\b/Id' /etc/login.defs
+      echo 'PASS_WARN_AGE 7' >> /etc/login.defs
+    expect:
+      root: {password-warn-age: PASS}
+  - id: shadow-hashing-rounds-good-only
+    os: [el]
+    rules: [rules/access-control/shadow-hashing-rounds.yml]
+    setup: |
+      sed -i '/^[[:space:]]*SHA_CRYPT_MIN_ROUNDS\b/Id' /etc/login.defs
+      echo 'SHA_CRYPT_MIN_ROUNDS 100000' >> /etc/login.defs
+    expect:
+      root: {shadow-hashing-rounds: PASS}
+  - id: default-umask-good-only
+    os: [all]
+    rules: [rules/system/default-umask.yml]
+    setup: |
+      sed -i '/^[[:space:]]*UMASK\b/Id' /etc/login.defs
+      echo 'UMASK 077' >> /etc/login.defs
+    expect:
+      root: {default-umask: PASS}
+  - id: login-defs-max-days-equals-only
+    os: [all]
+    rules: [rules/access-control/login-defs-pass-max-days.yml]
+    setup: |
+      sed -i '/^[[:space:]]*PASS_MAX_DAYS\b/Id' /etc/login.defs
+      echo 'PASS_MAX_DAYS=60' >> /etc/login.defs
+    expect:
+      root: {login-defs-pass-max-days: FAIL}
+  - id: login-defs-max-days-inline-comment
+    os: [all]
+    rules: [rules/access-control/login-defs-pass-max-days.yml]
+    setup: |
+      sed -i '/^[[:space:]]*PASS_MAX_DAYS\b/Id' /etc/login.defs
+      echo 'PASS_MAX_DAYS 60 # STIG' >> /etc/login.defs
+    expect:
+      root: {login-defs-pass-max-days: FAIL}
+  - id: login-defs-max-days-tab
+    os: [all]
+    rules: [rules/access-control/login-defs-pass-max-days.yml]
+    setup: |
+      sed -i '/^[[:space:]]*PASS_MAX_DAYS\b/Id' /etc/login.defs
+      printf 'PASS_MAX_DAYS\t60\n' >> /etc/login.defs
+    expect:
+      root: {login-defs-pass-max-days: PASS}
+  - id: login-defs-max-days-conf-dropin-ignored
+    os: [all]
+    rules: [rules/access-control/login-defs-pass-max-days.yml]
+    setup: |
+      sed -i '/^[[:space:]]*PASS_MAX_DAYS\b/Id' /etc/login.defs
+      echo 'PASS_MAX_DAYS 60' >> /etc/login.defs
+      mkdir -p /etc/login.defs.d
+      echo 'PASS_MAX_DAYS 99999' > /etc/login.defs.d/50-x.conf
+    expect:
+      root: {login-defs-pass-max-days: PASS}
+  - id: default-umask-lower-only
+    os: [all]
+    rules: [rules/system/default-umask.yml]
+    setup: |
+      sed -i '/^[[:space:]]*UMASK\b/Id' /etc/login.defs
+      echo 'umask 077' >> /etc/login.defs
+    expect:
+      root: {default-umask: FAIL}
+  - id: default-umask-equals-only
+    os: [all]
+    rules: [rules/system/default-umask.yml]
+    setup: |
+      sed -i '/^[[:space:]]*UMASK\b/Id' /etc/login.defs
+      echo 'UMASK=077' >> /etc/login.defs
+    expect:
+      root: {default-umask: FAIL}
+  - id: default-umask-comment-only
+    os: [all]
+    rules: [rules/system/default-umask.yml]
+    setup: |
+      sed -i '/^[[:space:]]*UMASK\b/Id' /etc/login.defs
+      echo 'UMASK 077 # x' >> /etc/login.defs
+    expect:
+      root: {default-umask: FAIL}
+  - id: default-umask-defs-dropin-only
+    os: [all]
+    rules: [rules/system/default-umask.yml]
+    reason: "A value only in a drop-in fails closed: the rule reads the main file."
+    setup: |
+      sed -i '/^[[:space:]]*UMASK\b/Id' /etc/login.defs
+      mkdir -p /etc/login.defs.d
+      echo 'UMASK 077' > /etc/login.defs.d/50-x.defs
+    expect:
+      root: {default-umask: FAIL}
+  - id: default-umask-canonical-among-loose
+    os: [all]
+    rules: [rules/system/default-umask.yml]
+    setup: |
+      sed -i '/^[[:space:]]*UMASK\b/Id' /etc/login.defs
+      printf 'umask 077\nUMASK 077\nUMASK=077\n' >> /etc/login.defs
+    expect:
+      root: {default-umask: PASS}
+  - id: pwq-minlen-fifo-main
+    os: [all]
+    rules: [rules/access-control/pam-pwquality-minlen.yml]
+    setup: |
+      mkdir -p /etc/security /etc/security/pwquality.conf.d
+      touch /etc/security/pwquality.conf
+      sed -i '/^[[:space:]]*minlen/Id' /etc/security/pwquality.conf
+      rm -f /etc/security/pwquality.conf.d/*
+      rm -f /etc/security/pwquality.conf
+      mkfifo /etc/security/pwquality.conf
+      echo 'minlen = 15' > /etc/security/pwquality.conf.d/50.conf
+    expect:
+      root: {pam-pwquality-minlen: ERROR}
+  - id: pwq-minlen-private-link-root
+    os: [all]
+    rules: [rules/access-control/pam-pwquality-minlen.yml]
+    setup: |
+      mkdir -p /etc/security /etc/security/pwquality.conf.d
+      touch /etc/security/pwquality.conf
+      sed -i '/^[[:space:]]*minlen/Id' /etc/security/pwquality.conf
+      rm -f /etc/security/pwquality.conf.d/*
+      mkdir -p /root/p
+      echo 'minlen = 8' > /root/p/w.conf
+      chmod 700 /root
+      echo 'minlen = 15' > /etc/security/pwquality.conf.d/10-a.conf
+      ln -s /root/p/w.conf /etc/security/pwquality.conf.d/90-z.conf
+    expect:
+      root: {pam-pwquality-minlen: FAIL}
