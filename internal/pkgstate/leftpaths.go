@@ -214,16 +214,33 @@ func LeftResidue(left []LeftPath) (named string, commands []string) {
 	return "paths the removed packages owned are still on disk, owned by no package: " + strings.Join(parts, "; "), commands
 }
 
-// CheckLeftPaths runs LeftPathsQuery for paths and parses it.
+// leftBatch bounds the quoted paths in one LeftPathsQuery, well under the
+// 128 KiB Linux allows a single argument (the command a transport passes
+// to sh -c), since a package can own thousands of paths.
+const leftBatch = 32 << 10
+
+// CheckLeftPaths runs LeftPathsQuery for paths, in batches of at most
+// leftBatch bytes of paths, and parses each answer.
 func CheckLeftPaths(ctx context.Context, tr api.Transport, rpm bool, paths []string) ([]LeftPath, error) {
-	if len(paths) == 0 {
-		return nil, nil
+	var out []LeftPath
+	for start := 0; start < len(paths); {
+		end, size := start, 0
+		for end < len(paths) && (end == start || size+len(quote(paths[end]))+1 <= leftBatch) {
+			size += len(quote(paths[end])) + 1
+			end++
+		}
+		res, err := tr.Run(ctx, LeftPathsQuery(rpm, paths[start:end]))
+		if err != nil {
+			return nil, fmt.Errorf("left-files check transport error: %w", err)
+		}
+		left, err := ParseLeftPaths(res)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, left...)
+		start = end
 	}
-	res, err := tr.Run(ctx, LeftPathsQuery(rpm, paths))
-	if err != nil {
-		return nil, fmt.Errorf("left-files check transport error: %w", err)
-	}
-	return ParseLeftPaths(res)
+	return out, nil
 }
 
 // listPaths runs a path listing (OwnedPathsQuery or ArchivePathsQuery).

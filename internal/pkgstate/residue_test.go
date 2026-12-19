@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -244,6 +245,33 @@ func TestPresentRollbackNamesThePathsLeft(t *testing.T) {
 				t.Errorf("a directory left inside another is named as its contents: %s", d)
 			}
 			wantInOrder(t, d, "/etc/aide; /etc/aide/rules.d.", "rmdir -- '/etc/aide/rules.d'; rmdir -- '/etc/aide';")
+		})
+		t.Run("handler-package-present/AC-17/"+kind+": a package owning thousands of paths", func(t *testing.T) {
+			var many []string
+			for i := 0; i < 4000; i++ {
+				many = append(many, fmt.Sprintf("/usr/share/aide/a-rather-long-directory-name/file-%05d.txt", i))
+			}
+			run := runPackageStep(t, rpm, true, "aide", nil, func(m *pkgstatetest.Model) {
+				m.Adds["aide"] = adds
+				m.Files = map[string][]string{"aide": append(many, "/var/lib/aide")}
+				m.Leaves = map[string]pkgstatetest.Leftover{"/var/lib/aide": {Dir: true}}
+			})
+			d := run.rollbackDetail(t)
+			if !strings.Contains(d, "rmdir -- '/var/lib/aide'") {
+				t.Fatalf("the path in the last batch is not named: %.600s", d)
+			}
+			checks := 0
+			for _, cmd := range run.model.Runs() {
+				if strings.Contains(cmd, "kensa-left-exit") {
+					checks++
+					if len(cmd) > 64<<10 {
+						t.Errorf("one check is %d bytes", len(cmd))
+					}
+				}
+			}
+			if checks < 2 {
+				t.Errorf("%d checks for 4000 paths", checks)
+			}
 		})
 		t.Run("handler-package-present/AC-17/"+kind+": the listing fails", func(t *testing.T) {
 			run := runPackageStep(t, rpm, true, "aide", nil, func(m *pkgstatetest.Model) {
