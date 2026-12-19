@@ -300,7 +300,7 @@ func twoTransactionCLIFixture(t *testing.T) (dbPath, path string, finished, othe
 	// As in panelUnknownCLIFixture: the CLI constructs its SSH transport,
 	// and this shim runs only the fixture's own commands, on this machine.
 	shim := filepath.Join(dir, "ssh")
-	body := "#!/bin/sh\n" + sshtest.MasterShell + "kensa_master \"$@\"\nfor arg do last=$arg; done\n" + cliProbeCase() + "exec sh -c \"$last\"\n"
+	body := "#!/bin/sh\n" + sshtest.MasterShell + "kensa_master \"$@\"\nfor arg do last=$arg; done\nkensa_unwrap\n" + cliProbeCase() + "exec sh -c \"$last\"\n"
 	if err := os.WriteFile(shim, []byte(body), 0700); err != nil {
 		t.Fatal(err)
 	}

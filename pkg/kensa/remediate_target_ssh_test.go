@@ -92,7 +92,10 @@ func runTargetSSH(path string, args []string) int {
 	h := &targetHost{name: st.Name, sysctl: st.Sysctl, files: st.Files}
 	h.fail = func(format string, a ...any) { st.Unexpected = append(st.Unexpected, fmt.Sprintf(format, a...)) }
 	h.answers = h.enumerate()
-	command := args[len(args)-1]
+	command, wrapped := targetenv.Unwrap(args[len(args)-1])
+	if !wrapped {
+		return reject()
+	}
 	res, err := h.Run(context.Background(), command)
 	st.Commands = append(st.Commands, command)
 	if err != nil {

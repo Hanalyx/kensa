@@ -233,3 +233,28 @@ func repoRoot(t *testing.T) string {
 	}
 	return d
 }
+
+// @spec transport-clean-environment
+// @ac AC-01
+func TestUnwrap(t *testing.T) {
+	for _, script := range []string{"true", "a 'b' c", "x='\\''", "printf '%s\\n' \"$HOME\""} {
+		for _, f := range [][2]bool{{false, false}, {true, false}, {true, true}} {
+			t.Run("transport-clean-environment/AC-01/unwrap "+script, func(t *testing.T) {
+				if got, ok := Unwrap(Remote(script, f[0], f[1])); !ok || got != script {
+					t.Errorf("Unwrap(Remote(%q)) = %q, %v", script, got, ok)
+				}
+			})
+		}
+	}
+	t.Run("transport-clean-environment/AC-01/unwrap with a test variable", func(t *testing.T) {
+		UseTestEnv(t, "K=a b\nc")
+		if got, ok := Unwrap(Remote("echo 'x'", false, false)); !ok || got != "echo 'x'" {
+			t.Errorf("got %q %v", got, ok)
+		}
+	})
+	t.Run("transport-clean-environment/AC-01/not a remote form", func(t *testing.T) {
+		if _, ok := Unwrap("echo x"); ok {
+			t.Error("a bare command unwrapped")
+		}
+	})
+}

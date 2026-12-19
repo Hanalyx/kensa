@@ -106,3 +106,58 @@ func Remote(script string, sudo, password bool) string {
 func ArgumentLength(script string) int {
 	return len(Remote(script, true, true))
 }
+
+// Unwrap returns the script inside a command Remote built, and whether s
+// was such a command. A test that stands in for the ssh client reads the
+// script through it.
+func Unwrap(s string) (string, bool) {
+	rest, ok := strings.CutPrefix(s, "exec /usr/bin/env -i ")
+	if !ok {
+		return "", false
+	}
+	// Skip the NAME=value words: PATH, then any a test added, each quoted.
+	for {
+		word, after, found := strings.Cut(rest, " ")
+		if !found || !strings.Contains(word, "=") && !strings.HasPrefix(word, "'") {
+			break
+		}
+		if strings.HasPrefix(word, "'") {
+			end := quotedEnd(rest)
+			if end < 0 {
+				return "", false
+			}
+			after = strings.TrimPrefix(rest[end:], " ")
+		}
+		rest = after
+	}
+	for _, head := range []string{"/bin/sh -c ", "sudo -n sh -c ", "sudo -S -p '' sh -c "} {
+		if q, ok := strings.CutPrefix(rest, head); ok {
+			if quotedEnd(q) != len(q) {
+				return "", false
+			}
+			return strings.ReplaceAll(q[1:len(q)-1], `'\''`, "'"), true
+		}
+	}
+	return "", false
+}
+
+// quotedEnd returns the index just past the word Quote wrote at the start
+// of s, or -1.
+func quotedEnd(s string) int {
+	if !strings.HasPrefix(s, "'") {
+		return -1
+	}
+	i := 1
+	for {
+		j := strings.IndexByte(s[i:], '\'')
+		if j < 0 {
+			return -1
+		}
+		i += j + 1
+		if strings.HasPrefix(s[i:], `\''`) {
+			i += 3
+			continue
+		}
+		return i
+	}
+}

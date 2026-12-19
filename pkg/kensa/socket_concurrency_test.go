@@ -87,7 +87,11 @@ func runSocketSSH(dir string, args []string) int {
 		code, _ := sshtest.Control(args)
 		return code
 	}
-	cmd := args[len(args)-1]
+	cmd, wrapped := targetenv.Unwrap(args[len(args)-1])
+	if !wrapped {
+		fmt.Fprintf(os.Stderr, "command not in the clean form: %q\n", args[len(args)-1])
+		return 255
+	}
 	if strings.Contains(cmd, "second.key") {
 		// The second run's check waits until the first run has closed.
 		waitForSocketSSH(func() bool { return countLines(log, "exit") >= 1 })

@@ -58,7 +58,7 @@ implementations:
 `), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	shim := "#!/bin/sh\n" + sshtest.MasterShell + "kensa_master \"$@\"\nfor arg do last=$arg; done\n" +
+	shim := "#!/bin/sh\n" + sshtest.MasterShell + "kensa_master \"$@\"\nfor arg do last=$arg; done\nkensa_unwrap\n" +
 		"case \"$last\" in *os-release*) exec sh -c \"$last\";; *kensa-lost-probe*) exit 255;; esac\nexit 1\n"
 	if err := os.WriteFile(filepath.Join(dir, "ssh"), []byte(shim), 0o700); err != nil {
 		t.Fatal(err)
