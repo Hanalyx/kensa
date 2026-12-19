@@ -59,6 +59,23 @@ const kensaStub = `#!/usr/bin/env bash
 echo "kensa stub must not scan" >&2; exit 99
 `
 
+// stubImages writes a copy of the committed images file whose digests are
+// all sha256:<64 x ch>, the digest the docker stubs report, and returns its
+// path.
+func stubImages(t *testing.T, dir string, ch byte) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(repoRoot(t), "scripts", "verdict-images.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := regexp.MustCompile(`sha256:[0-9a-f]{64}`).ReplaceAll(b, []byte("sha256:"+strings.Repeat(string(ch), 64)))
+	path := filepath.Join(dir, "images-"+string(ch)+".txt")
+	if err := os.WriteFile(path, out, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
 func writeExec(t *testing.T, path, body string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(body), 0o755); err != nil {
@@ -97,6 +114,7 @@ func TestBaselineScriptRecordsSkips(t *testing.T) {
 			"VB_SSH_TRIES=2",
 			"STUB_VERSION=kensa stub+g"+strings.TrimSpace(string(head))[:12],
 			"COMMIT=HEAD", "PINS=",
+			"IMAGES="+stubImages(t, tmp, 'c'),
 		)
 		script := filepath.Join(root, "scripts", "verdict-baseline.sh")
 		runScript := func(out string, osSel string) (int, string) {
@@ -183,7 +201,7 @@ func TestBaselineMatrixAndMakeTargets(t *testing.T) {
 			return string(out), err
 		}
 		out, err := dry("verdict-baseline", "OUT=o", "COMMIT=c", "PINS=p", "OS=rhel-9")
-		if err != nil || !strings.Contains(out, `COMMIT="c" PINS="p" REPIN="" OS="rhel-9" bash scripts/verdict-baseline.sh "o"`) {
+		if err != nil || !strings.Contains(out, `COMMIT="c" PINS="p" REPIN="" REFRESH="" OS="rhel-9" bash scripts/verdict-baseline.sh "o"`) {
 			t.Errorf("verdict-baseline dry run: %v\n%s", err, out)
 		}
 		out, err = dry("verdict-diff", "OLD=a", "NEW=b", "EXPLAIN=e", "JSON=1")
