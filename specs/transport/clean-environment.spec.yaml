@@ -78,7 +78,10 @@ spec:
               /usr/bin/env -i PATH=P /bin/sh -c CMD, or with sudo
               /usr/bin/env -i PATH=P sudo -n /usr/bin/env -i PATH=P
               /bin/sh -c CMD. The deadman recovery
-              starts /usr/bin/env -i PATH=P /bin/sh -c CMD.
+              starts /usr/bin/env -i PATH=P /bin/sh -c CMD. The command
+              that verifies the cached agent and starts it over SSH is
+              sent in the C-02 form for its sudo setting, so the agent
+              also starts with only that PATH.
           type: security
           enforcement: error
         - id: C-04
@@ -157,7 +160,7 @@ spec:
           inputs:
               scan: every exec.Command, exec.CommandContext, ownedexec.Run, ownedexec.RunRecovery, os.StartProcess and exec syscall in non-test Go files
           expected_output:
-              result: Every start is classified as wraps, conn, launch, local or generic, and the table holds no entry the code lacks
+              result: Every start is classified as wraps, conn, local or generic, and the table holds no entry the code lacks
           references_constraints: [C-05]
           priority: high
         - id: AC-06
@@ -171,5 +174,17 @@ spec:
               result: Exit 7, with stdout and stderr byte for byte as the script wrote them
           references_constraints: [C-02, C-03]
           priority: high
+
+        - id: AC-07
+          description: |
+              The SSH command that starts the agent is, for each of the
+              three sudo settings, the C-02 form of `exec` followed by the
+              start command, and never contains the sudo password.
+          inputs:
+              forms: [sudo off, sudo on NOPASSWD, sudo on with --sudo-password]
+          expected_output:
+              result: The remote argument equals the C-02 form for the setting, and the password is absent from argv
+          references_constraints: [C-02, C-03]
+          priority: critical
 
     tags: [transport, security, fail-closed, tier-1]

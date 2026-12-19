@@ -20,9 +20,6 @@ const (
 	local = "runs a local tool, no target script"
 	// conn starts or controls the SSH connection; no script runs.
 	conn = "starts or controls the connection"
-	// launch starts the agent binary on the target over ssh. The agent
-	// runs every script through targetenv itself.
-	launch = "starts the agent on the target"
 	// generic is the process-start primitive that other entries call.
 	generic = "primitive used by a listed caller"
 )
@@ -34,7 +31,7 @@ var processStarts = map[string]string{
 	"cmd/comment-lint/main.go:lintAll":                     local,
 	"cmd/comment-lint/main.go:lintDiff":                    local,
 	"man/gen-manpage.go:genSubcommandSection":              local,
-	"internal/agent/dispatcher/setup.go:defaultSSHCommand": launch,
+	"internal/agent/dispatcher/setup.go:defaultSSHCommand": wraps,
 	"internal/agent/ownedexec/exec.go:run":                 generic,
 	"internal/agent/systemd/helper.go:execHelper":          local,
 	"internal/agent/transport/local/local.go:Run":          wraps,
@@ -47,6 +44,9 @@ var processStarts = map[string]string{
 	"internal/transport/ssh/ssh.go:Put":                    conn,
 	"internal/transport/ssh/ssh.go:Get":                    conn,
 	"internal/transport/sshtest/sshtest.go:StartMaster":    local,
+	"cmd/kensa-fixtures/run.go:Prepare":                    local,
+	"cmd/kensa-fixtures/run.go:RunReaders":                 local,
+	"cmd/kensa-fixtures/run.go:docker":                     local,
 }
 
 // startCalls are the calls that start a process.
