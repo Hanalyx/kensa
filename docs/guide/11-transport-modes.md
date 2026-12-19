@@ -136,13 +136,28 @@ next argument is read as a file name.
 
 When a command needs the agent, Kensa does four things:
 
-1. **Bootstrap.** It copies the `kensa` binary to `/var/cache/kensa/agent-<sha>`
-   on the target, keyed by content hash. A host that already has the right build
-   skips the upload.
+1. **Bootstrap.** It copies the running `kensa` binary to
+   `/var/cache/kensa/agent-<sha>` on the target, keyed by its SHA-256. A host
+   that already has the right build skips the upload. Kensa opens its own
+   binary once, through `/proc/self/exe`, and both the hash and the upload
+   read that open file. If it cannot open it, Kensa sends nothing to the
+   target. Before it uses a cached
+   copy, Kensa checks that the file and its directories are owned by root, are
+   not writable by group or others and are not symbolic links, and that the
+   file's SHA-256 matches. It also checks that the target's architecture
+   matches the binary's. An upload goes to a new private directory and is
+   hashed again as root before it enters the cache.
 2. **Spawn.** It starts `kensa agent --stdio` over the existing SSH connection.
-   With `--sudo`, the process is started through sudo so that it runs as root
-   before the shell resolves the binary path. The cache directory is root owned,
-   so an unprivileged user cannot enter it to run the binary directly.
+   With `--sudo`, the start runs through sudo so the checks and the agent run
+   as root. The start repeats the checks, copies the cached file to a file
+   only root can write, hashes that copy and runs the copy it hashed. The
+   agent first marks every inherited file descriptor above 2 close-on-exec,
+   so the commands it runs do not hold that copy open.
+
+If a check fails, Kensa stops before running anything and names the path and
+the failed condition. A cached file with the wrong hash is left in place, and
+every later start refuses until someone inspects the file and removes it as
+root. Kensa never deletes or replaces it itself.
 3. **Handshake.** Controller and agent agree on a protocol version.
 4. **Work, then exit.** The agent applies changes and exits when its input
    closes.

@@ -31,6 +31,11 @@ const shutdownGracePeriod = 500 * time.Millisecond
 
 // runAgent serves typed requests on stdio and drains admitted work on shutdown.
 func runAgent(args []string) error {
+	// Before anything else, so no command the agent runs inherits the
+	// copy it was started from.
+	if err := markAgentFDs(); err != nil {
+		return err
+	}
 	args = rewriteLegacyLongForm(args, map[string]bool{
 		"stdio": true,
 	})

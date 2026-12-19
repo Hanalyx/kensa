@@ -15,12 +15,14 @@ import (
 	"time"
 
 	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/agent/bootstrap"
 	"github.com/Hanalyx/kensa/internal/transport/sshmux"
 )
 
 // fakeTransport: bootstrap.EnsureAgent uses this to check
-// the cache hit/miss path. Returns a canned $HOME + always-
-// cache-hit so EnsureAgent returns the pre-built kensa binary.
+// the cache hit/miss path. It answers the verification with a verified
+// hit for the digest it was asked about, on this machine's architecture,
+// so EnsureAgent returns the pre-built kensa binary.
 type fakeTransport struct {
 	mu       sync.Mutex
 	home     string
@@ -39,10 +41,9 @@ func (f *fakeTransport) Run(_ context.Context, cmd string) (*api.CommandResult, 
 	switch {
 	case strings.Contains(cmd, `printf '%s' "$HOME"`):
 		return &api.CommandResult{ExitCode: 0, Stdout: f.home}, nil
-	case strings.HasPrefix(cmd, "test -x "):
-		return &api.CommandResult{ExitCode: 0}, nil // cache hit
-	case strings.HasPrefix(cmd, "mkdir -p "):
-		return &api.CommandResult{ExitCode: 0}, nil
+	case strings.Contains(cmd, "' kensa-verify '"):
+		digest := strings.TrimSuffix(cmd[strings.LastIndex(cmd, " '")+2:], "'")
+		return &api.CommandResult{ExitCode: 0, Stdout: "kensa-arch " + unameArch() + "\nkensa-digest " + digest + "\n"}, nil
 	}
 	return &api.CommandResult{ExitCode: 0}, nil
 }
@@ -203,7 +204,7 @@ func TestOpenAgent_CleanupOnError(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 1*time.Second)
 	defer cancel()
 
-	c, cleanup, err := OpenAgent(ctx, tr, "test-host", Options{})
+	c, cleanup, err := OpenAgent(ctx, tr, "test-host", Options{LocalBinary: "/bin/true"})
 	if err == nil {
 		t.Fatal("expected error from bootstrap failure")
 	}
@@ -266,7 +267,7 @@ func TestOpenAgent_HandshakeFailure(t *testing.T) {
 // agent-mode (remediate/rollback) consistent with check.
 func TestDefaultSSHCommand_SuppressesBanner(t *testing.T) {
 	for _, sudo := range []bool{false, true} {
-		cmd := defaultSSHCommand(context.Background(), "/run/kensa-test.sock", "owadmin", "host-x", "/var/cache/kensa/agent-abc", sudo, "")
+		cmd := defaultSSHCommand(context.Background(), "/run/kensa-test.sock", "owadmin", "host-x", testSpawn(t), sudo, "")
 		joined := strings.Join(cmd.Args, " ")
 		if !strings.Contains(joined, "-o LogLevel=ERROR") {
 			t.Errorf("sudo=%v: expected `-o LogLevel=ERROR` in ssh args to suppress the login banner; got %q", sudo, joined)
@@ -291,14 +292,14 @@ func TestDefaultSSHCommand_SudoPasswordWrap(t *testing.T) {
 	t.Log("// @spec cli-sudo-password-flag\n// @ac AC-10")
 
 	// No password → `sudo -n`.
-	noPw := defaultSSHCommand(context.Background(), "/run/kensa-test.sock", "owadmin", "host-x", "/var/cache/kensa/agent-abc", true, "")
+	noPw := defaultSSHCommand(context.Background(), "/run/kensa-test.sock", "owadmin", "host-x", testSpawn(t), true, "")
 	if got := strings.Join(noPw.Args, " "); !strings.Contains(got, "sudo -n") || strings.Contains(got, "-S") {
 		t.Errorf("no-password sudo spawn should use `sudo -n`; got %q", got)
 	}
 
 	// With password → `sudo -S -p ''`, and the password must not be in argv.
 	const pw = "s3cr3t-agent-pw"
-	withPw := defaultSSHCommand(context.Background(), "/run/kensa-test.sock", "owadmin", "host-x", "/var/cache/kensa/agent-abc", true, pw)
+	withPw := defaultSSHCommand(context.Background(), "/run/kensa-test.sock", "owadmin", "host-x", testSpawn(t), true, pw)
 	joined := strings.Join(withPw.Args, " ")
 	if !strings.Contains(joined, "sudo -S -p ''") || strings.Contains(joined, "sudo -n") {
 		t.Errorf("password sudo spawn should use `sudo -S -p ''` (literal '' so the empty prompt survives the remote shell); got %q", joined)
@@ -308,6 +309,24 @@ func TestDefaultSSHCommand_SudoPasswordWrap(t *testing.T) {
 			t.Fatalf("SECURITY: sudo password leaked into agent spawn argv: %q", withPw.Args)
 		}
 	}
+}
+
+// unameArch is `uname -m` for the machine the tests run on.
+func unameArch() string {
+	if runtime.GOARCH == "arm64" {
+		return "aarch64"
+	}
+	return "x86_64"
+}
+
+// testSpawn is the real start command for a valid cache entry.
+func testSpawn(t *testing.T) string {
+	t.Helper()
+	cmd, err := bootstrap.SpawnCommand("/var/cache/kensa/agent-" + strings.Repeat("0a", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cmd
 }
 
 func indexOf(ss []string, want string) int {
@@ -335,7 +354,7 @@ func TestDefaultSSHCommandMultiplexesOverControlMaster(t *testing.T) {
 		{"sudo -n", true, ""},
 		{"sudo -S with password", true, "hunter2"},
 	} {
-		cmd := defaultSSHCommand(context.Background(), sock, "owadmin", "h", "/var/cache/kensa/agent-abc", tc.sudo, tc.password)
+		cmd := defaultSSHCommand(context.Background(), sock, "owadmin", "h", testSpawn(t), tc.sudo, tc.password)
 		joined := strings.Join(cmd.Args, " ")
 		if !strings.Contains(joined, "ControlPath="+sock) {
 			t.Errorf("%s: no ControlPath in %q", tc.name, joined)
@@ -397,7 +416,7 @@ func TestDefaultSSHCommand_NeverConnectsDirectly(t *testing.T) {
 	t.Log("// @spec ssh-connection\n// @ac AC-02")
 	for _, pw := range []string{"", "pw"} {
 		for _, sudo := range []bool{false, true} {
-			cmd := defaultSSHCommand(context.Background(), "/run/kensa-test.sock", "owadmin", "host-x", "/var/cache/kensa/agent-abc", sudo, pw)
+			cmd := defaultSSHCommand(context.Background(), "/run/kensa-test.sock", "owadmin", "host-x", testSpawn(t), sudo, pw)
 			tIdx := indexOf(cmd.Args, "owadmin@host-x")
 			for _, want := range []string{"ControlMaster=no", "ControlPath=/run/kensa-test.sock", "ProxyCommand=" + sshmux.NoDirectConnection} {
 				if i := indexOf(cmd.Args, want); i < 1 || cmd.Args[i-1] != "-o" || i > tIdx {

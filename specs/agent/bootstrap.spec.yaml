@@ -1,6 +1,6 @@
 spec:
     id: agent-bootstrap
-    version: 0.2.0
+    version: 0.3.0
     status: draft
     tier: 2
 
@@ -29,10 +29,23 @@ spec:
                 target without conflict (each in its own
                 hash-named file).
 
-            **Cache layout.** Upload to the staging directory /var/tmp
-            and install into the root-owned system cache /var/cache/kensa.
-            The staged and final names include the binary SHA-256. The
-            controller invokes only the verified absolute cache path.
+            **Cache layout.** The cache entry is
+            /var/cache/kensa/agent-<sha>, owned by root. The controller runs
+            it as root, so its bytes are checked on the host before every
+            use. The controller's own SHA-256 of the binary is the expected
+            digest. A cache hit is a verified hit (C-04). A miss stages the
+            upload in a fresh private directory and installs through a
+            root-only temporary name that is hashed before it is renamed
+            into place (C-05). The agent start re-checks and runs the
+            verified bytes through one open file (C-08).
+            **Defect this version fixes.** Up to 0.2.0 a cache hit was
+            `test -x` alone, so a file replaced by anyone who could write
+            the cache directory ran as root. The staging name in /var/tmp
+            was predictable, the staged file was installed without a hash
+            check, and the start ran the path in a later SSH session.
+            **Threat model.** The adversary is a local user other than
+            root and other than the SSH login user, who holds sudo and is
+            therefore trusted. Root on the target is out of scope.
 
             **Out of scope.**
               - Bandwidth-aware push (rsync-style delta):
@@ -46,12 +59,11 @@ spec:
                 a requirement (e.g., for an air-gapped
                 pre-staged agent), a separate verify step
                 wraps EnsureAgent.
-              - Concurrent-session safety: two parallel
-                kensa invocations targeting the same host
-                may race on the mkdir + Put. The mkdir is
-                idempotent; the Put will overwrite (same
-                bytes either way since SHA is identical).
-                Acceptable trade-off; documented in code.
+              - Concurrent sessions: each stages in its own
+                directory and renames a verified file onto the
+                cache name, so a concurrent installer can only
+                replace a verified file with another of the same
+                digest.
 
             Merge verification is independent of product coverage. The
             Post-merge verification job on main requires the full Go suite
@@ -60,21 +72,23 @@ spec:
 
     objective:
         summary: |
-            Add internal/agent/bootstrap/bootstrap.go with
             `EnsureAgent(ctx, transport, localBinaryPath)
-            (remotePath, error)`. Hashes locally, checks
-            target cache, pushes if absent, returns
-            invocable path. Tests via a fake api.Transport
-            recording calls + returning canned results.
+            (remotePath, error)` hashes the local binary, checks the
+            target's architecture, verifies or installs the cache entry,
+            and returns the invocable path. `SpawnCommand` gives the root
+            command that re-verifies the entry and runs the verified
+            bytes. Any failed check refuses before anything runs.
         scope:
             includes:
                 - "internal/agent/bootstrap/bootstrap.go: EnsureAgent function + sha256 helpers"
+                - "internal/agent/bootstrap/host.go: the host commands for verification, install and start"
                 - "internal/agent/bootstrap/bootstrap_test.go: fake-transport tests for cache hit + cache miss + push-failure + sha-collision-not-possible"
             excludes:
                 - "Real SSH integration tests: covered by L-014's E2E once the dispatcher lands"
                 - "Binary signature verification: separate concern (the SSH channel is authenticated)"
-                - "Concurrent-session locking on the target side: acceptable race (mkdir idempotent + Put overwrites same bytes)"
-                - "Cleanup of old cached agents: target-side housekeeping (cron, finder script) deferred"
+                - "Pruning old cached agents"
+                - "Removing a cache entry this session installed when the first start fails"
+                - "A package-installed runtime in place of the cache"
 
     constraints:
         - id: C-01
@@ -95,7 +109,9 @@ spec:
               codebase). Truncated hashes are rejected
               even if statistically safe — consistency
               with other code paths matters more than
-              brevity.
+              brevity. A digest is checked against
+              ^[0-9a-f]{64}$ before it enters any host command;
+              anything else is refused before a command is sent.
           type: business
           enforcement: error
         - id: C-03
@@ -106,21 +122,52 @@ spec:
           enforcement: error
         - id: C-04
           description: |
-              Cache-hit MUST be detected via
-              `transport.Run("test -x <cachePath>")`
-              returning exit 0. Cache-hit returns the
-              cachePath with no push. Cache-miss
-              (exit non-zero) triggers mkdir + Put +
-              chmod.
-          type: business
+              A cache hit is verified, never assumed. One root command
+              reads, in order: the target architecture (C-07); that /,
+              /var and /var/cache are each a directory, not a symbolic
+              link, owned by uid 0, with no group or other write bit;
+              that /var/cache/kensa is a directory and agent-<sha> a
+              regular file, neither a symbolic link, each owned by uid 0
+              and gid 0 with no group or other write bit; and the
+              sha256sum of agent-<sha>, whose first field must equal the
+              expected digest exactly. A check passes only when the
+              command completed and printed the fixed markers this
+              package parses. A missing /var/cache/kensa or a missing
+              agent-<sha> is a miss. Every other result refuses (C-09).
+              The controller never repairs an owner or mode it finds: a
+              wrong state may mean the host was tampered with.
+              Superseded wording (0.2.0): a cache hit was `test -x`
+              returning exit 0.
+          type: security
           enforcement: error
         - id: C-05
           description: |
-              After a miss, ensure the system cache directory exists, stage
-              the binary under /var/tmp, install it with mode 0755 and
-              check that the final cache entry is executable. A failed
-              stage, installation or probe must return an error and no path.
-          type: business
+              After a miss:
+              1. a root command makes the stage directory with
+                 `mktemp -d /var/tmp/kensa-stage.XXXXXX` and gives it to
+                 the SSH login user, mode 0700, so no other user can
+                 enter it;
+              2. Put uploads the binary into that directory;
+              3. as root: /var/cache/kensa is created with
+                 `mkdir -m 0700` if absent; a failed mkdir refuses only
+                 when the directory is still absent, because a
+                 concurrent installer may have made it; the C-04
+                 directory checks
+                 run; the staged file is installed with
+                 `install -o 0 -g 0 -m 0755` to a name made by
+                 `mktemp /var/cache/kensa/.agent-<sha>.XXXXXX`; that
+                 file's sha256sum must equal the expected digest; only
+                 then `mv -f` renames it onto agent-<sha>, a rename
+                 within one directory;
+              4. the stage directory is removed whatever happened, and
+                 the temporary file is removed on any failure;
+              5. the C-04 verification runs again, and only its pass
+                 returns a path.
+              A failed step returns an error and no path. A staged file
+              whose digest differs is never renamed into the cache.
+              Superseded wording (0.2.0): stage at a fixed name under
+              /var/tmp, install with mode 0755 and check executability.
+          type: security
           enforcement: error
         - id: C-06
           description: |
@@ -131,29 +178,76 @@ spec:
               expansion.
           type: business
           enforcement: error
+        - id: C-07
+          description: |
+              The local binary's ELF machine maps to an architecture
+              name: x86-64 to x86_64 and AArch64 to aarch64, the two the
+              release builds. The target's `uname -m` must equal it. A
+              local binary that is not ELF, an unmapped machine, or a
+              mismatch refuses before any upload.
+          type: security
+          enforcement: error
+        - id: C-08
+          description: |
+              The agent start is a controller constant: `sh -c <script>
+              kensa-agent <sha>`, under the transport's sudo form. The
+              script builds the cache path from the digest and nothing
+              else. As root it checks the digest's form and the C-04
+              tree, copies agent-<sha> to a file made by
+              `mktemp /var/cache/kensa/.agent-<sha>.run.XXXXXX` with
+              umask 077, sets mode 0700, opens it read-only on fd 3,
+              unlinks it, hashes fd 3, and on an exact match runs
+              `exec /proc/self/fd/3 agent --stdio`. The bytes hashed are
+              the bytes run: no other process can write that file, and
+              replacing agent-<sha> after the copy changes nothing. The
+              script reads nothing from stdin before the exec. On any
+              failure it prints one `kensa-refuse:` line to stderr and
+              exits 97 without running anything.
+          type: security
+          enforcement: error
+        - id: C-09
+          description: |
+              A refusal names the path and the failed condition. For a
+              digest mismatch it gives the expected and the found digest
+              and the remedy: inspect the file, then remove it as root.
+              Kensa never deletes, replaces or changes the mode of a
+              refused entry, so every later start refuses too.
+          type: security
+          enforcement: error
+        - id: C-10
+          description: |
+              Before anything else, `kensa agent` marks every file
+              descriptor above 2 close-on-exec, so no command it runs
+              inherits fd 3, the unlinked copy the C-08 start runs.
+              It uses close_range with CLOSE_RANGE_CLOEXEC, and on a
+              kernel without it marks each descriptor listed in
+              /proc/self/fd. If both fail, the agent exits with an
+              error before reading any request.
+          type: security
+          enforcement: error
 
     acceptance_criteria:
         - id: AC-01
           description: |
-              EnsureAgent with a cache-hit fake transport
-              returns the cachePath without invoking Put.
-              Locked by `TestEnsureAgent_CacheHit`.
+              EnsureAgent with a verified cache hit returns the
+              cachePath without invoking Put. Locked by
+              `TestEnsureAgent_CacheHit`.
           inputs:
-              fixture: local fixture and an executable cache hit
+              fixture: local fixture and a cache entry whose tree and digest verify
           expected_output:
               result: returns the digest-addressed path without uploading
           references_constraints: [C-04]
           priority: critical
         - id: AC-02
           description: |
-              EnsureAgent with a cache-miss fake transport
-              invokes mkdir, Put, and final-test-x; returns
-              the cachePath. Locked by
-              `TestEnsureAgent_CacheMiss_StageThenInstall`.
+              EnsureAgent with a cache miss makes a private stage
+              directory, uploads into it, installs through a hashed
+              temporary name, verifies again, and returns the cachePath.
+              Locked by `TestEnsureAgent_CacheMiss_StageThenInstall`.
           inputs:
-              fixture: cache miss followed by successful staging, installation and executable check
+              fixture: cache miss followed by a private stage, a verified install and a verified entry
           expected_output:
-              result: one staged upload followed by installation and a verified cache path
+              result: one upload into the stage directory, one install command, a second verification and the cache path
           references_constraints: [C-05]
           priority: critical
         - id: AC-03
@@ -171,12 +265,12 @@ spec:
           description: |
               EnsureAgent surfaces a transport.Put error
               with the local path + remote path + the
-              wrapped underlying error. Locked by
-              `TestEnsureAgent_PutFailure`.
+              wrapped underlying error, and removes the stage
+              directory. Locked by `TestEnsureAgent_PutFailure`.
           inputs:
               fixture: cache miss with a staging upload error
           expected_output:
-              result: wrapped error identifies the local file, remote stage path and underlying cause
+              result: wrapped error identifies the local file, remote stage path and underlying cause; a removal of the stage directory follows
           references_constraints: [C-05]
           priority: high
         - id: AC-05
@@ -191,16 +285,129 @@ spec:
           priority: medium
         - id: AC-06
           description: |
-              EnsureAgent refuses to return a path when the final executable
-              check fails after staging and installation succeeded.
+              EnsureAgent refuses to return a path when the verification
+              after the install fails.
           inputs:
               binary: known local fixture
-              transport: cache miss, successful upload and installation, failed final executable probe
+              transport: cache miss, successful upload and installation, failed verification after it
           expected_output:
               path: ""
-              error: identifies the installed path and reports that it is not executable
-              observations: one upload, one install and a final probe against the installed path
+              error: identifies the installed path and the failed condition
+              observations: one upload, one install and a verification after it
           references_constraints: [C-03, C-05]
           priority: critical
-
+        - id: AC-07
+          description: |
+              A cache hit whose digest differs refuses. The error names
+              the path, the expected and the found digest, and says to
+              inspect the file and remove it as root. No upload, install
+              or removal is sent, so the entry stays and the next start
+              refuses again.
+          inputs:
+              transport: verification finds agent-<sha> with another digest
+          expected_output:
+              path: ""
+              error: "cached runtime failed verification: <path> has digest <found>, expected <sha>; inspect it, then remove it as root"
+              observations: no Put, and no command after the verification
+          references_constraints: [C-04, C-09]
+          priority: critical
+        - id: AC-08
+          description: |
+              Each tree condition refuses before any upload: the cache
+              directory or the file owned by another user or group, group
+              or other writable, a symbolic link, or of the wrong type;
+              and /, /var or /var/cache group or other writable, a
+              symbolic link, or not owned by root. Each runs through the
+              real verification script against a directory tree, and
+              through EnsureAgent with the script's refusal.
+          inputs:
+              cases: one per condition
+          expected_output:
+              result: a refusal naming the path and the condition; no Put
+          references_constraints: [C-04, C-09]
+          priority: critical
+        - id: AC-09
+          description: |
+              A staged file whose bytes differ from the expected digest,
+              by a swap or a symbolic link planted before the install, is
+              never renamed into the cache. The temporary file and the
+              stage directory are removed, and EnsureAgent refuses with
+              both digests.
+          inputs:
+              cases: [staged bytes replaced, staged name replaced by a symbolic link]
+          expected_output:
+              result: refusal; agent-<sha> absent; no .agent-<sha>.* file left; stage directory removed
+          references_constraints: [C-05]
+          priority: critical
+        - id: AC-10
+          description: |
+              A target whose `uname -m` differs from the local binary's
+              architecture, or a local binary that isn't ELF for x86_64
+              or aarch64, refuses before any upload.
+          inputs:
+              cases: [x86_64 binary on aarch64, aarch64 binary on x86_64, non-ELF binary]
+          expected_output:
+              result: refusal naming both architectures, or the unreadable binary; no Put
+          references_constraints: [C-07]
+          priority: critical
+        - id: AC-11
+          description: |
+              A digest that is not exactly 64 lowercase hex characters
+              is refused before any command is sent, by every function
+              that builds a host command from it.
+          inputs:
+              digests: ["", "ABC", 63 hex, 65 hex, 64 hex with an uppercase letter, "x'; rm -rf /"]
+          expected_output:
+              result: error; zero Run and zero Put calls
+          references_constraints: [C-02]
+          priority: critical
+        - id: AC-12
+          description: |
+              The real start script, run by sh against a directory tree,
+              runs the verified bytes and leaves no copy behind. It
+              refuses with exit 97, running nothing, for a tampered entry
+              and for each tree condition. When agent-<sha> is replaced
+              while the script hashes, the program that runs is still the
+              verified one.
+          inputs:
+              cases: [verified entry, tampered entry, group-writable directory, symbolic link, replaced during the hash]
+          expected_output:
+              result: verified bytes run with "agent --stdio"; refusals exit 97 with a kensa-refuse line and run nothing; the cache directory holds only agent-<sha> afterwards
+          references_constraints: [C-08, C-09]
+          priority: critical
+        - id: AC-13
+          description: |
+              A process started with fd 3 open on an unlinked file
+              runs the agent's marking and then starts a command. That
+              command holds no descriptor to the file, both through
+              close_range and through the /proc/self/fd fallback.
+              Without the marking it does hold one. runAgent stops
+              with the marking's error before anything else.
+          references_constraints: [C-10]
+          priority: critical
+        - id: AC-14
+          description: |
+              An install whose mkdir of the cache directory fails
+              because another installer made the directory in between
+              goes on, checks the directory and installs the entry. A
+              failed mkdir that leaves the directory absent refuses
+              with exit 97 and installs nothing.
+          inputs:
+              cases: [mkdir loses the race to a concurrent installer, mkdir fails and the directory stays absent]
+          expected_output:
+              result: the first installs agent-<sha>; the second refuses with "cannot create" and leaves no stage
+          references_constraints: [C-05, C-09]
+          priority: high
     tags: [agent, bootstrap, binary-push, ssh, ll-phase-1, l-013]
+
+    changelog:
+        - version: 0.3.0
+          date: "2026-12-19"
+          description: The cached agent binary is verified on the host before every start.
+          changes:
+              - type: modification
+                detail: C-04 replaces the `test -x` cache hit with a tree and digest verification; C-05 replaces the fixed staging name with a private stage and a hashed install.
+              - type: addition
+                detail: C-07 architecture check, C-08 verified start through one open file, C-09 refusal and no repair, C-10 inherited descriptors close-on-exec at agent start; AC-07 to AC-14.
+              - type: modification
+                detail: C-02 requires the digest form before any host command; AC-01, AC-02, AC-04 and AC-06 reworded for the new sequence.
