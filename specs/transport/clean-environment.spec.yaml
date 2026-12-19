@@ -60,20 +60,23 @@ spec:
           description: |
               The SSH transport sends one of these, where Q is the command
               single-quoted with each ' written as '\'':
-              - sudo off: exec /usr/bin/env -i PATH=P /bin/sh -c Q
-              - sudo on, no password: exec /usr/bin/env -i PATH=P sudo -n sh -c Q
-              - sudo on, with a password: exec /usr/bin/env -i PATH=P sudo -S -p '' sh -c Q,
+              - sudo off: exec E /bin/sh -c Q
+              - sudo on, no password: exec E sudo -n E /bin/sh -c Q
+              - sudo on, with a password: exec E sudo -S -p '' E /bin/sh -c Q,
                 with the password and a newline on stdin only.
-              The environment is emptied before sudo runs, so sudo passes
-              a clean environment on whether or not sudoers keeps
-              env_reset.
+              E is /usr/bin/env -i PATH=P. The environment is emptied
+              before sudo runs, so sudo starts clean whether or not
+              sudoers keeps env_reset, and again after it, because sudo
+              sets PATH from sudoers' secure_path, which differs between
+              releases and on Ubuntu puts /usr/local first.
           type: security
           enforcement: error
         - id: C-03
           description: |
               The agent's local transport starts
               /usr/bin/env -i PATH=P /bin/sh -c CMD, or with sudo
-              /usr/bin/env -i PATH=P sudo -n sh -c Q. The deadman recovery
+              /usr/bin/env -i PATH=P sudo -n /usr/bin/env -i PATH=P
+              /bin/sh -c CMD. The deadman recovery
               starts /usr/bin/env -i PATH=P /bin/sh -c CMD.
           type: security
           enforcement: error

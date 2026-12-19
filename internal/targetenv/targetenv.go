@@ -69,19 +69,24 @@ func Argv(script string) []string {
 }
 
 // SudoArgv returns the argv that runs script as root through sudo -n in a
-// clean environment. The environment is emptied before sudo runs, so sudo
-// passes on a clean one whatever sudoers says about env_reset.
+// clean environment. The environment is emptied before sudo runs, and again
+// after it, because sudo sets PATH from sudoers' secure_path, which differs
+// between releases and may put /usr/local first.
 func SudoArgv(script string) []string {
-	return append(envPrefix(), "sudo", "-n", "sh", "-c", script)
+	argv := append(envPrefix(), "sudo", "-n")
+	return append(append(argv, envPrefix()...), "/bin/sh", "-c", script)
 }
 
 // Remote returns the one argument a target's login shell receives to run
 // script. The login shell only parses it and execs env, so its own options
 // and functions don't reach the script:
 //
-//   - sudo off:               exec /usr/bin/env -i PATH=... /bin/sh -c '<script>'
-//   - sudo on, no password:   exec /usr/bin/env -i PATH=... sudo -n sh -c '<script>'
-//   - sudo on, with password: exec /usr/bin/env -i PATH=... sudo -S -p <empty> sh -c '<script>'
+//   - sudo off:               exec E /bin/sh -c '<script>'
+//   - sudo on, no password:   exec E sudo -n E /bin/sh -c '<script>'
+//   - sudo on, with password: exec E sudo -S -p <empty> E /bin/sh -c '<script>'
+//
+// where E is /usr/bin/env -i PATH=<Path>. The second E runs after sudo,
+// which sets PATH from sudoers' secure_path.
 //
 // The password itself never appears here; the caller feeds it on stdin.
 func Remote(script string, sudo, password bool) string {
@@ -89,14 +94,14 @@ func Remote(script string, sudo, password bool) string {
 	for i := 3; i < len(words); i++ {
 		words[i] = Quote(words[i])
 	}
-	head := "exec " + strings.Join(words, " ") + " "
+	env := strings.Join(words, " ") + " "
 	switch {
 	case !sudo:
-		return head + "/bin/sh -c " + Quote(script)
+		return "exec " + env + "/bin/sh -c " + Quote(script)
 	case password:
-		return head + "sudo -S -p '' sh -c " + Quote(script)
+		return "exec " + env + "sudo -S -p '' " + env + "/bin/sh -c " + Quote(script)
 	default:
-		return head + "sudo -n sh -c " + Quote(script)
+		return "exec " + env + "sudo -n " + env + "/bin/sh -c " + Quote(script)
 	}
 }
 
@@ -130,7 +135,12 @@ func Unwrap(s string) (string, bool) {
 		}
 		rest = after
 	}
-	for _, head := range []string{"/bin/sh -c ", "sudo -n sh -c ", "sudo -S -p '' sh -c "} {
+	for _, sudo := range []string{"sudo -n ", "sudo -S -p '' "} {
+		if after, ok := strings.CutPrefix(rest, sudo); ok {
+			return Unwrap("exec " + after)
+		}
+	}
+	for _, head := range []string{"/bin/sh -c "} {
 		if q, ok := strings.CutPrefix(rest, head); ok {
 			if quotedEnd(q) != len(q) {
 				return "", false

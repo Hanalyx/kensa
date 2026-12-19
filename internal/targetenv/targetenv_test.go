@@ -9,7 +9,9 @@ import (
 	"testing"
 )
 
-const head = "exec /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin:/snap/bin "
+const env = "/usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin:/snap/bin "
+
+const head = "exec " + env
 
 // @spec transport-clean-environment
 // @ac AC-01
@@ -22,8 +24,8 @@ func TestRemoteForms(t *testing.T) {
 		want           string
 	}{
 		{"sudo off", false, false, head + "/bin/sh -c " + q},
-		{"sudo on", true, false, head + "sudo -n sh -c " + q},
-		{"sudo with a password", true, true, head + "sudo -S -p '' sh -c " + q},
+		{"sudo on", true, false, head + "sudo -n " + env + "/bin/sh -c " + q},
+		{"sudo with a password", true, true, head + "sudo -S -p '' " + env + "/bin/sh -c " + q},
 	} {
 		t.Run("transport-clean-environment/AC-01/"+tc.name, func(t *testing.T) {
 			if got := Remote(script, tc.sudo, tc.password); got != tc.want {
@@ -36,7 +38,7 @@ func TestRemoteForms(t *testing.T) {
 		if got := Argv(script); strings.Join(got, "\x00") != strings.Join(want, "\x00") {
 			t.Errorf("Argv = %q", got)
 		}
-		want = []string{"/usr/bin/env", "-i", "PATH=" + Path, "sudo", "-n", "sh", "-c", script}
+		want = []string{"/usr/bin/env", "-i", "PATH=" + Path, "sudo", "-n", "/usr/bin/env", "-i", "PATH=" + Path, "/bin/sh", "-c", script}
 		if got := SudoArgv(script); strings.Join(got, "\x00") != strings.Join(want, "\x00") {
 			t.Errorf("SudoArgv = %q", got)
 		}

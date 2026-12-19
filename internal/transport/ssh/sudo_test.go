@@ -16,7 +16,9 @@ import (
 
 // cleanHead starts every command the transport sends; see
 // transport-clean-environment C-02.
-const cleanHead = "exec /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin:/snap/bin "
+const cleanEnv = "/usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin:/snap/bin "
+
+const cleanHead = "exec " + cleanEnv
 
 // @spec cli-sudo-password-flag
 // @ac AC-01
@@ -46,7 +48,7 @@ func TestSudoWrap(t *testing.T) {
 	t.Run("cli-sudo-password-flag/AC-02", func(t *testing.T) {
 		// sudo on, no password → `sudo -n`, started from a clean environment.
 		wrapped, stdin := sudoWrap(cmd, true, "")
-		if wrapped != cleanHead+"sudo -n sh -c "+shellQuote(cmd) {
+		if wrapped != cleanHead+"sudo -n "+cleanEnv+"/bin/sh -c "+shellQuote(cmd) {
 			t.Errorf("NOPASSWD path drifted; got %q", wrapped)
 		}
 		if stdin != "" {
@@ -57,7 +59,7 @@ func TestSudoWrap(t *testing.T) {
 	t.Run("cli-sudo-password-flag/AC-03", func(t *testing.T) {
 		// sudo on, with password → `sudo -S -p ''`, password on stdin.
 		wrapped, stdin := sudoWrap(cmd, true, pw)
-		if wrapped != cleanHead+"sudo -S -p '' sh -c "+shellQuote(cmd) {
+		if wrapped != cleanHead+"sudo -S -p '' "+cleanEnv+"/bin/sh -c "+shellQuote(cmd) {
 			t.Errorf("password path wrap drifted; got %q", wrapped)
 		}
 		// THE INVARIANT: the password must never appear in the command
