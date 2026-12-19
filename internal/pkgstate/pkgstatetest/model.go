@@ -65,6 +65,38 @@ type Model struct {
 	Recommends map[string][]string
 	// ReinstallDrift is installed by a reinstall besides its plan.
 	ReinstallDrift []string
+	// Etc is the host's account files, as Host.Etc; NewModel sets
+	// DefaultEtc.
+	Etc map[string]string
+	// Scripts maps a package name to what its install scripts do to the
+	// account files; they run at each install, and a removal leaves their
+	// changes, as useradd in a %pre or postinst does.
+	Scripts map[string]func(etc map[string]string)
+	// Files maps a package name to the paths it owns. They are on disk
+	// while it is installed.
+	Files map[string][]string
+	// Leaves are the paths a removal leaves on disk.
+	Leaves map[string]Leftover
+	// Saves maps a configuration file a package owns to the suffix of the
+	// copy its removal keeps (".rpmsave", ".dpkg-old"), as for a file
+	// edited after the install.
+	Saves map[string]string
+	// ListFail makes listing the files packages own fail.
+	ListFail bool
+	// Unoffered are packages no repository carries any more: an archive
+	// listing answers nothing for them, with exit 0.
+	Unoffered map[string]bool
+	// ArchiveNoFiles makes an archive listing find the packages but list
+	// no file.
+	ArchiveNoFiles bool
+	// Changed maps a package name to rpm -V lines for its files that
+	// differ from the package, such as "S.5......  c /etc/x.conf" or
+	// ".M.......    /usr/sbin/x".
+	Changed map[string][]string
+	// ChangeCheckFail makes rpm -V fail without output.
+	ChangeCheckFail bool
+
+	onDisk map[string]bool
 
 	removed map[string]map[string]string
 
@@ -77,7 +109,7 @@ type Model struct {
 func NewModel(t *testing.T, rpm bool, installed map[string]string) *Model {
 	t.Helper()
 	m := &Model{t: t, sh: New(t, Host{NoRPM: !rpm, NoDpkg: rpm}), RPM: rpm, Installed: map[string]string{}, Adds: map[string][]string{}, Stuck: map[string]bool{},
-		Signer: map[string]string{}, Unsigned: map[string]bool{}, tid: 1800000000}
+		Signer: map[string]string{}, Unsigned: map[string]bool{}, tid: 1800000000, Etc: DefaultEtc()}
 	if rpm {
 		m.Installed["rpm-0:4.16.1.3-39.el9.x86_64"] = "1700000000"
 	} else {
@@ -113,7 +145,7 @@ var (
 )
 
 func (m *Model) host() Host {
-	h := Host{DB: DBOK, NoRPM: !m.RPM, NoDpkg: m.RPM}
+	h := Host{DB: DBOK, NoRPM: !m.RPM, NoDpkg: m.RPM, Etc: m.Etc}
 	keys := make([]string, 0, len(m.Installed))
 	for k := range m.Installed {
 		keys = append(keys, k)
@@ -154,6 +186,12 @@ func (m *Model) Run(ctx context.Context, cmd string) (*api.CommandResult, error)
 		return res, nil
 	}
 	switch {
+	case strings.Contains(cmd, "kensa-verify-exit"):
+		return m.changeCheck(cmd, args), nil
+	case strings.Contains(cmd, "kensa-own-exit"):
+		return m.ownedList(cmd, args), nil
+	case strings.Contains(cmd, "kensa-left-exit"):
+		return m.leftCheck(args), nil
 	case strings.Contains(cmd, "kensa-plan-install"):
 		defer m.afterPlan()
 		return m.rpmPlan(last), nil
@@ -247,7 +285,8 @@ func (m *Model) install(name string) *api.CommandResult {
 	for _, k := range m.Keys {
 		m.Installed[k] = fmt.Sprint(m.tid - m.KeysEarlier)
 	}
-	for _, p := range append(m.missing(name), m.Drift...) {
+	adds := append(m.missing(name), m.Drift...)
+	for _, p := range adds {
 		if m.RPM {
 			m.Installed[p] = tid
 		} else {
@@ -255,6 +294,7 @@ func (m *Model) install(name string) *api.CommandResult {
 			m.Installed[k] = "ii " + v
 		}
 	}
+	m.added(adds)
 	return &api.CommandResult{}
 }
 
@@ -310,6 +350,7 @@ func (m *Model) rpmErase(args []string) *api.CommandResult {
 	for _, k := range keys {
 		if !m.Stuck[k] {
 			delete(m.Installed, k)
+			m.dropped(m.entryName(k))
 		}
 	}
 	return &api.CommandResult{}
@@ -350,6 +391,7 @@ func (m *Model) aptRemove(cmd string) *api.CommandResult {
 				if kn, _, _ := strings.Cut(k, ":"); kn == n && !m.Stuck[k] {
 					_, ver, _ := strings.Cut(v, " ")
 					m.Installed[k] = "rc " + ver
+					m.dropped(n)
 				}
 			}
 		}
@@ -358,6 +400,7 @@ func (m *Model) aptRemove(cmd string) *api.CommandResult {
 		for k := range m.Installed {
 			if kn, _, _ := strings.Cut(k, ":"); kn == n && !m.Stuck[k] {
 				delete(m.Installed, k)
+				m.dropped(n)
 			}
 		}
 	}

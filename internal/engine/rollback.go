@@ -13,6 +13,7 @@ import (
 
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/completion"
+	"github.com/Hanalyx/kensa/internal/handler"
 	"github.com/Hanalyx/kensa/internal/restoration"
 	"github.com/Hanalyx/kensa/internal/rollbackoutcome"
 	"github.com/Hanalyx/kensa/internal/store"
@@ -114,6 +115,7 @@ func (e *Engine) rollbackSteps(ctx context.Context, transport api.Transport, app
 		classes = append(classes, class)
 		rr.StepIndex = ar.StepIndex
 		rr.Mechanism = ar.Mechanism
+		rr.Detail = e.fillRollbackAgain(ctx, rr.Detail)
 		if rr.Source == "" {
 			rr.Source = sourceName
 		}
@@ -307,7 +309,7 @@ func (e *Engine) rollbackTransaction(ctx context.Context, transport api.Transpor
 		defer func() { res = unrestorableAcceptedOutcome(res, note) }()
 	}
 
-	rbResults, runningOnly, keptOnly, classes := e.rollbackSteps(ctx, transport, applyResults, preStates, "manual")
+	rbResults, runningOnly, keptOnly, classes := e.rollbackSteps(withRollbackTarget(ctx, record.ID.String(), record.HostID), transport, applyResults, preStates, "manual")
 	e.verifyManualRestoration(ctx, transport, record, rbResults, classes, resolution != nil && !resolution.Resolved)
 	unrestored := notRestorable(record)
 	// The caller's report, if any, learns what became of every step,
@@ -1252,4 +1254,40 @@ func (e *Engine) notRestoredOutcome(ctx context.Context, id uuid.UUID, restored,
 		Source:         "manual",
 		ExecutedAt:     at,
 	}
+}
+
+type rollbackTargetKey struct{}
+
+type rollbackTarget struct{ txn, host string }
+
+// withRollbackTarget returns ctx naming the transaction a manual rollback
+// restores, for [Engine.fillRollbackAgain].
+func withRollbackTarget(ctx context.Context, txn, host string) context.Context {
+	return context.WithValue(ctx, rollbackTargetKey{}, rollbackTarget{txn: txn, host: host})
+}
+
+// fillRollbackAgain replaces [handler.RollbackAgain] in a rollback Detail
+// with the command that runs this transaction's rollback again: the
+// transaction of a manual rollback, or of the run or recovery in progress.
+func (e *Engine) fillRollbackAgain(ctx context.Context, detail string) string {
+	if !strings.Contains(detail, handler.RollbackAgain) {
+		return detail
+	}
+	t, _ := ctx.Value(rollbackTargetKey{}).(rollbackTarget)
+	if t.txn == "" {
+		if x := executionOf(ctx); x != nil && x.txn != nil {
+			t = rollbackTarget{txn: x.txn.ID.String(), host: x.txn.HostID}
+		}
+	}
+	command := e.rollbackCommand(ctx)
+	switch {
+	case t.txn == "":
+		command += " --txn ID, where ID is this transaction's ID"
+	case t.host == "":
+		command += " --host HOST --txn " + t.txn + ", where HOST is the machine the transaction ran on"
+	default:
+		command += " --host " + t.host + " --txn " + t.txn
+	}
+	command += ", with the --user, --key and --sudo flags you use to reach it"
+	return strings.ReplaceAll(detail, handler.RollbackAgain, command)
 }

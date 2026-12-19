@@ -91,8 +91,8 @@ func TestRollback_RemovesWhenWasAbsent(t *testing.T) {
 	}
 	runs := m.Runs()
 	want := "LC_ALL=C; export LC_ALL; DEBIAN_FRONTEND=noninteractive; export DEBIAN_FRONTEND; apt-get remove -y 'aide' 'libdep' && dpkg --purge 'aide' 'libdep'"
-	if len(runs) != 3 || !strings.Contains(runs[1], "apt-get -s remove 'aide' 'libdep'") || runs[2] != want {
-		t.Fatalf("got %q, want the package list, the removal simulation, then %q", runs, want)
+	if len(runs) != 4 || !strings.Contains(runs[1], "dpkg -L 'aide' 'libdep'") || !strings.Contains(runs[2], "apt-get -s remove 'aide' 'libdep'") || runs[3] != want {
+		t.Fatalf("got %q, want the package list, the list of their files, the removal simulation, then %q", runs, want)
 	}
 	after := m.Snapshot()
 	if _, ok := after["libpre:all"]; !ok || len(after) != 2 {

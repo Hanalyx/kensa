@@ -149,6 +149,7 @@ func (m *Model) removeNamed(name string) {
 	m.removed[name] = map[string]string{}
 	for _, k := range m.named(name) {
 		m.removed[name][k] = m.Installed[k]
+		m.dropped(m.entryName(k))
 		if m.RPM {
 			delete(m.Installed, k)
 			continue
@@ -190,6 +191,7 @@ func (m *Model) reinstall(args []string, weak bool) {
 		}
 		for _, p := range m.requiresMissing(name) {
 			add(p)
+			m.added([]string{p})
 		}
 		for k, v := range entries {
 			if m.RPM {
@@ -198,6 +200,9 @@ func (m *Model) reinstall(args []string, weak bool) {
 			}
 			_, ver, _ := strings.Cut(v, " ")
 			m.Installed[k] = "ii " + ver
+		}
+		for k := range entries {
+			m.added([]string{k})
 		}
 		if weak {
 			for _, p := range m.Recommends[name] {

@@ -116,8 +116,9 @@ func TestRollback_AC05_RemovesPackageWhenAbsentAtCapture(t *testing.T) {
 		t.Errorf("Success=false: %s", res.Detail)
 	}
 	runs := m.Runs()
-	if len(runs) != 2 || runs[1] != "LC_ALL=C; export LC_ALL; rpm -e 'aide-0.16-14.el9.x86_64' 'libdep-1.0-1.el9.x86_64'" {
-		t.Fatalf("got %q, want the package list then rpm -e of aide and libdep", runs)
+	if len(runs) != 3 || !strings.Contains(runs[1], "rpm -ql -- 'aide-0.16-14.el9.x86_64' 'libdep-1.0-1.el9.x86_64'") ||
+		runs[2] != "LC_ALL=C; export LC_ALL; rpm -e 'aide-0.16-14.el9.x86_64' 'libdep-1.0-1.el9.x86_64'" {
+		t.Fatalf("got %q, want the package list, the list of their files, then rpm -e of aide and libdep", runs)
 	}
 	if _, ok := m.Snapshot()["libpre-0:2.0-1.el9.x86_64"]; !ok {
 		t.Error("the dependency installed before was removed")
