@@ -203,8 +203,10 @@ cases:
     setup: |
       sed -i '/^[[:space:]]*UMASK\b/Id' /etc/login.defs
       printf 'umask 077\nUMASK 077\nUMASK=077\n' >> /etc/login.defs
+    # EL10's libeconf appends the one-word line UMASK=077 to the line
+    # before it, so the check fails it on every OS.
     expect:
-      root: {default-umask: PASS}
+      root: {default-umask: FAIL}
   - id: pwq-minlen-fifo-main
     os: [all]
     rules: [rules/access-control/pam-pwquality-minlen.yml]

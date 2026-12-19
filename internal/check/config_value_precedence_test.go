@@ -385,8 +385,14 @@ func TestConfigValueMatchAll(t *testing.T) {
 			for name, content := range tc.dropins {
 				rel := filepath.Join("login.defs.d", name)
 				if content == unreadable {
-					content = "UMASK 077"
-					locked = append(locked, filepath.Join(root, rel))
+					// Root reads a mode 0000 file, so as root the drop-in is
+					// a FIFO instead: a failed read, which rule 1 also covers.
+					if os.Geteuid() == 0 {
+						content = fxFIFO
+					} else {
+						content = "UMASK 077"
+						locked = append(locked, filepath.Join(root, rel))
+					}
 				}
 				files[rel] = content
 			}
