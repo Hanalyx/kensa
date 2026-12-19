@@ -1,6 +1,6 @@
 spec:
     id: engine-transaction
-    version: 0.16.0
+    version: 0.17.0
     status: draft
     tier: 1
 
@@ -174,11 +174,14 @@ spec:
         - id: C-12
           description: |
               Without pending caller cancellation or uncertain mutating completion, preserve the
-              existing post-Apply validation rule: clean Passed=false drives compensation, while
-              a read-only transport/tool error commits unverified with ValidatorResults
-              evidence. A re-check error that wraps completion.ErrConnectionLost is not such
-              an error: it got no answer, so it is not a pass and drives compensation (spec
-              no-answer C-05). This rule must not override cancellation-triggered compensation or the
+              existing post-Apply validation rule: only a re-check that passes commits. A clean
+              Passed=false drives compensation, and so does a re-check that could not read the
+              host (a transport or tool error, or a failed or denied read): the change cannot be
+              verified, so it is a failed remediation and is rolled back first, with the error
+              in ValidatorResults. A re-check that read the host and cannot show the result
+              (ErrAmbiguousEvidence) commits unverified. A re-check error that wraps
+              completion.ErrConnectionLost also drives compensation, and records completion
+              unknown (spec no-answer C-05). This rule must not override cancellation-triggered compensation or the
               prohibition on compensating the uncertain step; earlier eligible steps still
               receive base-equivalent compensation.
           type: security
@@ -811,18 +814,22 @@ spec:
         - id: AC-20
           description: |
               Without pending caller cancellation or uncertainty about the mutating Apply's
-              completion, a transport/tool error only in the post-Apply read check does not by
-              itself trigger compensation, unless it wraps completion.ErrConnectionLost (spec
-              no-answer AC-10). Commit as unverified with that error in
-              ValidatorResults, preserving the existing ERROR-not-FAIL behavior.
+              completion, a transport/tool error only in the post-Apply read check fails
+              VALIDATE: the change is compensated and not committed, and ValidatorResults
+              records the re-check as unverified with that error. A confirmed compensation
+              ends rolled_back with HostUnchanged; one that fails ends rollback_failed.
+              This AC changed meaning in 0.17.0: it used to commit unverified. A re-check
+              that read the host and cannot show the result (ErrAmbiguousEvidence) still
+              commits unverified.
           inputs:
               fixture: |
                   Apply completion is acknowledged; caller not canceled; only the post-apply
-                  read check returns errRead.
+                  read check returns errRead; the rollback is restored, or it fails.
           expected_output:
               assertions: |
-                  No compensation solely because of errRead; Status=committed; ValidatorResults
-                  records the re-check as unverified.
+                  One compensation; no commit; Verified=false; Status=rolled_back with
+                  HostUnchanged=true when restored, rollback_failed with HostUnchanged=false
+                  when not; ValidatorResults records the re-check as unverified and failed.
           references_constraints: [C-12]
           priority: critical
         - id: AC-21

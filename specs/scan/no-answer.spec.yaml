@@ -1,6 +1,6 @@
 spec:
   id: no-answer
-  version: 0.4.1
+  version: 0.5.0
   status: draft
   tier: 1
   context:
@@ -86,8 +86,9 @@ spec:
         canceled and nothing is committed; the status follows the inline rollback: rolled_back when
         it is clean and no step that cannot be captured is left applied, partially_applied over such
         a step, rollback_failed when the rollback fails. The re-check detail is written before the
-        rollback runs and claims no outcome of it. A re-check that failed for another reason still
-        commits unverified.
+        rollback runs and claims no outcome of it. A re-check that failed for another reason is
+        rolled back too (engine-transaction AC-20), without recording completion unknown: the
+        deadman is canceled once the restore is confirmed and kept when it is not.
       type: security
       enforcement: error
   acceptance_criteria:
@@ -240,8 +241,9 @@ spec:
         when it fails, uncommitted, with one arm and one cancel. Unarmed, it ends
         rolled_back with no arm and one inline rollback. In each, the re-check detail says it got no
         answer, so whether it ran and what it returned is unknown, and that the change is not
-        committed, and claims no rollback outcome. A re-check that failed with another error commits
-        unverified, with no rollback and one deadman cancel.
+        committed, and claims no rollback outcome. A re-check that failed with another error ends
+        rolled_back, uncommitted, with one rollback and one deadman cancel when the rollback is
+        restored, and rollback_failed with the deadman kept when it fails.
       inputs:
         recheck_error:
           - wraps ErrConnectionLost, armed with a durable leg

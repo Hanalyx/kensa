@@ -12,6 +12,7 @@ import (
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/engine"
 	"github.com/Hanalyx/kensa/internal/handler"
+	"github.com/Hanalyx/kensa/internal/scan"
 )
 
 // checkTxn builds a single-step transactional txn carrying a command-method
@@ -112,36 +113,53 @@ func TestEngine_AC19_RecheckCleanFailRollsBack(t *testing.T) {
 	}
 }
 
+// A post-apply re-check that could not read the host fails VALIDATE: the
+// change cannot be verified, so it is rolled back. A confirmed restore ends
+// rolled_back with the host unchanged; a failed one ends rollback_failed,
+// which remediate reports as a host it could not confirm (exit 1).
+//
 // @spec engine-transaction
 // @ac AC-20
-func TestEngine_AC20_RecheckErrorCommitsUnverified(t *testing.T) {
+func TestEngine_AC20_RecheckErrorRollsBack(t *testing.T) {
 	t.Log("// @spec engine-transaction")
 	t.Log("// @ac AC-20")
-	h := &engine.FakeHandler{
-		HandlerName:    "rc_err",
-		IsCapturable:   true,
-		RollbackResult: &api.RollbackResult{Success: true},
-	}
-	e := durabilityEngine(t, nil, nil, h)
-	tr := &erroringTransport{FakeTransport: engine.NewFakeTransport(), errOn: "rc-err"}
+	for _, c := range []struct {
+		name      string
+		restored  bool
+		status    api.TransactionStatus
+		unchanged bool
+	}{
+		{"rollback confirmed", true, api.StatusRolledBack, true},
+		{"rollback fails", false, api.StatusRollbackFailed, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := &engine.FakeHandler{
+				HandlerName:    "rc_err",
+				IsCapturable:   true,
+				RollbackResult: &api.RollbackResult{Success: c.restored},
+			}
+			e := durabilityEngine(t, nil, nil, h)
+			tr := &erroringTransport{FakeTransport: engine.NewFakeTransport(), errOn: "rc-err"}
 
-	res, err := e.Run(context.Background(), tr, checkTxn("rc_err", "rc-err"), false)
-	if err != nil {
-		t.Fatalf("Run returned err: %v", err)
-	}
-	// ERROR != FAIL: a re-check that could not read must NOT roll back.
-	if res.Status != api.StatusCommitted {
-		t.Fatalf("a re-check ERROR must not roll back; want Committed, got %s", res.Status)
-	}
-	if h.RollbackCalls != 0 {
-		t.Errorf("rollback ran on a re-check ERROR (%d calls); ERROR != FAIL violated", h.RollbackCalls)
-	}
-	vr := recheckValidator(res.Envelope)
-	if vr == nil || !vr.Passed {
-		t.Fatalf("expected a non-blocking post-apply-recheck validator; got %+v", vr)
-	}
-	if !strings.Contains(vr.Detail, "unverified") {
-		t.Errorf("re-check ERROR should be recorded as unverified; detail=%q", vr.Detail)
+			res, err := e.Run(context.Background(), tr, checkTxn("rc_err", "rc-err"), false)
+			if err != nil {
+				t.Fatalf("Run returned err: %v", err)
+			}
+			if res.Status != c.status || res.HostUnchanged != c.unchanged || res.CommittedAt != nil || res.Verified {
+				t.Fatalf("status %s unchanged %v committed %v verified %v; want %s, %v, no commit, not verified",
+					res.Status, res.HostUnchanged, res.CommittedAt, res.Verified, c.status, c.unchanged)
+			}
+			if h.RollbackCalls != 1 {
+				t.Errorf("rollback calls %d, want 1", h.RollbackCalls)
+			}
+			if got := scan.HostUnconfirmed(*res); got == c.restored {
+				t.Errorf("HostUnconfirmed %v with the rollback restored=%v", got, c.restored)
+			}
+			vr := recheckValidator(res.Envelope)
+			if vr == nil || vr.Passed || !strings.Contains(vr.Detail, "could not read host state") {
+				t.Errorf("re-check validator: %+v", vr)
+			}
+		})
 	}
 }
 

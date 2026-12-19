@@ -140,8 +140,8 @@ func checkNeutralDetail(t *testing.T, detail string) {
 // is not a pass: nothing shows the change left the host reachable and
 // correct. The engine does not commit and runs the inline rollback. Armed, it
 // never cancels the deadman and records completion unknown with the leg
-// kept. The control: a re-check that failed for another reason still
-// commits unverified and cancels the deadman.
+// kept. A re-check that failed for another reason is rolled back too, and
+// the deadman is canceled only once the restore is confirmed.
 //
 // @spec no-answer
 // @ac AC-10
@@ -266,16 +266,30 @@ func TestRecheckOverALostConnectionIsNotAPass(t *testing.T) {
 			t.Errorf("arms=%d cancels=%d rollbacks=%d, want 1, 1 and 1", timer.arms, timer.cancels, h.RollbackCalls)
 		}
 	})
-	t.Run("no-answer/AC-10/other error commits unverified", func(t *testing.T) {
+	t.Run("no-answer/AC-10/other error rolls back, and the deadman is canceled once restored", func(t *testing.T) {
 		r, m, timer, h := recheckFixture(t, errors.New("induced tool failure"), true)
-		if r.Status != api.StatusCommitted || h.RollbackCalls != 0 || timer.cancels != 1 {
-			t.Fatalf("status=%s rollbacks=%d cancels=%d, want committed, 0 and 1", r.Status, h.RollbackCalls, timer.cancels)
+		if r.Status != api.StatusRolledBack || r.CommittedAt != nil || !r.HostUnchanged || h.RollbackCalls != 1 || timer.cancels != 1 {
+			t.Fatalf("status=%s committed=%v unchanged=%v rollbacks=%d cancels=%d, want rolled_back, no commit, unchanged, 1 and 1",
+				r.Status, r.CommittedAt, r.HostUnchanged, h.RollbackCalls, timer.cancels)
 		}
 		if m != nil && m.QuiescenceUnknown {
 			t.Errorf("completion recorded unknown for an ordinary error: %+v", m)
 		}
 		if d := recheckDetail(r); !strings.HasPrefix(d, "unverified:") || strings.Contains(d, "got no answer") {
 			t.Errorf("re-check detail: %q", d)
+		}
+	})
+	t.Run("no-answer/AC-10/other error, rollback fails: the deadman stays armed", func(t *testing.T) {
+		timer := &retainedFailureTimer{}
+		r, _, h := recheckFixtureStep(t, errors.New("induced tool failure"), true, timer, true, func(h *FakeHandler) {
+			h.RollbackResult = &api.RollbackResult{Success: false}
+		})
+		if r.Status != api.StatusRollbackFailed || r.CommittedAt != nil || r.HostUnchanged || h.RollbackCalls != 1 {
+			t.Fatalf("status=%s committed=%v unchanged=%v rollbacks=%d, want rollback_failed, no commit, changed, 1",
+				r.Status, r.CommittedAt, r.HostUnchanged, h.RollbackCalls)
+		}
+		if timer.arms != 1 || timer.cancels != 0 {
+			t.Errorf("deadman arms=%d cancels=%d, want armed once and kept", timer.arms, timer.cancels)
 		}
 	})
 }

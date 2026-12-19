@@ -97,7 +97,11 @@ transaction armed a deadman with a durable leg (`systemd-run` or `at`),
 the deadman is kept, the transaction ends `rollback_failed`, and new work
 on the host waits for the acknowledgment the outcome names. An inert arm,
 which has no durable leg, is canceled, and the status follows the inline
-rollback.
+rollback. A post-apply re-check that cannot read the host for any other
+reason also does not commit the change: the inline rollback runs, and the
+deadman stays armed until the restore reads back. A restored host ends
+`rolled_back`; a restore that cannot be confirmed ends `rollback_failed`,
+and `remediate` exits 1.
 
 The same check and remediation rules apply if the local SSH client
 cannot start or returns no status. A closed transport or a startup
