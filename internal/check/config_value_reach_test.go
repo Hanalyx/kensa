@@ -1,8 +1,12 @@
 package check
 
 import (
+	"context"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/Hanalyx/kensa/api"
@@ -170,5 +174,66 @@ func TestConfigValueDanglingAsRoot(t *testing.T) {
 				t.Errorf("got %s, want %s; detail=%q", got, tc.want, detail)
 			}
 		})
+	}
+}
+
+// globOptionTransport runs the reader the way a login shell with glob
+// options from its startup file would.
+type globOptionTransport struct {
+	shellTransport
+	argv []string
+}
+
+func (g *globOptionTransport) Run(ctx context.Context, cmd string) (*api.CommandResult, error) {
+	c := exec.CommandContext(ctx, g.argv[0], append(g.argv[1:], cmd)...)
+	out, err := c.Output()
+	code := 0
+	if err != nil {
+		var ee *exec.ExitError
+		if !errors.As(err, &ee) {
+			return nil, err
+		}
+		code = ee.ExitCode()
+	}
+	return &api.CommandResult{ExitCode: code, Stdout: string(out)}, nil
+}
+
+// TestConfigValueLoginShellGlobOptions runs the reader under bash with
+// failglob, and under sh with globbing turned off. Neither may skip a
+// drop-in that the program reads.
+//
+// @spec check-config-value-precedence
+// @ac AC-28
+func TestConfigValueLoginShellGlobOptions(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Fatal("bash is required for this test")
+	}
+	baseFirst := api.Params{"read_order": "base_first", "match": "last"}
+	for _, sh := range []struct {
+		name string
+		argv []string
+	}{
+		{"bash with failglob", []string{"bash", "-O", "failglob", "-c"}},
+		{"sh with globbing off", []string{"/bin/sh", "-fc"}},
+	} {
+		for _, tc := range []struct {
+			name   string
+			files  map[string]string
+			params api.Params
+			want   string
+		}{
+			{"a weak drop-in after a compliant base", map[string]string{"pwquality.conf": "minlen = 14", "pwquality.conf.d/50.conf": "minlen = 8"}, baseFirst, "fail"},
+			{"a weak hidden drop-in only", map[string]string{"pwquality.conf": "", "pwquality.conf.d/.b.conf": "minlen = 8"}, libpwqualityOrder, "fail"},
+			{"a compliant drop-in only", map[string]string{"pwquality.conf": "", "pwquality.conf.d/50.conf": "minlen = 14"}, libpwqualityOrder, "pass"},
+		} {
+			t.Run("check-config-value-precedence/AC-28/"+sh.name+": "+tc.name, func(t *testing.T) {
+				root := t.TempDir()
+				writeFixture(t, root, tc.files)
+				got, detail := outcome(t, &globOptionTransport{argv: sh.argv}, pwqParams(root, tc.params))
+				if got != tc.want || (tc.want == "fail" && !strings.Contains(detail, `got "8"`)) {
+					t.Errorf("got %s, want %s with the drop-in's value; detail=%q", got, tc.want, detail)
+				}
+			})
+		}
 	}
 }

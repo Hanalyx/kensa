@@ -371,6 +371,10 @@ else kv_absent "$1"; fi
 func (s *configValueSpec) readerCommand() string {
 	var b strings.Builder
 	b.WriteString("LC_ALL=C; export LC_ALL\n")
+	// A login shell's startup file can turn off globbing or make a glob that
+	// matches nothing abort its command. Either would skip the drop-in loop
+	// silently, so the reader turns both back to the POSIX default.
+	b.WriteString("set +f\nif [ -n \"${BASH_VERSION-}\" ]; then shopt -u failglob; fi\n")
 	fmt.Fprintf(&b, "kv_p=%s\n", shellQuote(s.keyPattern()))
 	if s.insensitive {
 		b.WriteString("kv_i=-i\n")

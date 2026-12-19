@@ -121,7 +121,10 @@ spec:
               not itself a link, and its nearest existing ancestor is a
               directory the shell can search. Otherwise the target may exist
               out of the scan's reach while the program, running as root,
-              reads it, so the read is denied (ERROR). Any other entry that is not
+              reads it, so the read is denied (ERROR). The reader turns
+              globbing back on and turns off bash's failglob before it
+              lists a directory, so a login shell's startup file can't make
+              it skip drop-ins. Any other entry that is not
               a regular file (a FIFO, a socket, a device, or a link to one)
               gives ERROR: libpwquality opens it, and blocks on a FIFO,
               while the check can't read it as a file. The check reads the drop-in files and
@@ -805,7 +808,8 @@ spec:
           description: |
               With base_nonregular skip, a directory in place of the base
               file is skipped and the drop-ins decide; a dangling link
-              there is skipped as root and gives ERROR otherwise; a FIFO or
+              there is skipped as root when its target is provably absent
+              (C-02) and gives ERROR otherwise; a FIFO or
               socket there gives ERROR. With the default, any non-regular
               base gives ERROR.
           references_constraints: [C-01, C-06]
@@ -821,5 +825,22 @@ spec:
                   - {base: a dangling link}
           expected_output:
               statuses_in_order: [pass, "pass as root, else error", error, error, error, error]
+
+        - id: AC-28
+          description: |
+              The reader gives the same result when the shell that runs it
+              has globbing turned off or bash's failglob turned on. Before
+              the reset, either skipped the drop-in directory silently.
+          references_constraints: [C-02]
+          priority: high
+          inputs:
+              shells: ["bash -O failglob -c", "sh -fc"]
+              cases:
+                  - {read_order: base_first, match: last, base: "minlen = 14", dropins: {50.conf: "minlen = 8"}}
+                  - {read_order: dropins_first, match: last, base: "", dropins: {.b.conf: "minlen = 8"}}
+                  - {read_order: dropins_first, match: last, base: "", dropins: {50.conf: "minlen = 14"}}
+          expected_output:
+              statuses_in_order: [fail, fail, pass]
+              note: The same for each shell.
 
     tags: [check, config-value, precedence, fail-closed, tier-1]
