@@ -45,3 +45,23 @@ func Restorable(pre *api.PreState) error {
 	}
 	return check(pre)
 }
+
+// unrestorable is an Apply refusal for a prior state the rollback could not
+// restore, found only by asking the host before the change.
+type unrestorable struct{ reason string }
+
+func (e *unrestorable) Error() string {
+	return e.reason + ", so a rollback could not restore it: " + api.ErrRefused.Error()
+}
+
+// Is matches both ErrNotRestorable and api.ErrRefused.
+func (e *unrestorable) Is(target error) bool {
+	return target == ErrNotRestorable || target == api.ErrRefused
+}
+
+// RefuseUnrestorable returns the error an Apply returns, before it changes
+// anything, when the host shows that the step's rollback could not restore
+// the captured state. It wraps both ErrNotRestorable and api.ErrRefused, and
+// its text ends as api.ErrRefused documents, so the engine records reason as
+// the refusal.
+func RefuseUnrestorable(reason string) error { return &unrestorable{reason: reason} }

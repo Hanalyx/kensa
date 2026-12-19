@@ -1,8 +1,8 @@
 // Package packageabsent implements the package_absent handler:
-// ensure an RPM package is removed via dnf. Rollback reinstalls the
-// package when it was present at capture time. Note: the reinstalled
-// version may differ from prior_version if the repo has been updated
-// since capture — this is a disclosed, non-gated edge case per spec C-03.
+// ensure an RPM package is removed via dnf. Rollback reinstalls the exact
+// version present at capture time. Apply refuses before removing anything
+// when that version could not be installed again or other installed
+// packages depend on the package.
 // Spec: specs/handlers/package_absent.spec.yaml.
 package packageabsent
 
@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/handler"
 	"github.com/Hanalyx/kensa/internal/pkgstate"
 	"github.com/Hanalyx/kensa/internal/prestate"
 )
@@ -58,14 +59,27 @@ func (h *Handler) Name() string { return mechanism }
 // Capturable reports true.
 func (h *Handler) Capturable() bool { return true }
 
-// Apply removes the package with `dnf remove -y`. Idempotent: dnf
-// remove of an already-absent package exits 0 with no change.
-func (h *Handler) Apply(ctx context.Context, transport api.Transport, params api.Params, _ *api.PreState) (*api.StepResult, error) {
+// removeCmd is the removal Apply runs. clean_requirements_on_remove is off
+// so dnf removes only the package and not the dependencies it alone
+// needed, which the rollback would not reinstall.
+const removeCmd = "dnf remove -y --setopt=clean_requirements_on_remove=False %s"
+
+// Apply removes the package with dnf remove. Idempotent: dnf remove of an
+// already-absent package exits 0 with no change. When the capture recorded
+// the package installed, Apply first asks the host whether the rollback
+// could restore it and refuses, before any change, when it could not: an
+// installed package depends on it, or the captured version is not
+// available from the configured repositories, or their metadata cannot be
+// read.
+func (h *Handler) Apply(ctx context.Context, transport api.Transport, params api.Params, pre *api.PreState) (*api.StepResult, error) {
 	p, err := decodeParams(params)
 	if err != nil {
 		return nil, err
 	}
-	cmd := fmt.Sprintf("dnf remove -y %s", shellEscape(p.Name))
+	if err := refuseUnrestorable(ctx, transport, p.Name, pre); err != nil {
+		return nil, err
+	}
+	cmd := fmt.Sprintf(removeCmd, shellEscape(p.Name))
 	res, err := transport.Run(ctx, cmd)
 	if err != nil {
 		return nil, fmt.Errorf("package_absent: apply transport error: %w", err)
@@ -138,12 +152,35 @@ func (h *Handler) DescribePreState(pre *api.PreState) string {
 	return name + " installed"
 }
 
-// Rollback reinstalls the package when it was present at capture time
-// per spec C-03. When pkg_installed=false, rollback is a no-op.
-//
-// Edge case (disclosed, not gated): the reinstalled version may differ
-// from prior_version if the RPM repository has been updated since
-// capture. The operator should validate the version after rollback.
+// refuseUnrestorable returns the refusal for a package the rollback could
+// not restore, nil when it could or when there is nothing to restore, and
+// an error when the host could not be asked.
+func refuseUnrestorable(ctx context.Context, transport api.Transport, name string, pre *api.PreState) error {
+	if pre == nil || pre.Data == nil {
+		return nil
+	}
+	if installed, _ := pre.Data["pkg_installed"].(bool); !installed {
+		return nil
+	}
+	nevra, _ := pre.Data["prior_version"].(string)
+	cmd, err := pkgstate.RPMRemovalCheck(name, nevra)
+	if err != nil {
+		return handler.RefuseUnrestorable(fmt.Sprintf("package_absent: %s: %v", name, err))
+	}
+	res, err := transport.Run(ctx, cmd)
+	if err != nil {
+		return fmt.Errorf("package_absent: removal check transport error: %w", err)
+	}
+	if reason := pkgstate.ParseRPMRemovalCheck(nevra, res); reason != "" {
+		return handler.RefuseUnrestorable(fmt.Sprintf("package_absent: %s: %s", name, reason))
+	}
+	return nil
+}
+
+// Rollback reinstalls the exact version recorded at capture time
+// (prior_version, NAME-VERSION-RELEASE.ARCH), per spec C-03. When
+// pkg_installed=false, rollback is a no-op. A capture with no recorded
+// version is not reinstalled: it fails, since no version can be named.
 func (h *Handler) Rollback(ctx context.Context, transport api.Transport, pre *api.PreState) (*api.RollbackResult, error) {
 	if pre == nil || pre.Data == nil {
 		return nil, errors.New("package_absent: rollback called with nil pre-state")
@@ -162,9 +199,19 @@ func (h *Handler) Rollback(ctx context.Context, transport api.Transport, pre *ap
 		}, nil
 	}
 
-	// Package was installed at capture — reinstall it. Note: exact version
-	// match is not guaranteed. See spec C-03 for the disclosed edge case.
-	cmd := fmt.Sprintf("dnf install -y %s", shellEscape(name))
+	nevras := strings.Fields(prestate.Field(pre.Data, "prior_version", ""))
+	if len(nevras) == 0 {
+		return &api.RollbackResult{
+			Success:    false,
+			Detail:     fmt.Sprintf("package_absent: rollback cannot reinstall %s: the capture recorded no version", name),
+			ExecutedAt: time.Now().UTC(),
+		}, nil
+	}
+	quoted := make([]string, len(nevras))
+	for i, v := range nevras {
+		quoted[i] = shellEscape(v)
+	}
+	cmd := "dnf install -y " + strings.Join(quoted, " ")
 	res, err := transport.Run(ctx, cmd)
 	if err != nil {
 		return nil, fmt.Errorf("package_absent: rollback transport error: %w", err)
@@ -178,7 +225,7 @@ func (h *Handler) Rollback(ctx context.Context, transport api.Transport, pre *ap
 	}
 	return &api.RollbackResult{
 		Success:    true,
-		Detail:     fmt.Sprintf("package_absent: reinstalled %s (was present at capture)", name),
+		Detail:     fmt.Sprintf("package_absent: reinstalled %s (was present at capture)", strings.Join(nevras, ", ")),
 		ExecutedAt: time.Now().UTC(),
 	}, nil
 }
