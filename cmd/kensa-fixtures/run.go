@@ -154,13 +154,14 @@ func (r *Runner) Prepare(ctx context.Context) error {
 	if err := r.build(ctx, r.ctlTag, controllerDockerfile(r.Controller)); err != nil {
 		return err
 	}
-	query := "rpm -q " + strings.Join(r.OS.Packages, " ")
+	// --whatprovides: on EL 10 the passwd command comes from shadow-utils.
+	query := "rpm -q --whatprovides " + strings.Join(r.OS.Packages, " ")
 	if r.OS.Family == "ubuntu" {
 		query = "dpkg-query -W " + strings.Join(r.OS.Packages, " ")
 	}
 	out, err := r.docker(ctx, time.Minute, nil, "run", "--rm", "--network", "none", "--label", r.label, r.targetTag, "sh", "-c", query)
 	if err != nil {
-		return fmt.Errorf("%w: package query: %v", errInfra, err)
+		return fmt.Errorf("%w: package query: %v: %s", errInfra, err, bytes.TrimSpace(out))
 	}
 	r.Versions = strings.TrimSpace(string(out))
 	return nil
