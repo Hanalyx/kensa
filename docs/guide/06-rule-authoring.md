@@ -136,12 +136,17 @@ Each implementation has a `check` and a `remediation`:
   `delimiter` (`=`, the default, `" "` or `:`). Set `delimiter: " "` for
   whitespace-separated files such as `/etc/login.defs` (`KEY value`).
   A `config_value` check can declare how its program reads its files:
-  `read_order` (`base_first` or `dropins_first`) and `match` (`first` or
-  `last`), both required with `dropin_dir`; `key_case` (`sensitive` or
+  `read_order` (`base_first` or `dropins_first`) and `match` (`first`,
+  `last` or `all`), both required with `dropin_dir`; `dropin_suffix`
+  (`.conf`, the default, or `.defs`); `key_case` (`sensitive` or
   `insensitive`); `section` (only keys under `[name]` count);
   `inline_comment: "#"`; and `delimiter_alternative` (`colon`, the default,
-  `whitespace` or `none`). A check that declares none of them reads the first
-  match in one file. A file the scan can't read gives ERROR, not FAIL.
+  `whitespace` or `none`). Use `match: all` when the programs that read a
+  file disagree on which line wins. It requires `canonical_delimiter` (`" "`
+  or `=`). It fails when any matching line doesn't meet the expected value,
+  and passes only when the base file also holds a compliant line with the
+  key in exact case, that separator, and no `#`. A check that declares none of them reads the
+  first match in one file. A file the scan can't read gives ERROR, not FAIL.
   Since v0.14.0, `audit_rule_exists`
   checks that a loaded rule covers the line, not the `-k` key label, and
   `key_required` is new: a host that audits the same events under another key

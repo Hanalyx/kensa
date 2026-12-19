@@ -67,6 +67,10 @@ implementations:
           key: "deny"
           expected: "{{ pam_faillock_deny }}"
           comparator: "<="
+          match: "last"
+          key_case: "sensitive"
+          inline_comment: "#"
+          delimiter_alternative: "whitespace"
         - method: command
           run: "authselect current | grep with-faillock"
           expected_exit: 0
@@ -88,6 +92,10 @@ implementations:
       key: "deny"
       expected: "{{ pam_faillock_deny }}"
       comparator: "<="
+      match: "last"
+      key_case: "sensitive"
+      inline_comment: "#"
+      delimiter_alternative: "whitespace"
     remediation:
       mechanism: config_set
       path: "/etc/security/faillock.conf"

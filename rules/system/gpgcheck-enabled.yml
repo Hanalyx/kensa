@@ -43,6 +43,10 @@ implementations:
       path: "/etc/dnf/dnf.conf"
       key: "gpgcheck"
       expected: "1"
+      section: "main"
+      match: "last"
+      key_case: "sensitive"
+      delimiter_alternative: "none"
     remediation:
       mechanism: config_set
       path: "/etc/dnf/dnf.conf"

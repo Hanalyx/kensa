@@ -1,6 +1,7 @@
 package check
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -37,6 +38,12 @@ func TestConfigValueInvalidDefinition(t *testing.T) {
 		"delimiter_alternative outside set": {"delimiter_alternative": "tab"},
 		"section holding ]":                 {"section": "ma]in"},
 		"relative path":                     {"path": "etc/x.conf"},
+		"dropin_suffix without dropin_dir":  {"dropin_suffix": ".defs"},
+		"dropin_suffix outside its set":     {"dropin_dir": "/etc/x.d", "read_order": "base_first", "match": "all", "canonical_delimiter": " ", "dropin_suffix": ".txt"},
+		"match all without canonical":       {"match": "all"},
+		"canonical_delimiter outside set":   {"match": "all", "canonical_delimiter": ":"},
+		"canonical_delimiter without all":   {"match": "last", "canonical_delimiter": " "},
+		"match all with empty expected":     {"match": "all", "canonical_delimiter": " ", "expected": ""},
 	}
 	for name, extra := range cases {
 		t.Run("check-config-value-precedence/AC-01/"+name, func(t *testing.T) {
@@ -303,4 +310,123 @@ func TestConfigValueBareKey(t *testing.T) {
 			t.Errorf("got %s, want error; detail=%q", got, detail)
 		}
 	})
+}
+
+// TestConfigValueMatchAll covers C-12: match all decides by the first rule
+// that applies, in order. Each case names the rule that must decide it, and
+// the detail proves that rule decided: a case that fell through to a later
+// rule would give a different outcome or a different reason.
+//
+// @spec check-config-value-precedence
+// @ac AC-23
+func TestConfigValueMatchAll(t *testing.T) {
+	const unreadable = "\x00unreadable"
+	chk := api.Params{
+		"key": "UMASK", "expected": "077", "key_case": "insensitive",
+		"delimiter": "=", "delimiter_alternative": "whitespace", "inline_comment": "#",
+		"match": "all", "canonical_delimiter": " ", "dropin_suffix": ".defs", "read_order": "base_first",
+	}
+	// want is the outcome and a detail fragment only that rule produces.
+	byRule := map[int]struct{ want, detail string }{
+		1: {"error", "read denied"},
+		2: {"fail", "on every line"},
+		3: {"fail", "no canonical line"},
+		4: {"pass", "holds a canonical line"},
+	}
+	const absent = "\x00absent"
+	cases := []struct {
+		name    string
+		rule    int
+		base    string
+		dropins map[string]string
+	}{
+		{"unreadable drop-in beside a compliant base", 1, "UMASK 077", map[string]string{"50.defs": unreadable}},
+		{"unreadable drop-in beside a non-compliant base", 1, "UMASK 022", map[string]string{"50.defs": unreadable}},
+		{"later canonical line non-compliant", 2, "UMASK 077\nUMASK 022", nil},
+		{"earlier canonical line non-compliant", 2, "UMASK 022\nUMASK 077", nil},
+		{"lower-case line non-compliant", 2, "UMASK 077\numask 022", nil},
+		{"equals line non-compliant", 2, "UMASK 077\nUMASK=022", nil},
+		{"commented-value line non-compliant", 2, "UMASK 077\nUMASK 022 # x", nil},
+		{"drop-in line non-compliant", 2, "UMASK 077", map[string]string{"50.defs": "UMASK 022"}},
+		{"only line lower-case", 3, "umask 077", nil},
+		{"only line uses equals", 3, "UMASK=077", nil},
+		{"only line has an inline comment", 3, "UMASK 077 # x", nil},
+		{"compliant line only in a drop-in", 3, "", map[string]string{"50.defs": "UMASK 077"}},
+		{"key only in a comment", 3, "# UMASK 077", nil},
+		{"base file absent", 3, absent, nil},
+		{"one canonical line", 4, "UMASK 077", nil},
+		{"canonical line with surrounding blanks and a tab", 4, "  UMASK\t077  ", nil},
+		{"canonical line among compliant loose lines", 4, "umask 077\nUMASK 077", map[string]string{"50.defs": "UMASK=077"}},
+	}
+	seen := map[int]bool{}
+	for _, tc := range cases {
+		seen[tc.rule] = true
+		t.Run(fmt.Sprintf("check-config-value-precedence/AC-23/rule %d/%s", tc.rule, tc.name), func(t *testing.T) {
+			root := t.TempDir()
+			files := map[string]string{}
+			if tc.base != absent {
+				files["login.defs"] = tc.base
+			}
+			var locked []string
+			for name, content := range tc.dropins {
+				rel := filepath.Join("login.defs.d", name)
+				if content == unreadable {
+					content = "UMASK 077"
+					locked = append(locked, filepath.Join(root, rel))
+				}
+				files[rel] = content
+			}
+			if len(tc.dropins) == 0 {
+				files["login.defs.d"] = fxDir
+			}
+			writeFixture(t, root, files)
+			for _, p := range locked {
+				if err := os.Chmod(p, 0); err != nil {
+					t.Fatal(err)
+				}
+			}
+			p := withParams(chk, api.Params{"path": filepath.Join(root, "login.defs"), "dropin_dir": filepath.Join(root, "login.defs.d")})
+			want := byRule[tc.rule]
+			got, detail := outcome(t, &shellTransport{}, p)
+			if got != want.want || !strings.Contains(detail, want.detail) {
+				t.Errorf("got %s (%q), want %s with %q", got, detail, want.want, want.detail)
+			}
+		})
+	}
+	for r := range byRule {
+		if !seen[r] {
+			t.Errorf("rule %d has no case", r)
+		}
+	}
+}
+
+// TestConfigValueDropinSuffix covers dropin_suffix: ".defs" reads *.defs,
+// hidden names included, and skips *.conf; the default skips *.defs.
+//
+// @spec check-config-value-precedence
+// @ac AC-24
+func TestConfigValueDropinSuffix(t *testing.T) {
+	for _, tc := range []struct {
+		name, suffix, dropin, want string
+	}{
+		{"defs reads 50.defs", ".defs", "50.defs", "fail"},
+		{"defs reads hidden .x.defs", ".defs", ".x.defs", "fail"},
+		{"defs skips 50.conf", ".defs", "50.conf", "pass"},
+		{"default skips 50.defs", "", "50.defs", "pass"},
+	} {
+		t.Run("check-config-value-precedence/AC-24/"+tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeFixture(t, root, map[string]string{"login.defs": "UMASK 027", "login.defs.d/" + tc.dropin: "UMASK 000"})
+			p := api.Params{
+				"path": filepath.Join(root, "login.defs"), "dropin_dir": filepath.Join(root, "login.defs.d"),
+				"key": "UMASK", "expected": "027", "delimiter": " ", "read_order": "base_first", "match": "all", "canonical_delimiter": " ",
+			}
+			if tc.suffix != "" {
+				p["dropin_suffix"] = tc.suffix
+			}
+			if got, detail := outcome(t, &shellTransport{}, p); got != tc.want {
+				t.Errorf("got %s, want %s; detail=%q", got, tc.want, detail)
+			}
+		})
+	}
 }

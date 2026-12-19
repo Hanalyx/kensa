@@ -35,6 +35,9 @@ implementations:
       path: "/etc/audit/auditd.conf"
       key: "admin_space_left_action"
       expected: "single"
+      match: "last"
+      key_case: "insensitive"
+      delimiter_alternative: "none"
     remediation:
       mechanism: config_set
       path: "/etc/audit/auditd.conf"

@@ -7,9 +7,10 @@ import (
 	"github.com/Hanalyx/kensa/api"
 )
 
-// TestLoginDefsDelimiterDeclared verifies the 6 /etc/login.defs config_value
-// rules declare delimiter " " on their check, so they find the whitespace-
-// delimited key instead of silently reporting "not found".
+// TestLoginDefsDelimiterDeclared verifies every config_value check of the 6
+// /etc/login.defs rules finds a whitespace-delimited key, so none silently
+// reports "not found", and that each rule treats whitespace as the canonical
+// separator.
 //
 // @spec delimiter-model
 // @ac AC-02
@@ -30,16 +31,29 @@ func TestLoginDefsDelimiterDeclared(t *testing.T) {
 			t.Errorf("rule %q not found in corpus", id)
 			continue
 		}
-		declared := false
+		// Each config_value check on the file, nested ones included, must
+		// find a whitespace-delimited key: delimiter " ", or another
+		// delimiter with delimiter_alternative whitespace. At least one must
+		// declare delimiter " " or canonical_delimiter " ".
+		declared, ok := false, true
 		for i := range r.Implementations {
-			c := r.Implementations[i].Check
-			if c.Method == "config_value" {
-				if _, ok := c.Params["delimiter"]; ok {
+			walkChecks(r.Implementations[i].Check, func(c api.Check) {
+				if c.Method != "config_value" || c.Params["path"] != "/etc/login.defs" {
+					return
+				}
+				if c.Params["canonical_delimiter"] == " " {
 					declared = true
 				}
-			}
+				switch {
+				case c.Params["delimiter"] == " ":
+					declared = true
+				case c.Params["delimiter_alternative"] == "whitespace":
+				default:
+					ok = false
+				}
+			})
 		}
-		if !declared {
+		if !declared || !ok {
 			missing = append(missing, id)
 		}
 	}

@@ -27,13 +27,15 @@ import (
 // configValueEnums is the closed value set of each precedence parameter.
 var configValueEnums = map[string][]string{
 	"read_order":            {"base_first", "dropins_first"},
-	"match":                 {"first", "last"},
+	"match":                 {"first", "last", "all"},
 	"key_case":              {"sensitive", "insensitive"},
 	"inline_comment":        {"#"},
 	"delimiter_alternative": {"colon", "whitespace", "none"},
 	// delimiter reaches a regular-expression bracket expression unescaped
 	// in the original pattern, so it is a closed set too.
-	"delimiter": {"=", " ", ":"},
+	"delimiter":           {"=", " ", ":"},
+	"dropin_suffix":       {".conf", ".defs"},
+	"canonical_delimiter": {" ", "="},
 }
 
 // configValueSpec is a validated config_value definition.
@@ -47,6 +49,9 @@ type configValueSpec struct {
 	scanPattern         string
 	dropinsFirst        bool
 	matchLast           bool
+	matchAll            bool
+	canonicalDelim      string
+	dropinSuffix        string
 	insensitive         bool
 	section             string
 	inlineComment       string
@@ -99,7 +104,21 @@ func ConfigValueParamProblems(params api.Params) []string {
 		problems = append(problems, "dropin_dir requires read_order (base_first or dropins_first)")
 	}
 	if hasDropin && !hasMatch {
-		problems = append(problems, "dropin_dir requires match (first or last)")
+		problems = append(problems, "dropin_dir requires match (first, last or all)")
+	}
+	if _, hasSuffix := params["dropin_suffix"]; hasSuffix && !hasDropin {
+		problems = append(problems, "dropin_suffix is allowed only with dropin_dir")
+	}
+	_, hasCanon := params["canonical_delimiter"]
+	if m, _ := params["match"].(string); m == "all" {
+		if !hasCanon {
+			problems = append(problems, "match all requires canonical_delimiter")
+		}
+		if e, _ := params["expected"].(string); e == "" {
+			problems = append(problems, "match all needs a non-empty expected value")
+		}
+	} else if hasCanon {
+		problems = append(problems, "canonical_delimiter is allowed only with match all")
 	}
 	if hasOrder && !hasDropin {
 		problems = append(problems, "read_order is allowed only with dropin_dir")
@@ -152,20 +171,23 @@ func parseConfigValueSpec(params api.Params) (*configValueSpec, error) {
 		return nil, fmt.Errorf("check config_value: invalid definition: %s", strings.Join(problems, "; "))
 	}
 	s := &configValueSpec{
-		path:          path,
-		key:           key,
-		expected:      expected,
-		bare:          expected == "",
-		delimiter:     optionalStringParam(params, "delimiter", "="),
-		delimAlt:      optionalStringParam(params, "delimiter_alternative", "colon"),
-		dropinDir:     optionalStringParam(params, "dropin_dir", ""),
-		scanPattern:   optionalStringParam(params, "scan_pattern", ""),
-		dropinsFirst:  optionalStringParam(params, "read_order", "") == "dropins_first",
-		matchLast:     optionalStringParam(params, "match", "first") == "last",
-		insensitive:   optionalStringParam(params, "key_case", "sensitive") == "insensitive",
-		section:       optionalStringParam(params, "section", ""),
-		inlineComment: optionalStringParam(params, "inline_comment", ""),
-		comparator:    optionalStringParam(params, "comparator", "=="),
+		path:           path,
+		key:            key,
+		expected:       expected,
+		bare:           expected == "",
+		delimiter:      optionalStringParam(params, "delimiter", "="),
+		delimAlt:       optionalStringParam(params, "delimiter_alternative", "colon"),
+		dropinDir:      optionalStringParam(params, "dropin_dir", ""),
+		scanPattern:    optionalStringParam(params, "scan_pattern", ""),
+		dropinsFirst:   optionalStringParam(params, "read_order", "") == "dropins_first",
+		matchLast:      optionalStringParam(params, "match", "first") == "last",
+		matchAll:       optionalStringParam(params, "match", "first") == "all",
+		canonicalDelim: optionalStringParam(params, "canonical_delimiter", ""),
+		dropinSuffix:   optionalStringParam(params, "dropin_suffix", ".conf"),
+		insensitive:    optionalStringParam(params, "key_case", "sensitive") == "insensitive",
+		section:        optionalStringParam(params, "section", ""),
+		inlineComment:  optionalStringParam(params, "inline_comment", ""),
+		comparator:     optionalStringParam(params, "comparator", "=="),
 	}
 	// A delimiter of " " means the file is WHITESPACE-delimited ("KEY value"
 	// or "KEY\tvalue", e.g. /etc/login.defs).
@@ -309,7 +331,7 @@ func (s *configValueSpec) readerCommand() string {
 	case s.scanPattern != "":
 		b.WriteString(kvFuncEntry + kvFuncScan)
 	case s.dropinDir != "":
-		b.WriteString(kvFuncFile + kvFuncEntry + kvFuncDropins)
+		b.WriteString(kvFuncFile + kvFuncEntry + s.dropinsFunc())
 	default:
 		b.WriteString(kvFuncFile)
 	}
@@ -402,19 +424,26 @@ var sectionHeaderRe = regexp.MustCompile(`^\s*\[([^\]]*)\]`)
 func (s *configValueSpec) candidates(sources []configValueSource) []string {
 	var out []string
 	for _, src := range sources {
-		current := ""
-		for _, ln := range src.lines {
-			if s.section != "" {
-				if m := sectionHeaderRe.FindStringSubmatch(ln); m != nil {
-					current = strings.TrimSpace(m[1])
-					continue
-				}
-				if current != s.section {
-					continue
-				}
+		out = append(out, s.sourceCandidates(src)...)
+	}
+	return out
+}
+
+// sourceCandidates is candidates for one source.
+func (s *configValueSpec) sourceCandidates(src configValueSource) []string {
+	var out []string
+	current := ""
+	for _, ln := range src.lines {
+		if s.section != "" {
+			if m := sectionHeaderRe.FindStringSubmatch(ln); m != nil {
+				current = strings.TrimSpace(m[1])
+				continue
 			}
-			out = append(out, ln)
+			if current != s.section {
+				continue
+			}
 		}
+		out = append(out, ln)
 	}
 	return out
 }
@@ -467,7 +496,7 @@ func (s *configValueSpec) value(line string) (string, bool) {
 func (s *configValueSpec) where() string {
 	switch {
 	case s.dropinDir != "":
-		return fmt.Sprintf("%s or %s/*.conf", s.path, s.dropinDir)
+		return fmt.Sprintf("%s or %s/*%s", s.path, s.dropinDir, s.dropinSuffix)
 	case s.scanPattern != "":
 		return fmt.Sprintf("%s/*.%s", s.path, s.scanPattern)
 	}
@@ -498,6 +527,9 @@ func checkConfigValue(ctx context.Context, transport api.Transport, params api.P
 		}
 		return true, fmt.Sprintf("config_value: bare key %q present in %s", s.key, s.where()), nil
 	}
+	if s.matchAll {
+		return s.judgeAll(sources)
+	}
 	if len(lines) == 0 {
 		return false, fmt.Sprintf("config_value: key %q not found in %s", s.key, s.where()), nil
 	}
@@ -513,4 +545,66 @@ func checkConfigValue(ctx context.Context, transport api.Transport, params api.P
 		return false, fmt.Sprintf("config_value: key %q: got %q, expected %s %q", s.key, got, s.comparator, s.expected), nil
 	}
 	return true, fmt.Sprintf("config_value: key %q = %q (%s %q)", s.key, got, s.comparator, s.expected), nil
+}
+
+// dropinsFunc returns kv_dropins for the declared suffix, which comes from a
+// closed set. For ".conf" it keeps libpwquality's filter_conf rule: a name
+// with ".conf" earlier in it is skipped. For ".defs" every name that ends in
+// ".defs" is read, hidden names included, so no file a reader might take is
+// left out.
+func (s *configValueSpec) dropinsFunc() string {
+	if s.dropinSuffix == ".conf" {
+		return kvFuncDropins
+	}
+	f := strings.Replace(kvFuncDropins, "case ${kv_n%.conf} in *.conf*) continue ;; esac\n", "", 1)
+	return strings.ReplaceAll(f, ".conf", s.dropinSuffix)
+}
+
+// judgeAll decides match all as an ordered first-match list. A source the
+// scan can't read has already returned ERROR (parseReaderOutput).
+//  1. Any matching line, in any source, whose value doesn't meet the
+//     expectation or can't be parsed gives FAIL: the readers of the file
+//     disagree on which line wins, so any of them might be the one used.
+//  2. No canonical line in the base file that meets the expectation gives
+//     FAIL: a line only a lenient reader takes proves nothing to a strict one.
+//  3. Otherwise PASS.
+//
+// A canonical line has the key in exact case, canonical_delimiter as its
+// only separator, and no "#" anywhere.
+func (s *configValueSpec) judgeAll(sources []configValueSource) (bool, string, error) {
+	n := 0
+	for _, src := range sources {
+		for _, line := range s.sourceCandidates(src) {
+			n++
+			got, ok := s.value(line)
+			if !ok {
+				return false, fmt.Sprintf("config_value: could not parse value from line %q in %s", line, src.path), nil
+			}
+			if !compareValue(got, s.expected, s.comparator, true) {
+				return false, fmt.Sprintf("config_value: key %q: %s holds %q, expected %s %q on every line", s.key, src.path, got, s.comparator, s.expected), nil
+			}
+		}
+	}
+	canon := s.canonicalRe()
+	for _, src := range sources {
+		if src.dropin {
+			continue
+		}
+		for _, line := range s.sourceCandidates(src) {
+			m := canon.FindStringSubmatch(line)
+			if m != nil && compareValue(m[1], s.expected, s.comparator, true) {
+				return true, fmt.Sprintf("config_value: key %q: all %d lines meet %s %q, and %s holds a canonical line", s.key, n, s.comparator, s.expected, src.path), nil
+			}
+		}
+	}
+	return false, fmt.Sprintf("config_value: key %q: %s holds no canonical line (exact-case key, %q separator, no \"#\") that meets %s %q", s.key, s.path, s.canonicalDelim, s.comparator, s.expected), nil
+}
+
+// canonicalRe matches a canonical line and captures its value.
+func (s *configValueSpec) canonicalRe() *regexp.Regexp {
+	key := regexp.QuoteMeta(s.key)
+	if s.canonicalDelim == "=" {
+		return regexp.MustCompile(`^[ \t]*` + key + `[ \t]*=[ \t]*([^#\s][^#]*?)[ \t]*$`)
+	}
+	return regexp.MustCompile(`^[ \t]*` + key + `[ \t]+([^#\s=][^#]*?)[ \t]*$`)
 }

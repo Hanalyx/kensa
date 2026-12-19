@@ -41,6 +41,9 @@ implementations:
       path: "/etc/audit/auditd.conf"
       key: "local_events"
       expected: "yes"
+      match: "last"
+      key_case: "insensitive"
+      delimiter_alternative: "none"
     remediation:
       mechanism: config_set
       path: "/etc/audit/auditd.conf"

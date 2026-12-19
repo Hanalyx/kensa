@@ -35,6 +35,9 @@ implementations:
       path: "/etc/audit/auditd.conf"
       key: "disk_full_action"
       expected: "halt"
+      match: "last"
+      key_case: "insensitive"
+      delimiter_alternative: "none"
     remediation:
       mechanism: config_set
       path: "/etc/audit/auditd.conf"

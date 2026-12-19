@@ -35,6 +35,12 @@ func TestValidateConfigValuePrecedence(t *testing.T) {
 		"inline_comment outside its set":    {"inline_comment": ";"},
 		"delimiter_alternative outside set": {"delimiter_alternative": "tab"},
 		"delimiter outside its set":         {"delimiter": "]|.*"},
+		"dropin_suffix without dropin_dir":  {"dropin_suffix": ".defs"},
+		"dropin_suffix outside its set":     {"dropin_dir": "/etc/x.d", "read_order": "base_first", "match": "all", "canonical_delimiter": " ", "dropin_suffix": ".txt"},
+		"match all without canonical":       {"match": "all"},
+		"canonical_delimiter outside set":   {"match": "all", "canonical_delimiter": ":"},
+		"canonical_delimiter without all":   {"match": "last", "canonical_delimiter": " "},
+		"match all with empty expected":     {"match": "all", "canonical_delimiter": " ", "expected": ""},
 		"section holding ]":                 {"section": "ma]in"},
 	}
 	for name, extra := range invalid {
@@ -62,6 +68,18 @@ func TestValidateConfigValuePrecedence(t *testing.T) {
 		}}}
 		if errs := ValueDomainErrors(ok); len(errs) != 0 {
 			t.Errorf("declared precedence rejected: %v", errs)
+		}
+	})
+	t.Run("check-config-value-precedence/AC-01/match all with canonical_delimiter is accepted", func(t *testing.T) {
+		ok := &api.Rule{ID: "cv-all", Implementations: []api.Implementation{{
+			Check: api.Check{Method: "config_value", Params: with(api.Params{
+				"dropin_dir": "/etc/x.d", "dropin_suffix": ".defs", "read_order": "base_first",
+				"match": "all", "canonical_delimiter": " ", "key_case": "insensitive",
+				"delimiter": "=", "delimiter_alternative": "whitespace", "inline_comment": "#",
+			})},
+		}}}
+		if errs := ValueDomainErrors(ok); len(errs) != 0 {
+			t.Errorf("match all rejected: %v", errs)
 		}
 	})
 }
