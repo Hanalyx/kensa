@@ -84,15 +84,37 @@ func (m *Model) installedNames() map[string]bool {
 }
 
 // ownedList answers a listing of the files packages own, from the database
-// or from their archives, as the marked output the query prints.
-func (m *Model) ownedList(args []string) *api.CommandResult {
+// or from their archives, as the marked output the query prints. An archive
+// listing prints a found line for each package a repository offers, as
+// dnf repoquery --qf and the apt download loop do, and nothing, with exit
+// 0, for one Unoffered names, as dnf does.
+func (m *Model) ownedList(cmd string, args []string) *api.CommandResult {
 	if m.ListFail {
 		return &api.CommandResult{Stdout: "kensa-own-exit 1", Stderr: "error: listing failed"}
 	}
+	archive := strings.Contains(cmd, "repoquery") || strings.Contains(cmd, "apt-get -qq download")
 	var b strings.Builder
+	seen := map[string]bool{}
 	for _, a := range args {
-		for _, p := range m.Files[m.argName(a)] {
-			fmt.Fprintf(&b, "kensa-own %s\n", p)
+		if seen[a] || strings.HasPrefix(a, "kensa-") {
+			continue
+		}
+		seen[a] = true
+		name := m.argName(a)
+		if archive && m.Unoffered[name] {
+			continue
+		}
+		if archive && !m.ArchiveNoFiles {
+			for _, p := range m.Files[name] {
+				fmt.Fprintf(&b, "kensa-own %s\n", p)
+			}
+		} else if !archive {
+			for _, p := range m.Files[name] {
+				fmt.Fprintf(&b, "kensa-own %s\n", p)
+			}
+		}
+		if archive {
+			fmt.Fprintf(&b, "kensa-own-pkg %s\n", a)
 		}
 	}
 	b.WriteString("kensa-own-exit 0")
@@ -133,25 +155,30 @@ func (m *Model) leftCheck(args []string) *api.CommandResult {
 	return &api.CommandResult{Stdout: b.String()}
 }
 
-// configCheck answers rpm -V --configfiles for the quoted
-// NAME-VERSION-RELEASE.ARCH arguments: exit 1 with a line for each
-// configuration file that differs, as rpm 4.14 to 4.19 do.
-func (m *Model) configCheck(args []string) *api.CommandResult {
-	if m.ConfigCheckFail {
-		return &api.CommandResult{Stdout: "kensa-cfg-exit 2", Stderr: "error: rpmdb: open failed"}
+// changeCheck answers rpm -V for the quoted NAME-VERSION-RELEASE.ARCH
+// arguments: exit 1 with a line for each file that differs, as rpm 4.14
+// to 4.19 do; with --configfiles, only the configuration files' lines.
+func (m *Model) changeCheck(cmd string, args []string) *api.CommandResult {
+	if m.ChangeCheckFail {
+		return &api.CommandResult{Stdout: "kensa-verify-exit 2", Stderr: "error: rpmdb: open failed"}
 	}
+	configOnly := strings.Contains(cmd, "--configfiles")
 	var b strings.Builder
 	code := 0
 	for _, a := range args {
-		for name, lines := range m.ConfigChanged {
-			if strings.HasPrefix(a, name+"-") {
-				for _, l := range lines {
-					b.WriteString(l + "\n")
-					code = 1
+		for name, lines := range m.Changed {
+			if !strings.HasPrefix(a, name+"-") {
+				continue
+			}
+			for _, l := range lines {
+				if configOnly && !strings.Contains(l, " c /") {
+					continue
 				}
+				b.WriteString(l + "\n")
+				code = 1
 			}
 		}
 	}
-	fmt.Fprintf(&b, "kensa-cfg-exit %d", code)
+	fmt.Fprintf(&b, "kensa-verify-exit %d", code)
 	return &api.CommandResult{Stdout: b.String()}
 }

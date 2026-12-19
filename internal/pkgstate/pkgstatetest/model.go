@@ -79,12 +79,18 @@ type Model struct {
 	Leaves map[string]Leftover
 	// ListFail makes listing the files packages own fail.
 	ListFail bool
-	// ConfigChanged maps a package name to rpm -V lines for its
-	// configuration files that differ from the package, such as
-	// "S.5......  c /etc/x.conf".
-	ConfigChanged map[string][]string
-	// ConfigCheckFail makes rpm -V fail without output.
-	ConfigCheckFail bool
+	// Unoffered are packages no repository carries any more: an archive
+	// listing answers nothing for them, with exit 0.
+	Unoffered map[string]bool
+	// ArchiveNoFiles makes an archive listing find the packages but list
+	// no file.
+	ArchiveNoFiles bool
+	// Changed maps a package name to rpm -V lines for its files that
+	// differ from the package, such as "S.5......  c /etc/x.conf" or
+	// ".M.......    /usr/sbin/x".
+	Changed map[string][]string
+	// ChangeCheckFail makes rpm -V fail without output.
+	ChangeCheckFail bool
 
 	onDisk map[string]bool
 
@@ -176,10 +182,10 @@ func (m *Model) Run(ctx context.Context, cmd string) (*api.CommandResult, error)
 		return res, nil
 	}
 	switch {
-	case strings.Contains(cmd, "kensa-cfg-exit"):
-		return m.configCheck(args), nil
+	case strings.Contains(cmd, "kensa-verify-exit"):
+		return m.changeCheck(cmd, args), nil
 	case strings.Contains(cmd, "kensa-own-exit"):
-		return m.ownedList(args), nil
+		return m.ownedList(cmd, args), nil
 	case strings.Contains(cmd, "kensa-left-exit"):
 		return m.leftCheck(args), nil
 	case strings.Contains(cmd, "kensa-plan-install"):

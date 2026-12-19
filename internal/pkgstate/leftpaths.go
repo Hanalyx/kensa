@@ -58,10 +58,13 @@ func OwnedPathsQuery(rpm bool, members []string) (string, error) {
 }
 
 // ArchivePathsQuery lists the paths packages own that are no longer
-// installed, from their archives: dnf repoquery -l for rpm identities, the
+// installed, from their archives: dnf repoquery for rpm identities, the
 // .deb downloaded to a temporary directory for dpkg "NAME:ARCH VERSION"
-// entries. It needs the repositories the install used.
-func ArchivePathsQuery(rpm bool, members []string) (string, error) {
+// entries. It needs the repositories the install used. want is what each
+// package found answers as (kensa-own-pkg IDENT), so ParseArchivePaths can
+// require every one: dnf repoquery answers nothing, with exit 0, for a
+// build no enabled repository carries.
+func ArchivePathsQuery(rpm bool, members []string) (cmd string, want []string, err error) {
 	if rpm {
 		var args []string
 		for _, t := range members {
@@ -70,38 +73,85 @@ func ArchivePathsQuery(rpm bool, members []string) (string, error) {
 				continue
 			}
 			if m == nil || !version.MatchString(t) {
-				return "", fmt.Errorf("%q is not a package identity", t)
+				return "", nil, fmt.Errorf("%q is not a package identity", t)
 			}
 			args = append(args, "'"+t+"'")
+			want = append(want, t)
 		}
 		if len(args) == 0 {
-			return "", nil
+			return "", nil, nil
 		}
-		return ownedFilter("dnf -q repoquery -l " + strings.Join(args, " ")), nil
+		q := strings.Join(args, " ")
+		// dnf 4.20 (EL10) has no %{files} query tag, so the files come from a
+		// second query with -l; the first proves each package was found.
+		return ownedFilter("dnf -q repoquery --qf '" + archMark + "%{name}-%{epoch}:%{version}-%{release}.%{arch}' " + q +
+			" && dnf -q repoquery -l " + q), want, nil
 	}
 	var args []string
 	for _, p := range members {
 		k, ver, _ := strings.Cut(p, " ")
 		name := dpkgEntryName(k)
 		if !debName.MatchString(name) || !version.MatchString(ver) {
-			return "", fmt.Errorf("%q is not a package entry", p)
+			return "", nil, fmt.Errorf("%q is not a package entry", p)
 		}
 		args = append(args, "'"+name+"="+ver+"'")
+		want = append(want, name+"="+ver)
 	}
 	if len(args) == 0 {
-		return "", nil
+		return "", nil, nil
 	}
+	// Each package's marker follows its complete listing; a failure exits
+	// the subshell, so its status is the listing's.
 	list := "_kt=$(mktemp -d) || exit 1; (cd \"$_kt\" && apt-get -qq download " + strings.Join(args, " ") +
-		" && for d in ./*.deb; do dpkg-deb --fsys-tarfile \"$d\" | tar -t || exit 1; done | sed -e 's#^\\./#/#' -e 's#/$##'); _kr=$?; rm -rf \"$_kt\"; (exit $_kr)"
-	return ownedFilter(list), nil
+		" && for d in ./*.deb; do dpkg-deb --fsys-tarfile \"$d\" > \"$_kt/kensa.tar\" && tar -tf \"$_kt/kensa.tar\" && printf '" + archMark +
+		"%s=%s\\n' \"$(dpkg-deb -f \"$d\" Package)\" \"$(dpkg-deb -f \"$d\" Version)\" || exit 1; done); _kr=$?; rm -rf \"$_kt\"; (exit $_kr)"
+	return ownedFilter(list), want, nil
 }
 
+// archMark starts the line an archive listing prints for each package it
+// found.
+const archMark = "kensa-own-pkg "
+
 // ownedFilter wraps a command that prints paths, one per line, so only
-// absolute paths are kept, marked, and its exit status follows them.
+// absolute paths (and tar's ./ entries, made absolute), marked, and the
+// packages found are kept, and its exit status follows them.
 func ownedFilter(list string) string {
 	return "LC_ALL=C; export LC_ALL; _ko=$(" + list + "); _kr=$?; " +
-		"printf '%s\\n' \"$_ko\" | while IFS= read -r p; do case $p in /|/.) ;; /*) printf '" + ownMark + "%s\\n' \"$p\";; esac; done; " +
+		"printf '%s\\n' \"$_ko\" | while IFS= read -r p; do case $p in /|/.) ;; /*) printf '" + ownMark + "%s\\n' \"$p\";; " +
+		"./?*) q=${p#.}; q=${q%/}; [ -n \"$q\" ] && printf '" + ownMark + "%s\\n' \"$q\";; " +
+		"'" + archMark + "'*) printf '%s\\n' \"$p\";; esac; done; " +
 		"echo \"" + ownExit + "$_kr\""
+}
+
+// ParseArchivePaths reads ArchivePathsQuery's answer as ParseOwnedPaths
+// does, and also requires that every package in want was found and that
+// the listing named at least one path: an empty or partial answer is a
+// listing that failed, not packages that own nothing.
+func ParseArchivePaths(res *api.CommandResult, want []string) ([]string, error) {
+	paths, err := ParseOwnedPaths(res)
+	if err != nil {
+		return nil, err
+	}
+	found := map[string]bool{}
+	lines, _, _ := markedLines(ownExit, res)
+	for _, l := range lines {
+		if id, ok := strings.CutPrefix(l, archMark); ok {
+			found[id] = true
+		}
+	}
+	var missing []string
+	for _, w := range want {
+		if !found[w] {
+			missing = append(missing, w)
+		}
+	}
+	if len(missing) > 0 {
+		return nil, fmt.Errorf("the repositories no longer offer %s, so the packages' files could not be listed", strings.Join(missing, ", "))
+	}
+	if len(want) > 0 && len(paths) == 0 {
+		return nil, fmt.Errorf("the packages' archives listed no files")
+	}
+	return paths, nil
 }
 
 // ParseOwnedPaths reads OwnedPathsQuery's or ArchivePathsQuery's answer: the
@@ -243,14 +293,18 @@ func CheckLeftPaths(ctx context.Context, tr api.Transport, rpm bool, paths []str
 	return out, nil
 }
 
-// listPaths runs a path listing (OwnedPathsQuery or ArchivePathsQuery).
-func listPaths(ctx context.Context, tr api.Transport, cmd string) ([]string, error) {
+// listPaths runs a path listing: OwnedPathsQuery, or ArchivePathsQuery
+// with the packages it must find in want.
+func listPaths(ctx context.Context, tr api.Transport, cmd string, want []string) ([]string, error) {
 	if cmd == "" {
 		return nil, nil
 	}
 	res, err := tr.Run(ctx, cmd)
 	if err != nil {
 		return nil, fmt.Errorf("file listing transport error: %w", err)
+	}
+	if want != nil {
+		return ParseArchivePaths(res, want)
 	}
 	return ParseOwnedPaths(res)
 }

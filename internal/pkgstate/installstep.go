@@ -149,13 +149,18 @@ func UndoInstall(ctx context.Context, tr api.Transport, rpm bool, plan Plan, bef
 		remove, purge = DpkgRollbackTargets(plan, before, now)
 		targets = dedupe(append(append([]string(nil), remove...), purge...))
 	}
-	listCmd, lerr := OwnedPathsQuery(rpm, targets)
-	if len(targets) == 0 {
-		listCmd, lerr = ArchivePathsQuery(rpm, notCaptured(plan, before))
-	}
 	var owned []string
-	if lerr == nil {
-		owned, lerr = listPaths(ctx, tr, listCmd)
+	var lerr error
+	if len(targets) > 0 {
+		var listCmd string
+		if listCmd, lerr = OwnedPathsQuery(rpm, targets); lerr == nil {
+			owned, lerr = listPaths(ctx, tr, listCmd, nil)
+		}
+	} else {
+		listCmd, want, err := ArchivePathsQuery(rpm, notCaptured(plan, before))
+		if lerr = err; lerr == nil {
+			owned, lerr = listPaths(ctx, tr, listCmd, want)
+		}
 	}
 	if len(targets) > 0 {
 		removed, failure, err = removeTargets(ctx, tr, rpm, targets, remove, purge)

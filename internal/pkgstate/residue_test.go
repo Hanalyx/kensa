@@ -153,6 +153,7 @@ func TestPresentRollbackNamesTheAccountsItsScriptsLeft(t *testing.T) {
 			run := runPackageStep(t, rpm, true, "aide", nil, func(m *pkgstatetest.Model) {
 				m.Adds["aide"] = adds
 				m.Scripts = map[string]func(map[string]string){"aide": aideAccounts}
+				m.Files = map[string][]string{"aide": {"/usr/sbin/aide"}}
 			})
 			if run.res.Status != api.StatusRollbackFailed || run.res.HostUnchanged {
 				t.Fatalf("status %s unchanged %v; rollbacks %+v", run.res.Status, run.res.HostUnchanged, run.res.RollbackResults)
@@ -273,6 +274,29 @@ func TestPresentRollbackNamesThePathsLeft(t *testing.T) {
 				t.Errorf("%d checks for 4000 paths", checks)
 			}
 		})
+		for _, c := range []struct {
+			name   string
+			break_ func(m *pkgstatetest.Model)
+			want   string
+		}{
+			{"no repository offers the build any more", func(m *pkgstatetest.Model) { m.Unoffered = map[string]bool{"aide": true} }, "the repositories no longer offer"},
+			{"the archives list no file", func(m *pkgstatetest.Model) { m.ArchiveNoFiles = true }, "the packages' archives listed no files"},
+		} {
+			t.Run("handler-package-present/AC-17/"+kind+": run again when "+c.name, func(t *testing.T) {
+				run := runPackageStep(t, rpm, true, "aide", nil, files)
+				if run.res.Status != api.StatusRollbackFailed {
+					t.Fatalf("status %s", run.res.Status)
+				}
+				c.break_(run.model.Model)
+				again := run.rollbackAgain(t)
+				if again.Success {
+					t.Fatalf("the rollback run again succeeded with /var/lib/aide still on disk: %+v", again)
+				}
+				if !strings.Contains(again.Detail, c.want) {
+					t.Errorf("the rollback does not say %q: %s", c.want, again.Detail)
+				}
+			})
+		}
 		t.Run("handler-package-present/AC-17/"+kind+": the listing fails", func(t *testing.T) {
 			run := runPackageStep(t, rpm, true, "aide", nil, func(m *pkgstatetest.Model) {
 				files(m)
