@@ -522,7 +522,16 @@ spec:
               strictly: the marker exactly once, after exactly the rollback's own sentence, a list
               of as many distinct non-empty paths as that sentence counts, every one a captured
               member, followed by nothing or an engine annotation; any other Detail excuses no
-              missing member.
+              missing member. (3) package_present, apt_present, package_absent and apt_absent
+              leave install_plan, install_plan_error, reinstall_plan and reinstall_plan_error
+              out of both sides: they record how the capture predicted the change, not host
+              state. All four leave accounts out of
+              the post-state when the pre-state holds none, so a pre-state captured before
+              accounts were recorded is compared as it was. A rollback result's Detail
+              may hold the token {kensa-rollback-again}; the engine replaces it with the
+              kensa rollback command naming the host and the transaction (of the manual
+              rollback, or of the run or recovery in progress), followed by the note on
+              the access flags, before the result is recorded or returned.
           type: security
           enforcement: error
           evidence_required: true
@@ -1908,6 +1917,25 @@ spec:
                   Each case: the result is not a success, its Detail says the state could not
                   be read back, and the marker stays unresolved with step 0 pending.
           references_constraints: [C-27, C-22]
+          priority: critical
+
+        - id: AC-78
+          description: |
+              The package mechanisms' read-back leaves out only the plan keys, and accounts
+              only when the pre-state holds none; the engine replaces the rollback-again
+              token in an inline and a manual rollback.
+          inputs:
+              fixture: |
+                  ComparableInstall and ComparableRemoval over pre-states with and without
+                  accounts and post-states with accounts changed; a rollback Detail holding
+                  {kensa-rollback-again} from an inline run on host web1 and from a manual
+                  rollback of its record.
+          expected_output:
+              assertions: |
+                  Accounts are dropped only when the pre-state has none and a changed account
+                  still differs; the plan keys are dropped from both sides; each Detail holds
+                  "kensa rollback --host web1 --txn ID" with the transaction's ID and no token.
+          references_constraints: [C-29]
           priority: critical
 
     depends_on:

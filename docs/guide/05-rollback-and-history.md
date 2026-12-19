@@ -191,6 +191,59 @@ so it would record them as restored. If a target-identity refusal interrupts an
 acceptance, the command it prints keeps `--accept-kept-outputs`. A program
 using Kensa as a library cannot accept the files.
 
+### Clearing what a package's scripts left
+
+Removing a package doesn't undo what its install scripts did. A script can
+add a user or group, add an existing group's member, or create files the
+package doesn't own. When a package step's rollback removes what the install
+added, it also reads the account files (`/etc/passwd`, `group`, `shadow`,
+`gshadow`, `subuid` and `subgid`) and compares them with the capture. It
+also checks whether any path those packages owned is still on disk with no
+package owning it, and whether the removal saved an edited configuration
+file (`.rpmsave`, `.rpmnew` or `.rpmorig`; `.dpkg-old`, `.dpkg-dist`,
+`.dpkg-new`, `.dpkg-bak`, or a `.ucf-` copy). Kensa records account and group
+names as they are. It records the other passwd and group fields only as
+hashes, but anyone can guess those for fields that are world-readable.
+It records subordinate ID ranges as they are, and never reads a password
+hash. A package removal checks the accounts after it installs the package
+again.
+
+If anything is left, the step's rollback fails, so the transaction ends
+`rollback_failed` with the host changed, and `kensa remediate` exits 1. The
+rollback lists the users, groups and memberships added or changed since the
+remediation. The package's scripts may or may not have made them: another
+program or an administrator may have. Check each one before you run
+anything. For each one the install added, the rollback then gives the
+commands that remove it, in this order:
+
+1. `gpasswd -d USER GROUP` for a member added to a group that existed before.
+2. `usermod --del-subuids` or `--del-subgids` for a subordinate ID range
+   added to a user that existed before.
+3. `userdel USER` for an added user.
+4. `groupdel GROUP` for an added group, when it still exists.
+
+It names each path left, which may have existed before the install, and
+gives `rmdir DIR` for each directory, deepest first. Use it only for a
+directory the install created, and first remove what the install added
+inside it, since the rollback names the contents but doesn't remove them.
+It names each saved configuration file, which holds changes made after the
+install: keep what you need, then remove it. It names an entry that was
+removed or changed, and a file left, for you to restore or remove by hand.
+Then it gives the rollback command for the host and the transaction:
+
+```bash
+kensa rollback --host HOST --txn UUID
+```
+
+Add your usual connection flags. Run the commands you've checked as root on
+the host, then run the rollback. With the residue gone, it finds nothing
+left to remove and ends `rolled_back`. To check the paths again, the rerun
+lists the packages' files from their archives (`dnf repoquery`, or
+`apt-get download`), so it needs the repositories the install used. If a
+repository no longer offers the exact build, or the listing names no file,
+the rollback fails and says why. Kensa never runs the clearing commands
+itself.
+
 Output: `--format text` (default) or `json`; `-q/--quiet` suppresses it.
 
 Both modes check, before any inverse runs, that the host is the machine the

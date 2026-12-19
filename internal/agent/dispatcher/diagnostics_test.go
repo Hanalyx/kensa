@@ -152,7 +152,7 @@ func TestOpenAgent_ErrorJoinsDiagnosticWriter(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_, cleanup, err := OpenAgent(ctx, &fakeTransport{home: "/home/test"}, "bad-peer", Options{
-		LocalBinary: "/bin/true", Stderr: &sink,
+		LocalBinary: elfBinary(t), Stderr: &sink,
 		SSHCommandFunc: func(ctx context.Context, _, _, _ string) *exec.Cmd {
 			return exec.CommandContext(ctx, "/bin/sh", "-c", `printf 'peer-failed\n' >&2; exit 3`)
 		},
@@ -185,7 +185,7 @@ func TestOpenAgent_PasswordWriteFailureJoinsChild(t *testing.T) {
 	var sink bytes.Buffer
 	var child *exec.Cmd
 	_, cleanup, err := OpenAgent(ctx, &fakeTransport{home: "/home/test"}, "closed-stdin", Options{
-		LocalBinary: "/bin/true", Stderr: &sink, SudoPassword: strings.Repeat("x", 2*1024*1024),
+		LocalBinary: elfBinary(t), Stderr: &sink, SudoPassword: strings.Repeat("x", 2*1024*1024),
 		SSHCommandFunc: func(ctx context.Context, _, _, _ string) *exec.Cmd {
 			child = exec.CommandContext(ctx, "/bin/sh", "-c", `exec 0<&-; printf 'stdin closed\n' >&2; exec sleep 30`)
 			return child

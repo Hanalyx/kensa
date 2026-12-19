@@ -1,0 +1,28 @@
+# Stock images that scripts/verdict-baseline.sh scans, pinned by digest.
+#
+# One line per supported OS: the OS id, the image tag the digest was resolved
+# from, and the manifest digest. The script pulls repository@digest, never the
+# tag, so every run and every CI leg scans the same bytes until this file
+# changes. The ids and tags must match the script's matrix, in its order.
+#
+# To move a pin, run `make verdict-baseline OUT=dir REFRESH=1`, which resolves
+# each tag afresh and records the digest in each verdict file, then copy the
+# new digests here in their own commit. Moving a pin changes the images, not
+# the code, so do it apart from any change to checks or rules.
+#
+# Resolved 2026-12-18.
+rhel-8        redhat/ubi8:latest        sha256:b3e51e125e462d1a989d314f9011a7eb7a2269d7c0018fad354762963d22a4bd
+rhel-9        redhat/ubi9:latest        sha256:35c93b76060e80aa3c44d2581b35e8d8bc1273e49af5fcb26de3ddf0c8d2c61c
+rhel-10       redhat/ubi10:latest       sha256:9eb2c13b59afb3323196fce465fdb9a5c36234f6de3cf3c687798f16fe995184
+rocky-8       rockylinux/rockylinux:8   sha256:e8a49c5403b687db05d4d67333fa45808fbe74f36e683cec7abb1f7d0f2338c6
+rocky-9       rockylinux/rockylinux:9   sha256:bb5755f96bec05ff26165e779ec843d7167544be9e50770508f307019a6d05c4
+rocky-10      rockylinux/rockylinux:10  sha256:d24beedc58f79b9e0e9289fedaa4fcbcbe692b1438883a86f177fd7c51053ca8
+alma-8        almalinux:8               sha256:768bedc30fe0a536adb0a65d2eddb7caad364e514fbddd0ae9e026975f590342
+alma-9        almalinux:9               sha256:02df05719ef287ebd0df0a1eedb9172a00bd70703aed7b25660e426b8e0d6047
+alma-10       almalinux:10              sha256:ccf217024b3d5e268cc208d1edb384a1edee6359370cf6ea1ecbc42254e57375
+oracle-8      oraclelinux:8             sha256:da79d1c2f2843d535a6f7f6859fb312636c7f2aa9d0c48a99af1d90a3f5904aa
+oracle-9      oraclelinux:9             sha256:0b039116701ac3103adcbb51a7489da51ed9f3e8f4ae4c66f65e9c6a3aa6994d
+oracle-10     oraclelinux:10            sha256:ef4d37bdc3b0e8ec5f3a567784ddae68a1183febbbe136070a2b96ef183dde95
+ubuntu-22.04  ubuntu:22.04              sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f
+ubuntu-24.04  ubuntu:24.04              sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18
+ubuntu-26.04  ubuntu:26.04              sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd

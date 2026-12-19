@@ -230,22 +230,7 @@ func (h *Handler) Rollback(ctx context.Context, transport api.Transport, pre *ap
 			ExecutedAt: time.Now().UTC(),
 		}, nil
 	}
-	removed, failure, err := pkgstate.UndoInstall(ctx, transport, false, plan, before)
-	if err != nil {
-		return nil, fmt.Errorf("apt_present: %w", err)
-	}
-	if failure != "" {
-		return &api.RollbackResult{
-			Success:    false,
-			Detail:     fmt.Sprintf("apt_present: rollback of %s failed: %s", name, failure),
-			ExecutedAt: time.Now().UTC(),
-		}, nil
-	}
-	return &api.RollbackResult{
-		Success:    true,
-		Detail:     fmt.Sprintf("apt_present: %s was absent at capture; %s", name, pkgstate.RemovedDetail(removed)),
-		ExecutedAt: time.Now().UTC(),
-	}, nil
+	return pkgstate.RollbackInstall(ctx, transport, false, "apt_present", name, plan, before, pre.Data)
 }
 
 func shellEscape(s string) string {

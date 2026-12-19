@@ -10,10 +10,14 @@
 //	kensa-verdicts skip   (the same provenance flags, -digest optional) -reason TEXT -out FILE
 //	kensa-verdicts pin    DIR OS
 //	kensa-verdicts repin-from DIR OS
-//	kensa-verdicts diff   [-explain FILE] [-format text|json] [-subset] OLD_DIR NEW_DIR
+//	kensa-verdicts diff   [-explain FILE]... [-trailers FILE] [-format text|json]
+//	    [-subset | -os ID] [-fail-unused] [-require-scanned] OLD_DIR NEW_DIR
 //
 // Exit codes for diff: 0 when every change is explained (or there is none),
-// 1 when at least one change is unexplained, 2 for a usage or input error.
+// 1 when at least one change is unexplained or, with -fail-unused, an
+// explanation naming an exact OS covers nothing, 2 for a usage or input
+// error. -explain may be repeated; the files' entries are pooled with the
+// Verdict-change commit trailers that -trailers lists.
 // Input errors include a set missing a matrix OS (without -subset), an
 // override or foreign-scanner set, and an OS scanned from different image
 // digests without a recorded repin. record, skip and pin exit 0 on success
@@ -183,9 +187,21 @@ func runRepinFrom(args []string, stdout, stderr io.Writer) int {
 func runDiff(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("kensa-verdicts diff", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	explain := fs.String("explain", "", "explanations file covering expected changes")
+	var explain []string
+	fs.Func("explain", "explanations file covering expected changes (repeatable)", func(v string) error {
+		if v == "" {
+			return errors.New("empty path")
+		}
+		explain = append(explain, v)
+		return nil
+	})
+	trailers := fs.String("trailers", "", "Verdict-change trailers, one COMMIT<TAB>SUBJECT<TAB>VALUE per line")
 	format := fs.String("format", "text", "output format: text or json")
-	subset := fs.Bool("subset", false, "compare a deliberate subset of the OS matrix (reported loudly)")
+	var opt Options
+	fs.BoolVar(&opt.Subset, "subset", false, "compare a deliberate subset of the OS matrix (reported loudly)")
+	fs.StringVar(&opt.OS, "os", "", "compare only this matrix OS; both sets must hold it")
+	fs.BoolVar(&opt.FailUnused, "fail-unused", false, "fail on an unused explanation that names an exact OS")
+	fs.BoolVar(&opt.RequireScanned, "require-scanned", false, "refuse a compared OS that was not scanned on both sides")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -193,20 +209,22 @@ func runDiff(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if fs.NArg() != 2 || (*format != "text" && *format != "json") {
-		fmt.Fprintln(stderr, "kensa-verdicts diff: usage: diff [-explain FILE] [-format text|json] [-subset] OLD_DIR NEW_DIR")
+		fmt.Fprintln(stderr, "kensa-verdicts diff: usage: diff [-explain FILE]... [-trailers FILE] [-format text|json] [-subset | -os ID] [-fail-unused] [-require-scanned] OLD_DIR NEW_DIR")
 		return 2
 	}
 	oldSet, err := LoadSet(fs.Arg(0))
 	if err == nil {
 		var newSet *Set
 		if newSet, err = LoadSet(fs.Arg(1)); err == nil {
-			var expl []Explanation
-			if *explain != "" {
-				expl, err = LoadExplanations(*explain)
+			var expl, tr []Explanation
+			if expl, err = loadAll(explain); err == nil && *trailers != "" {
+				if tr, err = LoadTrailers(*trailers); err == nil {
+					expl = append(expl, tr...)
+				}
 			}
 			if err == nil {
 				var r *Report
-				if r, err = Diff(oldSet, newSet, expl, *subset); err == nil {
+				if r, err = DiffWith(oldSet, newSet, expl, opt); err == nil {
 					if *format == "json" {
 						enc := json.NewEncoder(stdout)
 						enc.SetIndent("", "  ")
@@ -215,7 +233,7 @@ func runDiff(args []string, stdout, stderr io.Writer) int {
 						writeText(stdout, r)
 					}
 					if err == nil {
-						if r.Unexplained > 0 {
+						if r.Failed() {
 							return 1
 						}
 						return 0
@@ -228,12 +246,27 @@ func runDiff(args []string, stdout, stderr io.Writer) int {
 	return 2
 }
 
+func loadAll(paths []string) ([]Explanation, error) {
+	var all []Explanation
+	for _, p := range paths {
+		e, err := LoadExplanations(p)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, e...)
+	}
+	return all, nil
+}
+
 func writeText(w io.Writer, r *Report) {
 	if r.Subset {
 		fmt.Fprintf(w, "WARNING: SUBSET COMPARISON: matrix coverage not enforced; not compared: %s\n",
 			strings.Join(append([]string{}, r.NotCompared...), " "))
 	}
 	fmt.Fprintf(w, "verdict diff %s -> %s\n", short(r.OldCommit), short(r.NewCommit))
+	if r.OS != "" {
+		fmt.Fprintf(w, "compared: %s only\n", r.OS)
+	}
 	cur := ""
 	for _, c := range r.Changes {
 		if c.OS != cur {
@@ -264,9 +297,23 @@ func writeText(w io.Writer, r *Report) {
 		}
 	}
 	for _, e := range r.Unused {
-		fmt.Fprintf(w, "\nunused explanation: os=%s rule=%s to=%s\n", e.OS, e.RuleID, e.To)
+		note := ""
+		switch {
+		case e.OS != "*" && r.UnusedFatal > 0:
+			note = " [FAILS: covers nothing]"
+		case e.OS == "*" && r.OS != "":
+			note = " [warning: key " + e.Key() + "; fails in CI unless another OS uses it]"
+		}
+		fmt.Fprintf(w, "\nunused explanation: os=%s rule=%s to=%s%s\n", e.OS, e.RuleID, e.To, note)
+		if e.Reason != "" {
+			fmt.Fprintf(w, "  from: %s\n", e.Reason)
+		}
 	}
-	fmt.Fprintf(w, "\n%d change(s), %d unexplained\n", len(r.Changes), r.Unexplained)
+	fmt.Fprintf(w, "\n%d change(s), %d unexplained", len(r.Changes), r.Unexplained)
+	if r.UnusedFatal > 0 {
+		fmt.Fprintf(w, ", %d unused explanation(s) failing", r.UnusedFatal)
+	}
+	fmt.Fprintln(w)
 }
 
 func short(sha string) string {

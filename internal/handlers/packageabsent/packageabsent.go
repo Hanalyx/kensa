@@ -182,6 +182,17 @@ func refuseUnrestorable(ctx context.Context, transport api.Transport, name strin
 	if reason := pkgstate.ParseRPMRemovalCheck(nevra, res); reason != "" {
 		return handler.RefuseUnrestorable(fmt.Sprintf("package_absent: %s: %s", name, reason))
 	}
+	cfg, err := pkgstate.RPMChangeCheck(strings.Fields(nevra))
+	if err != nil {
+		return handler.RefuseUnrestorable(fmt.Sprintf("package_absent: %s: %v", name, err))
+	}
+	res, err = transport.Run(ctx, cfg)
+	if err != nil {
+		return fmt.Errorf("package_absent: file check transport error: %w", err)
+	}
+	if reason := pkgstate.ParseRPMChangeCheck(res); reason != "" {
+		return handler.RefuseUnrestorable(fmt.Sprintf("package_absent: %s: %s", name, reason))
+	}
 	return nil
 }
 
@@ -231,11 +242,7 @@ func (h *Handler) Rollback(ctx context.Context, transport api.Transport, pre *ap
 			ExecutedAt: time.Now().UTC(),
 		}, nil
 	}
-	return &api.RollbackResult{
-		Success:    true,
-		Detail:     fmt.Sprintf("package_absent: reinstalled %s (was present at capture)", strings.Join(nevras, ", ")),
-		ExecutedAt: time.Now().UTC(),
-	}, nil
+	return pkgstate.ReinstalledResult(ctx, transport, fmt.Sprintf("package_absent: reinstalled %s (was present at capture)", strings.Join(nevras, ", ")), pre.Data), nil
 }
 
 // shellEscape wraps s in single quotes for safe shell inclusion.

@@ -260,8 +260,9 @@ func TestCaptureReadsTheAgentLocalTransport(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.handler+"/"+tc.c.name, func(t *testing.T) {
-			pkgstatetest.New(t, tc.c.host).UseInProcess(t)
-			pre, err := tc.h.Capture(context.Background(), local.New(), api.Params{"name": tc.c.pkg})
+			shell := pkgstatetest.New(t, tc.c.host)
+			shell.UseInProcess(t)
+			pre, err := tc.h.Capture(context.Background(), shell.Through(local.New()), api.Params{"name": tc.c.pkg})
 			if tc.c.want.refuse {
 				if !errors.Is(err, api.ErrCaptureIncomplete) {
 					t.Fatalf("Capture recorded %+v (err %v); want api.ErrCaptureIncomplete", data(pre), err)

@@ -676,6 +676,56 @@ jobs:
         run: make build
       - name: Run cli-smoke.sh
         run: make cli-smoke
+      # The rule validator over the whole corpus. The engine refuses at
+      # preflight every remediation of a transactional:true rule with a
+      # non-capturable step, and no test catches that before a rule ships.
+      # It runs in this job because CLI Smoke Tests is a required check.
+      - name: Validate the rule corpus
+        run: make rules-validate
+
+  check-fixtures:
+    # The check fixtures (testdata/check-fixtures) on each supported OS. Each
+    # case starts a fresh container from a digest-pinned image, writes its
+    # state as root, and scans as root and as a non-root user; every outcome
+    # must equal the case's expectation. The packages installed into each
+    # image are not pinned: the job log lists their versions, every scan runs
+    # with no network, and a failed install is reported as infrastructure, not
+    # as a verdict. Only the install is retried.
+    name: Check fixtures (${{ matrix.os }})
+    runs-on: ubuntu-latest
+    if: github.event_name != 'schedule'
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [el8, el9, el10, ubuntu-22.04, ubuntu-24.04, ubuntu-26.04]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Assert no Git credential persisted
+        run: ./scripts/assert-no-git-credentials.sh
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - name: Run the check fixtures
+        run: make check-fixtures OS=${{ matrix.os }}
+
+  check-fixtures-gate:
+    # The one stable check name for the fixtures. It always runs, so a failed,
+    # cancelled or skipped leg fails it rather than leaving it pending.
+    name: Check fixtures
+    runs-on: ubuntu-latest
+    needs: check-fixtures
+    if: always() && github.event_name != 'schedule'
+    timeout-minutes: 5
+    steps:
+      - name: Require every OS leg to succeed
+        env:
+          RESULT: ${{ needs.check-fixtures.result }}
+        run: |
+          echo "check-fixtures result: $RESULT"
+          test "$RESULT" = success
 
   post-merge-verification:
     name: Post-merge verification
@@ -907,3 +957,205 @@ jobs:
           go-version-file: go.mod
       - name: make catalog-check
         run: make catalog-check
+
+  # Verdict comparison. A change to a check, a rule or the scan path can move
+  # verdicts on an OS its author never ran. On every pull request these jobs
+  # scan a stock container of each of the 15 supported OSes with the base and
+  # with the merge result, and fail on any verdict change that no
+  # Verdict-change trailer in the pull request's own commits explains. See
+  # CONTRIBUTING.md, "Verdict changes". Nothing is uploaded: each leg's job
+  # summary lists the changed rules, and the gate reads the legs' outputs.
+  #
+  # No paths filter: a workflow skipped by one leaves its required checks
+  # pending. Relevance is decided by verdict-changes instead, and the required
+  # check is verdict-gate, which always runs and fails unless every needed job
+  # ended the way the contract allows.
+  verdict-changes:
+    name: Verdict diff paths
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: github.event_name == 'pull_request'
+    outputs:
+      scan: ${{ steps.classify.outputs.scan }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Assert no Git credential persisted
+        run: ./scripts/assert-no-git-credentials.sh
+      # The checkout is the merge commit alone. Its first parent is the base
+      # the pull request merges into; the repository is public, so the fetch
+      # needs no credential.
+      - name: Fetch the base commit
+        run: git fetch --no-tags --depth=2 origin "$GITHUB_SHA"
+      # The measuring tools (the classifier, the leg and baseline scripts,
+      # the container helpers, the image pins and kensa-verdicts) come from
+      # the base commit, so a pull request cannot change the instrument that
+      # judges it. Only a base with no verdict tooling at all falls back to
+      # the tree under test, loudly.
+      - name: Use the base commit's measuring tools
+        run: |
+          tools="$RUNNER_TEMP/verdict-tools"
+          git worktree add --detach "$tools" HEAD^1
+          if [ ! -f "$tools/scripts/verdict-ci-leg.sh" ] || [ ! -f "$tools/scripts/verdict-ci-paths.sh" ]; then
+            echo "::warning title=Verdict tools from the tree under test::The base commit has no verdict tooling, so this run measures with the pull request's own tools. Only the change that introduces the tooling should see this."
+            echo "**Warning:** the base commit has no verdict tooling; this run measured with the pull request's own tools." >>"$GITHUB_STEP_SUMMARY"
+            tools="$GITHUB_WORKSPACE"
+          fi
+          echo "VERDICT_TOOLS=$tools" >>"$GITHUB_ENV"
+      - name: Classify the changed files
+        id: classify
+        run: |
+          git diff --no-renames --name-only HEAD^1 HEAD
+          scan="$(bash "$VERDICT_TOOLS/scripts/verdict-ci-paths.sh" scan HEAD^1 HEAD)"
+          echo "scan: $scan"
+          echo "scan=$scan" >>"$GITHUB_OUTPUT"
+
+  verdict-scan:
+    name: Verdict scan (${{ matrix.os }})
+    needs: verdict-changes
+    if: needs.verdict-changes.outputs.scan == 'true'
+    runs-on: ubuntu-latest
+    # Two scans of one target plus two Kensa builds; the slowest OS takes
+    # about eight minutes.
+    timeout-minutes: 25
+    # Each leg sets only its own key, so the legs' outputs do not collide.
+    # The gate reads them all to fail a "*" explanation no leg used.
+    outputs:
+      stars_rhel-8: ${{ steps.leg.outputs.stars_rhel-8 }}
+      stars_rhel-9: ${{ steps.leg.outputs.stars_rhel-9 }}
+      stars_rhel-10: ${{ steps.leg.outputs.stars_rhel-10 }}
+      stars_rocky-8: ${{ steps.leg.outputs.stars_rocky-8 }}
+      stars_rocky-9: ${{ steps.leg.outputs.stars_rocky-9 }}
+      stars_rocky-10: ${{ steps.leg.outputs.stars_rocky-10 }}
+      stars_alma-8: ${{ steps.leg.outputs.stars_alma-8 }}
+      stars_alma-9: ${{ steps.leg.outputs.stars_alma-9 }}
+      stars_alma-10: ${{ steps.leg.outputs.stars_alma-10 }}
+      stars_oracle-8: ${{ steps.leg.outputs.stars_oracle-8 }}
+      stars_oracle-9: ${{ steps.leg.outputs.stars_oracle-9 }}
+      stars_oracle-10: ${{ steps.leg.outputs.stars_oracle-10 }}
+      stars_ubuntu-22_04: ${{ steps.leg.outputs.stars_ubuntu-22_04 }}
+      stars_ubuntu-24_04: ${{ steps.leg.outputs.stars_ubuntu-24_04 }}
+      stars_ubuntu-26_04: ${{ steps.leg.outputs.stars_ubuntu-26_04 }}
+    strategy:
+      # Every OS reports, even after another one fails.
+      fail-fast: false
+      matrix:
+        os: [rhel-8, rhel-9, rhel-10, rocky-8, rocky-9, rocky-10, alma-8, alma-9, alma-10, oracle-8, oracle-9, oracle-10, ubuntu-22.04, ubuntu-24.04, ubuntu-26.04]
+    steps:
+      # Full history: the leg reads the Verdict-change trailers of every
+      # commit between the base and the merge commit, and refuses a shallow
+      # clone that could hide some.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Assert no Git credential persisted
+        run: ./scripts/assert-no-git-credentials.sh
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      # The measuring tools (the classifier, the leg and baseline scripts,
+      # the container helpers, the image pins and kensa-verdicts) come from
+      # the base commit, so a pull request cannot change the instrument that
+      # judges it. Only a base with no verdict tooling at all falls back to
+      # the tree under test, loudly.
+      - name: Use the base commit's measuring tools
+        run: |
+          tools="$RUNNER_TEMP/verdict-tools"
+          git worktree add --detach "$tools" HEAD^1
+          if [ ! -f "$tools/scripts/verdict-ci-leg.sh" ] || [ ! -f "$tools/scripts/verdict-ci-paths.sh" ]; then
+            echo "::warning title=Verdict tools from the tree under test::The base commit has no verdict tooling, so this run measures with the pull request's own tools. Only the change that introduces the tooling should see this."
+            echo "**Warning:** the base commit has no verdict tooling; this run measured with the pull request's own tools." >>"$GITHUB_STEP_SUMMARY"
+            tools="$GITHUB_WORKSPACE"
+          fi
+          echo "VERDICT_TOOLS=$tools" >>"$GITHUB_ENV"
+      # Images are pulled by the digests in scripts/verdict-images.txt. The
+      # target container's SSH port is published on 127.0.0.1 only, and every
+      # container is removed by name. The target needs the package mirrors to
+      # install openssh-server, so it cannot run with --network none.
+      - name: Scan base and head, compare verdicts
+        id: leg
+        env:
+          OSID: ${{ matrix.os }}
+        run: VERDICT_SUBJECT="$GITHUB_WORKSPACE" bash "$VERDICT_TOOLS/scripts/verdict-ci-leg.sh" "$OSID" "$RUNNER_TEMP/verdicts"
+
+  verdict-gate:
+    # The required check. A job skipped by its own if: reports skipped, which
+    # a required check counts as passing, so this job runs on every event and
+    # checks each result explicitly. The first matching line decides:
+    #
+    #   1. the event is not pull_request                  pass (no base to compare)
+    #   2. verdict-changes did not succeed                fail
+    #   3. scan is false                                  pass (no file can move a verdict)
+    #   4. scan is not true                               fail
+    #   5. verdict-scan did not succeed (failure, cancelled, skipped)  fail
+    #   6. the legs' star reports are malformed, or not one per OS     fail
+    #   7. a "*" explanation that no leg used                          fail
+    #   8. otherwise                                                   pass
+    #
+    # verdict-scan's result is success only when every matrix leg succeeded.
+    # Each leg reports os=<id> and key=1 or key=0 for every "*" trailer it
+    # compared; an entry with no key=1 anywhere covered nothing.
+    # The logic is inline, with no checkout, so it is reviewed where the
+    # check is defined. That is for reviewability only: under pull_request
+    # this file comes from the merge commit like every other file.
+    # cmd/kensa-verdicts tests run this step's script.
+    name: Verdict diff (15 OS)
+    needs: [verdict-changes, verdict-scan]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Decide
+        env:
+          EVENT: ${{ github.event_name }}
+          CHANGES_RESULT: ${{ needs.verdict-changes.result }}
+          SCAN: ${{ needs.verdict-changes.outputs.scan }}
+          SCAN_RESULT: ${{ needs.verdict-scan.result }}
+          STARS: ${{ join(needs.verdict-scan.outputs.*, ' ') }}
+        run: |
+          verdict() {
+            echo "verdict gate: $1: $2"
+            printf '### Verdict diff (15 OS): %s\n\n%s\n' "$1" "$2" >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+            if [ "$1" = pass ]; then exit 0; fi
+            exit 1
+          }
+          if [ "$EVENT" != pull_request ]; then
+            verdict pass "event '$EVENT' is not a pull request; there is no base to compare"
+          fi
+          if [ "$CHANGES_RESULT" != success ]; then
+            verdict fail "verdict-changes, which classifies the changed files, ended '$CHANGES_RESULT'"
+          fi
+          if [ "$SCAN" = false ]; then
+            verdict pass "every changed file is on the list that cannot move a verdict; the scans did not run"
+          fi
+          if [ "$SCAN" != true ]; then
+            verdict fail "the changed-file classifier returned '$SCAN', not true or false"
+          fi
+          if [ "$SCAN_RESULT" != success ]; then
+            verdict fail "verdict-scan ended '$SCAN_RESULT': a leg failed, was cancelled or did not run; see each leg's job summary"
+          fi
+          set -f  # a report token must never glob
+          legs=" " used=" " seen=" "
+          for t in $STARS; do
+            case "$t" in
+              os=*) [[ "$t" =~ ^os=[a-z0-9.-]+$ ]] || verdict fail "malformed leg report '$t'"
+                    [[ "$legs" == *" $t "* ]] || legs="$legs$t " ;;
+              *=1) [[ "$t" =~ ^[0-9a-f]{12}=1$ ]] || verdict fail "malformed leg report '$t'"
+                   used="$used${t%=1} " seen="$seen${t%=1} " ;;
+              *=0) [[ "$t" =~ ^[0-9a-f]{12}=0$ ]] || verdict fail "malformed leg report '$t'"
+                   seen="$seen${t%=0} " ;;
+              *) verdict fail "malformed leg report '$t'" ;;
+            esac
+          done
+          n=$(echo $legs | wc -w)
+          if [ "$n" != 15 ]; then
+            verdict fail "$n of 15 legs reported which \"*\" trailers they used"
+          fi
+          for k in $seen; do
+            if [[ "$used" != *" $k "* ]]; then
+              verdict fail "the \"*\" Verdict-change trailer with key $k covered no change on any OS; remove it or name the OSes (each leg's job summary names the key)"
+            fi
+          done
+          verdict pass "all 15 OS legs compared base and head verdicts and found no unexplained change"

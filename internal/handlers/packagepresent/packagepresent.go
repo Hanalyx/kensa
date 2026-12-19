@@ -237,22 +237,7 @@ func (h *Handler) Rollback(ctx context.Context, transport api.Transport, pre *ap
 			ExecutedAt: time.Now().UTC(),
 		}, nil
 	}
-	removed, failure, err := pkgstate.UndoInstall(ctx, transport, true, plan, before)
-	if err != nil {
-		return nil, fmt.Errorf("package_present: %w", err)
-	}
-	if failure != "" {
-		return &api.RollbackResult{
-			Success:    false,
-			Detail:     fmt.Sprintf("package_present: rollback of %s failed: %s", name, failure),
-			ExecutedAt: time.Now().UTC(),
-		}, nil
-	}
-	return &api.RollbackResult{
-		Success:    true,
-		Detail:     fmt.Sprintf("package_present: %s was absent at capture; %s", name, pkgstate.RemovedDetail(removed)),
-		ExecutedAt: time.Now().UTC(),
-	}, nil
+	return pkgstate.RollbackInstall(ctx, transport, true, "package_present", name, plan, before, pre.Data)
 }
 
 // shellEscape wraps s in single quotes for safe shell inclusion.

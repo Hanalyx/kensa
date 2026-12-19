@@ -1,0 +1,260 @@
+spec:
+    id: verdict-diff-ci
+    version: 0.3.0
+    status: draft
+    tier: 2
+
+    context:
+        system: kensa
+        feature: verdict-diff-ci
+        description: |
+            The verdict baseline tool compares two commits' verdicts on the 15
+            supported OS images, but only when someone runs it. This spec makes
+            the comparison a pull request check: CI scans every OS with the
+            pull request's base and with its merge result and fails on any
+            verdict change that the pull request's own commits do not explain
+            with a Verdict-change trailer.
+
+            Three jobs in .github/workflows/ci.yml carry it. verdict-changes
+            decides from the changed files whether the scans are needed.
+            verdict-scan runs one leg per OS (scripts/verdict-ci-leg.sh).
+            verdict-gate, named "Verdict diff (15 OS)", is the check to require.
+
+    objective:
+        summary: |
+            Fail every pull request whose verdicts move on any supported OS
+            without a trailer explaining it, and pass those that cannot move a
+            verdict without scanning.
+        scope:
+            includes:
+                - "scripts/verdict-ci-paths.sh: the changed-file classifier"
+                - "scripts/verdict-ci-leg.sh: one OS's base and head scans, comparison, job summary and report"
+                - "the verdict-changes, verdict-scan and verdict-gate jobs of .github/workflows/ci.yml"
+                - "Verdict-change commit trailers and the contributor guide for them"
+            excludes:
+                - "the verdict file format and diff semantics (spec verdict-baseline)"
+                - "branch ruleset configuration, which makes the gate required"
+                - "checks a container cannot exercise; they need a live host"
+
+    constraints:
+        - id: C-01
+          description: |
+              The classifier MUST print false only when every changed file
+              matches the skip list: docs/*, specs/*, man/*, .workflow/*,
+              .github/* other than .github/workflows/ci.yml, any *.md, any
+              *_test.go, and any path under a testdata directory, except that
+              no path under rules/ is ever skipped: kensa check --rules-dir
+              loads every *.yml at any depth and the rules package ships the
+              same tree. Any other path, including an unknown one, and an
+              empty change MUST print true. No go:embed directive in a non-test Go file may name a
+              path the skip list covers.
+          type: technical
+          enforcement: error
+        - id: C-02
+          description: |
+              A leg MUST take its explanations only from the Verdict-change
+              trailers of the commits in BASE..HEAD of the subject, so a
+              trailer already in the base's history never counts. A trailer
+              is "Verdict-change: RULE OS FROM->TO" with single spaces, RULE
+              lowercase letters, digits, ".", "_" and "-", OS a matrix id or
+              "*". A malformed trailer, an OS outside the matrix, a commit
+              whose Verdict-change lines are not all in its trailer block, a
+              shallow subject history, and a base that is not an ancestor of
+              the head MUST each exit 2. The reason shown for a trailer MUST
+              be its commit's short sha and subject. No explanation file is
+              read from the tree.
+          type: technical
+          enforcement: error
+        - id: C-03
+          description: |
+              A leg MUST compare HEAD^1 with HEAD of the checked-out merge
+              commit on one OS, through scripts/verdict-baseline.sh with BASE,
+              with image pulls and target builds retried up to three times
+              and scans never retried, then run kensa-verdicts diff with -os,
+              -require-scanned, -fail-unused and -trailers. It MUST write stars.txt holding os=<os> and key=1 or key=0
+              for each "*" entry compared, and under GITHUB_OUTPUT the same
+              line as stars_<os> with dots replaced by underscores.
+              Its exit status MUST be the diff's (0, 1 or 2), and 2 when the
+              baseline script refuses to run or a trailer is refused. It MUST
+              write report.json, report.txt, summary.md, trailers.txt, the
+              verdict sets and the raw scans under its output directory, and
+              append the summary, which lists only changed rules, to
+              GITHUB_STEP_SUMMARY cut at VB_SUMMARY_MAX bytes (default 65536)
+              with a note pointing to the local leg command when cut.
+          type: technical
+          enforcement: error
+        - id: C-04
+          description: |
+              The gate MUST decide by this ordered list, first match wins:
+              (1) an event other than pull_request passes; (2) verdict-changes
+              not ending success fails; (3) scan false passes; (4) scan not
+              true fails; (5) verdict-scan not ending success fails; (6) a
+              malformed leg report token, or other than 15 distinct os=
+              tokens, fails; (7) a "*" key that no leg reported as =1 fails;
+              (8) otherwise it passes. Its exit status MUST be 0 for pass and
+              1 for fail.
+          type: technical
+          enforcement: error
+        - id: C-05
+          description: |
+              The workflow MUST define verdict-changes (pull_request only),
+              verdict-scan (needs verdict-changes, runs only when scan is
+              true, one leg per matrix OS in matrix order, fail-fast false)
+              and verdict-gate (name "Verdict diff (15 OS)", needs both,
+              if always(), no checkout, its env taken from the needs
+              results and the joined verdict-scan outputs). verdict-scan MUST
+              expose one output stars_<os> per matrix OS from its leg step.
+              Every job MUST set timeout-minutes, take no secret
+              and widen no permission. Matrix and job values MUST reach run
+              scripts through env, never by expression interpolation inside a
+              run body. verdict-scan MUST check out the full history
+              (fetch-depth 0). No verdict job may upload an artifact. No
+              paths filter may be added to the workflow.
+          type: security
+          enforcement: error
+        - id: C-07
+          description: |
+              verdict-changes and verdict-scan MUST run the measuring tools
+              (verdict-ci-paths.sh, verdict-ci-leg.sh, verdict-baseline.sh,
+              the container helpers, the image pins and the kensa-verdicts
+              build) from a git worktree of HEAD^1, and the leg MUST take
+              only the scanners, rules and commit messages from the merge
+              tree (VERDICT_SUBJECT). Only when the base has no
+              verdict-ci-leg.sh or verdict-ci-paths.sh MAY a job fall back to
+              the merge tree, and it MUST then emit a ::warning:: and a job
+              summary line saying so.
+          type: security
+          enforcement: error
+        - id: C-06
+          description: |
+              CONTRIBUTING.md MUST explain how to explain a verdict change
+              with a trailer: the form with an example, that the commit
+              message is the reason, that only the pull request's own commits
+              count, the unused rules (exact OS per leg, "*" across all
+              legs), that the tools come from the base, that nothing is
+              uploaded, and a maintainer note to leave the trailers out of a
+              squash-merge message. No verdict-explanations/ directory may
+              exist.
+          type: technical
+          enforcement: error
+
+    acceptance_criteria:
+        - id: AC-01
+          description: |
+              The classifier skips the scans only for changes made entirely of
+              skip-list paths, and no embedded file is on the skip list.
+          inputs:
+              skip_only: [docs/guide/01-install.md, specs/x.spec.yaml, man/kensa.1, .workflow/a, .github/workflows/release.yml, .github/dependabot.yml, README.md, internal/check/x_test.go, internal/check/testdata/a.json, testdata/b]
+              scan_each: [.github/workflows/ci.yml, internal/check/x.go, rules/os/a.yml, scripts/verdict-baseline.sh, Makefile, go.mod, unknown/path, rules/access-control/testdata/x.yml, rules/README.md, rules/x_test.go]
+              mixed: docs/a.md and internal/check/x.go
+              empty: no paths
+              embeds: every go:embed directive in a non-test .go file
+          expected_output:
+              skip_only: false
+              scan_each: true for each path alone
+              mixed: true
+              empty: true
+              embeds: none names a skip-list path
+          references_constraints: [C-01]
+          priority: critical
+        - id: AC-02
+          description: |
+              Only the pull request's own commits explain, by a well-formed
+              trailer in the trailer block; anything else is refused.
+          inputs:
+              history: 'root, then base carrying "Verdict-change: r2 alma-9 pass->fail"'
+              scanners: base r2 pass, head r2 fail, os alma-9
+              old: head is one commit on base with no trailer
+              new: head is a commit with the trailer and a Signed-off-by in its last paragraph, then a follow-up
+              refused: [malformed "pass to fail", unknown os plan9, a trailer followed by a prose paragraph]
+              side: head on a branch from root, base not its ancestor
+          expected_output:
+              old: {exit: 1, report: r2 UNEXPLAINED}
+              new: {exit: 0, report: r2 explained with the commit's subject}
+              refused: {each: exit 2}
+              side: {exit: 2, message: not an ancestor}
+          references_constraints: [C-02, C-03]
+          priority: critical
+        - id: AC-03
+          description: |
+              The gate step's script, run as written in ci.yml, decides every
+              combination of its inputs by the precedence list.
+          inputs:
+              event: [pull_request, push, schedule, workflow_dispatch]
+              changes_result: [success, failure, cancelled, skipped]
+              scan: ["true", "false", ""]
+              scan_result: [success, failure, cancelled, skipped]
+              stars_default: one os= token per matrix OS
+              star_cases: [used on one leg, two entries both used, used on no leg, one of two unused, a leg did not report, a leg reported twice, no reports, malformed key, malformed token, malformed os]
+          expected_output:
+              pass_exactly_when: event is not pull_request, or changes_result is success and (scan is false, or scan is true and scan_result is success)
+              one_leg_failed: {event: pull_request, changes_result: success, scan: "true", scan_result: failure, exit: 1}
+              one_leg_cancelled: {scan_result: cancelled, exit: 1}
+              scan_skipped: {scan_result: skipped, exit: 1}
+              every_combination: exit 0 for pass, 1 for fail, and the summary names the verdict
+              star_cases: {used on one leg: 0, two entries both used: 0, every other case: 1}
+          references_constraints: [C-04]
+          priority: critical
+        - id: AC-04
+          description: |
+              A leg fails on a planted verdict change, passes once an
+              explanation covers it, fails on an unused entry for its OS,
+              warns on an unused "*" entry, reports an unscanned side as an
+              error, and caps its job summary.
+          inputs:
+              os: alma-9
+              base_scanner: r1 pass, r2 pass
+              head_scanner: r1 pass, r2 fail
+              cases:
+                  planted: no trailer
+                  explained: one trailer "r2 alma-9 pass->fail" from a commit with subject "planted"
+                  unused_exact: the covering trailer plus "r9 alma-9 pass->fail"
+                  unused_star: the covering trailer plus "r9 * pass->fail"
+                  unscanned: the head scanner exits 3
+                  capped: planted with VB_SUMMARY_MAX=200
+          expected_output:
+              planted: {exit: 1, summary: "FAIL", report_txt: names r2 UNEXPLAINED}
+              explained: {exit: 0, summary: '"PASS", 1 trailer, and r2 explained by the commit sha and subject'}
+              unused_exact: {exit: 1}
+              unused_star: {exit: 0, report_txt: contains warning with the key, stars_txt: "os=alma-9 <key>=0"}
+              used_star: {exit: 0, github_output: "stars_alma-9=os=alma-9 <key>=1"}
+              unscanned: {exit: 2, summary: "ERROR", report_txt: names kensa check exited 3}
+              capped: {exit: 1, job_summary_bytes: at most 200 plus the cut note, note: points to the local leg command, summary_md: uncut}
+              outputs: [report.json, report.txt, summary.md, baseline.log, sets/base/alma-9.json, sets/head/alma-9.json]
+          references_constraints: [C-03]
+          priority: critical
+        - id: AC-05
+          description: |
+              The workflow defines the three jobs as the contract requires, and
+              the guide documents Verdict-change trailers.
+          inputs:
+              workflow: .github/workflows/ci.yml
+              guide: CONTRIBUTING.md
+          expected_output:
+              verdict-changes: {if: "github.event_name == 'pull_request'", output: scan, timeout-minutes: set}
+              verdict-scan: {needs: verdict-changes, if: "needs.verdict-changes.outputs.scan == 'true'", fail-fast: false, matrix_os: kensa-verdicts Matrix in order, timeout-minutes: 25, leg_env: OSID from matrix.os, checkout: fetch-depth 0, upload: none}
+              verdict-gate: {name: "Verdict diff (15 OS)", needs: [verdict-changes, verdict-scan], if: always(), checkout: none, env: [EVENT, CHANGES_RESULT, SCAN, SCAN_RESULT], timeout-minutes: set}
+              every_run_body: no "${{" expression
+              workflow: {on: no paths or paths-ignore filter, secrets: never referenced, job permissions: none}  # pragma: allowlist secret
+              guide:
+                  CONTRIBUTING.md: a "## Verdict changes" section with the trailer form and example, own-commits-only, unused rules, base tools, nothing uploaded, and the squash-merge maintainer note
+                  verdict-explanations: does not exist
+          references_constraints: [C-05, C-06, C-07]
+          priority: high
+        - id: AC-06
+          description: |
+              A pull request that edits the comparison so it cannot see its
+              own verdict change is still caught when the leg runs from this
+              repository's tools with the pull request as VERDICT_SUBJECT.
+          inputs:
+              pr_tree: this repository's HEAD tree in a throwaway repository, with diffRules made to return before comparing
+              scanners: base r2 pass, head r2 fail, os alma-9
+              own_tools: the subject's own verdict-ci-leg.sh
+              base_tools: this repository's verdict-ci-leg.sh with VERDICT_SUBJECT set to the subject
+          expected_output:
+              own_tools: exit 0 (the attack works when the PR measures itself)
+              base_tools: {exit: 1, report_txt: "[UNEXPLAINED] r2: pass -> fail", head_set_commit: the subject's commit}
+          references_constraints: [C-03, C-07]
+          priority: critical
+
+    tags: [test, ci, verdicts, containers, tier-2]

@@ -1,0 +1,130 @@
+# Reads denied to a non-root scan identity report ERROR, never a verdict.
+# Each case starts from the compliant state. The rules are the fx- fixture
+# rules under ../rules. Telnet is installed in every target image, so the
+# compliant states remove it and the noncompliant state keeps it.
+#
+# Two expectations hold in every state and are not about denied reads:
+#   fx-service-inactive is ERROR because no systemd runs in a container,
+#     so systemctl is-active cannot answer.
+#   fx-dpkg-absent is ERROR on EL because EL has no dpkg.
+cases:
+  - id: compliant
+    os: [all]
+    rules: &fx
+      - testdata/check-fixtures/rules/fx-dpkg-absent.yml
+      - testdata/check-fixtures/rules/fx-file-absent.yml
+      - testdata/check-fixtures/rules/fx-module-blacklisted.yml
+      - testdata/check-fixtures/rules/fx-module-disabled.yml
+      - testdata/check-fixtures/rules/fx-package-absent.yml
+      - testdata/check-fixtures/rules/fx-service-disabled.yml
+      - testdata/check-fixtures/rules/fx-service-inactive.yml
+      - testdata/check-fixtures/rules/fx-service-instance-disabled.yml
+      - testdata/check-fixtures/rules/fx-target-not-graphical.yml
+    reason: "kfx cannot search /root/private, so fx-file-absent is ERROR for kfx."
+    setup: |
+      mkdir -p /root/private
+      chmod 700 /root/private
+      rm -f /root/private/kensa-fixture
+      printf 'blacklist kensa-fixture-mod\ninstall kensa-fixture-mod /bin/true\n' > /etc/modprobe.d/kensa-fixture.conf
+      T=/usr/lib/systemd/system; [ -d "$T" ] || T=/lib/systemd/system
+      ln -sf "$T/multi-user.target" /etc/systemd/system/default.target
+      if command -v rpm >/dev/null; then rpm -e --nodeps telnet; else dpkg --purge telnet >/dev/null; fi
+    expect:
+      root: &compliant_root
+        fx-dpkg-absent: {el: ERROR, ubuntu: PASS}
+        fx-file-absent: PASS
+        fx-module-blacklisted: PASS
+        fx-module-disabled: PASS
+        fx-package-absent: PASS
+        fx-service-disabled: PASS
+        fx-service-inactive: ERROR
+        fx-service-instance-disabled: PASS
+        fx-target-not-graphical: PASS
+      kfx: &compliant_kfx
+        fx-dpkg-absent: {el: ERROR, ubuntu: PASS}
+        fx-file-absent: ERROR
+        fx-module-blacklisted: PASS
+        fx-module-disabled: PASS
+        fx-package-absent: PASS
+        fx-service-disabled: PASS
+        fx-service-inactive: ERROR
+        fx-service-instance-disabled: PASS
+        fx-target-not-graphical: PASS
+
+  - id: denied
+    os: [all]
+    rules: *fx
+    reason: "The modprobe.d file, /etc/systemd/system and the package database are unreadable to kfx, so every read-backed rule is ERROR."
+    setup: |
+      mkdir -p /root/private
+      chmod 700 /root/private
+      rm -f /root/private/kensa-fixture
+      printf 'blacklist kensa-fixture-mod\ninstall kensa-fixture-mod /bin/true\n' > /etc/modprobe.d/kensa-fixture.conf
+      T=/usr/lib/systemd/system; [ -d "$T" ] || T=/lib/systemd/system
+      ln -sf "$T/multi-user.target" /etc/systemd/system/default.target
+      if command -v rpm >/dev/null; then rpm -e --nodeps telnet; else dpkg --purge telnet >/dev/null; fi
+      chmod 600 /etc/modprobe.d/kensa-fixture.conf
+      chmod 700 /etc/systemd/system
+      if [ -d /var/lib/rpm ]; then chmod 700 /var/lib/rpm; fi
+      if [ -f /var/lib/dpkg/status ]; then chmod 600 /var/lib/dpkg/status; fi
+    expect:
+      kfx:
+        fx-dpkg-absent: ERROR
+        fx-file-absent: ERROR
+        fx-module-blacklisted: ERROR
+        fx-module-disabled: ERROR
+        fx-package-absent: ERROR
+        fx-service-disabled: ERROR
+        fx-service-inactive: ERROR
+        fx-service-instance-disabled: ERROR
+        fx-target-not-graphical: ERROR
+
+  - id: instance-silent
+    os: [all]
+    rules: *fx
+    reason: "A template instance enabled through a wants link, with systemctl is-enabled silent, is ERROR rather than PASS."
+    setup: |
+      mkdir -p /root/private
+      chmod 700 /root/private
+      rm -f /root/private/kensa-fixture
+      printf 'blacklist kensa-fixture-mod\ninstall kensa-fixture-mod /bin/true\n' > /etc/modprobe.d/kensa-fixture.conf
+      T=/usr/lib/systemd/system; [ -d "$T" ] || T=/lib/systemd/system
+      ln -sf "$T/multi-user.target" /etc/systemd/system/default.target
+      if command -v rpm >/dev/null; then rpm -e --nodeps telnet; else dpkg --purge telnet >/dev/null; fi
+      printf '[Unit]\nDescription=fx %%i\n[Service]\nExecStart=/bin/true\n[Install]\nWantedBy=multi-user.target\n' > "$T/kensa-fx@.service"
+      mkdir -p /etc/systemd/system/multi-user.target.wants
+      ln -sf "$T/kensa-fx@.service" /etc/systemd/system/multi-user.target.wants/kensa-fx@one.service
+      S=$(command -v systemctl)
+      mv "$S" "$S.real"
+      printf '#!/bin/sh\ncase "$1" in is-enabled) exit 1;; esac\nexec %s.real "$@"\n' "$S" > "$S"
+      chmod 755 "$S"
+    expect:
+      kfx:
+        <<: *compliant_kfx
+        fx-service-instance-disabled: ERROR
+
+  - id: noncompliant
+    os: [all]
+    rules: *fx
+    reason: "kensa-fixture-mod does not exist, so it cannot load and fx-module-disabled passes without the modprobe.d file."
+    setup: |
+      mkdir -p /root/private
+      chmod 700 /root/private
+      touch /root/private/kensa-fixture
+      rm -f /etc/modprobe.d/kensa-fixture.conf
+      printf '[Socket]\nListenStream=127.0.0.1:2323\n[Install]\nWantedBy=sockets.target\n' > /etc/systemd/system/kensa-fixture.socket
+      mkdir -p /etc/systemd/system/sockets.target.wants
+      ln -sf /etc/systemd/system/kensa-fixture.socket /etc/systemd/system/sockets.target.wants/kensa-fixture.socket
+      T=/usr/lib/systemd/system; [ -d "$T" ] || T=/lib/systemd/system
+      ln -sf "$T/graphical.target" /etc/systemd/system/default.target
+    expect:
+      root:
+        fx-dpkg-absent: {el: ERROR, ubuntu: FAIL}
+        fx-file-absent: FAIL
+        fx-module-blacklisted: FAIL
+        fx-module-disabled: PASS
+        fx-package-absent: FAIL
+        fx-service-disabled: FAIL
+        fx-service-inactive: ERROR
+        fx-service-instance-disabled: PASS
+        fx-target-not-graphical: FAIL

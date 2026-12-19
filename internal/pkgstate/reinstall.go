@@ -187,7 +187,8 @@ func ParseDpkgReinstallPlan(name, ver string, res *api.CommandResult) (Plan, str
 }
 
 // CaptureRemoval records in data, for a package installed at capture, the
-// package database and the plan for installing it again (ver is the
+// package database, the account files (CaptureAccounts) and the plan for
+// installing it again (ver is the
 // captured dpkg version; rpm reads the installed versions itself). A
 // database that cannot be read is an error; a plan that cannot be made is
 // recorded as KeyReinstallPlanError, so Apply refuses before any change.
@@ -197,6 +198,9 @@ func CaptureRemoval(ctx context.Context, tr api.Transport, rpm bool, name, ver s
 		return err
 	}
 	data[KeyInstalledSet] = set.Record()
+	if err := CaptureAccounts(ctx, tr, data); err != nil {
+		return err
+	}
 	var cmd string
 	if rpm {
 		cmd, err = RPMReinstallPlan(name)
@@ -246,7 +250,7 @@ func ReinstallPlanOf(rpm bool, data map[string]interface{}) (plan Plan, before S
 // not host state, so it is left out; everything else, including the whole
 // package database, must match.
 func ComparableRemoval(pre, post map[string]interface{}, _ string) (map[string]interface{}, map[string]interface{}) {
-	return withoutPlan(pre), withoutPlan(post)
+	return withoutPlan(pre), withoutNewAccounts(pre, withoutPlan(post))
 }
 
 // RefuseUnplannedReinstall returns why a removal must be refused before any
