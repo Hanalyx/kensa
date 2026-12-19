@@ -57,6 +57,11 @@ implementations:
       expected: "-1"
       comparator: "<="
       dropin_dir: "/etc/security/pwquality.conf.d"
+      read_order: "dropins_first"
+      match: "last"
+      key_case: "insensitive"
+      inline_comment: "#"
+      delimiter_alternative: "whitespace"
     remediation:
       mechanism: config_set_dropin
       dir: "/etc/security/pwquality.conf.d"

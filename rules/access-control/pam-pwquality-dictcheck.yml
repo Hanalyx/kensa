@@ -51,7 +51,7 @@ platforms:
 implementations:
   - default: true
     check:
-      # Effective dictcheck (base + .conf.d/ drop-ins, last wins) must be
+      # Effective dictcheck (libpwquality reads pwquality.conf.d/*.conf, then pwquality.conf; last wins) must be
       # explicitly 1 — the STIG requirement (V-258110/V-230377/V-281191/
       # V-260564/V-270704 treat absent/commented as a finding); also satisfies
       # CIS 5.3.3.2.6 (!= 0). Absent -> FAIL (the invisible libpwquality default
@@ -61,6 +61,11 @@ implementations:
       key: "dictcheck"
       expected: "1"
       dropin_dir: "/etc/security/pwquality.conf.d"
+      read_order: "dropins_first"
+      match: "last"
+      key_case: "insensitive"
+      inline_comment: "#"
+      delimiter_alternative: "whitespace"
     remediation:
       mechanism: config_set_dropin
       dir: "/etc/security/pwquality.conf.d"

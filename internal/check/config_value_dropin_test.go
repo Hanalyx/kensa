@@ -2,78 +2,221 @@ package check
 
 import (
 	"context"
-	"io/fs"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/Hanalyx/kensa/api"
 )
 
-// dropinTransport returns a fixed (stdout, exit) for any grep command and
-// records the command it saw. It models the real grep-over-base+dropin
-// behavior — including exit code 2 when the *.conf.d glob is unmatched but the
-// base file matched (a file-read error, not "no match"), the case that breaks a
-// naive exit-code check.
-type dropinTransport struct {
-	stdout  string
-	exit    int
-	lastCmd string
+// pwqParams is a pwquality-style check rooted in a fixture directory: base
+// file root/pwquality.conf, drop-ins in root/pwquality.conf.d.
+func pwqParams(root string, extra api.Params) api.Params {
+	return withParams(api.Params{
+		"path":       filepath.Join(root, "pwquality.conf"),
+		"dropin_dir": filepath.Join(root, "pwquality.conf.d"),
+		"key":        "minlen", "expected": "14", "comparator": ">=",
+	}, extra)
 }
 
-func (d *dropinTransport) Run(_ context.Context, cmd string) (*api.CommandResult, error) {
-	if strings.HasPrefix(cmd, "grep") {
-		d.lastCmd = cmd
-		return &api.CommandResult{ExitCode: d.exit, Stdout: d.stdout}, nil
-	}
-	return &api.CommandResult{ExitCode: 1}, nil
-}
-func (d *dropinTransport) Put(_ context.Context, _, _ string, _ fs.FileMode) error { return nil }
-func (d *dropinTransport) Get(_ context.Context, _, _ string) error                { return nil }
-func (d *dropinTransport) ControlChannelSensitive() bool                           { return false }
-func (d *dropinTransport) Close() error                                            { return nil }
+var libpwqualityOrder = api.Params{"read_order": "dropins_first", "match": "last"}
 
-// TestConfigValueDropinDir verifies the pwquality-class fix: config_value with
-// dropin_dir reads the base file AND the *.conf.d/ drop-in directory, selects
-// the LAST match (drop-in precedence), and does NOT treat grep's exit-2 (from an
-// unmatched glob) as "not found" when the base file actually matched.
+// TestConfigValueDropinsFirst pins libpwquality's precedence: drop-ins first in
+// byte order of their names, pwquality.conf last, the last value winning. The
+// test this replaces pinned the inverse order (base file, then drop-ins),
+// under which a drop-in passed that pwquality.conf overrode.
 //
-// No spec declares the drop-in semantics yet, so this test carries no
-// annotation and claims no coverage.
-func TestConfigValueDropinDir(t *testing.T) {
-	base := api.Params{
-		"path": "/etc/security/pwquality.conf", "key": "difok",
-		"expected": "8", "comparator": ">=",
-		"dropin_dir": "/etc/security/pwquality.conf.d",
+// @spec check-config-value-precedence
+// @ac AC-02
+func TestConfigValueDropinsFirst(t *testing.T) {
+	cases := []struct {
+		name  string
+		files map[string]string
+		want  string
+	}{
+		{"base overrides a compliant drop-in", map[string]string{"pwquality.conf": "minlen = 8", "pwquality.conf.d/50.conf": "minlen = 14"}, "fail"},
+		{"compliant base overrides a drop-in", map[string]string{"pwquality.conf": "minlen = 14", "pwquality.conf.d/50.conf": "minlen = 8"}, "pass"},
+		{"later drop-in wins (non-compliant)", map[string]string{"pwquality.conf": "", "pwquality.conf.d/10.conf": "minlen = 14", "pwquality.conf.d/90.conf": "minlen = 8"}, "fail"},
+		{"later drop-in wins (compliant)", map[string]string{"pwquality.conf": "", "pwquality.conf.d/10.conf": "minlen = 8", "pwquality.conf.d/90.conf": "minlen = 14"}, "pass"},
+		{"byte order puts A.conf before a.conf", map[string]string{"pwquality.conf": "", "pwquality.conf.d/A.conf": "minlen = 14", "pwquality.conf.d/a.conf": "minlen = 8"}, "fail"},
 	}
-
-	// (a) Value only in the drop-in, base absent → glob matched, exit 0.
-	tr := &dropinTransport{stdout: "/etc/security/pwquality.conf.d/50-x.conf:difok = 8\n", exit: 0}
-	if ok, d, _ := runForTest(context.Background(), tr, api.Check{Method: "config_value", Params: base}); !ok {
-		t.Errorf("value in drop-in should PASS; detail=%q", d)
-	}
-	// The command must actually reference the drop-in glob.
-	if !strings.Contains(tr.lastCmd, "pwquality.conf.d") || !strings.Contains(tr.lastCmd, "/*.conf") {
-		t.Errorf("grep should include the drop-in glob; got %q", tr.lastCmd)
-	}
-
-	// (b) Drop-in OVERRIDES base with a non-compliant value (last-wins): base
-	// difok=8 (compliant) but a later drop-in sets difok=2 → effective 2 < 8 → FAIL.
-	tr = &dropinTransport{stdout: "/etc/security/pwquality.conf:difok = 8\n/etc/security/pwquality.conf.d/99-z.conf:difok = 2\n", exit: 0}
-	if ok, d, _ := runForTest(context.Background(), tr, api.Check{Method: "config_value", Params: base}); ok {
-		t.Errorf("last-wins: a drop-in difok=2 overriding base=8 must FAIL (>=8); detail=%q", d)
-	}
-
-	// (c) The exit-2 trap: drop-in dir absent so the glob is unmatched → grep
-	// exits 2 EVEN THOUGH the base file matched difok=8. Must still PASS, not
-	// be misread as "not found".
-	tr = &dropinTransport{stdout: "/etc/security/pwquality.conf:difok = 8\n", exit: 2}
-	if ok, d, _ := runForTest(context.Background(), tr, api.Check{Method: "config_value", Params: base}); !ok {
-		t.Errorf("base match with exit-2 (unmatched glob) must PASS, not read as not-found; detail=%q", d)
-	}
-
-	// (d) Absent everywhere → empty stdout, exit 2 → FAIL.
-	tr = &dropinTransport{stdout: "", exit: 2}
-	if ok, d, _ := runForTest(context.Background(), tr, api.Check{Method: "config_value", Params: base}); ok {
-		t.Errorf("absent key must FAIL; detail=%q", d)
+	for _, tc := range cases {
+		t.Run("check-config-value-precedence/AC-02/"+tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeFixture(t, root, tc.files)
+			got, detail := outcome(t, &shellTransport{}, pwqParams(root, libpwqualityOrder))
+			if got != tc.want {
+				t.Errorf("got %s, want %s; detail=%q", got, tc.want, detail)
+			}
+		})
 	}
 }
+
+// TestConfigValueBaseFirst covers read_order base_first: a drop-in overrides
+// the base file.
+//
+// @spec check-config-value-precedence
+// @ac AC-03
+func TestConfigValueBaseFirst(t *testing.T) {
+	order := api.Params{"read_order": "base_first", "match": "last"}
+	cases := []struct {
+		name  string
+		files map[string]string
+		want  string
+	}{
+		{"drop-in overrides a compliant base", map[string]string{"pwquality.conf": "minlen = 14", "pwquality.conf.d/50.conf": "minlen = 8"}, "fail"},
+		{"compliant drop-in overrides the base", map[string]string{"pwquality.conf": "minlen = 8", "pwquality.conf.d/50.conf": "minlen = 14"}, "pass"},
+	}
+	for _, tc := range cases {
+		t.Run("check-config-value-precedence/AC-03/"+tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeFixture(t, root, tc.files)
+			got, detail := outcome(t, &shellTransport{}, pwqParams(root, order))
+			if got != tc.want {
+				t.Errorf("got %s, want %s; detail=%q", got, tc.want, detail)
+			}
+		})
+	}
+}
+
+// TestConfigValueDropinEntries covers which drop-in directory entries are
+// read: names ending in ".conf", hidden names included, regular files only.
+//
+// @spec check-config-value-precedence
+// @ac AC-09
+func TestConfigValueDropinEntries(t *testing.T) {
+	cases := []struct {
+		name  string
+		files map[string]string
+		want  string
+	}{
+		{"a .rpmsave file is not read", map[string]string{"pwquality.conf.d/cis.conf.rpmsave": "minlen = 14"}, "fail"},
+		{"a hidden .conf file is read, in byte order", map[string]string{"pwquality.conf.d/-a.conf": "minlen = 14", "pwquality.conf.d/.b.conf": "minlen = 8"}, "fail"},
+		{"a name with .conf twice is not read", map[string]string{"pwquality.conf.d/10.conf": "minlen = 14", "pwquality.conf.d/x.conf.conf": "minlen = 8"}, "pass"},
+		{"a subdirectory and a dangling link are skipped", map[string]string{"pwquality.conf.d/50.conf": "minlen = 14", "pwquality.conf.d/60.conf": fxDir, "pwquality.conf.d/70.conf": fxDangling}, "pass"},
+	}
+	for _, tc := range cases {
+		t.Run("check-config-value-precedence/AC-09/"+tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeFixture(t, root, tc.files)
+			got, detail := outcome(t, &shellTransport{}, pwqParams(root, libpwqualityOrder))
+			if got != tc.want {
+				t.Errorf("got %s, want %s; detail=%q", got, tc.want, detail)
+			}
+		})
+	}
+}
+
+// TestConfigValueAbsentSources covers C-03's absent case: an absent file or
+// directory is an answer, not a failed read.
+//
+// @spec check-config-value-precedence
+// @ac AC-12
+func TestConfigValueAbsentSources(t *testing.T) {
+	t.Run("check-config-value-precedence/AC-12/nothing anywhere fails", func(t *testing.T) {
+		root := t.TempDir()
+		if got, detail := outcome(t, &shellTransport{}, pwqParams(root, libpwqualityOrder)); got != "fail" {
+			t.Errorf("got %s, want fail; detail=%q", got, detail)
+		}
+	})
+	t.Run("check-config-value-precedence/AC-12/absent base beside a compliant drop-in passes", func(t *testing.T) {
+		root := t.TempDir()
+		writeFixture(t, root, map[string]string{"pwquality.conf.d/50.conf": "minlen = 14"})
+		if got, detail := outcome(t, &shellTransport{}, pwqParams(root, libpwqualityOrder)); got != "pass" {
+			t.Errorf("got %s, want pass; detail=%q", got, detail)
+		}
+	})
+	t.Run("check-config-value-precedence/AC-12/absent single file fails", func(t *testing.T) {
+		root := t.TempDir()
+		p := api.Params{"path": filepath.Join(root, "missing", "x.conf"), "key": "minlen", "expected": "14"}
+		if got, detail := outcome(t, &shellTransport{}, p); got != "fail" {
+			t.Errorf("got %s, want fail; detail=%q", got, detail)
+		}
+	})
+}
+
+// TestConfigValueDeniedSourcesReal makes each source unreadable for real. It
+// needs a non-root scan identity, since root reads every file, so it skips
+// as root and carries no acceptance annotation; TestConfigValueDeniedOutput
+// covers the same outcome under every identity.
+func TestConfigValueDeniedSourcesReal(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads every file; needs a non-root identity")
+	}
+	cases := []struct {
+		name   string
+		files  map[string]string
+		chmod  string
+		params func(root string) api.Params
+	}{
+		{"unreadable base beside a compliant drop-in", map[string]string{"pwquality.conf": "minlen = 14", "pwquality.conf.d/50.conf": "minlen = 14"}, "pwquality.conf", nil},
+		{"unreadable drop-in beside a compliant base", map[string]string{"pwquality.conf": "minlen = 14", "pwquality.conf.d/50.conf": "minlen = 8"}, "pwquality.conf.d/50.conf", nil},
+		{"unsearchable drop-in directory", map[string]string{"pwquality.conf": "minlen = 14", "pwquality.conf.d/50.conf": "minlen = 8"}, "pwquality.conf.d", nil},
+		{"single file under an unsearchable directory", map[string]string{"locked/x.conf": "minlen = 14"}, "locked", func(root string) api.Params {
+			return api.Params{"path": filepath.Join(root, "locked", "x.conf"), "key": "minlen", "expected": "14"}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeFixture(t, root, tc.files)
+			locked := filepath.Join(root, tc.chmod)
+			if err := os.Chmod(locked, 0); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+			params := pwqParams(root, libpwqualityOrder)
+			if tc.params != nil {
+				params = tc.params(root)
+			}
+			// A foreign-language shell must not matter: no error text is read.
+			t.Setenv("LANG", "de_DE.UTF-8")
+			t.Setenv("LC_ALL", "de_DE.UTF-8")
+			got, detail := outcome(t, &shellTransport{}, params)
+			if got != "error" || !strings.Contains(detail, "read denied") {
+				t.Errorf("got %s, want error (read denied); detail=%q", got, detail)
+			}
+		})
+	}
+}
+
+// TestConfigValueDeniedOutput feeds the reader's denied marker for each kind
+// of source and checks the outcome is ERROR even when another source holds a
+// compliant value.
+//
+// @spec check-config-value-precedence
+// @ac AC-10
+func TestConfigValueDeniedOutput(t *testing.T) {
+	cases := map[string]string{
+		"denied base":        "!O /d\n!F /d/50.conf\n1:minlen = 14\n!D /b\n!Z\n",
+		"denied drop-in":     "!O /d\n!D /d/50.conf\n!B /b\n1:minlen = 14\n!Z\n",
+		"denied directory":   "!D /d\n!B /b\n1:minlen = 14\n!Z\n",
+		"denied parent path": "!D /b\n!Z\n",
+	}
+	params := api.Params{"path": "/b", "dropin_dir": "/d", "key": "minlen", "expected": "14", "comparator": ">=", "read_order": "dropins_first", "match": "last"}
+	for name, out := range cases {
+		t.Run("check-config-value-precedence/AC-10/"+name, func(t *testing.T) {
+			tr := &cannedTransport{res: api.CommandResult{Stdout: out}}
+			if got, detail := outcome(t, tr, params); got != "error" {
+				t.Errorf("got %s, want error; detail=%q", got, detail)
+			}
+		})
+	}
+}
+
+// cannedTransport answers every command with one result.
+type cannedTransport struct {
+	res  api.CommandResult
+	cmds []string
+}
+
+func (c *cannedTransport) Run(_ context.Context, cmd string) (*api.CommandResult, error) {
+	c.cmds = append(c.cmds, cmd)
+	r := c.res
+	return &r, nil
+}
+func (c *cannedTransport) Put(context.Context, string, string, os.FileMode) error { return nil }
+func (c *cannedTransport) Get(context.Context, string, string) error              { return nil }
+func (c *cannedTransport) ControlChannelSensitive() bool                          { return false }
+func (c *cannedTransport) Close() error                                           { return nil }

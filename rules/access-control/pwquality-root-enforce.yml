@@ -40,9 +40,17 @@ platforms:
 implementations:
   - default: true
     check:
-      method: command
-      run: 'grep -rqsE "^\s*enforce_for_root" /etc/security/pwquality.conf /etc/security/pwquality.conf.d/ 2>/dev/null'
-      expected_exit: 0
+      # enforce_for_root is a flag: present in any file libpwquality reads
+      # (pwquality.conf.d/*.conf, then pwquality.conf), in any case.
+      method: config_value
+      path: "/etc/security/pwquality.conf"
+      dropin_dir: "/etc/security/pwquality.conf.d"
+      read_order: "dropins_first"
+      match: "last"
+      key_case: "insensitive"
+      inline_comment: "#"
+      key: "enforce_for_root"
+      expected: ""
     remediation:
       mechanism: config_append
       path: "/etc/security/pwquality.conf"

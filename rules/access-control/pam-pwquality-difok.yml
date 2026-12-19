@@ -59,7 +59,8 @@ platforms:
 implementations:
 - default: true
   check:
-    # Effective difok (base + pwquality.conf.d/ drop-ins, last wins) must be >=
+    # Effective difok (libpwquality reads pwquality.conf.d/*.conf, then
+    # pwquality.conf; last wins) must be >=
     # the threshold var: default 8 (STIG DoD); a CIS operator sets --var
     # pam_pwquality_difok=2 (CIS 5.3.3.2.1 requires only >= 2). Absent -> FAIL.
     method: config_value
@@ -68,9 +69,15 @@ implementations:
     expected: '{{ pam_pwquality_difok }}'
     comparator: '>='
     dropin_dir: /etc/security/pwquality.conf.d
+    read_order: dropins_first
+    match: last
+    key_case: insensitive
+    inline_comment: "#"
+    delimiter_alternative: whitespace
   remediation:
-    # Write to a drop-in so the value wins the last-wins read (matches CIS
-    # remediation guidance; keeps check + remediate on the same effective value).
+    # Write to a drop-in (CIS remediation guidance). libpwquality reads
+    # pwquality.conf last, so a value set there overrides this drop-in and
+    # the re-check reports it.
     mechanism: config_set_dropin
     dir: /etc/security/pwquality.conf.d
     file: 50-kensa-difok.conf
