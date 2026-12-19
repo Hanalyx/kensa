@@ -96,3 +96,79 @@ func TestConfigValueDelimiterClosedSet(t *testing.T) {
 		})
 	}
 }
+
+// TestConfigValueGuardPaths covers C-04's name guard on each reader function
+// that takes a name: kv_file (the base file), kv_dropins (the drop-in
+// directory) and kv_scan (the scanned directory). A name with a newline built
+// to forge reader output, or with another control byte, gives ERROR; a
+// directory name with a control byte does too. A name with bytes at or above
+// 0x80 is read as usual. Each error case gives a different outcome when the
+// guard is removed from that function alone.
+//
+// @spec check-config-value-precedence
+// @ac AC-17
+func TestConfigValueGuardPaths(t *testing.T) {
+	type layout struct {
+		files map[string]string // relative path -> content
+		dirs  []string          // relative paths of empty directories
+	}
+	type tc struct {
+		name   string
+		layout layout
+		params func(root string) api.Params
+		want   string
+	}
+	file := func(rel string) func(string) api.Params {
+		return func(root string) api.Params {
+			return api.Params{"path": filepath.Join(root, rel), "key": "minlen", "expected": "14", "comparator": ">="}
+		}
+	}
+	dropins := func(dir string) func(string) api.Params {
+		return func(root string) api.Params {
+			return pwqParams(root, api.Params{"dropin_dir": filepath.Join(root, dir), "read_order": "dropins_first", "match": "last"})
+		}
+	}
+	scan := func(dir string) func(string) api.Params {
+		return func(root string) api.Params {
+			return api.Params{"path": filepath.Join(root, dir), "scan_pattern": "conf", "key": "minlen", "expected": "14", "comparator": ">="}
+		}
+	}
+	cases := []tc{
+		// kv_file: the base file's own name, and its directory's name.
+		{"kv_file/newline forges a content line", layout{files: map[string]string{"a\n1:minlen = 15": ""}}, file("a\n1:minlen = 15"), "error"},
+		{"kv_file/control byte", layout{files: map[string]string{"x\x01y.conf": "minlen = 15"}}, file("x\x01y.conf"), "error"},
+		{"kv_file/directory name with a control byte", layout{files: map[string]string{"d\x01/pwquality.conf": "minlen = 15"}}, file("d\x01/pwquality.conf"), "error"},
+		{"kv_file/bytes at or above 0x80", layout{files: map[string]string{"\xff\xc3\xa9.conf": "minlen = 15"}}, file("\xff\xc3\xa9.conf"), "pass"},
+		// kv_dropins: the drop-in directory's name. The base file holds no
+		// minlen, so a forged base source with minlen 15 would pass.
+		{"kv_dropins/newline forges a base source", layout{files: map[string]string{"pwquality.conf": ""}, dirs: []string{"d\n!B fake\n1:minlen = 15"}}, dropins("d\n!B fake\n1:minlen = 15"), "error"},
+		{"kv_dropins/directory name with a control byte", layout{files: map[string]string{"pwquality.conf": "minlen = 15"}, dirs: []string{"d\x01.d"}}, dropins("d\x01.d"), "error"},
+		{"kv_dropins/bytes at or above 0x80", layout{files: map[string]string{"pwquality.conf": "", "d\xff.d/50.conf": "minlen = 15"}}, dropins("d\xff.d"), "pass"},
+		// kv_scan: the scanned directory's name.
+		{"kv_scan/newline forges a source", layout{dirs: []string{"s\n!F fake\n1:minlen = 15"}}, scan("s\n!F fake\n1:minlen = 15"), "error"},
+		{"kv_scan/directory name with a control byte", layout{dirs: []string{"s\x01"}}, scan("s\x01"), "error"},
+		{"kv_scan/bytes at or above 0x80", layout{files: map[string]string{"s\xff/x.conf": "minlen = 15"}}, scan("s\xff"), "pass"},
+	}
+	for _, c := range cases {
+		t.Run("check-config-value-precedence/AC-17/"+c.name, func(t *testing.T) {
+			root := t.TempDir()
+			for _, d := range c.layout.dirs {
+				if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for rel, content := range c.layout.files {
+				p := filepath.Join(root, rel)
+				if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(p, []byte(content+"\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got, detail := outcome(t, &shellTransport{}, c.params(root)); got != c.want {
+				t.Errorf("got %s, want %s; detail=%q", got, c.want, detail)
+			}
+		})
+	}
+}
