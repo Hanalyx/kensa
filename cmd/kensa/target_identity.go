@@ -83,8 +83,17 @@ func checkAgentChannelByMachineFor(ctx context.Context, bootstrap api.Transport,
 // leaves: no restoration ran and no agent started.
 const restoreNotStarted = "nothing was restored and the agent was not started"
 
-// openAgent starts the on-host agent over the bootstrap connection.
+// openAgent starts the on-host agent over the bootstrap connection. It is the
+// only caller of dispatcher.OpenAgent, and it supplies the binary to push:
+// the one that is running (runningBinary) unless opts names one.
 var openAgent = func(ctx context.Context, bootstrap api.Transport, host string, opts dispatcher.Options) (engine.AgentClient, func(), error) {
+	if opts.LocalBinary == "" {
+		bin, err := runningBinary()
+		if err != nil {
+			return nil, nil, err
+		}
+		opts.LocalBinary = bin
+	}
 	c, cleanup, err := dispatcher.OpenAgent(ctx, bootstrap, host, opts)
 	if err != nil {
 		return nil, nil, err
