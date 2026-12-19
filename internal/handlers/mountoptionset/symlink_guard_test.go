@@ -2,7 +2,6 @@ package mountoptionset_test
 
 import (
 	"context"
-	"github.com/Hanalyx/kensa/internal/targetenv"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +10,7 @@ import (
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/agent/transport/local"
 	"github.com/Hanalyx/kensa/internal/handlers/mountoptionset"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 )
 
 // rooted runs every command under a real sh with every occurrence of a fixed system path rewritten

@@ -2,7 +2,6 @@ package deadman
 
 import (
 	"context"
-	"github.com/Hanalyx/kensa/internal/targetenv"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,6 +20,7 @@ import (
 	_ "github.com/Hanalyx/kensa/internal/handlers/kernelmoduledisable"
 	_ "github.com/Hanalyx/kensa/internal/handlers/pammodulearg"
 	_ "github.com/Hanalyx/kensa/internal/handlers/sysctlset"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 )
 
 // runAgent arms the real agent deadman with the rollback commands recorded

@@ -3,12 +3,13 @@ package ssh
 import (
 	"context"
 	"errors"
-	"github.com/Hanalyx/kensa/internal/targetenv"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Hanalyx/kensa/internal/targetenv"
 )
 
 // A Run whose ssh the caller's deadline ends is a lost connection, as any

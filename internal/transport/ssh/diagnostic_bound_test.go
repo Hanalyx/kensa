@@ -3,7 +3,6 @@ package ssh
 import (
 	"context"
 	"fmt"
-	"github.com/Hanalyx/kensa/internal/targetenv"
 	"io"
 	"os"
 	"path/filepath"
@@ -11,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Hanalyx/kensa/internal/targetenv"
 )
 
 // The master PID is diagnostic data and can itself contain either numeric

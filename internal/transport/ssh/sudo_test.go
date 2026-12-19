@@ -6,12 +6,12 @@ package ssh
 
 import (
 	"context"
-	"github.com/Hanalyx/kensa/internal/targetenv"
 	"os"
 	"strings"
 	"testing"
 
 	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 )
 
 // cleanHead starts every command the transport sends; see

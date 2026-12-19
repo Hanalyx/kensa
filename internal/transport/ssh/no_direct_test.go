@@ -3,7 +3,6 @@ package ssh
 import (
 	"context"
 	"errors"
-	"github.com/Hanalyx/kensa/internal/targetenv"
 	"net"
 	"os"
 	"os/exec"
@@ -13,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Hanalyx/kensa/internal/targetenv"
 	"github.com/Hanalyx/kensa/internal/transport/sshmux"
 )
 

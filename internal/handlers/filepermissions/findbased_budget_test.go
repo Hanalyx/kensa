@@ -3,7 +3,6 @@ package filepermissions_test
 import (
 	"context"
 	"fmt"
-	"github.com/Hanalyx/kensa/internal/targetenv"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +12,7 @@ import (
 	"github.com/Hanalyx/kensa/internal/agent/transport/local"
 	"github.com/Hanalyx/kensa/internal/engine"
 	"github.com/Hanalyx/kensa/internal/handlers/filepermissions"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 	"github.com/Hanalyx/kensa/internal/transport/ssh"
 )
 

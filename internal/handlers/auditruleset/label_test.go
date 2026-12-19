@@ -3,7 +3,6 @@ package auditruleset_test
 import (
 	"context"
 	"errors"
-	"github.com/Hanalyx/kensa/internal/targetenv"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +13,7 @@ import (
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/agent/transport/local"
 	"github.com/Hanalyx/kensa/internal/handlers/auditruleset"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 )
 
 // uutilsLabel is what uutils coreutils' stat -c %C prints, with exit 0, on

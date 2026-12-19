@@ -10,7 +10,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"github.com/Hanalyx/kensa/internal/targetenv"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -20,6 +19,7 @@ import (
 	"testing"
 
 	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 )
 
 // DB selects how the package database answers.

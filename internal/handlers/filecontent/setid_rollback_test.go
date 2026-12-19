@@ -2,7 +2,6 @@ package filecontent_test
 
 import (
 	"context"
-	"github.com/Hanalyx/kensa/internal/targetenv"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -11,6 +10,7 @@ import (
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/agent/transport/local"
 	"github.com/Hanalyx/kensa/internal/handlers/filecontent"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 )
 
 // Rollback sets the owner before the mode (2755 and 4755): chown clears setuid,

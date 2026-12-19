@@ -2,7 +2,6 @@ package dconfset_test
 
 import (
 	"context"
-	"github.com/Hanalyx/kensa/internal/targetenv"
 	"os"
 	"path/filepath"
 	"testing"
@@ -10,6 +9,7 @@ import (
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/agent/transport/local"
 	"github.com/Hanalyx/kensa/internal/handlers/dconfset"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 )
 
 // A link at the snippet is refused before the profile is created: the profile

@@ -2,7 +2,6 @@ package engine_test
 
 import (
 	"context"
-	"github.com/Hanalyx/kensa/internal/targetenv"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +12,7 @@ import (
 	"github.com/Hanalyx/kensa/internal/handler"
 	"github.com/Hanalyx/kensa/internal/handlers/configappend"
 	"github.com/Hanalyx/kensa/internal/handlers/filecontent"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 	"github.com/Hanalyx/kensa/internal/transport/ssh"
 	"github.com/Hanalyx/kensa/internal/transport/sshtest"
 )

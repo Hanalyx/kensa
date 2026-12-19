@@ -3,7 +3,6 @@ package filepermissions_test
 import (
 	"context"
 	"errors"
-	"github.com/Hanalyx/kensa/internal/targetenv"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -13,6 +12,7 @@ import (
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/agent/transport/local"
 	"github.com/Hanalyx/kensa/internal/handlers/filepermissions"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 )
 
 // file_permissions runs chown and chmod through the shell in agent mode and

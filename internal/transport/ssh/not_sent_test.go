@@ -3,13 +3,13 @@ package ssh
 import (
 	"context"
 	"fmt"
-	"github.com/Hanalyx/kensa/internal/targetenv"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/Hanalyx/kensa/internal/completion"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 )
 
 // A call refused because the transport is closed starts no ssh or scp

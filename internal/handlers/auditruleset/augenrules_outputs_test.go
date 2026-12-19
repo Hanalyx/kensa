@@ -3,7 +3,6 @@ package auditruleset_test
 import (
 	"context"
 	"fmt"
-	"github.com/Hanalyx/kensa/internal/targetenv"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +14,7 @@ import (
 	"github.com/Hanalyx/kensa/internal/agent/transport/local"
 	"github.com/Hanalyx/kensa/internal/engine"
 	"github.com/Hanalyx/kensa/internal/handlers/auditruleset"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 )
 
 // auditRooted runs every command under a real sh, through the shell path (it

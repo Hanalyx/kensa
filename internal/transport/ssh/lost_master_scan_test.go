@@ -3,7 +3,6 @@ package ssh
 import (
 	"context"
 	"errors"
-	"github.com/Hanalyx/kensa/internal/targetenv"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +14,7 @@ import (
 	"github.com/Hanalyx/kensa/internal/check"
 	"github.com/Hanalyx/kensa/internal/progress"
 	"github.com/Hanalyx/kensa/internal/scan"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 )
 
 type progressFunc func(progress.Update)

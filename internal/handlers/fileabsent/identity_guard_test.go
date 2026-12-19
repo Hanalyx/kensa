@@ -3,7 +3,6 @@ package fileabsent_test
 import (
 	"context"
 	"errors"
-	"github.com/Hanalyx/kensa/internal/targetenv"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +11,7 @@ import (
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/agent/transport/local"
 	"github.com/Hanalyx/kensa/internal/handlers/fileabsent"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 )
 
 // shellOnly hides the local transport's fsatomic methods, so the handler takes

@@ -2,12 +2,13 @@ package ssh
 
 import (
 	"context"
-	"github.com/Hanalyx/kensa/internal/targetenv"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Hanalyx/kensa/internal/targetenv"
 )
 
 // Only a Connect that reaches the start of its master reclaims. A Connect

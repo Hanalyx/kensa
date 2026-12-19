@@ -2,13 +2,14 @@ package ssh
 
 import (
 	"context"
-	"github.com/Hanalyx/kensa/internal/targetenv"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Hanalyx/kensa/internal/targetenv"
 )
 
 // Close ends this Connect's master even when the control socket is gone and

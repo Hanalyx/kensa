@@ -3,12 +3,13 @@ package ssh
 import (
 	"context"
 	"errors"
-	"github.com/Hanalyx/kensa/internal/targetenv"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Hanalyx/kensa/internal/targetenv"
 )
 
 // An ssh -O check that its deadline cuts off is not an answer that no

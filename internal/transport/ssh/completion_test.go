@@ -3,13 +3,13 @@ package ssh
 import (
 	"context"
 	"errors"
-	"github.com/Hanalyx/kensa/internal/targetenv"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/Hanalyx/kensa/internal/completion"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 )
 
 // @spec engine-transaction

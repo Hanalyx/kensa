@@ -2,7 +2,6 @@ package mountoptionset
 
 import (
 	"context"
-	"github.com/Hanalyx/kensa/internal/targetenv"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -12,6 +11,7 @@ import (
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/agent/kernelio"
 	"github.com/Hanalyx/kensa/internal/agent/transport/local"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 )
 
 // modeRecorder records the mode each AtomicReplace was asked for.
