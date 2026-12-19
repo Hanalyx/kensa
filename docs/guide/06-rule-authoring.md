@@ -435,10 +435,12 @@ make check-fixtures OS=el9
 make check-fixtures OS=ubuntu-24.04 CASE='^denied$'
 ```
 
-The run exits 0 when every outcome matches. It exits 1 on a mismatch or a
-failed step, and 3 when an image could not be built. CI runs every OS in the
-required Check fixtures job. The job also runs the `config_value` reader tests
-inside each image, as root and as uid 65534.
+`make check-fixtures` exits 0 when every outcome matches and non-zero
+otherwise. Its output says which kind of failure it was: a mismatch or failed
+step, a data error, or `infrastructure: install failed` when an image could not
+be built. CI runs every OS in the Check fixtures job on every pull request. The
+job summary shows pass or fail for each case. The job also runs the
+`config_value` reader tests inside each image, as root and as uid 65534.
 
 The images are pinned, but the packages installed into them are not. The job
 installs them once per image, lists their versions in the run summary, and

@@ -171,6 +171,11 @@ func TestMatcher(t *testing.T) {
 		if o, err := parseOutcomes([]byte(`{"Outcomes":[{"RuleID":"a","Status":"pass"}]}`)); err != nil || len(o) != 1 {
 			t.Errorf("parseOutcomes on a valid result: %v %v", o, err)
 		}
+		sum := Summary(&Runner{OS: OSImage{ID: "el9"}, CaseResults: []CaseResult{{ID: "c1", OK: true}, {ID: "c2"}},
+			Rows: []Row{{Case: "c2", Rule: "r", Want: "PASS", Got: "FAIL", Detail: "host detail"}}})
+		if !strings.Contains(sum, "| c1 | pass |") || !strings.Contains(sum, "| c2 | FAIL |") || strings.Contains(sum, "host detail") || strings.Contains(sum, "| r |") {
+			t.Errorf("the summary must hold only pass or fail per case:\n%s", sum)
+		}
 		ok := &Runner{Rows: []Row{{Want: "PASS", Got: "PASS"}}}
 		if !ok.Passed() {
 			t.Error("a run with every cell matching did not pass")
@@ -187,8 +192,50 @@ func TestMatcher(t *testing.T) {
 	})
 }
 
+// uncovered returns the OS ids that lack a root case or a discriminating
+// non-root ERROR: kfx must see ERROR on a rule that some case on the same OS
+// expects to be PASS or FAIL.
+func uncovered(d *Data) []string {
+	var bad []string
+	for _, o := range d.Images.OS {
+		verdict := map[string]bool{}
+		for _, c := range d.Cases {
+			if !c.AppliesTo(o) {
+				continue
+			}
+			for _, rules := range c.Expect {
+				for id, w := range rules {
+					if s, _ := w.Resolve(o); s == "PASS" || s == "FAIL" {
+						verdict[id] = true
+					}
+				}
+			}
+		}
+		root, denied := false, false
+		for _, c := range d.Cases {
+			if !c.AppliesTo(o) {
+				continue
+			}
+			if _, ok := c.Expect[userRoot]; ok {
+				root = true
+			}
+			for id, w := range c.Expect[userKfx] {
+				if s, _ := w.Resolve(o); s == "ERROR" && verdict[id] {
+					denied = true
+				}
+			}
+		}
+		if !root || !denied {
+			bad = append(bad, o.ID)
+		}
+	}
+	return bad
+}
+
 // Every OS has a case scanned as root and a case scanned as the non-root
-// user in which a denied read must report ERROR, and the reader tests run
+// user in which a denied read must report ERROR. A non-root ERROR counts only
+// for a rule that some case on that OS expects to be PASS or FAIL, so a rule
+// that is ERROR everywhere cannot satisfy it. The reader tests run
 // as root and as a non-root uid that must not skip the real denied-read test.
 //
 // @spec system-check-fixtures
@@ -196,25 +243,19 @@ func TestMatcher(t *testing.T) {
 func TestEveryOSCoversRootAndDeniedNonRoot(t *testing.T) {
 	t.Run("system-check-fixtures/AC-03", func(t *testing.T) {
 		d := loadShipped(t)
-		for _, o := range d.Images.OS {
-			root, denied := 0, 0
-			for _, c := range d.Cases {
-				if !c.AppliesTo(o) {
-					continue
-				}
-				if _, ok := c.Expect[userRoot]; ok {
-					root++
-				}
-				for _, w := range c.Expect[userKfx] {
-					if s, _ := w.Resolve(o); s == "ERROR" {
-						denied++
-						break
-					}
-				}
+		if bad := uncovered(d); len(bad) > 0 {
+			t.Errorf("no root case or no discriminating non-root ERROR on: %v", bad)
+		}
+		// The check must be able to fail: without the denied-read cases,
+		// the shipped data no longer covers every OS.
+		cut := &Data{Images: d.Images}
+		for _, c := range d.Cases {
+			if c.file != "denied-reads.yaml" {
+				cut.Cases = append(cut.Cases, c)
 			}
-			if root == 0 || denied == 0 {
-				t.Errorf("%s: %d root cases and %d non-root cases expecting ERROR; want at least one of each", o.ID, root, denied)
-			}
+		}
+		if len(uncovered(cut)) == 0 {
+			t.Error("coverage holds with the denied-read cases removed; the check cannot fail")
 		}
 		if readerNonRootTest != "TestConfigValueDeniedSourcesReal" || readerPattern != "ConfigValue|CheckConfigValue" {
 			t.Error("the reader-test selection changed; update the spec")
@@ -279,7 +320,7 @@ func TestWorkflowRunsTheFixtures(t *testing.T) {
 			if m, ok := e.(map[string]any); ok {
 				for _, k := range []string{"paths", "paths-ignore"} {
 					if _, has := m[k]; has {
-						t.Errorf("%s has a %s filter; a required check must always run", ev, k)
+						t.Errorf("%s has a %s filter; the check must run on every change", ev, k)
 					}
 				}
 			}

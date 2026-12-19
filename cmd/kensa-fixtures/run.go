@@ -52,6 +52,8 @@ type Runner struct {
 	Rows       []Row
 	Failures   []string
 	ReaderRuns []string
+	// CaseResults holds each case's id and whether it passed, in run order.
+	CaseResults []CaseResult
 }
 
 // docker runs one docker command with a timeout and returns its stdout.
@@ -206,6 +208,14 @@ const waitSSH = `for i in $(seq %d); do ssh -q -o BatchMode=yes -o StrictHostKey
 
 // RunCase runs one case on a fresh target.
 func (r *Runner) RunCase(ctx context.Context, idx int, c *Case) {
+	fails, rows := len(r.Failures), len(r.Rows)
+	defer func() {
+		ok := len(r.Failures) == fails && len(r.Rows) > rows
+		for _, row := range r.Rows[rows:] {
+			ok = ok && row.OK()
+		}
+		r.CaseResults = append(r.CaseResults, CaseResult{ID: c.ID, OK: ok})
+	}()
 	target := fmt.Sprintf("kensa-fx-%s-%d", r.runID, idx)
 	defer func() { _, _ = r.docker(context.Background(), time.Minute, nil, "rm", "-f", target) }()
 	if _, err := r.docker(ctx, time.Minute, nil, "run", "-d", "--rm", "--network", "none", "--label", r.label, "--name", target, r.targetTag); err != nil {
@@ -242,6 +252,12 @@ func (r *Runner) RunCase(ctx context.Context, idx int, c *Case) {
 		}
 		r.Rows = append(r.Rows, compare(c.ID, u, want, got)...)
 	}
+}
+
+// CaseResult is one case's pass or fail.
+type CaseResult struct {
+	ID string
+	OK bool
 }
 
 var readerFail = regexp.MustCompile(`(?m)^\s*--- FAIL`)

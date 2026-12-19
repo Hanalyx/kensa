@@ -100,7 +100,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if err := r.Prepare(ctx); err != nil {
 		if errors.Is(err, errInfra) {
 			fmt.Fprintf(stdout, "infrastructure: install failed on %s; no verdict was compared\n%v\n", o.ID, err)
-			writeSummary(fmt.Sprintf("### Check fixtures: %s\n\n**infrastructure: install failed.** No verdict was compared.\n\n```\n%v\n```\n", o.ID, err))
+			writeSummary(fmt.Sprintf("### Check fixtures: %s: infrastructure: install failed\n\nNo verdict was compared; the job log has the error.\n", o.ID))
 			return 3
 		}
 		fmt.Fprintln(stderr, err)
@@ -119,7 +119,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	report := Report(r, time.Since(start))
 	fmt.Fprint(stdout, report)
-	writeSummary(report)
+	writeSummary(Summary(r))
 	if !r.Passed() {
 		return 1
 	}
@@ -163,6 +163,37 @@ func cell(s string) string {
 
 // Report renders the run as Markdown: the result, the installed package
 // versions, every mismatch and failure, and the per-identity counts.
+// Summary renders the job summary: pass or fail for each case and for the
+// reader tests, nothing more. Details stay in the job log.
+func Summary(r *Runner) string {
+	var b strings.Builder
+	verdict := "PASS"
+	if !r.Passed() {
+		verdict = "FAIL"
+	}
+	fmt.Fprintf(&b, "### Check fixtures: %s: %s\n\n| case | result |\n|---|---|\n", r.OS.ID, verdict)
+	for _, c := range r.CaseResults {
+		res := "pass"
+		if !c.OK {
+			res = "FAIL"
+		}
+		fmt.Fprintf(&b, "| %s | %s |\n", c.ID, res)
+	}
+	if r.Readers {
+		res := "pass"
+		for _, f := range r.Failures {
+			if strings.HasPrefix(f, "reader tests") {
+				res = "FAIL"
+			}
+		}
+		fmt.Fprintf(&b, "| reader tests | %s |\n", res)
+	}
+	b.WriteString("\n")
+	return b.String()
+}
+
+// Report renders the job log: the result, every mismatch and failed step, and
+// the installed package versions.
 func Report(r *Runner, took time.Duration) string {
 	var b strings.Builder
 	verdict := "PASS"

@@ -712,7 +712,7 @@ jobs:
         run: make check-fixtures OS=${{ matrix.os }}
 
   check-fixtures-gate:
-    # The one required check for the fixtures. It always runs, so a failed,
+    # The one stable check name for the fixtures. It always runs, so a failed,
     # cancelled or skipped leg fails it rather than leaving it pending.
     name: Check fixtures
     runs-on: ubuntu-latest

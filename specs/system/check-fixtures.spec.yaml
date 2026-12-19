@@ -20,7 +20,7 @@ spec:
         summary: |
             One in-repository entry point runs the check fixtures, kept as
             data, in containers on every supported OS. It scans as root and
-            as a non-root user, and a required CI check fails on any outcome
+            as a non-root user, and a CI check fails on any outcome
             that differs from the expected one.
         scope:
             includes:
@@ -85,7 +85,9 @@ spec:
         - id: C-05
           description: |
               Every supported OS MUST have at least one case scanned as root,
-              and at least one case where a non-root scan must report ERROR.
+              and at least one case where a non-root scan must report ERROR
+              for a rule that another case on that OS expects to be PASS or
+              FAIL.
               The config_value reader tests MUST run inside each image as
               root and as uid 65534. The non-root run MUST pass the real
               denied-read test, not skip it.
@@ -124,7 +126,8 @@ spec:
               The matcher marks a cell as a mismatch when its status differs,
               when a rule has no outcome or more than one, and when an
               outcome names an unexpected rule. Statuses compare without
-              regard to case. A result with no Outcomes is refused. A run
+              regard to case. The job summary holds only pass or fail for
+              each case. A result with no Outcomes is refused. A run
               with a mismatch, a failed step, or no compared outcome does not
               pass.
           inputs:
@@ -137,7 +140,9 @@ spec:
         - id: AC-03
           description: |
               Every OS in images.yaml has a case scanned as root and a case
-              where kfx must see ERROR. The runner runs each setup with
+              where kfx must see ERROR on a rule that some case on that OS
+              expects to be PASS or FAIL, and without the denied-read cases
+              this no longer holds. The runner runs each setup with
               sh -e, starts targets with no network, scans as each identity,
               and runs the reader tests as uid 0 and 65534. The non-root run
               requires TestConfigValueDeniedSourcesReal to pass.

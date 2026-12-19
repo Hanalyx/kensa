@@ -19,7 +19,10 @@ cases:
     setup: |
       sed -i '/^[[:space:]]*deny\b/Id' /etc/security/faillock.conf
       echo 'DENY = 3' >> /etc/security/faillock.conf
-      command -v authselect >/dev/null && { authselect select local with-faillock --force || authselect select minimal with-faillock --force; } >/dev/null 2>&1; true
+      if command -v authselect >/dev/null; then
+        { authselect select local with-faillock --force || authselect select minimal with-faillock --force; } >/dev/null 2>&1
+        authselect current | grep -q with-faillock
+      fi
     expect:
       root: {pam-faillock-deny: FAIL}
   - id: pam-faillock-audit-commented
