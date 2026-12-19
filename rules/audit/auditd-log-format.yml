@@ -39,6 +39,7 @@ implementations:
     check:
       method: config_value
       path: "/etc/audit/auditd.conf"
+      line_rules: "auditd"
       key: "log_format"
       expected: "ENRICHED"
       match: "last"

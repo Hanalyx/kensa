@@ -41,6 +41,7 @@ implementations:
     check:
       method: config_value
       path: "/etc/dnf/dnf.conf"
+      line_rules: "ini"
       key: "gpgcheck"
       expected: "1"
       section: "main"

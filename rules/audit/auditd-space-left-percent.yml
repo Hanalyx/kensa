@@ -38,6 +38,7 @@ implementations:
     check:
       method: config_value
       path: "/etc/audit/auditd.conf"
+      line_rules: "auditd"
       key: "space_left"
       expected: "25%"
       match: "last"

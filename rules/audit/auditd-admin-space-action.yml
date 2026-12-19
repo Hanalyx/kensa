@@ -33,6 +33,7 @@ implementations:
     check:
       method: config_value
       path: "/etc/audit/auditd.conf"
+      line_rules: "auditd"
       key: "admin_space_left_action"
       expected: "single"
       match: "last"

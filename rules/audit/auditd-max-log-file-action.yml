@@ -42,6 +42,7 @@ implementations:
     check:
       method: config_value
       path: "/etc/audit/auditd.conf"
+      line_rules: "auditd"
       key: "max_log_file_action"
       expected: "keep_logs"
       match: "last"

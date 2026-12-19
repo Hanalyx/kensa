@@ -36,6 +36,7 @@ implementations:
     check:
       method: config_value
       path: "/etc/dnf/dnf.conf"
+      line_rules: "ini"
       key: "localpkg_gpgcheck"
       expected: "1"
       section: "main"

@@ -36,6 +36,7 @@ implementations:
     check:
       method: config_value
       path: "/etc/dnf/dnf.conf"
+      line_rules: "ini"
       key: "clean_requirements_on_remove"
       expected: "True"
       section: "main"

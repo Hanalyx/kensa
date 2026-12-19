@@ -1,6 +1,6 @@
 spec:
     id: check-config-value-precedence
-    version: 0.1.0
+    version: 0.2.0
     status: draft
     tier: 1
 
@@ -94,7 +94,11 @@ spec:
               - dropin_suffix: ".conf" or ".defs". It says which names in
                 the drop-in directory are read. Default: ".conf". It is not
                 allowed without dropin_dir.
-              A value outside these sets, read_order or dropin_suffix
+              - line_rules: auditd or ini. It names a program's line-level
+                reading. auditd (C-07) requires match last on one file. ini
+                (C-09) requires section.
+              A value outside these sets, line_rules auditd without match
+              last or with drop-ins, line_rules ini without section, read_order or dropin_suffix
               without dropin_dir, match all without canonical_delimiter or
               without expected, canonical_delimiter without match all,
               dropin_dir without read_order or match, scan_pattern
@@ -121,10 +125,15 @@ spec:
               not itself a link, and its nearest existing ancestor is a
               directory the shell can search. Otherwise the target may exist
               out of the scan's reach while the program, running as root,
-              reads it, so the read is denied (ERROR). The reader turns
-              globbing back on and turns off bash's failglob before it
-              lists a directory, so a login shell's startup file can't make
-              it skip drop-ins. Any other entry that is not
+              reads it, so the read is denied (ERROR). With ".defs" a
+              dangling link is a failed read (ERROR) for any uid: EL10's
+              libeconf then reads no login.defs file at all, so shadow uses
+              its defaults (measured with useradd on EL10, shadow 4.15).
+              Before it lists a directory, the reader turns globbing back
+              on, unsets GLOBIGNORE and, under bash, turns off failglob,
+              nocasematch, nullglob, dotglob and nocaseglob, so a login
+              shell's startup file can't make it skip a drop-in or read one
+              the program skips. Any other entry that is not
               a regular file (a FIFO, a socket, a device, or a link to one)
               gives ERROR: libpwquality opens it, and blocks on a FIFO,
               while the check can't read it as a file. The check reads the drop-in files and
@@ -229,6 +238,13 @@ spec:
               makes auditd stop parsing; the check can't parse such a line
               and fails. Confirmed by starting auditd -f on EL8, EL9, EL10,
               Ubuntu 22.04, Ubuntu 24.04 and Ubuntu 26.04.
+              The rules also declare line_rules auditd. auditd's get_line
+              skips a final line with no newline (audit 3.1.2, 3.1.5 and
+              4.2.1), so the check drops a key line that is the file's
+              unterminated last line. Audit 3 also skips a line of 159
+              bytes or more and does not read its remainder, while audit
+              4.2.1 reads such a line, so a key line of 159 bytes or more
+              gives FAIL. Measured with auditd -f on EL8, EL9 and EL10.
           type: business
           enforcement: error
           evidence_required: true
@@ -245,7 +261,9 @@ spec:
               too. A colon after the key does not separate it, so pam_faillock
               ignores "deny: 3". Confirmed through the pam_faillock module on
               EL8, EL9, EL10, Ubuntu 22.04, Ubuntu 24.04 and Ubuntu 26.04. Module arguments that override
-              the file are not in this spec.
+              the file are not in this spec. pam_faillock never locks with
+              deny = 0, so a rule that bounds deny from above also requires
+              it to be at least 1.
           type: business
           enforcement: error
           evidence_required: true
@@ -262,6 +280,13 @@ spec:
               vertical tab or form feed around "="; the check can't parse
               it and fails. Confirmed through the dnf Python API on EL8, EL9
               and EL10.
+              The rules also declare line_rules ini: an indented line in
+              [main] gives ERROR. libdnf appends an indented line to the
+              line before it, so "gpgcheck=0" followed by "  gpgcheck=1"
+              reads as the invalid boolean "0\ngpgcheck=1" and dnf uses the
+              default, False, and still runs. An indented line after a blank
+              line or right after the header makes dnf refuse the file.
+              Measured with dnf 4.7, 4.14 and 4.20 on EL8, EL9 and EL10.
           type: business
           enforcement: error
           evidence_required: true
@@ -303,7 +328,9 @@ spec:
               stripped, and canonical_delimiter " ". It fails on a
               non-compliant line that some reader on some system might take.
               It passes only when the base file holds a compliant line that
-              every reader takes ("KEY value" in exact case, no "#").
+              every reader takes ("KEY value" in exact case, no "#"), the
+              last such line is usable by classic shadow, no line holds one
+              word, and no .defs drop-in is a dangling link (C-02, C-12).
               A known false FAIL follows, and it is fail-closed: a host whose
               only compliant line is in a .defs drop-in (an EL10 drop-in-only
               setup), or is not canonical ("umask 077", "UMASK=077",
@@ -328,12 +355,26 @@ spec:
                  the expected value, or can't be parsed, gives FAIL. Lines
                  are matched with the declared key_case, delimiter,
                  delimiter_alternative and inline_comment.
-              3. No canonical line in the base file whose value meets the
+              3. Any line of one word, in any source, gives FAIL. EL10's
+                 libeconf appends it to the line before, so
+                 "PASS_MAX_DAYS 60" followed by "JUNKKEY" or by a bare
+                 "PASS_MAX_DAYS" reads as "60\nJUNKKEY", which shadow can't
+                 parse, and its default applies (measured on EL10).
+              4. The last line in the base file that classic shadow takes,
+                 the key in exact case followed by spaces or tabs and a
+                 value, gives FAIL unless its whole value, trailing blanks
+                 removed, meets the expected value. Shadow keeps a "#" or a
+                 leading "=" as part of the value, can't parse it, and uses
+                 its default: "PASS_MAX_DAYS 60" followed by
+                 "PASS_MAX_DAYS 60 # STIG" or "PASS_MAX_DAYS = 60" leaves
+                 no maximum (measured with useradd on EL8, EL9, Ubuntu
+                 22.04, 24.04 and 26.04).
+              5. No canonical line in the base file whose value meets the
                  expected value gives FAIL. A canonical line has the key in
                  exact case, canonical_delimiter as its only separator, and
                  no "#" anywhere. A drop-in line is never canonical. No
                  matching line at all also ends here.
-              4. Otherwise PASS.
+              6. Otherwise PASS.
           type: security
           enforcement: error
           evidence_required: true
@@ -367,6 +408,9 @@ spec:
                   - {key: "minlen\nretry"}
                   - {key: "min\tlen"}
                   - {base_nonregular: ignore}
+                  - {line_rules: sshd}
+                  - {line_rules: auditd}
+                  - {line_rules: ini, match: last}
           expected_output:
               validator: one error per definition
               status: error
@@ -671,7 +715,7 @@ spec:
           inputs:
               corpus: every rule under rules/
           expected_output:
-              auditd_conf_checks_with_declared_precedence: every config_value check whose path is /etc/audit/auditd.conf
+              auditd_conf_checks_with_declared_precedence: every config_value check whose path is /etc/audit/auditd.conf, with line_rules auditd
               minimum_checks: 11
 
         - id: AC-20
@@ -700,7 +744,7 @@ spec:
           inputs:
               corpus: every rule under rules/
           expected_output:
-              dnf_conf_checks_with_declared_precedence: every config_value check whose path is /etc/dnf/dnf.conf
+              dnf_conf_checks_with_declared_precedence: every config_value check whose path is /etc/dnf/dnf.conf, with line_rules ini
               minimum_checks: 4
 
         - id: AC-22
@@ -732,24 +776,29 @@ spec:
               cases:
                   - {rule: 1, base: "UMASK 077", dropins: {50.defs: unreadable}}
                   - {rule: 1, base: "UMASK 022", dropins: {50.defs: unreadable}}
+                  - {rule: 1, base: "UMASK 077", dropins: {50.defs: a dangling link}}
                   - {rule: 2, base: "UMASK 077\nUMASK 022"}
                   - {rule: 2, base: "UMASK 022\nUMASK 077"}
                   - {rule: 2, base: "UMASK 077\numask 022"}
                   - {rule: 2, base: "UMASK 077\nUMASK=022"}
                   - {rule: 2, base: "UMASK 077\nUMASK 022 # x"}
                   - {rule: 2, base: "UMASK 077", dropins: {50.defs: "UMASK 022"}}
-                  - {rule: 2, base: "UMASK 077\nUMASK"}
-                  - {rule: 3, base: "umask 077"}
+                  - {rule: 3, base: "UMASK 077\nJUNKKEY"}
+                  - {rule: 3, base: "UMASK 077\nUMASK"}
+                  - {rule: 3, base: "UMASK 077", dropins: {50.defs: "UMASK 077\nJUNKKEY"}}
                   - {rule: 3, base: "UMASK=077"}
-                  - {rule: 3, base: "UMASK 077 # x"}
-                  - {rule: 3, base: "", dropins: {50.defs: "UMASK 077"}}
-                  - {rule: 3, base: "# UMASK 077"}
-                  - {rule: 3, base: absent}
-                  - {rule: 4, base: "UMASK 077"}
-                  - {rule: 4, base: "  UMASK\t077  "}
-                  - {rule: 4, base: "umask 077\nUMASK 077", dropins: {50.defs: "UMASK=077"}}
+                  - {rule: 4, base: "UMASK 077\nUMASK 077 # STIG"}
+                  - {rule: 4, base: "UMASK 077\nUMASK = 077"}
+                  - {rule: 4, base: "UMASK 077 # x"}
+                  - {rule: 5, base: "umask 077"}
+                  - {rule: 5, base: "", dropins: {50.defs: "UMASK 077"}}
+                  - {rule: 5, base: "# UMASK 077"}
+                  - {rule: 5, base: absent}
+                  - {rule: 6, base: "UMASK 077"}
+                  - {rule: 6, base: "  UMASK\t077  "}
+                  - {rule: 6, base: "umask 077\nUMASK 077", dropins: {50.defs: "UMASK = 077 # x"}}
           expected_output:
-              by_rule: {1: error, 2: fail, 3: fail, 4: pass}
+              by_rule: {1: error, 2: fail, 3: fail, 4: fail, 5: fail, 6: pass}
               decided_by: each case gives its rule's outcome with that rule's reason
 
         - id: AC-24
@@ -829,8 +878,12 @@ spec:
         - id: AC-28
           description: |
               The reader gives the same result when the shell that runs it
-              has globbing turned off or bash's failglob turned on. Before
-              the reset, either skipped the drop-in directory silently.
+              has globbing turned off or bash's failglob turned on, and
+              when GLOBIGNORE names the drop-ins or nocasematch, nocaseglob,
+              dotglob and nullglob are on. Before the reset, the first two
+              skipped the drop-in directory silently, GLOBIGNORE hid a weak
+              drop-in, and nocasematch read "50.DEFS", which libeconf does
+              not read.
           references_constraints: [C-02]
           priority: high
           inputs:
@@ -839,8 +892,84 @@ spec:
                   - {read_order: base_first, match: last, base: "minlen = 14", dropins: {50.conf: "minlen = 8"}}
                   - {read_order: dropins_first, match: last, base: "", dropins: {.b.conf: "minlen = 8"}}
                   - {read_order: dropins_first, match: last, base: "", dropins: {50.conf: "minlen = 14"}}
+              login_defs_cases:
+                  - {shell: "bash with GLOBIGNORE=<dropin_dir>/*.defs", base: "UMASK 077", dropins: {50.defs: "UMASK 022"}}
+                  - {shell: "bash with shopt -s nocasematch nocaseglob dotglob nullglob", base: "UMASK 077", dropins: {50.DEFS: "UMASK 022"}}
           expected_output:
               statuses_in_order: [fail, fail, pass]
-              note: The same for each shell.
+              login_defs_statuses_in_order: [fail, pass]
+
+        - id: AC-29
+          description: |
+              With line_rules auditd, a key line that is the file's last
+              line and has no newline is not read, and a key line of 159
+              bytes or more gives FAIL. Without line_rules the
+              unterminated line is read.
+          references_constraints: [C-01, C-07]
+          priority: critical
+          inputs:
+              check: {key: disk_full_action, expected: HALT, match: last, key_case: insensitive, delimiter_alternative: none, line_rules: auditd}
+              cases:
+                  - {file: "disk_full_action = IGNORE\ndisk_full_action = HALT\n"}
+                  - {file: "disk_full_action = IGNORE\ndisk_full_action = HALT"}
+                  - {file: "disk_full_action = HALT"}
+                  - {file: "disk_full_action = HALT\nflush = INCREMENTAL"}
+                  - {file: "disk_full_action = IGNORE, then HALT padded to 158 bytes"}
+                  - {file: "disk_full_action = IGNORE, then HALT padded to 159 bytes"}
+                  - {file: "HALT padded to 200 bytes, then disk_full_action = HALT"}
+                  - {file: "disk_full_action = IGNORE\ndisk_full_action = HALT", line_rules: unset}
+          expected_output:
+              statuses_in_order: [pass, fail, fail, pass, pass, fail, fail, pass]
+
+        - id: AC-30
+          description: |
+              With line_rules ini, an indented line in the declared section
+              gives ERROR, whatever it holds. An indented line in another
+              section does not.
+          references_constraints: [C-01, C-09]
+          priority: critical
+          inputs:
+              check: {key: gpgcheck, expected: "1", section: main, match: last, key_case: sensitive, delimiter_alternative: none, line_rules: ini}
+              cases:
+                  - {file: "[main]\ngpgcheck=1\nbest=False"}
+                  - {file: "[main]\ngpgcheck=0\n  gpgcheck=1"}
+                  - {file: "[main]\nbest=True\n<TAB>gpgcheck=1"}
+                  - {file: "[main]\n  gpgcheck=1"}
+                  - {file: "[main]\ngpgcheck=1\n  # note"}
+                  - {file: "[main]\ngpgcheck=1\n\n  junk"}
+                  - {file: "[main]\ngpgcheck=1\n[repo]\nname=x\n  more"}
+          expected_output:
+              statuses_in_order: [pass, error, error, error, error, error, pass]
+
+        - id: AC-31
+          description: |
+              As root, a dangling link among ".defs" drop-ins gives ERROR,
+              and a directory named "a.defs" is skipped. A dangling ".conf"
+              link with a provably absent target is still skipped (C-02).
+          references_constraints: [C-02, C-11]
+          priority: critical
+          inputs:
+              uid: 0
+              cases:
+                  - {base: "UMASK 077", dropins: {a.defs: a dangling link}}
+                  - {base: "UMASK 077", dropins: {a.defs: a directory}}
+                  - {pwquality: {50.conf: "minlen = 14", 90.conf: a dangling link}}
+          expected_output:
+              statuses_in_order: [error, pass, pass]
+
+        - id: AC-32
+          description: |
+              The faillock.conf deny checks of each implementation, taken
+              together, fail on "deny = 0", which turns locking off, as on a
+              value above the threshold, and pass on the threshold.
+          references_constraints: [C-08]
+          priority: critical
+          inputs:
+              corpus: every rule under rules/
+              threshold: "3"
+              lines: ["deny = 0", "deny = 3", "deny = 4"]
+          expected_output:
+              statuses_in_order: [fail, pass, fail]
+              minimum_implementations: 2
 
     tags: [check, config-value, precedence, fail-closed, tier-1]

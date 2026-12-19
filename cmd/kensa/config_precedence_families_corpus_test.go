@@ -23,13 +23,15 @@ type programPrecedence struct {
 var programPrecedences = []programPrecedence{
 	{
 		// auditd-config.c: strcasecmp keyword lookup, the later line
-		// overwrites, "=" required, "#" only at the start of a line.
+		// overwrites, "=" required, "#" only at the start of a line; get_line
+		// skips an unterminated final line and, in audit 3, a long line.
 		ac:   "AC-19",
 		path: "/etc/audit/auditd.conf",
 		params: map[string]string{
 			"match":                 "last",
 			"key_case":              "insensitive",
 			"delimiter_alternative": "none",
+			"line_rules":            "auditd",
 		},
 		min: 11,
 	},
@@ -47,7 +49,8 @@ var programPrecedences = []programPrecedence{
 		min: 7,
 	},
 	{
-		// libdnf: [main] only, last value, case-sensitive keys, "=" only.
+		// libdnf: [main] only, last value, case-sensitive keys, "=" only,
+		// and an indented line continues the line before it.
 		ac:   "AC-21",
 		path: "/etc/dnf/dnf.conf",
 		params: map[string]string{
@@ -55,6 +58,7 @@ var programPrecedences = []programPrecedence{
 			"match":                 "last",
 			"key_case":              "sensitive",
 			"delimiter_alternative": "none",
+			"line_rules":            "ini",
 		},
 		min: 4,
 	},

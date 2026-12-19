@@ -33,6 +33,7 @@ implementations:
     check:
       method: config_value
       path: "/etc/audit/auditd.conf"
+      line_rules: "auditd"
       key: "disk_full_action"
       expected: "halt"
       match: "last"

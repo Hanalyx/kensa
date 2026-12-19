@@ -237,3 +237,34 @@ func TestConfigValueLoginShellGlobOptions(t *testing.T) {
 		}
 	}
 }
+
+// TestConfigValueLoginShellIgnoreAndCase runs the reader under bash with
+// GLOBIGNORE naming the drop-ins, and with nocasematch, nocaseglob, dotglob
+// and nullglob on. The first would hide a weak drop-in; the second would
+// read "a.DEFS", which libeconf does not read.
+//
+// @spec check-config-value-precedence
+// @ac AC-28
+func TestConfigValueLoginShellIgnoreAndCase(t *testing.T) {
+	defs := api.Params{
+		"key": "UMASK", "expected": "077", "key_case": "insensitive",
+		"delimiter": "=", "delimiter_alternative": "whitespace", "inline_comment": "#",
+		"match": "all", "canonical_delimiter": " ", "dropin_suffix": ".defs", "read_order": "base_first",
+	}
+	for _, tc := range []struct {
+		name, setup, dropin, want string
+	}{
+		{"GLOBIGNORE naming the drop-ins", `GLOBIGNORE="$K/login.defs.d/*.defs"`, "50.defs", "fail"},
+		{"case-blind matching", `shopt -s nocasematch nocaseglob dotglob nullglob`, "50.DEFS", "pass"},
+	} {
+		t.Run("check-config-value-precedence/AC-28/bash with "+tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeFixture(t, root, map[string]string{"login.defs": "UMASK 077", "login.defs.d/" + tc.dropin: "UMASK 022"})
+			sh := &globOptionTransport{argv: []string{"env", "K=" + root, "bash", "-c", tc.setup + `; eval "$0"`}}
+			p := withParams(defs, api.Params{"path": filepath.Join(root, "login.defs"), "dropin_dir": filepath.Join(root, "login.defs.d")})
+			if got, detail := outcome(t, sh, p); got != tc.want {
+				t.Errorf("got %s, want %s; detail=%q", got, tc.want, detail)
+			}
+		})
+	}
+}

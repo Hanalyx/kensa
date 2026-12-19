@@ -39,6 +39,7 @@ implementations:
     check:
       method: config_value
       path: "/etc/audit/auditd.conf"
+      line_rules: "auditd"
       key: "local_events"
       expected: "yes"
       match: "last"
