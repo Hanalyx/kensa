@@ -4,7 +4,8 @@
 //
 // **Lifecycle.** Caller wires the SSH-subprocess plumbing (the
 // dispatcher runs `ssh` with the ControlMaster client options of
-// sshmux.ClientOptions and `<agent path> agent --stdio`) and passes the
+// sshmux.ClientOptions and the verified start of the cached binary,
+// bootstrap.SpawnCommand, which runs `agent --stdio`) and passes the
 // StdinPipe + StdoutPipe to Open. The reader
 // goroutine drains stdout and routes Responses by
 // correlation_id. Close terminates the reader and rejects

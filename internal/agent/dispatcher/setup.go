@@ -6,8 +6,8 @@
 // runRemediate path doesn't have to inline every step:
 //
 //   1. bootstrap.EnsureAgent → cachePath on target
-//   2. spawn `ssh <user>@<host> <cachePath> agent --stdio`
-//      as exec.Cmd; pipe stdin/stdout to/from the AgentClient
+//   2. spawn the verified start of <cachePath> (bootstrap.SpawnCommand)
+//      over ssh as exec.Cmd; pipe stdin/stdout to/from the AgentClient
 //   3. client.Open on the pipes
 //   4. client.Handshake; abort with clear stderr on
 //      ErrIncompatibleProtocol
@@ -31,6 +31,7 @@ import (
 	"os"
 	"os/exec"
 	"sync"
+	"time"
 
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/agent/bootstrap"
@@ -44,12 +45,15 @@ type Options struct {
 	// LocalBinary is the path to the kensa binary the
 	// controller side is running. EnsureAgent SHA-hashes
 	// this for cache-keying and pushes if absent on target.
-	// If empty, defaults to os.Args[0].
+	// If empty, it is os.Executable(), the running binary. It is never
+	// os.Args[0]: started through PATH that is a bare name, which would
+	// open a file of that name in the current directory.
 	LocalBinary string
 
-	// SSHCommandFunc builds the exec.Cmd that runs
-	// `<remotePath> agent --stdio` on the target. Default
-	// builds `ssh <user>@<host> <remotePath> agent --stdio`.
+	// SSHCommandFunc builds the exec.Cmd that runs the agent from
+	// remotePath on the target. The default ignores remotePath's form and
+	// runs bootstrap.SpawnCommand for it over ssh, which verifies the entry
+	// before it runs `agent --stdio`.
 	// Tests inject a function that exec's the local kensa
 	// binary directly, bypassing SSH.
 	SSHCommandFunc func(ctx context.Context, user, host, remotePath string) *exec.Cmd
@@ -75,9 +79,8 @@ type Options struct {
 	// privileged ops" because the agent binary lives in
 	// `/var/cache/kensa/` (root-owned) and the non-root SSH
 	// user can't enter the cache dir to exec the binary.
-	// Setting Sudo=true prefixes the invocation with
-	// `sudo -n` so sudo elevates BEFORE the binary path is
-	// resolved by the remote shell. Callers pass through
+	// Setting Sudo=true prefixes the start with `sudo -n`
+	// so its checks and the agent run as root. Callers pass through
 	// from api.HostConfig.Sudo.
 	Sudo bool
 
@@ -114,7 +117,11 @@ func OpenAgent(ctx context.Context, transport api.Transport, host string, opts O
 		opts.Stderr = &diagnosticWriter{out: opts.Stderr}
 	}
 	if opts.LocalBinary == "" {
-		opts.LocalBinary = os.Args[0]
+		exe, err := os.Executable()
+		if err != nil {
+			return nil, nil, fmt.Errorf("dispatcher: cannot find the running kensa binary to push, so nothing was sent: %w", err)
+		}
+		opts.LocalBinary = exe
 	}
 	cachePath, err := bootstrap.EnsureAgent(ctx, transport, opts.LocalBinary)
 	if err != nil {
@@ -145,12 +152,19 @@ func OpenAgent(ctx context.Context, transport api.Transport, host string, opts O
 					"and this transport (%T) does not expose one. Re-run with "+
 					"KENSA_NO_AGENT=1 to use the direct-SSH path", transport)
 		}
+		// The start re-verifies the cache entry as root in the same shell
+		// that runs it (bootstrap.SpawnCommand): bootstrap ran in an earlier
+		// session, so its check alone would leave a window.
+		spawn, err := bootstrap.SpawnCommand(cachePath)
+		if err != nil {
+			return nil, nil, fmt.Errorf("dispatcher: %w", err)
+		}
 		// Capture Sudo + SudoPassword in the closure so the
 		// SSHCommandFunc signature stays stable for test injectors.
 		sudo := opts.Sudo
 		sudoPassword := opts.SudoPassword // pragma: allowlist secret  (variable, not a secret literal)
-		opts.SSHCommandFunc = func(ctx context.Context, user, host, remotePath string) *exec.Cmd {
-			return defaultSSHCommand(ctx, sock, user, host, remotePath, sudo, sudoPassword)
+		opts.SSHCommandFunc = func(ctx context.Context, user, host, _ string) *exec.Cmd {
+			return defaultSSHCommand(ctx, sock, user, host, spawn, sudo, sudoPassword)
 		}
 	}
 
@@ -196,8 +210,14 @@ func OpenAgent(ctx context.Context, transport api.Transport, host string, opts O
 
 	if err := c.Handshake(ctx); err != nil {
 		_ = c.Close()
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
+		// A start the target refused exits on its own before the handshake;
+		// give it a moment so its exit status, not the kill, is what Wait
+		// reports.
+		code := waitOrKill(cmd, refusedStartWait)
+		if bootstrap.IsRefusedStart(code) {
+			return nil, nil, fmt.Errorf("dispatcher: the target refused to start the agent: the cached agent binary failed "+
+				"verification at start, and nothing was run (the target's reason is on stderr above): %w", err)
+		}
 		return nil, nil, fmt.Errorf("dispatcher: handshake: %w", err)
 	}
 
@@ -225,6 +245,27 @@ func OpenAgent(ctx context.Context, transport api.Transport, host string, opts O
 		}
 	}
 	return c, cleanup, nil
+}
+
+// refusedStartWait bounds how long OpenAgent waits for a subprocess whose
+// handshake failed to exit by itself.
+const refusedStartWait = 2 * time.Second
+
+// waitOrKill waits up to d for cmd to exit, kills it if it has not, and
+// returns its exit code (-1 when it did not exit normally).
+func waitOrKill(cmd *exec.Cmd, d time.Duration) int {
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case <-done:
+	case <-time.After(d):
+		_ = cmd.Process.Kill()
+		<-done
+	}
+	if cmd.ProcessState == nil {
+		return -1
+	}
+	return cmd.ProcessState.ExitCode()
 }
 
 // diagnosticWriter gives one session a single write boundary for parent and
@@ -259,12 +300,10 @@ func controlSocketOf(t api.Transport) (string, bool) {
 
 // defaultSSHCommand builds the production ssh-subprocess
 // invocation. The user argument can be empty (ssh uses the
-// current user). When sudo is true the remote command is
-// prefixed with `sudo -n` so the agent binary at the
-// root-owned cache path (/var/cache/kensa/agent-<sha>) can
-// be exec'd — the non-root SSH user can't enter that dir
-// to exec the binary directly, but sudo elevates before
-// path resolution by the remote shell.
+// current user). spawn is bootstrap.SpawnCommand's remote command, which
+// verifies the cache entry and runs it. When sudo is true it is prefixed
+// with `sudo -n`, or `sudo -S` with a password, so the checks and the start run as
+// root: the non-root SSH user can't read the root-owned cache.
 //
 // controlSocket is the live ControlMaster socket of the transport that already
 // bootstrapped the agent binary onto this host, and the session MULTIPLEXES
@@ -284,7 +323,7 @@ func controlSocketOf(t api.Transport) (string, bool) {
 // `-n` (non-interactive) is the sudoers-NOPASSWD friendly
 // form: matches the kensa-rpm sudoers fragment template
 // and fails fast if a password would be required.
-func defaultSSHCommand(ctx context.Context, controlSocket, user, host, remotePath string, sudo bool, sudoPassword string) *exec.Cmd {
+func defaultSSHCommand(ctx context.Context, controlSocket, user, host, spawn string, sudo bool, sudoPassword string) *exec.Cmd {
 	target := host
 	if user != "" {
 		target = user + "@" + host
@@ -312,11 +351,12 @@ func defaultSSHCommand(ctx context.Context, controlSocket, user, host, remotePat
 			// forwarded stderr; the empty arg is written as the literal
 			// two-character token `''` because ssh space-joins these
 			// args into one string that the REMOTE shell re-parses — a
-			// bare "" would collapse and `-p` would swallow the agent
-			// path. The password is NOT in argv (it rides stdin).
-			return exec.CommandContext(ctx, "ssh", append(base, "sudo", "-S", "-p", "''", remotePath, "agent", "--stdio")...)
+			// bare "" would collapse and `-p` would swallow the start
+			// command. The password is NOT in argv (it rides stdin). The
+			// start script reads no stdin before it runs the agent.
+			return exec.CommandContext(ctx, "ssh", append(base, "sudo", "-S", "-p", "''", spawn)...)
 		}
-		return exec.CommandContext(ctx, "ssh", append(base, "sudo", "-n", remotePath, "agent", "--stdio")...)
+		return exec.CommandContext(ctx, "ssh", append(base, "sudo", "-n", spawn)...)
 	}
-	return exec.CommandContext(ctx, "ssh", append(base, remotePath, "agent", "--stdio")...)
+	return exec.CommandContext(ctx, "ssh", append(base, spawn)...)
 }
