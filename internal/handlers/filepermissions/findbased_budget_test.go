@@ -115,7 +115,7 @@ func TestFindRollback_OverBudgetSelectionRestoresInChunks(t *testing.T) {
 	restored := map[string]bool{}
 	for _, c := range tr.cmds {
 		for _, p := range paths {
-			if strings.Contains(c, "chown '+0:+1500' '"+p+"'; } && chmod '755' '"+p+"'") {
+			if strings.Contains(c, "{ _kp='"+p+"'; if _ks=$(LC_ALL=C stat -c %F -- \"$_kp\" 2>&1); then") && strings.Contains(c, "chown '+0:+1500' '"+p+"'; } && chmod '755' \"$_kp\"; else case $_ks in") {
 				restored[p] = true
 			}
 		}
@@ -238,6 +238,11 @@ func TestFindRollback_FailureInsideTheFirstCommandCountsExactly(t *testing.T) {
 		if i == 4 {
 			name = "fail-here"
 		}
+		// The member exists: a member that no longer does is skipped, not
+		// restored, so it could not show where a command stopped.
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
 		files[i] = map[string]interface{}{
 			"path": filepath.Join(dir, name), "mode": "644", "owner": "root", "uid": "0", "group": "root", "gid": "0",
 		}
@@ -321,6 +326,9 @@ case "$2" in *fail-here*) echo "chmod: forced failure" >&2; exit 1 ;; esac; exit
 		name := fmt.Sprintf("f%d", i)
 		if i == 2 {
 			name = "fail-here"
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
 		}
 		files[i] = map[string]interface{}{"path": filepath.Join(dir, name), "mode": "644", "owner": "root", "group": "root", "uid": "0", "gid": "0"}
 	}

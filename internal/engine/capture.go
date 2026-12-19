@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/handler"
 )
 
 // capture invokes the CaptureHandler for every capturable step and
@@ -59,6 +60,11 @@ func (e *Engine) capture(ctx context.Context, transport api.Transport, txn *api.
 		pre.Capturable = true
 		if pre.CapturedAt.IsZero() {
 			pre.CapturedAt = now
+		}
+		// A prior state no rollback of this mechanism can restore is
+		// refused here, before anything changes (spec C-28).
+		if err := handler.Restorable(pre); err != nil {
+			return nil, fmt.Errorf("capture: step %d (%s): %w", step.Index, step.Mechanism, err)
 		}
 		preStates = append(preStates, *pre)
 	}

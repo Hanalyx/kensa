@@ -187,9 +187,14 @@ func TestDeadmanScript_FailingFindChunkStopsTheScript(t *testing.T) {
 	cfg := filepath.Join(dir, "cfg")
 	names := longNames(400)
 	pre := []api.PreState{contentStep(t, 0, cfg), findStep(t, 1, root, names)}
-	// A member of the first restore command vanishes after capture, so its
-	// chmod fails.
-	if err := os.Remove(filepath.Join(root, names[1])); err != nil {
+	// A member of the first restore command becomes a symbolic link after
+	// capture, so its restore is refused. (A member that vanishes instead is
+	// skipped as removed since capture, which is not a failure.)
+	victim := filepath.Join(root, names[1])
+	if err := os.Remove(victim); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(cfg, victim); err != nil {
 		t.Fatal(err)
 	}
 	code, out := runScript(t, pre)
@@ -271,4 +276,31 @@ func TestDeadman_LinkedFindMemberIsNotFollowed(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A member that no longer exists when the deadman script runs is skipped as
+// removed since capture: the script succeeds and restores every other member.
+// @spec engine-transaction
+// @ac AC-76
+func TestDeadmanScript_RemovedFindMemberIsSkipped(t *testing.T) {
+	t.Run("engine-transaction/AC-76/the deadman script skips a removed member", func(t *testing.T) {
+		root := t.TempDir()
+		names := longNames(400)
+		pre := []api.PreState{findStep(t, 0, root, names)}
+		if err := os.Remove(filepath.Join(root, names[1])); err != nil {
+			t.Fatal(err)
+		}
+		code, out := runScript(t, pre)
+		if code != 0 {
+			t.Fatalf("script exit %d, want 0:\n%.2000s", code, out)
+		}
+		for i, n := range names {
+			if i == 1 {
+				continue
+			}
+			if m := mode(t, filepath.Join(root, n)); m != 0o644 {
+				t.Errorf("member %.10s… is %v, want 0644", n, m)
+			}
+		}
+	})
 }

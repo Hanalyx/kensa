@@ -812,6 +812,9 @@ type attemptedStep struct {
 	qualified  bool
 	unknown    bool
 	restored   bool
+	// rollbackDetail is the Detail the step's rollback reported, which a
+	// mechanism's restoration equivalence may read.
+	rollbackDetail string
 	// refused records that the step's handler declined before changing
 	// anything (its Apply returned an error wrapping api.ErrRefused) and
 	// that its completion is known. refusalConfirmed records that
@@ -846,9 +849,10 @@ type execution struct {
 	// resolved, with no legs.
 	noTimer  bool
 	recovery bool
-	// refusalPost: the post-states confirmRefusal read back, reused by
-	// finalize so the envelope records the same read-back.
-	refusalPost []api.PreState
+	// readBack: the post-states read back after a rollback or a refusal,
+	// reused by finalize so the envelope records the read-back the verdict
+	// was judged on.
+	readBack []api.PreState
 	// restoring: this recovery wrote the restoration gate before its first
 	// restoring command. Its outcome keeps the gate while any step is
 	// pending or unknown.

@@ -250,7 +250,8 @@ func (s *SQLite) holdsChange(ctx context.Context, txnID uuid.UUID, status string
 // completely: its run's own rollback (the envelope's RollbackResults with
 // Success and no PartialRestore; only a run that did not commit ran one) or
 // a manual rollback (a successful rollback_events row with source
-// "manual"). The newer-transaction check and a manual rollback both decide
+// "manual"), less any step the safety record still lists as pending. The
+// newer-transaction check and a manual rollback both decide
 // with it, so a step the check treats as restored is one the rollback does
 // not run again.
 func (s *SQLite) RestoredSteps(ctx context.Context, txnID uuid.UUID) (map[int]bool, error) {
@@ -283,18 +284,29 @@ func (s *SQLite) restoredSteps(ctx context.Context, txnID uuid.UUID, status stri
 	if err != nil {
 		return nil, err
 	}
-	if status == "committed" || status == "staged" {
-		return restored, nil
-	}
-	rec, err := s.Get(ctx, txnID)
-	if err != nil {
-		return nil, fmt.Errorf("store: read the record of %s: %w", txnID, err)
-	}
-	if rec.Envelope != nil {
-		for _, r := range rec.Envelope.RollbackResults {
-			if r.Success && !r.PartialRestore {
-				restored[r.StepIndex] = true
+	if status != "committed" && status != "staged" {
+		rec, err := s.Get(ctx, txnID)
+		if err != nil {
+			return nil, fmt.Errorf("store: read the record of %s: %w", txnID, err)
+		}
+		if rec.Envelope != nil {
+			for _, r := range rec.Envelope.RollbackResults {
+				if r.Success && !r.PartialRestore {
+					restored[r.StepIndex] = true
+				}
 			}
+		}
+	}
+	// A step the safety record still lists as pending is not restored,
+	// whatever a rollback reported for it: its restoration did not read
+	// back, or never finished.
+	marker, err := s.LoadResolution(ctx, txnID)
+	if err != nil {
+		return nil, fmt.Errorf("store: read the safety record of %s: %w", txnID, err)
+	}
+	if marker != nil && !marker.Resolved {
+		for _, i := range marker.Pending {
+			delete(restored, i)
 		}
 	}
 	return restored, nil

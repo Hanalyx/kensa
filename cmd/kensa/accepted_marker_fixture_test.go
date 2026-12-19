@@ -226,8 +226,13 @@ func (f *fakeAgent) Apply(context.Context, string, api.Params, *api.PreState) (*
 	return nil, errors.New("fake agent: unexpected apply")
 }
 
-func (f *fakeAgent) Capture(context.Context, string, api.Params) (*api.PreState, error) {
-	return nil, errors.New("fake agent: unexpected capture")
+// Capture reads a file_content step's state on this machine, as the agent
+// does on its host: the engine reads back each restored step.
+func (f *fakeAgent) Capture(ctx context.Context, mechanism string, params api.Params) (*api.PreState, error) {
+	if mechanism != "file_content" {
+		return nil, errors.New("fake agent: unexpected mechanism " + mechanism)
+	}
+	return filecontent.New().Capture(ctx, local.New(), params)
 }
 
 func (f *fakeAgent) Rollback(ctx context.Context, pre api.PreState) (*api.RollbackResult, error) {

@@ -1,6 +1,6 @@
 spec:
     id: handler-package-absent
-    version: 0.2.0
+    version: 0.4.0
     status: draft
     tier: 1
 
@@ -10,11 +10,10 @@ spec:
         description: |
             The package_absent handler removes an RPM package via dnf.
             Capture records whether the package is installed and its
-            version. Rollback reinstalls the package when it was present
-            at capture time. The reinstalled version may differ from the
-            removed version if the repo has been updated — this is
-            surfaced as a documented edge case (not gated, just
-            disclosed). Capture records a state only when the package
+            version. Rollback reinstalls the exact captured version. Apply
+            refuses before removing anything when that version could not
+            be installed again or when the removal would take other
+            packages with it. Capture records a state only when the package
             database answered for that exact name; otherwise the
             transaction stops before any change. apt_absent follows the
             same rules with dpkg-query and apt-get.
@@ -25,22 +24,28 @@ spec:
     objective:
         summary: |
             Ensure an RPM package is removed. Capture records the prior
-            version for rollback. Rollback reinstalls the package when
-            it was present at capture time.
+            version for rollback. Rollback reinstalls the captured version
+            when the package was present at capture time.
         scope:
             includes:
                 - dnf remove -y (apply)
                 - rpm -q for version capture (dpkg-query for apt_absent)
-                - dnf install -y for rollback (present-at-capture case)
+                - dnf install -y --setopt=install_weak_deps=False NAME-VERSION-RELEASE.ARCH for rollback (present-at-capture case)
+                - the reinstall plan and package database recorded at capture and checked before apply
+                - the removal check before apply (rpm -e --test, dnf repoquery; apt-get -s remove, apt-cache madison)
             excludes:
-                - Exact-version reinstall on rollback
-                - Dependency closure restore
+                - Restoring packages a removal takes with it (such a removal is refused instead)
 
     constraints:
         - id: C-01
           description: |
-              Apply MUST use `dnf remove -y <package>`. Idempotent:
-              removing an already-absent package is a no-op.
+              Apply MUST use `dnf remove -y
+              --setopt=clean_requirements_on_remove=False <package>`, so dnf
+              does not also remove the dependencies only the package needed,
+              which the rollback would not reinstall. apt_absent uses
+              `apt-get remove -y <package>`, which removes no unneeded
+              dependency. Idempotent: removing an already-absent package is
+              a no-op.
           type: technical
           enforcement: error
         - id: C-02
@@ -52,12 +57,15 @@ spec:
           enforcement: error
         - id: C-03
           description: |
-              Rollback MUST reinstall via `dnf install -y` when
-              pkg_installed=true. The reinstalled version may differ
-              from prior_version if the repo has changed; this is an
-              explicit, disclosed edge case — not gated.
+              Rollback MUST reinstall exactly the captured version when
+              pkg_installed=true, with weak dependencies off: `dnf install -y
+              --setopt=install_weak_deps=False <prior_version>` with each
+              recorded NAME-VERSION-RELEASE.ARCH, or `apt-get install -y
+              --no-install-recommends <name>=<prior_version>`. A capture with
+              no recorded version is not reinstalled under another version:
+              the rollback fails.
           type: security
-          enforcement: warning
+          enforcement: error
         - id: C-04
           description: |
               When pkg_installed=false, rollback is a no-op.
@@ -73,14 +81,56 @@ spec:
               api.ErrCaptureIncomplete so no apply step runs.
           type: security
           enforcement: error
+        - id: C-06
+          description: |
+              When the pre-state records the package installed, Apply MUST
+              ask the host, before it removes anything, whether the rollback
+              could restore it, and MUST refuse (an error wrapping both
+              handler.ErrNotRestorable and api.ErrRefused, host unchanged)
+              unless every answer is definite and favourable. In order:
+              (1) a check result without both answers, or from a shell that
+              did not run, is a refusal; (2) rpm -e --test must exit 0 and
+              print nothing, so no installed package requires the package or
+              any capability or file it provides, and only one version is
+              installed; for apt, apt-get -s remove must exit 0 and its
+              simulated actions must be exactly one removal of the package,
+              with no other removal or install; (3) the repository query
+              (dnf repoquery --available, apt-cache madison) must exit 0, or
+              the metadata could not be read; (4) one of its answers must
+              be exactly the captured version. Capture does not run this
+              check, because Capture also reads the state back after a
+              rollback.
+          type: security
+          enforcement: error
+          evidence_required: true
+        - id: C-07
+          description: |
+              When the package is installed, Capture MUST also record the
+              whole package database (installed_set) and a reinstall plan:
+              the packages the rollback's install would add or change if the
+              package were absent, resolved with weak dependencies off
+              (a hawkey Goal erasing and reinstalling the installed
+              package; apt-get -s with a copy of the dpkg status that lacks
+              the package). Apply MUST refuse before any removal (an error
+              wrapping handler.ErrNotRestorable and api.ErrRefused, host
+              unchanged) unless the plan reinstalls exactly the removed
+              package(s) and adds, removes or replaces nothing else, and
+              unless the package database still equals the captured one.
+              A plan that could not be made is a refusal. The read-back
+              after a rollback compares the whole package database, so a
+              reinstall that adds any package is rollback_failed.
+          type: security
+          enforcement: error
+          evidence_required: true
 
     acceptance_criteria:
         - id: AC-01
           description: |
-              Apply with name="telnet" runs `dnf remove -y telnet` and
+              Apply with name="telnet" and no pre-state runs `dnf remove -y
+              --setopt=clean_requirements_on_remove=False telnet` and
               reports Success.
-          inputs: {request: "Apply package_absent with name telnet"}
-          expected_output: {result: "One dnf remove call for telnet and Success true"}
+          inputs: {request: "Apply package_absent with name telnet and no pre-state"}
+          expected_output: {result: "One call, exactly dnf remove -y --setopt=clean_requirements_on_remove=False 'telnet', and Success true"}
           references_constraints: [C-01]
           priority: critical
         - id: AC-02
@@ -109,9 +159,10 @@ spec:
         - id: AC-05
           description: |
               Rollback with pkg_installed=true runs `dnf install -y
-              <name>` to reinstate the package.
-          inputs: {request: "Rollback telnet with pkg_installed true"}
-          expected_output: {result: "One dnf install call for telnet"}
+              <prior_version>` to reinstate the captured version; apt_absent
+              runs `apt-get install -y <name>=<prior_version>`.
+          inputs: {request: "Rollback telnet with pkg_installed true and prior_version telnet-0.17-85.el9.x86_64 (apt: 0.17-44build1)"}
+          expected_output: {result: "Exactly one call: dnf install -y 'telnet-0.17-85.el9.x86_64' (apt: apt-get install -y 'telnet=0.17-44build1')"}
           references_constraints: [C-03]
           priority: critical
         - id: AC-06
@@ -151,6 +202,101 @@ spec:
               status: not committed, HostUnchanged true, error wrapping api.ErrCaptureIncomplete (in process)
               commands: no dnf, yum, apt-get, apt, rpm or dpkg command that changes packages
           references_constraints: [C-05]
+          priority: critical
+        - id: AC-09
+          description: |
+              The removal check's answer is read by the C-06 list, and only
+              a definite, favourable answer allows the removal.
+          inputs:
+              answers: |
+                  rpm: restorable; a package requiring the package; a package
+                  requiring a file it provides; several installed versions;
+                  metadata that cannot be downloaded; only a newer version
+                  available; no version listed; half an answer; more than the
+                  answer; a shell that did not run. apt: restorable (also
+                  with an :arch name); another package removed; another
+                  package installed; apt unable to plan; no package lists;
+                  only a newer version; a cache that cannot be read. Versions
+                  holding a quote, a space, a command substitution or nothing.
+          expected_output:
+              assertions: |
+                  Only the two restorable answers give no reason; each other
+                  answer gives the reason its C-06 step names; no check
+                  command is built for an unquotable version.
+          references_constraints: [C-06]
+          priority: critical
+        - id: AC-10
+          description: |
+              Through the engine, a package_absent or apt_absent step whose
+              removal check gives a reason ends before any remove command,
+              with the host unchanged and the reason in the step's Detail;
+              a restorable one runs the check once and then removes.
+          inputs:
+              steps: |
+                  package_absent aide installed, with a dependent, with no
+                  metadata, with only a newer version, and restorable;
+                  apt_absent aide installed, with a dependent, with no
+                  package lists, and restorable.
+          expected_output:
+              assertions: |
+                  The check runs exactly once. A refused step sends no
+                  dnf remove or apt-get remove, the result is not committed,
+                  HostUnchanged is true, and the step Detail says a rollback
+                  could not restore it; the Apply error wraps both
+                  handler.ErrNotRestorable and api.ErrRefused. A restorable
+                  step sends one remove and succeeds.
+          references_constraints: [C-06, C-01]
+          priority: critical
+        - id: AC-11
+          description: |
+              Through the engine with validation forced to fail, a
+              package_absent or apt_absent step on a host with the package
+              removes it and reinstalls exactly it, so the package database
+              after equals the one before even when the package has weak
+              dependencies; every other reinstall is refused before the
+              removal or held by the read-back.
+          inputs:
+              steps: |
+                  package_absent bind and apt_absent avahi-daemon, each with
+                  a weak dependency, with a requirement the reinstall would
+                  add, with a plan that cannot be made, with a reinstall
+                  that adds a package its plan did not list, and with the
+                  database changed between capture and apply.
+          expected_output:
+              assertions: |
+                  Weak dependency: rolled_back, HostUnchanged true, one
+                  removal, the database equal before and after. Added
+                  requirement and no plan: refused before any removal, the
+                  host unchanged, the Detail saying a rollback could not
+                  install it again exactly. Unplanned addition:
+                  rollback_failed, HostUnchanged false, the read-back
+                  annotation in the rollback Detail. Database changed:
+                  no removal and the Detail naming the changed database.
+          references_constraints: [C-03, C-06, C-07]
+          priority: critical
+        - id: AC-12
+          description: |
+              The reinstall plan answers are read fail closed and the plan
+              commands quote only validated names and versions and run
+              Python isolated (-I, from /).
+          inputs:
+              answers: |
+                  rpm: AlmaLinux 9 bind exact, with bind-libs missing, a
+                  removal, no reinstall, another name, nothing, a resolver
+                  error, no exit marker, an unknown line. apt: Ubuntu 24.04
+                  avahi-daemon exact, with libavahi-core7 missing, another
+                  version, a removal, apt failing, no exit marker.
+              commands: names with quotes, spaces, a leading dash, a
+                  command substitution or an architecture; such versions.
+          expected_output:
+              assertions: |
+                  Only the exact answers are plans; every other answer
+                  gives a reason naming what is wrong; no command is built
+                  for an invalid name or version; the rpm plans contain
+                  "cd / || exit 1;" and run Python with -I; the apt plan
+                  uses --no-install-recommends and removes its temporary
+                  directory.
+          references_constraints: [C-07]
           priority: critical
 
     depends_on:

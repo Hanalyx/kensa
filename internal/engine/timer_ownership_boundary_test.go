@@ -201,7 +201,8 @@ func TestRetainedUnexpiredTimerBlocksLaterHostMutation(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	h := &FakeHandler{HandlerName: "retained-failure", IsCapturable: true, ApplyErr: errors.New("ordinary Apply failure")}
+	h := &FakeHandler{HandlerName: "retained-failure", IsCapturable: true, ApplyErr: errors.New("ordinary Apply failure"),
+		CapturePreState: &api.PreState{Data: map[string]interface{}{"before": true}}}
 	reg := handler.NewRegistry()
 	reg.Register(h)
 	timer := &retainedFailureTimer{}
@@ -209,7 +210,7 @@ func TestRetainedUnexpiredTimerBlocksLaterHostMutation(t *testing.T) {
 	first := &api.Transaction{
 		ID: uuid.New(), HostID: "shared-host", RuleID: "retained-first",
 		Transactional: true, StartedAt: time.Now().UTC(),
-		Steps: []api.Step{{Index: 0, Mechanism: h.Name()}},
+		Steps: []api.Step{{Index: 0, Mechanism: h.Name(), Params: api.Params{"name": "x"}}},
 	}
 	pre := []api.PreState{{StepIndex: 0, Mechanism: h.Name(), Capturable: true, Data: map[string]interface{}{"before": true}}}
 	if err := e.prepare(ctx, first, pre, store.HostKeys{}, nil); err != nil {

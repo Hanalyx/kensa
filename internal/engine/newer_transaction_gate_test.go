@@ -54,7 +54,7 @@ func (f *gateFixture) commit(t *testing.T, host string, mechanisms ...string) *a
 	t.Helper()
 	txn := &api.Transaction{ID: uuid.New(), HostID: host, RuleID: "rule-" + strings.Join(mechanisms, "+"), Transactional: true, StartedAt: time.Now().UTC()}
 	for i, m := range mechanisms {
-		txn.Steps = append(txn.Steps, api.Step{Index: i, Mechanism: m})
+		txn.Steps = append(txn.Steps, api.Step{Index: i, Mechanism: m, Params: api.Params{"name": m}})
 	}
 	res, err := f.e.Run(f.ctx, NewFakeTransport(), txn, false)
 	if err != nil || res.Status != api.StatusCommitted {
@@ -359,7 +359,7 @@ func (f *gateFixture) run(t *testing.T, e *Engine, host string, transactional bo
 	t.Helper()
 	txn := &api.Transaction{ID: uuid.New(), HostID: host, RuleID: "run", Transactional: transactional, StartedAt: time.Now().UTC()}
 	for i, m := range mechanisms {
-		txn.Steps = append(txn.Steps, api.Step{Index: i, Mechanism: m})
+		txn.Steps = append(txn.Steps, api.Step{Index: i, Mechanism: m, Params: api.Params{"name": m}})
 	}
 	res, err := e.Run(f.ctx, NewFakeTransport(), txn, false)
 	if err != nil {
