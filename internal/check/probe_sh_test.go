@@ -43,7 +43,9 @@ func (s *shTransport) Run(ctx context.Context, cmd string) (*api.CommandResult, 
 	} else if err != nil {
 		return nil, err
 	}
-	return &api.CommandResult{ExitCode: code, Stdout: out.String(), Stderr: errb.String()}, nil
+	// Like the ssh transport, drop one trailing newline (the agent drops
+	// them all), so a reader sees output as production gives it.
+	return &api.CommandResult{ExitCode: code, Stdout: strings.TrimSuffix(out.String(), "\n"), Stderr: strings.TrimSuffix(errb.String(), "\n")}, nil
 }
 
 func (s *shTransport) Put(context.Context, string, string, fs.FileMode) error { return nil }

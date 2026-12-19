@@ -272,13 +272,14 @@ func checkSysctlValue(ctx context.Context, transport api.Transport, params api.P
 	}
 	// The kernel's value is the /proc/sys file sysctl itself reads. A file
 	// that is missing or cannot be read holds no value to judge
-	// (check-outcome-contract C-03), and a successful read always prints
-	// at least a newline.
+	// (check-outcome-contract C-03). A read that succeeds with no output is
+	// an empty value: the kernel prints only a newline, and the transports
+	// drop it.
 	res, err := transport.Run(ctx, sysctlCommand(path))
 	if err != nil {
 		return false, "", fmt.Errorf("check sysctl_value: transport error: %w", err)
 	}
-	if res.ExitCode != 0 || res.Stdout == "" {
+	if res.ExitCode != 0 {
 		return false, "", fmt.Errorf("check sysctl_value: cannot read %s for %s: the read exited %d: %s",
 			path, key, res.ExitCode, brief(res.Stdout, res.Stderr))
 	}
@@ -1455,14 +1456,16 @@ func checkMountOption(ctx context.Context, transport api.Transport, params api.P
 		return false, "", err
 	}
 
-	// findmnt(8): exit 1 when no filesystem matches, which is an answer (not
-	// a mount point); any other non-zero status is a read that failed.
+	// findmnt(8) exits 1 when no file system matches, and also when it
+	// cannot read the mount table. Only exit 1 with findmntNotMounted, which
+	// the command prints after it read the root file system, is the answer
+	// "not a mount point"; any other non-zero status is a read that failed.
 	res, err := transport.Run(ctx, findmntCommand(mp))
 	if err != nil {
 		return false, "", fmt.Errorf("check mount_option: transport error: %w", err)
 	}
 	switch {
-	case res.ExitCode == 1:
+	case res.ExitCode == 1 && strings.TrimSpace(res.Stdout) == findmntNotMounted:
 		return false, fmt.Sprintf("mount_option: %s is not mounted", mp), nil
 	case res.ExitCode != 0:
 		return false, "", fmt.Errorf("check mount_option: cannot read the mounts: findmnt exited %d: %s", res.ExitCode, brief(res.Stderr))

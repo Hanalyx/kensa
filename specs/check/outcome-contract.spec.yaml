@@ -348,6 +348,8 @@ spec:
                   - {method: systemd_target, params: {expected: multi-user.target}, get_default: "exit 1, empty output"}
                   - {method: sshd_effective_config, sshd_T: "exit 0, the key is missing from the output"}
                   - {method: mount_option, findmnt: "exit 2"}
+                  - {method: mount_option, findmnt: "exit 1, and the mount table can't be read (the root file system isn't found either)"}
+                  - {method: grub_parameter, etc_default_grub: "a value the parser can't fully evaluate: another variable whose name starts with GRUB_CMDLINE_LINUX, a ${...:-...} expansion, a word glued to a comment or another word, +=, or a condition"}
                   - {method: grub_parameter, proc_cmdline: "the read exits 1"}
                   - {method: grub_parameter, proc_cmdline: "another value", etc_default_grub: "a file the scan identity cannot read"}
                   - {method: selinux_state, getenforce: "exit 0, output that is not a mode"}
@@ -489,9 +491,10 @@ spec:
               that holds a dot is written with slashes around it; when the
               first separator is a slash, the key is used as it is. A key
               with an empty, "." or ".." component is an invalid
-              definition. On hosts with sysctl installed, the value read
-              is the one sysctl -n prints, for every sysctl key in the
-              corpus.
+              definition. An entry that holds an empty value is an
+              answer, compared as the empty string. On hosts with sysctl
+              installed, the value read is the one sysctl -n prints, for
+              every sysctl key in the corpus.
           references_constraints: [C-01, C-03, C-05]
           priority: critical
           inputs:
@@ -500,6 +503,7 @@ spec:
                   - "net.ipv4.conf.eth0/1.rp_filter -> /proc/sys/net/ipv4/conf/eth0.1/rp_filter"
                   - "net/ipv4/conf/eth0.1/rp_filter -> /proc/sys/net/ipv4/conf/eth0.1/rp_filter"
                   - "net..ipv4, .net, ../etc -> invalid"
+                  - "kernel.core_pattern holding an empty value, expected |/bin/false -> fail"
           expected_output:
               translation: the table above
               parity_with_sysctl_n: every corpus key, identical values
@@ -510,8 +514,14 @@ spec:
               line and the persistent GRUB_CMDLINE_LINUX setting each hold
               the parameter with the expected value as a whole word. The
               name alone, a longer name that starts with it, or the name
-              with another value doesn't satisfy it. A bare name counts
-              only when the expected value is 1.
+              with another value doesn't satisfy it. A bare name sets no
+              value and is skipped, as the kernel does: the kernel ignores
+              a bare audit, and a bare init_on_alloc, init_on_free or
+              page_poison fails to parse. The persistent setting is read
+              only from plain assignments of one quoted or bare word; any
+              other line or value that names GRUB_CMDLINE_LINUX gives
+              ERROR, and every value it does evaluate is the one sh and
+              bash --posix leave after sourcing the file.
           references_constraints: [C-05]
           priority: critical
           inputs:
@@ -519,8 +529,10 @@ spec:
                   - {expected: "audit=1", persistent: 'GRUB_CMDLINE_LINUX="audit=0"'}
                   - {expected: "audit=1", persistent: 'GRUB_CMDLINE_LINUX="audit_backlog_limit=8192"'}
                   - {expected: "audit=1", persistent: 'GRUB_CMDLINE_LINUX="audit=1"'}
+                  - {expected: "audit=1", persistent: 'GRUB_CMDLINE_LINUX="audit"'}
+                  - {expected: "audit=1", persistent: 'GRUB_CMDLINE_LINUX="audit=0 audit"'}
           expected_output:
-              statuses_in_order: [fail, fail, pass]
+              statuses_in_order: [fail, fail, pass, fail, fail]
 
     changelog:
         - version: 0.7.0
@@ -530,7 +542,7 @@ spec:
               - type: modification
                 detail: AC-03, AC-04, AC-15 and AC-17 add the typed readers this version changes; C-03 says a kernel parameter with no /proc/sys entry is a failed read.
               - type: addition
-                detail: AC-16 returns for the typed methods (LC_ALL=C); AC-21 (sysctl_value reads /proc/sys with sysctl's key translation) and AC-22 (grub_parameter matches whole words).
+                detail: AC-16 returns for the typed methods (LC_ALL=C); AC-21 (sysctl_value reads /proc/sys with sysctl's key translation) and AC-22 (grub_parameter matches whole words, skips a bare name, and evaluates only plain assignments of GRUB_CMDLINE_LINUX).
         - version: 0.6.0
           date: "2026-12-18"
           description: The first enforcing change.

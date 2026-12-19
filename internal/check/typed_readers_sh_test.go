@@ -92,7 +92,9 @@ const (
 	exit127      = "echo \"$0: not found\" >&2; exit 127\n"
 	rpmDBDenied  = "echo 'error: cannot open Packages database in /var/lib/rpm' >&2; exit 1\n"
 	dpkgNoAnswer = "echo \"dpkg-query: no packages found matching $(eval echo \\${$#})\" >&2; exit 1\n"
-	dpkgDenied   = "echo 'dpkg-query: error: cannot open /var/lib/dpkg/status: Permission denied' >&2; exit 2\n"
+	// findmntOnlyRoot finds the root file system and nothing else.
+	findmntOnlyRoot = "for a; do last=$a; done; [ \"$last\" = / ] && echo / && exit 0; exit 1\n"
+	dpkgDenied      = "echo 'dpkg-query: error: cannot open /var/lib/dpkg/status: Permission denied' >&2; exit 2\n"
 )
 
 func sysctlCheck(key, expected string) api.Check {
@@ -227,6 +229,8 @@ func TestTypedReaders_FailedReadIsError(t *testing.T) {
 			{"sshd_effective_config, the key missing from a successful run",
 				api.Check{Method: "sshd_effective_config", Params: api.Params{"key": "permitrootlogin", "expected": "no"}},
 				func(t *testing.T, h *readerHost) { h.stub(t, "sshd", "echo 'port 22'\n") }, "error"},
+			{"mount_option, findmnt cannot read the mount table", api.Check{Method: "mount_option", Params: api.Params{"mount_point": "/tmp", "options": []any{"nodev"}}},
+				func(t *testing.T, h *readerHost) { h.stub(t, "findmnt", exit1Silent) }, "error"},
 			{"mount_option, findmnt exits 2",
 				api.Check{Method: "mount_option", Params: api.Params{"mount_point": "/tmp", "options": []any{"nodev"}}},
 				func(t *testing.T, h *readerHost) { h.stub(t, "findmnt", "exit 2\n") }, "error"},
@@ -272,6 +276,8 @@ func TestTypedReaders_AnswersStillDecide(t *testing.T) {
 				func(t *testing.T, h *readerHost) { h.write(t, "procsys/kernel/kptr_restrict", "1\n", 0o644) }, "pass"},
 			{"sysctl_value, another value", sysctlCheck("kernel.kptr_restrict", "1"),
 				func(t *testing.T, h *readerHost) { h.write(t, "procsys/kernel/kptr_restrict", "0\n", 0o644) }, "fail"},
+			{"sysctl_value, an empty value", sysctlCheck("kernel.core_pattern", "|/bin/false"),
+				func(t *testing.T, h *readerHost) { h.write(t, "procsys/kernel/core_pattern", "\n", 0o644) }, "fail"},
 			{"sysctl_value, an interface name with a dot", sysctlCheck("net.ipv4.conf.eth0/1.rp_filter", "1"),
 				func(t *testing.T, h *readerHost) { h.write(t, "procsys/net/ipv4/conf/eth0.1/rp_filter", "1\n", 0o644) }, "pass"},
 			{"service_enabled, no state, no unit file anywhere", api.Check{Method: "service_enabled", Params: api.Params{"name": "kensa-fx"}},
@@ -291,7 +297,7 @@ func TestTypedReaders_AnswersStillDecide(t *testing.T) {
 			{"sshd_effective_config, that value", api.Check{Method: "sshd_effective_config", Params: api.Params{"key": "PermitRootLogin", "expected": "no"}},
 				func(t *testing.T, h *readerHost) { h.stub(t, "sshd", "echo 'permitrootlogin no'\n") }, "pass"},
 			{"mount_option, not a mount point", api.Check{Method: "mount_option", Params: api.Params{"mount_point": "/tmp", "options": []any{"nodev"}}},
-				func(t *testing.T, h *readerHost) { h.stub(t, "findmnt", exit1Silent) }, "fail"},
+				func(t *testing.T, h *readerHost) { h.stub(t, "findmnt", findmntOnlyRoot) }, "fail"},
 			{"mount_option, the options", api.Check{Method: "mount_option", Params: api.Params{"mount_point": "/tmp", "options": []any{"nodev"}}},
 				func(t *testing.T, h *readerHost) { h.stub(t, "findmnt", "echo rw,nodev,nosuid\n") }, "pass"},
 			{"selinux_state, permissive", api.Check{Method: "selinux_state", Params: api.Params{"state": "Enforcing"}},
@@ -352,6 +358,17 @@ func TestGrubParameter_PersistentMatchIsExact(t *testing.T) {
 			{"audit=1 in the _DEFAULT variable", grubCheck(), withGrub(`GRUB_CMDLINE_LINUX_DEFAULT="quiet audit=1"`), "pass"},
 			{"a later audit=0 overrides", grubCheck(), withGrub("GRUB_CMDLINE_LINUX=\"audit=1\"\nGRUB_CMDLINE_LINUX_DEFAULT=\"audit=0\""), "fail"},
 			{"a commented line does not count", grubCheck(), withGrub(`#GRUB_CMDLINE_LINUX="audit=1"`), "fail"},
+			{"a bare name sets no value", grubCheck(), withGrub(`GRUB_CMDLINE_LINUX="audit"`), "fail"},
+			{"a bare name after audit=0", grubCheck(), withGrub(`GRUB_CMDLINE_LINUX="audit=0 audit"`), "fail"},
+			{"a bare name after audit=1", grubCheck(), withGrub(`GRUB_CMDLINE_LINUX="audit=1 audit"`), "pass"},
+			{"another variable whose name starts with it", grubCheck(), withGrub("GRUB_CMDLINE_LINUX=\"audit=1 \"\nGRUB_CMDLINE_LINUX=\"$GRUB_CMDLINE_LINUX_STIG\""), "error"},
+			{"a default-value expansion", grubCheck(), withGrub("GRUB_CMDLINE_LINUX=\"audit=0\"\nGRUB_CMDLINE_LINUX=\"${GRUB_CMDLINE_LINUX:-x audit=1 }\""), "error"},
+			{"a word glued to a comment", grubCheck(), withGrub(`GRUB_CMDLINE_LINUX="audit=1"#"audit=0"`), "error"},
+			{"an append", grubCheck(), withGrub("GRUB_CMDLINE_LINUX=\"audit=1\"\nGRUB_CMDLINE_LINUX+=\" audit=0\""), "error"},
+			{"running kernel with a bare name only", grubCheck(), func(t *testing.T, h *readerHost) {
+				h.write(t, "cmdline", "ro audit\n", 0o644)
+				h.write(t, "grub", "GRUB_CMDLINE_LINUX=\"audit=1\"\n", 0o644)
+			}, "fail"},
 			{"running kernel without it", grubCheck(), func(t *testing.T, h *readerHost) {
 				h.write(t, "cmdline", "ro audit_backlog_limit=8192\n", 0o644)
 				h.write(t, "grub", "GRUB_CMDLINE_LINUX=\"audit=1\"\n", 0o644)

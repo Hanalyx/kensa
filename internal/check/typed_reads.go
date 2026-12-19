@@ -201,8 +201,19 @@ const getenforceCommand = cLocale + sbinPath + "getenforce"
 // privileges.
 const aaStatusCommand = cLocale + sbinPath + "aa-status >/dev/null"
 
+// findmntNotMounted is the line findmntCommand prints when findmnt found
+// no file system at the mount point and could read the mount table.
+const findmntNotMounted = "kensa-not-mounted"
+
+// findmntCommand prints the mount options at mountPoint. findmnt(8) exits 1
+// both when nothing is mounted there and when it cannot read the mount
+// table. On exit 1 the command asks findmnt for the root file system,
+// which is always mounted: when that succeeds, the table was read and
+// findmntNotMounted is printed.
 func findmntCommand(mountPoint string) string {
-	return cLocale + "findmnt -n -o OPTIONS -- " + shellQuote(mountPoint)
+	return cLocale + "findmnt -n -o OPTIONS -- " + shellQuote(mountPoint) + "; kensa_rc=$?; " +
+		"if [ \"$kensa_rc\" = 1 ] && findmnt -n -o TARGET -- / >/dev/null 2>&1; then echo " + findmntNotMounted + "; fi; " +
+		"exit \"$kensa_rc\""
 }
 
 // Boot parameters.
@@ -222,26 +233,47 @@ const grubDefaultCommand = cLocale + absentProbe +
 	"then echo kensa-read; else echo kensa-denied; fi;; " +
 	"*) echo kensa-denied;; esac"
 
-// grubAssign matches an assignment to GRUB_CMDLINE_LINUX or
-// GRUB_CMDLINE_LINUX_DEFAULT.
+// grubAssign matches a plain assignment to GRUB_CMDLINE_LINUX or
+// GRUB_CMDLINE_LINUX_DEFAULT, with an optional export.
 var grubAssign = regexp.MustCompile(`^\s*(?:export\s+)?(GRUB_CMDLINE_LINUX(?:_DEFAULT)?)=(.*)$`)
 
-// grubVarRef matches a reference to one of the two variables.
-var grubVarRef = regexp.MustCompile(`\$\{?(GRUB_CMDLINE_LINUX(?:_DEFAULT)?)\}?`)
+// grubExport matches a line that only exports the two variables.
+var grubExport = regexp.MustCompile(`^\s*export(?:\s+GRUB_CMDLINE_LINUX(?:_DEFAULT)?)+\s*$`)
+
+// shellName matches a shell name, to find the two variables as whole names.
+var shellName = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*`)
+
+// isGrubCmdlineVar reports whether name is one of the two variables.
+func isGrubCmdlineVar(name string) bool {
+	return name == "GRUB_CMDLINE_LINUX" || name == "GRUB_CMDLINE_LINUX_DEFAULT"
+}
 
 // grubCmdlineTokens returns the words of GRUB_CMDLINE_LINUX and
 // GRUB_CMDLINE_LINUX_DEFAULT as the shell that sources /etc/default/grub
 // would leave them: the last assignment wins, and a reference to either
-// variable is expanded. A value it cannot evaluate this way (another
-// variable, a command substitution, an unclosed quote) is an error.
+// variable is expanded. Only a plain assignment of one quoted or bare word
+// is evaluated. Any other line that names either variable (+=, a
+// condition, several commands on a line) and any value with another
+// expansion, an escape, a glued word or an unclosed quote is an error.
 func grubCmdlineTokens(lines []string) ([]string, error) {
 	vars := map[string]string{}
 	for _, l := range lines {
-		m := grubAssign.FindStringSubmatch(l)
-		if m == nil {
+		if t := strings.TrimSpace(l); t == "" || strings.HasPrefix(t, "#") {
 			continue
 		}
-		v, err := grubShellWord(strings.TrimSpace(m[2]), vars)
+		m := grubAssign.FindStringSubmatch(l)
+		if m == nil {
+			if grubExport.MatchString(l) {
+				continue
+			}
+			for _, name := range shellName.FindAllString(l, -1) {
+				if isGrubCmdlineVar(name) {
+					return nil, fmt.Errorf("%s: cannot evaluate the line %q", grubDefaultFile, l)
+				}
+			}
+			continue
+		}
+		v, err := grubShellWord(m[2], vars)
 		if err != nil {
 			return nil, fmt.Errorf("%s: cannot evaluate %s: %w", grubDefaultFile, m[1], err)
 		}
@@ -250,44 +282,78 @@ func grubCmdlineTokens(lines []string) ([]string, error) {
 	return strings.Fields(vars["GRUB_CMDLINE_LINUX"] + " " + vars["GRUB_CMDLINE_LINUX_DEFAULT"]), nil
 }
 
-// grubShellWord evaluates one shell word: "double", 'single' or bare, with
-// an optional trailing comment after whitespace.
-func grubShellWord(w string, vars map[string]string) (string, error) {
-	expand := func(s string) (string, error) {
-		s = grubVarRef.ReplaceAllStringFunc(s, func(ref string) string {
-			return vars[grubVarRef.FindStringSubmatch(ref)[1]]
-		})
-		if strings.ContainsAny(s, "$`\\") {
+// grubExpand expands $NAME and ${NAME} for the two variables in s. Any
+// other use of $, a backquote or a backslash is an error.
+func grubExpand(s string, vars map[string]string) (string, error) {
+	if strings.ContainsAny(s, "`\\") {
+		return "", fmt.Errorf("the value uses shell expansion Kensa does not evaluate")
+	}
+	var b strings.Builder
+	for {
+		i := strings.IndexByte(s, '$')
+		if i < 0 {
+			b.WriteString(s)
+			return b.String(), nil
+		}
+		b.WriteString(s[:i])
+		s = s[i+1:]
+		name := ""
+		if strings.HasPrefix(s, "{") {
+			end := strings.IndexByte(s, '}')
+			if end < 0 {
+				return "", fmt.Errorf("the value uses shell expansion Kensa does not evaluate")
+			}
+			name, s = s[1:end], s[end+1:]
+		} else if loc := shellName.FindStringIndex(s); loc != nil && loc[0] == 0 {
+			name, s = s[:loc[1]], s[loc[1]:]
+		}
+		if !isGrubCmdlineVar(name) {
 			return "", fmt.Errorf("the value uses shell expansion Kensa does not evaluate")
 		}
-		return s, nil
+		b.WriteString(vars[name])
 	}
-	rest := ""
-	var out string
+}
+
+// grubShellWord evaluates the text after "=": one "double", 'single' or
+// bare word, then nothing or whitespace and an optional comment.
+func grubShellWord(w string, vars map[string]string) (string, error) {
+	var out, rest string
 	switch {
-	case strings.HasPrefix(w, `"`):
-		end := strings.Index(w[1:], `"`)
+	case w == "" || w[0] == ' ' || w[0] == '\t':
+		out, rest = "", w
+	case w[0] == '"':
+		end := strings.IndexByte(w[1:], '"')
 		if end < 0 {
 			return "", fmt.Errorf("unclosed double quote")
 		}
-		v, err := expand(w[1 : 1+end])
+		v, err := grubExpand(w[1:1+end], vars)
 		if err != nil {
 			return "", err
 		}
 		out, rest = v, w[2+end:]
-	case strings.HasPrefix(w, `'`):
-		end := strings.Index(w[1:], `'`)
+	case w[0] == '\'':
+		end := strings.IndexByte(w[1:], '\'')
 		if end < 0 {
 			return "", fmt.Errorf("unclosed single quote")
 		}
 		out, rest = w[1:1+end], w[2+end:]
 	default:
-		word, after, _ := strings.Cut(w, " ")
-		v, err := expand(word)
+		end := strings.IndexAny(w, " \t")
+		if end < 0 {
+			end = len(w)
+		}
+		word := w[:end]
+		if strings.ContainsAny(word, "\"'~;&|<>()") {
+			return "", fmt.Errorf("the value uses shell syntax Kensa does not evaluate")
+		}
+		v, err := grubExpand(word, vars)
 		if err != nil {
 			return "", err
 		}
-		out, rest = v, " "+after
+		out, rest = v, w[end:]
+	}
+	if rest != "" && rest[0] != ' ' && rest[0] != '\t' {
+		return "", fmt.Errorf("unexpected text joined to the value: %q", rest)
 	}
 	if r := strings.TrimSpace(rest); r != "" && !strings.HasPrefix(r, "#") {
 		return "", fmt.Errorf("unexpected text after the value: %q", r)
@@ -295,22 +361,20 @@ func grubShellWord(w string, vars map[string]string) (string, error) {
 	return out, nil
 }
 
-// cmdlineHas reports whether the last occurrence of key in tokens has the
-// expected value. The kernel applies parameters in order, so a later
-// occurrence overrides an earlier one. A bare key counts as the value 1.
+// cmdlineHas reports whether the last occurrence of key in tokens is
+// key=expected. The kernel applies parameters in order, so a later
+// occurrence overrides an earlier one. A bare key sets no value, so it is
+// skipped: the kernel ignores a bare "audit", and a bare init_on_alloc,
+// init_on_free or page_poison fails to parse and leaves the setting as it
+// was. A bare key alone never satisfies an expected value.
 func cmdlineHas(tokens []string, key, expected string) bool {
 	found, value := false, ""
 	for _, t := range tokens {
 		k, v, hasValue := strings.Cut(t, "=")
-		if k != key {
+		if k != key || !hasValue {
 			continue
 		}
-		found = true
-		if hasValue {
-			value = v
-		} else {
-			value = "1"
-		}
+		found, value = true, v
 	}
 	return found && value == expected
 }

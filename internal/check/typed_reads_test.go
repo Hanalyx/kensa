@@ -45,19 +45,22 @@ func TestSysctlProcPath(t *testing.T) {
 	})
 }
 
-// A /proc/sys read that exits 0 but prints nothing did not complete: the
-// kernel always ends a value with a newline.
+// A /proc/sys entry that holds an empty value is an answer. The kernel
+// prints only a newline, and the transports drop it, so the read succeeds
+// with no output.
 //
 // @spec check-outcome-contract
-// @ac AC-04
-func TestSysctlValue_EmptyReadIsError(t *testing.T) {
-	t.Run("check-outcome-contract/AC-04", func(t *testing.T) {
-		ft := &fakeTransport{cmdResult: map[string]api.CommandResult{
-			SysctlReadCommand("kernel.x"): result(0, ""),
-		}}
-		res, err := Run(context.Background(), ft, sysctlCheck("kernel.x", ""))
-		if got := verdict(res, err); got != "error" {
-			t.Fatalf("%s, want error", got)
+// @ac AC-21
+func TestSysctlValue_EmptyValueIsAnAnswer(t *testing.T) {
+	t.Run("check-outcome-contract/AC-21", func(t *testing.T) {
+		for _, c := range []struct{ expected, want string }{{"|/bin/false", "fail"}, {"0", "fail"}} {
+			ft := &fakeTransport{cmdResult: map[string]api.CommandResult{
+				SysctlReadCommand("kernel.core_pattern"): result(0, ""),
+			}}
+			res, err := Run(context.Background(), ft, sysctlCheck("kernel.core_pattern", c.expected))
+			if got := verdict(res, err); got != c.want {
+				t.Errorf("expected %q: %s, want %s", c.expected, got, c.want)
+			}
 		}
 	})
 }
@@ -192,8 +195,10 @@ func TestGrubCmdlineTokens(t *testing.T) {
 			want     bool
 		}{
 			{[]string{"audit=1"}, "1", true},
-			{[]string{"audit"}, "1", true},
+			{[]string{"audit"}, "1", false},
 			{[]string{"audit"}, "0", false},
+			{[]string{"audit=0", "audit"}, "1", false},
+			{[]string{"audit=1", "audit"}, "1", true},
 			{[]string{"audit=0"}, "1", false},
 			{[]string{"audit_backlog_limit=8192"}, "1", false},
 			{[]string{"audit=1", "audit=0"}, "1", false},
