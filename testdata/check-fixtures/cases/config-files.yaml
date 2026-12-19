@@ -1,8 +1,8 @@
 # Config-file reader fixtures: each case writes one state into a fresh
 # target and scans one corpus rule. The expected outcomes are the intended
 # ones: each program reads its own files in its own precedence. These are
-# the cases whose program precedence main already implements; a change that
-# moves another program to its own precedence adds its cases here.
+# the cases whose program precedence main implements; a change that moves
+# another program to its own precedence adds its cases here.
 cases:
   - id: auditd-flush-unreadable-nonroot
     os: [el]
@@ -233,3 +233,639 @@ cases:
       ln -s /root/p/w.conf /etc/security/pwquality.conf.d/90-z.conf
     expect:
       root: {pam-pwquality-minlen: FAIL}
+  - id: auditd-action-mail-acct-later-upper-bad
+    os: [el]
+    rules: [rules/audit/auditd-action-mail-acct.yml]
+    setup: |
+      sed -i '/^[[:space:]]*action_mail_acct\b/Id' /etc/audit/auditd.conf
+      printf '%s = %s\n%s = %s\n' action_mail_acct 'root' ACTION_MAIL_ACCT 'admin@example.invalid' >> /etc/audit/auditd.conf
+    expect:
+      root: {auditd-action-mail-acct: FAIL}
+  - id: auditd-action-mail-acct-bad-then-good
+    os: [el]
+    rules: [rules/audit/auditd-action-mail-acct.yml]
+    setup: |
+      sed -i '/^[[:space:]]*action_mail_acct\b/Id' /etc/audit/auditd.conf
+      printf '%s = %s\n%s = %s\n' action_mail_acct 'admin@example.invalid' action_mail_acct 'root' >> /etc/audit/auditd.conf
+    expect:
+      root: {auditd-action-mail-acct: PASS}
+  - id: auditd-admin-space-action-later-upper-bad
+    os: [el]
+    rules: [rules/audit/auditd-admin-space-action.yml]
+    setup: |
+      sed -i '/^[[:space:]]*admin_space_left_action\b/Id' /etc/audit/auditd.conf
+      printf '%s = %s\n%s = %s\n' admin_space_left_action 'single' ADMIN_SPACE_LEFT_ACTION 'suspend' >> /etc/audit/auditd.conf
+    expect:
+      root: {auditd-admin-space-action: FAIL}
+  - id: auditd-admin-space-action-bad-then-good
+    os: [el]
+    rules: [rules/audit/auditd-admin-space-action.yml]
+    setup: |
+      sed -i '/^[[:space:]]*admin_space_left_action\b/Id' /etc/audit/auditd.conf
+      printf '%s = %s\n%s = %s\n' admin_space_left_action 'suspend' admin_space_left_action 'single' >> /etc/audit/auditd.conf
+    expect:
+      root: {auditd-admin-space-action: PASS}
+  - id: auditd-disk-full-action-later-upper-bad
+    os: [el]
+    rules: [rules/audit/auditd-disk-full-action.yml]
+    setup: |
+      sed -i '/^[[:space:]]*disk_full_action\b/Id' /etc/audit/auditd.conf
+      printf '%s = %s\n%s = %s\n' disk_full_action 'halt' DISK_FULL_ACTION 'suspend' >> /etc/audit/auditd.conf
+    expect:
+      root: {auditd-disk-full-action: FAIL}
+  - id: auditd-disk-full-action-bad-then-good
+    os: [el]
+    rules: [rules/audit/auditd-disk-full-action.yml]
+    setup: |
+      sed -i '/^[[:space:]]*disk_full_action\b/Id' /etc/audit/auditd.conf
+      printf '%s = %s\n%s = %s\n' disk_full_action 'suspend' disk_full_action 'halt' >> /etc/audit/auditd.conf
+    expect:
+      root: {auditd-disk-full-action: PASS}
+  - id: auditd-flush-later-upper-bad
+    os: [el]
+    rules: [rules/audit/auditd-flush.yml]
+    setup: |
+      sed -i '/^[[:space:]]*freq\b/Id' /etc/audit/auditd.conf
+      printf '%s = %s\n%s = %s\n' freq '50' FREQ '0' >> /etc/audit/auditd.conf
+    expect:
+      root: {auditd-flush: FAIL}
+  - id: auditd-flush-bad-then-good
+    os: [el]
+    rules: [rules/audit/auditd-flush.yml]
+    setup: |
+      sed -i '/^[[:space:]]*freq\b/Id' /etc/audit/auditd.conf
+      printf '%s = %s\n%s = %s\n' freq '0' freq '50' >> /etc/audit/auditd.conf
+    expect:
+      root: {auditd-flush: PASS}
+  - id: auditd-local-events-later-upper-bad
+    os: [el]
+    rules: [rules/audit/auditd-local-events.yml]
+    setup: |
+      sed -i '/^[[:space:]]*local_events\b/Id' /etc/audit/auditd.conf
+      printf '%s = %s\n%s = %s\n' local_events 'yes' LOCAL_EVENTS 'no' >> /etc/audit/auditd.conf
+    expect:
+      root: {auditd-local-events: FAIL}
+  - id: auditd-local-events-bad-then-good
+    os: [el]
+    rules: [rules/audit/auditd-local-events.yml]
+    setup: |
+      sed -i '/^[[:space:]]*local_events\b/Id' /etc/audit/auditd.conf
+      printf '%s = %s\n%s = %s\n' local_events 'no' local_events 'yes' >> /etc/audit/auditd.conf
+    expect:
+      root: {auditd-local-events: PASS}
+  - id: auditd-log-format-later-upper-bad
+    os: [el]
+    rules: [rules/audit/auditd-log-format.yml]
+    setup: |
+      sed -i '/^[[:space:]]*log_format\b/Id' /etc/audit/auditd.conf
+      printf '%s = %s\n%s = %s\n' log_format 'ENRICHED' LOG_FORMAT 'RAW' >> /etc/audit/auditd.conf
+    expect:
+      root: {auditd-log-format: FAIL}
+  - id: auditd-log-format-bad-then-good
+    os: [el]
+    rules: [rules/audit/auditd-log-format.yml]
+    setup: |
+      sed -i '/^[[:space:]]*log_format\b/Id' /etc/audit/auditd.conf
+      printf '%s = %s\n%s = %s\n' log_format 'RAW' log_format 'ENRICHED' >> /etc/audit/auditd.conf
+    expect:
+      root: {auditd-log-format: PASS}
+  - id: auditd-max-log-file-action-later-upper-bad
+    os: [el]
+    rules: [rules/audit/auditd-max-log-file-action.yml]
+    setup: |
+      sed -i '/^[[:space:]]*max_log_file_action\b/Id' /etc/audit/auditd.conf
+      printf '%s = %s\n%s = %s\n' max_log_file_action 'keep_logs' MAX_LOG_FILE_ACTION 'rotate' >> /etc/audit/auditd.conf
+    expect:
+      root: {auditd-max-log-file-action: FAIL}
+  - id: auditd-max-log-file-action-bad-then-good
+    os: [el]
+    rules: [rules/audit/auditd-max-log-file-action.yml]
+    setup: |
+      sed -i '/^[[:space:]]*max_log_file_action\b/Id' /etc/audit/auditd.conf
+      printf '%s = %s\n%s = %s\n' max_log_file_action 'rotate' max_log_file_action 'keep_logs' >> /etc/audit/auditd.conf
+    expect:
+      root: {auditd-max-log-file-action: PASS}
+  - id: auditd-name-format-later-upper-bad
+    os: [el]
+    rules: [rules/audit/auditd-name-format.yml]
+    setup: |
+      sed -i '/^[[:space:]]*name_format\b/Id' /etc/audit/auditd.conf
+      printf '%s = %s\n%s = %s\n' name_format 'hostname' NAME_FORMAT 'none' >> /etc/audit/auditd.conf
+    expect:
+      root: {auditd-name-format: FAIL}
+  - id: auditd-name-format-bad-then-good
+    os: [el]
+    rules: [rules/audit/auditd-name-format.yml]
+    setup: |
+      sed -i '/^[[:space:]]*name_format\b/Id' /etc/audit/auditd.conf
+      printf '%s = %s\n%s = %s\n' name_format 'none' name_format 'hostname' >> /etc/audit/auditd.conf
+    expect:
+      root: {auditd-name-format: PASS}
+  - id: auditd-overflow-action-later-upper-bad
+    os: [el]
+    rules: [rules/audit/auditd-overflow-action.yml]
+    setup: |
+      sed -i '/^[[:space:]]*overflow_action\b/Id' /etc/audit/auditd.conf
+      printf '%s = %s\n%s = %s\n' overflow_action 'syslog' OVERFLOW_ACTION 'ignore' >> /etc/audit/auditd.conf
+    expect:
+      root: {auditd-overflow-action: FAIL}
+  - id: auditd-overflow-action-bad-then-good
+    os: [el]
+    rules: [rules/audit/auditd-overflow-action.yml]
+    setup: |
+      sed -i '/^[[:space:]]*overflow_action\b/Id' /etc/audit/auditd.conf
+      printf '%s = %s\n%s = %s\n' overflow_action 'ignore' overflow_action 'syslog' >> /etc/audit/auditd.conf
+    expect:
+      root: {auditd-overflow-action: PASS}
+  - id: auditd-space-left-percent-later-upper-bad
+    os: [el]
+    rules: [rules/audit/auditd-space-left-percent.yml]
+    setup: |
+      sed -i '/^[[:space:]]*space_left\b/Id' /etc/audit/auditd.conf
+      printf '%s = %s\n%s = %s\n' space_left '25%' SPACE_LEFT '5%' >> /etc/audit/auditd.conf
+    expect:
+      root: {auditd-space-left-percent: FAIL}
+  - id: auditd-space-left-percent-bad-then-good
+    os: [el]
+    rules: [rules/audit/auditd-space-left-percent.yml]
+    setup: |
+      sed -i '/^[[:space:]]*space_left\b/Id' /etc/audit/auditd.conf
+      printf '%s = %s\n%s = %s\n' space_left '5%' space_left '25%' >> /etc/audit/auditd.conf
+    expect:
+      root: {auditd-space-left-percent: PASS}
+  - id: auditd-write-logs-later-upper-bad
+    os: [el]
+    rules: [rules/audit/auditd-write-logs.yml]
+    setup: |
+      sed -i '/^[[:space:]]*write_logs\b/Id' /etc/audit/auditd.conf
+      printf '%s = %s\n%s = %s\n' write_logs 'yes' WRITE_LOGS 'no' >> /etc/audit/auditd.conf
+    expect:
+      root: {auditd-write-logs: FAIL}
+  - id: auditd-write-logs-bad-then-good
+    os: [el]
+    rules: [rules/audit/auditd-write-logs.yml]
+    setup: |
+      sed -i '/^[[:space:]]*write_logs\b/Id' /etc/audit/auditd.conf
+      printf '%s = %s\n%s = %s\n' write_logs 'no' write_logs 'yes' >> /etc/audit/auditd.conf
+    expect:
+      root: {auditd-write-logs: PASS}
+  - id: auditd-flush-colon
+    os: [el]
+    rules: [rules/audit/auditd-flush.yml]
+    setup: |
+      sed -i '/^[[:space:]]*freq\b/Id' /etc/audit/auditd.conf
+      echo 'freq: 50' >> /etc/audit/auditd.conf
+    expect:
+      root: {auditd-flush: FAIL}
+  - id: faillock-dir-configured-good-then-bad
+    os: [el]
+    rules: [rules/access-control/faillock-dir-configured.yml]
+    setup: |
+      sed -i '/^[[:space:]]*dir\b/Id' /etc/security/faillock.conf
+      printf '%s = %s\n%s = %s\n' dir '/var/log/faillock' dir '/var/run/faillock' >> /etc/security/faillock.conf
+    expect:
+      root: {faillock-dir-configured: FAIL}
+  - id: faillock-dir-configured-bad-then-good
+    os: [el]
+    rules: [rules/access-control/faillock-dir-configured.yml]
+    setup: |
+      sed -i '/^[[:space:]]*dir\b/Id' /etc/security/faillock.conf
+      printf '%s = %s\n%s = %s\n' dir '/var/run/faillock' dir '/var/log/faillock' >> /etc/security/faillock.conf
+    expect:
+      root: {faillock-dir-configured: PASS}
+  - id: pam-faillock-deny-good-then-bad
+    os: [all]
+    rules: [rules/access-control/pam-faillock-deny.yml]
+    setup: |
+      sed -i '/^[[:space:]]*deny\b/Id' /etc/security/faillock.conf
+      printf '%s = %s\n%s = %s\n' deny '3' deny '10' >> /etc/security/faillock.conf
+      command -v authselect >/dev/null && { authselect select local with-faillock --force || authselect select minimal with-faillock --force; } >/dev/null 2>&1; true
+    expect:
+      root: {pam-faillock-deny: FAIL}
+  - id: pam-faillock-deny-bad-then-good
+    os: [all]
+    rules: [rules/access-control/pam-faillock-deny.yml]
+    setup: |
+      sed -i '/^[[:space:]]*deny\b/Id' /etc/security/faillock.conf
+      printf '%s = %s\n%s = %s\n' deny '10' deny '3' >> /etc/security/faillock.conf
+      command -v authselect >/dev/null && { authselect select local with-faillock --force || authselect select minimal with-faillock --force; } >/dev/null 2>&1; true
+    expect:
+      root: {pam-faillock-deny: PASS}
+  - id: pam-faillock-fail-interval-good-then-bad
+    os: [el]
+    rules: [rules/access-control/pam-faillock-fail-interval.yml]
+    setup: |
+      sed -i '/^[[:space:]]*fail_interval\b/Id' /etc/security/faillock.conf
+      printf '%s = %s\n%s = %s\n' fail_interval '900' fail_interval '60' >> /etc/security/faillock.conf
+    expect:
+      root: {pam-faillock-fail-interval: FAIL}
+  - id: pam-faillock-fail-interval-bad-then-good
+    os: [el]
+    rules: [rules/access-control/pam-faillock-fail-interval.yml]
+    setup: |
+      sed -i '/^[[:space:]]*fail_interval\b/Id' /etc/security/faillock.conf
+      printf '%s = %s\n%s = %s\n' fail_interval '60' fail_interval '900' >> /etc/security/faillock.conf
+    expect:
+      root: {pam-faillock-fail-interval: PASS}
+  - id: pam-faillock-unlock-time-good-then-bad
+    os: [all]
+    rules: [rules/access-control/pam-faillock-unlock-time.yml]
+    setup: |
+      sed -i '/^[[:space:]]*unlock_time\b/Id' /etc/security/faillock.conf
+      printf '%s = %s\n%s = %s\n' unlock_time '0' unlock_time '600' >> /etc/security/faillock.conf
+    expect:
+      root: {pam-faillock-unlock-time: FAIL}
+  - id: pam-faillock-unlock-time-bad-then-good
+    os: [all]
+    rules: [rules/access-control/pam-faillock-unlock-time.yml]
+    setup: |
+      sed -i '/^[[:space:]]*unlock_time\b/Id' /etc/security/faillock.conf
+      printf '%s = %s\n%s = %s\n' unlock_time '600' unlock_time '0' >> /etc/security/faillock.conf
+    expect:
+      root: {pam-faillock-unlock-time: PASS}
+  - id: pam-faillock-deny-inline-comment
+    os: [all]
+    rules: [rules/access-control/pam-faillock-deny.yml]
+    setup: |
+      sed -i '/^[[:space:]]*deny\b/Id' /etc/security/faillock.conf
+      echo 'deny = 3 # STIG' >> /etc/security/faillock.conf
+      command -v authselect >/dev/null && { authselect select local with-faillock --force || authselect select minimal with-faillock --force; } >/dev/null 2>&1; true
+    expect:
+      root: {pam-faillock-deny: PASS}
+  - id: pam-faillock-deny-whitespace
+    os: [all]
+    rules: [rules/access-control/pam-faillock-deny.yml]
+    setup: |
+      sed -i '/^[[:space:]]*deny\b/Id' /etc/security/faillock.conf
+      echo 'deny 3' >> /etc/security/faillock.conf
+      command -v authselect >/dev/null && { authselect select local with-faillock --force || authselect select minimal with-faillock --force; } >/dev/null 2>&1; true
+    expect:
+      root: {pam-faillock-deny: PASS}
+  - id: pam-faillock-audit-inline-comment
+    os: [el]
+    rules: [rules/access-control/pam-faillock-audit.yml]
+    setup: |
+      sed -i '/^[[:space:]]*audit\b/Id' /etc/security/faillock.conf
+      echo 'audit # STIG' >> /etc/security/faillock.conf
+    expect:
+      root: {pam-faillock-audit: PASS}
+  - id: pam-faillock-even-deny-root-inline-comment
+    os: [all]
+    rules: [rules/access-control/pam-faillock-even-deny-root.yml]
+    setup: |
+      sed -i '/^[[:space:]]*even_deny_root\b/Id' /etc/security/faillock.conf
+      echo 'even_deny_root # STIG' >> /etc/security/faillock.conf
+    expect:
+      root: {pam-faillock-even-deny-root: PASS}
+  - id: gpgcheck-enabled-good-then-bad
+    os: [el]
+    rules: [rules/system/gpgcheck-enabled.yml]
+    setup: |
+      printf '[main]\n%s=%s\n%s=%s\n' gpgcheck '1' gpgcheck '0' > /etc/dnf/dnf.conf
+    expect:
+      root: {gpgcheck-enabled: FAIL}
+  - id: gpgcheck-enabled-bad-then-good
+    os: [el]
+    rules: [rules/system/gpgcheck-enabled.yml]
+    setup: |
+      printf '[main]\n%s=%s\n%s=%s\n' gpgcheck '0' gpgcheck '1' > /etc/dnf/dnf.conf
+    expect:
+      root: {gpgcheck-enabled: PASS}
+  - id: gpgcheck-enabled-good-in-other-section
+    os: [el]
+    rules: [rules/system/gpgcheck-enabled.yml]
+    setup: |
+      printf '[other]\n%s=%s\n[main]\n%s=%s\n' gpgcheck '1' gpgcheck '0' > /etc/dnf/dnf.conf
+    expect:
+      root: {gpgcheck-enabled: FAIL}
+  - id: localpkg-gpgcheck-enabled-good-then-bad
+    os: [el]
+    rules: [rules/system/localpkg-gpgcheck-enabled.yml]
+    setup: |
+      printf '[main]\n%s=%s\n%s=%s\n' localpkg_gpgcheck '1' localpkg_gpgcheck '0' > /etc/dnf/dnf.conf
+    expect:
+      root: {localpkg-gpgcheck-enabled: FAIL}
+  - id: localpkg-gpgcheck-enabled-bad-then-good
+    os: [el]
+    rules: [rules/system/localpkg-gpgcheck-enabled.yml]
+    setup: |
+      printf '[main]\n%s=%s\n%s=%s\n' localpkg_gpgcheck '0' localpkg_gpgcheck '1' > /etc/dnf/dnf.conf
+    expect:
+      root: {localpkg-gpgcheck-enabled: PASS}
+  - id: localpkg-gpgcheck-enabled-good-in-other-section
+    os: [el]
+    rules: [rules/system/localpkg-gpgcheck-enabled.yml]
+    setup: |
+      printf '[other]\n%s=%s\n[main]\n%s=%s\n' localpkg_gpgcheck '1' localpkg_gpgcheck '0' > /etc/dnf/dnf.conf
+    expect:
+      root: {localpkg-gpgcheck-enabled: FAIL}
+  - id: repo-gpgcheck-enabled-good-then-bad
+    os: [el]
+    rules: [rules/system/repo-gpgcheck-enabled.yml]
+    setup: |
+      printf '[main]\n%s=%s\n%s=%s\n' repo_gpgcheck '1' repo_gpgcheck '0' > /etc/dnf/dnf.conf
+    expect:
+      root: {repo-gpgcheck-enabled: FAIL}
+  - id: repo-gpgcheck-enabled-bad-then-good
+    os: [el]
+    rules: [rules/system/repo-gpgcheck-enabled.yml]
+    setup: |
+      printf '[main]\n%s=%s\n%s=%s\n' repo_gpgcheck '0' repo_gpgcheck '1' > /etc/dnf/dnf.conf
+    expect:
+      root: {repo-gpgcheck-enabled: PASS}
+  - id: repo-gpgcheck-enabled-good-in-other-section
+    os: [el]
+    rules: [rules/system/repo-gpgcheck-enabled.yml]
+    setup: |
+      printf '[other]\n%s=%s\n[main]\n%s=%s\n' repo_gpgcheck '1' repo_gpgcheck '0' > /etc/dnf/dnf.conf
+    expect:
+      root: {repo-gpgcheck-enabled: FAIL}
+  - id: dnf-clean-requirements-good-then-bad
+    os: [el]
+    rules: [rules/system/dnf-clean-requirements.yml]
+    setup: |
+      printf '[main]\n%s=%s\n%s=%s\n' clean_requirements_on_remove 'True' clean_requirements_on_remove 'False' > /etc/dnf/dnf.conf
+    expect:
+      root: {dnf-clean-requirements: FAIL}
+  - id: dnf-clean-requirements-bad-then-good
+    os: [el]
+    rules: [rules/system/dnf-clean-requirements.yml]
+    setup: |
+      printf '[main]\n%s=%s\n%s=%s\n' clean_requirements_on_remove 'False' clean_requirements_on_remove 'True' > /etc/dnf/dnf.conf
+    expect:
+      root: {dnf-clean-requirements: PASS}
+  - id: dnf-clean-requirements-good-in-other-section
+    os: [el]
+    rules: [rules/system/dnf-clean-requirements.yml]
+    setup: |
+      printf '[other]\n%s=%s\n[main]\n%s=%s\n' clean_requirements_on_remove 'True' clean_requirements_on_remove 'False' > /etc/dnf/dnf.conf
+    expect:
+      root: {dnf-clean-requirements: FAIL}
+  - id: chrony-port0-then-123
+    os: [el]
+    rules: [rules/services/chrony-server-disabled.yml]
+    setup: |
+      sed -i '/^[[:space:]]*port\b/Id' /etc/chrony.conf
+      printf 'port 0\nport 123\n' >> /etc/chrony.conf
+    expect:
+      root: {chrony-server-disabled: FAIL}
+  - id: chrony-port123-then-0
+    os: [el]
+    rules: [rules/services/chrony-server-disabled.yml]
+    setup: |
+      sed -i '/^[[:space:]]*port\b/Id' /etc/chrony.conf
+      printf 'port 123\nport 0\n' >> /etc/chrony.conf
+    expect:
+      root: {chrony-server-disabled: PASS}
+  - id: chrony-port0-then-upper-123
+    os: [el]
+    rules: [rules/services/chrony-server-disabled.yml]
+    setup: |
+      sed -i '/^[[:space:]]*port\b/Id' /etc/chrony.conf
+      printf 'port 0\nPORT 123\n' >> /etc/chrony.conf
+    expect:
+      root: {chrony-server-disabled: FAIL}
+  - id: chrony-port0-include
+    os: [el]
+    rules: [rules/services/chrony-server-disabled.yml]
+    setup: |
+      sed -i '/^[[:space:]]*port\b/Id' /etc/chrony.conf
+      printf 'port 0\ninclude /etc/chrony-extra.conf\n' >> /etc/chrony.conf
+      echo 'port 123' > /etc/chrony-extra.conf
+    expect:
+      root: {chrony-server-disabled: FAIL}
+  - id: login-defs-pass-max-days-good-then-bad
+    os: [all]
+    rules: [rules/access-control/login-defs-pass-max-days.yml]
+    setup: |
+      sed -i '/^[[:space:]]*PASS_MAX_DAYS\b/Id' /etc/login.defs
+      printf '%s %s\n%s %s\n' PASS_MAX_DAYS '60' PASS_MAX_DAYS '99999' >> /etc/login.defs
+    expect:
+      root: {login-defs-pass-max-days: FAIL}
+  - id: login-defs-pass-min-len-good-then-bad
+    os: [el]
+    rules: [rules/access-control/login-defs-pass-min-len.yml]
+    setup: |
+      sed -i '/^[[:space:]]*PASS_MIN_LEN\b/Id' /etc/login.defs
+      printf '%s %s\n%s %s\n' PASS_MIN_LEN '15' PASS_MIN_LEN '8' >> /etc/login.defs
+    expect:
+      root: {login-defs-pass-min-len: FAIL}
+  - id: pam-faildelay-good-then-bad
+    os: [el]
+    rules: [rules/access-control/pam-faildelay.yml]
+    setup: |
+      sed -i '/^[[:space:]]*FAIL_DELAY\b/Id' /etc/login.defs
+      printf '%s %s\n%s %s\n' FAIL_DELAY '4' FAIL_DELAY '0' >> /etc/login.defs
+    expect:
+      root: {pam-faildelay: FAIL}
+  - id: password-hashing-fips-ubuntu-good-then-bad
+    os: [ubuntu]
+    rules: [rules/access-control/password-hashing-fips-ubuntu.yml]
+    setup: |
+      sed -i '/^[[:space:]]*ENCRYPT_METHOD\b/Id' /etc/login.defs
+      printf '%s %s\n%s %s\n' ENCRYPT_METHOD 'SHA512' ENCRYPT_METHOD 'MD5' >> /etc/login.defs
+    expect:
+      root: {password-hashing-fips-ubuntu: FAIL}
+  - id: password-min-age-good-then-bad
+    os: [all]
+    rules: [rules/access-control/password-min-age.yml]
+    setup: |
+      sed -i '/^[[:space:]]*PASS_MIN_DAYS\b/Id' /etc/login.defs
+      printf '%s %s\n%s %s\n' PASS_MIN_DAYS '1' PASS_MIN_DAYS '0' >> /etc/login.defs
+    expect:
+      root: {password-min-age: FAIL}
+  - id: password-warn-age-good-then-bad
+    os: [all]
+    rules: [rules/access-control/password-warn-age.yml]
+    setup: |
+      sed -i '/^[[:space:]]*PASS_WARN_AGE\b/Id' /etc/login.defs
+      printf '%s %s\n%s %s\n' PASS_WARN_AGE '7' PASS_WARN_AGE '0' >> /etc/login.defs
+    expect:
+      root: {password-warn-age: FAIL}
+  - id: shadow-hashing-rounds-good-then-bad
+    os: [el]
+    rules: [rules/access-control/shadow-hashing-rounds.yml]
+    setup: |
+      sed -i '/^[[:space:]]*SHA_CRYPT_MIN_ROUNDS\b/Id' /etc/login.defs
+      printf '%s %s\n%s %s\n' SHA_CRYPT_MIN_ROUNDS '100000' SHA_CRYPT_MIN_ROUNDS '5000' >> /etc/login.defs
+    expect:
+      root: {shadow-hashing-rounds: FAIL}
+  - id: default-umask-good-then-bad
+    os: [all]
+    rules: [rules/system/default-umask.yml]
+    setup: |
+      sed -i '/^[[:space:]]*UMASK\b/Id' /etc/login.defs
+      printf '%s %s\n%s %s\n' UMASK '077' UMASK '022' >> /etc/login.defs
+    expect:
+      root: {default-umask: FAIL}
+  - id: login-defs-max-days-lower-bad
+    os: [all]
+    rules: [rules/access-control/login-defs-pass-max-days.yml]
+    setup: |
+      sed -i '/^[[:space:]]*PASS_MAX_DAYS\b/Id' /etc/login.defs
+      printf 'PASS_MAX_DAYS 60\npass_max_days 99999\n' >> /etc/login.defs
+    expect:
+      root: {login-defs-pass-max-days: FAIL}
+  - id: login-defs-max-days-defs-dropin-bad
+    os: [all]
+    rules: [rules/access-control/login-defs-pass-max-days.yml]
+    setup: |
+      sed -i '/^[[:space:]]*PASS_MAX_DAYS\b/Id' /etc/login.defs
+      echo 'PASS_MAX_DAYS 60' >> /etc/login.defs
+      mkdir -p /etc/login.defs.d
+      echo 'PASS_MAX_DAYS 99999' > /etc/login.defs.d/50-x.defs
+    expect:
+      root: {login-defs-pass-max-days: FAIL}
+  - id: default-umask-equals-bad-after-good
+    os: [all]
+    rules: [rules/system/default-umask.yml]
+    setup: |
+      sed -i '/^[[:space:]]*UMASK\b/Id' /etc/login.defs
+      printf 'UMASK 077\nUMASK=000\n' >> /etc/login.defs
+    expect:
+      root: {default-umask: FAIL}
+  - id: login-defs-max-days-unreadable-dropin-nonroot
+    os: [all]
+    rules: [rules/access-control/login-defs-pass-max-days.yml]
+    setup: |
+      sed -i '/^[[:space:]]*PASS_MAX_DAYS\b/Id' /etc/login.defs
+      echo 'PASS_MAX_DAYS 60' >> /etc/login.defs
+      mkdir -p /etc/login.defs.d
+      echo 'PASS_MAX_DAYS 60' > /etc/login.defs.d/50-x.defs
+      chmod 600 /etc/login.defs.d/50-x.defs
+    expect:
+      kfx: {login-defs-pass-max-days: ERROR}
+  - id: pam-faillock-deny-colon-only
+    os: [all]
+    rules: [rules/access-control/pam-faillock-deny.yml]
+    setup: |
+      sed -i '/^[[:space:]]*deny\b/Id' /etc/security/faillock.conf
+      echo 'deny: 3' >> /etc/security/faillock.conf
+      command -v authselect >/dev/null && { authselect select local with-faillock --force || authselect select minimal with-faillock --force; } >/dev/null 2>&1; true
+    expect:
+      root: {pam-faillock-deny: FAIL}
+  - id: pwq-minlen-fifo-dropin
+    os: [all]
+    rules: [rules/access-control/pam-pwquality-minlen.yml]
+    setup: |
+      mkdir -p /etc/security /etc/security/pwquality.conf.d
+      touch /etc/security/pwquality.conf
+      sed -i '/^[[:space:]]*minlen/Id' /etc/security/pwquality.conf
+      rm -f /etc/security/pwquality.conf.d/*
+      echo 'minlen = 15' >> /etc/security/pwquality.conf
+      mkfifo /etc/security/pwquality.conf.d/90-f.conf
+    expect:
+      root: {pam-pwquality-minlen: ERROR}
+  - id: pwq-minlen-dir-main-dropin15
+    os: [all]
+    rules: [rules/access-control/pam-pwquality-minlen.yml]
+    setup: |
+      mkdir -p /etc/security /etc/security/pwquality.conf.d
+      touch /etc/security/pwquality.conf
+      sed -i '/^[[:space:]]*minlen/Id' /etc/security/pwquality.conf
+      rm -f /etc/security/pwquality.conf.d/*
+      rm -f /etc/security/pwquality.conf
+      mkdir /etc/security/pwquality.conf
+      echo 'minlen = 15' > /etc/security/pwquality.conf.d/50.conf
+    expect:
+      root: {pam-pwquality-minlen: PASS}
+  - id: pwq-minlen-dangling-main-dropin15
+    os: [all]
+    rules: [rules/access-control/pam-pwquality-minlen.yml]
+    setup: |
+      mkdir -p /etc/security /etc/security/pwquality.conf.d
+      touch /etc/security/pwquality.conf
+      sed -i '/^[[:space:]]*minlen/Id' /etc/security/pwquality.conf
+      rm -f /etc/security/pwquality.conf.d/*
+      rm -f /etc/security/pwquality.conf
+      ln -s /nonexistent /etc/security/pwquality.conf
+      echo 'minlen = 15' > /etc/security/pwquality.conf.d/50.conf
+    expect:
+      root: {pam-pwquality-minlen: PASS}
+  - id: pwq-minlen-private-link-nonroot
+    os: [all]
+    rules: [rules/access-control/pam-pwquality-minlen.yml]
+    setup: |
+      mkdir -p /etc/security /etc/security/pwquality.conf.d
+      touch /etc/security/pwquality.conf
+      sed -i '/^[[:space:]]*minlen/Id' /etc/security/pwquality.conf
+      rm -f /etc/security/pwquality.conf.d/*
+      mkdir -p /root/p
+      echo 'minlen = 8' > /root/p/w.conf
+      chmod 700 /root
+      echo 'minlen = 15' > /etc/security/pwquality.conf.d/10-a.conf
+      ln -s /root/p/w.conf /etc/security/pwquality.conf.d/90-z.conf
+    expect:
+      kfx: {pam-pwquality-minlen: ERROR}
+  - id: pwq-minlen-vtab
+    os: [all]
+    rules: [rules/access-control/pam-pwquality-minlen.yml]
+    setup: |
+      mkdir -p /etc/security /etc/security/pwquality.conf.d
+      touch /etc/security/pwquality.conf
+      sed -i '/^[[:space:]]*minlen/Id' /etc/security/pwquality.conf
+      rm -f /etc/security/pwquality.conf.d/*
+      printf 'minlen\01315\n' >> /etc/security/pwquality.conf
+    expect:
+      root: {pam-pwquality-minlen: PASS}
+  - id: auditd-disk-full-action-unterminated-last
+    os: [el]
+    rules: [rules/audit/auditd-disk-full-action.yml]
+    setup: |
+      sed -i '/^[[:space:]]*disk_full_action\b/Id' /etc/audit/auditd.conf
+      printf 'disk_full_action = ignore\ndisk_full_action = halt' >> /etc/audit/auditd.conf
+    expect:
+      root: {auditd-disk-full-action: FAIL}
+  - id: auditd-disk-full-action-long-line
+    os: [el]
+    rules: [rules/audit/auditd-disk-full-action.yml]
+    setup: |
+      sed -i '/^[[:space:]]*disk_full_action\b/Id' /etc/audit/auditd.conf
+      printf 'disk_full_action = ignore\ndisk_full_action = halt%*s\n' 150 '' >> /etc/audit/auditd.conf
+    expect:
+      root: {auditd-disk-full-action: FAIL}
+  - id: gpgcheck-enabled-indented-continuation
+    os: [el]
+    rules: [rules/system/gpgcheck-enabled.yml]
+    setup: |
+      printf '[main]\ngpgcheck=0\n  gpgcheck=1\n' > /etc/dnf/dnf.conf
+    expect:
+      root: {gpgcheck-enabled: ERROR}
+  - id: login-defs-pass-max-days-later-hash
+    os: [all]
+    rules: [rules/access-control/login-defs-pass-max-days.yml]
+    setup: |
+      sed -i '/^[[:space:]]*PASS_MAX_DAYS\b/Id' /etc/login.defs
+      printf 'PASS_MAX_DAYS 60\nPASS_MAX_DAYS 60 # STIG\n' >> /etc/login.defs
+    expect:
+      root: {login-defs-pass-max-days: FAIL}
+  - id: login-defs-pass-max-days-one-word-after
+    os: [all]
+    rules: [rules/access-control/login-defs-pass-max-days.yml]
+    setup: |
+      sed -i '/^[[:space:]]*PASS_MAX_DAYS\b/Id' /etc/login.defs
+      printf 'PASS_MAX_DAYS 60\nJUNKKEY\n' >> /etc/login.defs
+    expect:
+      root: {login-defs-pass-max-days: FAIL}
+  - id: login-defs-pass-max-days-dangling-defs
+    os: [all]
+    rules: [rules/access-control/login-defs-pass-max-days.yml]
+    setup: |
+      sed -i '/^[[:space:]]*PASS_MAX_DAYS\b/Id' /etc/login.defs
+      echo 'PASS_MAX_DAYS 60' >> /etc/login.defs
+      mkdir -p /etc/login.defs.d
+      ln -s /etc/nonexist.defs /etc/login.defs.d/a.defs
+    expect:
+      root: {login-defs-pass-max-days: ERROR}
+  - id: pam-faillock-deny-zero
+    os: [all]
+    rules: [rules/access-control/pam-faillock-deny.yml]
+    setup: |
+      sed -i '/^[[:space:]]*deny\b/Id' /etc/security/faillock.conf
+      echo 'deny = 0' >> /etc/security/faillock.conf
+      if command -v authselect >/dev/null; then
+        { authselect select local with-faillock --force || authselect select minimal with-faillock --force; } >/dev/null 2>&1
+        authselect current | grep -q with-faillock
+      fi
+    expect:
+      root: {pam-faillock-deny: FAIL}
