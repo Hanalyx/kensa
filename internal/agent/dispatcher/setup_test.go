@@ -204,7 +204,7 @@ func TestOpenAgent_CleanupOnError(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 1*time.Second)
 	defer cancel()
 
-	c, cleanup, err := OpenAgent(ctx, tr, "test-host", Options{})
+	c, cleanup, err := OpenAgent(ctx, tr, "test-host", Options{LocalBinary: "/bin/true"})
 	if err == nil {
 		t.Fatal("expected error from bootstrap failure")
 	}

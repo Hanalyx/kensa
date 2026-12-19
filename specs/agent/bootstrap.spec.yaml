@@ -211,6 +211,18 @@ spec:
               refused entry, so every later start refuses too.
           type: security
           enforcement: error
+        - id: C-10
+          description: |
+              Before anything else, `kensa agent` marks every file
+              descriptor above 2 close-on-exec, so no command it runs
+              inherits fd 3, the unlinked copy the C-08 start runs.
+              It uses close_range with CLOSE_RANGE_CLOEXEC, and on a
+              kernel without it marks each descriptor listed in
+              /proc/self/fd. If both fail, the agent exits with an
+              error before reading any request.
+          type: security
+          enforcement: error
+
     acceptance_criteria:
         - id: AC-01
           description: |
@@ -360,6 +372,16 @@ spec:
               result: verified bytes run with "agent --stdio"; refusals exit 97 with a kensa-refuse line and run nothing; the cache directory holds only agent-<sha> afterwards
           references_constraints: [C-08, C-09]
           priority: critical
+        - id: AC-13
+          description: |
+              A process started with fd 3 open on an unlinked file
+              runs the agent's marking and then starts a command. That
+              command holds no descriptor to the file, both through
+              close_range and through the /proc/self/fd fallback.
+              Without the marking it does hold one. runAgent stops
+              with the marking's error before anything else.
+          references_constraints: [C-10]
+          priority: critical
     tags: [agent, bootstrap, binary-push, ssh, ll-phase-1, l-013]
 
     changelog:
@@ -370,6 +392,6 @@ spec:
               - type: modification
                 detail: C-04 replaces the `test -x` cache hit with a tree and digest verification; C-05 replaces the fixed staging name with a private stage and a hashed install.
               - type: addition
-                detail: C-07 architecture check, C-08 verified start through one open file, C-09 refusal and no repair; AC-07 to AC-12.
+                detail: C-07 architecture check, C-08 verified start through one open file, C-09 refusal and no repair, C-10 inherited descriptors close-on-exec at agent start; AC-07 to AC-13.
               - type: modification
                 detail: C-02 requires the digest form before any host command; AC-01, AC-02, AC-04 and AC-06 reworded for the new sequence.

@@ -42,12 +42,11 @@ import (
 // Options configures OpenAgent. Zero value works for the
 // default production path (ssh subprocess to <host>).
 type Options struct {
-	// LocalBinary is the path to the kensa binary the
-	// controller side is running. EnsureAgent SHA-hashes
-	// this for cache-keying and pushes if absent on target.
-	// If empty, it is os.Executable(), the running binary. It is never
-	// os.Args[0]: started through PATH that is a bare name, which would
-	// open a file of that name in the current directory.
+	// LocalBinary is the path to the kensa binary to push: EnsureAgent
+	// hashes it for the cache key and pushes it if the target lacks it.
+	// It is required. OpenAgent never picks a binary itself; an empty
+	// LocalBinary is an error before any host command. The kensa command
+	// passes the binary that is running.
 	LocalBinary string
 
 	// SSHCommandFunc builds the exec.Cmd that runs the agent from
@@ -117,11 +116,7 @@ func OpenAgent(ctx context.Context, transport api.Transport, host string, opts O
 		opts.Stderr = &diagnosticWriter{out: opts.Stderr}
 	}
 	if opts.LocalBinary == "" {
-		exe, err := os.Executable()
-		if err != nil {
-			return nil, nil, fmt.Errorf("dispatcher: cannot find the running kensa binary to push, so nothing was sent: %w", err)
-		}
-		opts.LocalBinary = exe
+		return nil, nil, errors.New("dispatcher: no kensa binary was given to push to the target, so nothing was sent")
 	}
 	cachePath, err := bootstrap.EnsureAgent(ctx, transport, opts.LocalBinary)
 	if err != nil {

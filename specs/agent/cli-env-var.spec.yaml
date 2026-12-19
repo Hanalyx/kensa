@@ -175,12 +175,17 @@ spec:
           enforcement: error
         - id: C-07
           description: |
-              With no LocalBinary given, the binary OpenAgent hashes
-              and pushes is os.Executable(), the binary that is
-              running. If os.Executable() fails, OpenAgent refuses
-              with an error and sends nothing. It never falls back to
-              os.Args[0], which names a file relative to the current
-              directory when kensa is started through PATH.
+              OpenAgent requires LocalBinary: an empty one is an
+              error before any host command or upload. OpenAgent never
+              picks a binary. The kensa command supplies it, in its
+              one caller of OpenAgent: on Linux it opens
+              /proc/self/exe once, keeps that file open for the life
+              of the process, and passes /proc/<pid>/fd/<n>, so the
+              digest and the upload both read the inode that is
+              running. If /proc/self/exe cannot be opened it refuses
+              and sends nothing. It never uses os.Args[0], which
+              names a file relative to the current directory when
+              kensa is started through PATH.
           type: security
           enforcement: error
         - id: C-08
@@ -255,9 +260,12 @@ spec:
         - id: AC-08
           description: |
               Run from a directory that holds a decoy file named kensa,
-              with os.Args[0] set to "kensa", OpenAgent hashes the
-              running binary (os.Executable), not the decoy. The digest
-              in the first host command is the running binary's.
+              with os.Args[0] set to "kensa", the kensa command's
+              agent start hashes and uploads the running binary, not
+              the decoy. The digest in the first host command is the
+              digest of /proc/self/exe, and the upload path has the
+              form /proc/<pid>/fd/<n>. A separate process reading that
+              path gets the same digest.
           references_constraints: [C-07]
           priority: critical
         - id: AC-09
@@ -267,5 +275,19 @@ spec:
               bare handshake failure.
           references_constraints: [C-08]
           priority: high
+        - id: AC-10
+          description: |
+              OpenAgent with an empty LocalBinary returns an error
+              saying no binary was given and nothing was sent, with
+              zero Run and zero Put calls.
+          references_constraints: [C-07]
+          priority: critical
+        - id: AC-11
+          description: |
+              When /proc/self/exe cannot be opened, the kensa
+              command's agent start returns that error and sends no
+              host command and no upload.
+          references_constraints: [C-07]
+          priority: critical
 
     tags: [agent, cli, env-var, ll-phase-1, l-014b]
