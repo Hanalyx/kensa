@@ -367,10 +367,11 @@ have default:true` if you forgot the fallback, or a `transactional: true` rule
 that contains a non-capturable mechanism. Fix every error before opening a PR.
 
 CI runs the validator over the whole corpus with `make rules-validate`, in the
-required CLI Smoke Tests job, and fails the pull request on any error. The unit
-suite runs it too, so `make test` catches the same errors locally. CI also runs
-`TestLoadRules_ProductionCorpus`, which loads every rule on the built-in
-defaults and fails if any variable has no default; that is a separate check.
+required CLI Smoke Tests job, and fails on any error; warnings do not fail it.
+The unit suite runs it too, so `make test` catches the same errors locally. CI
+also runs `TestLoadRules_ProductionCorpus`, which loads every rule on the
+built-in defaults and fails if any variable has no default; that is a separate
+check.
 
 ### Unresolved variables
 

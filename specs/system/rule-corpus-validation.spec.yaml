@@ -26,6 +26,7 @@ spec:
                 - the rules-validate make target
                 - the "Validate the rule corpus" step of the CLI Smoke Tests job
                 - a unit test that runs the validator over rules/
+                - the rule authoring guide's description of the gate
             excludes:
                 - the validator's own rules (rule-schema specs)
                 - adding a check to the branch ruleset
@@ -51,12 +52,24 @@ spec:
               local `make test` catches what CI would.
           type: technical
           enforcement: error
+        - id: C-04
+          description: |
+              docs/guide/06-rule-authoring.md MUST name `make rules-validate`
+              and the CLI Smoke Tests job as the CI gate, say that errors fail
+              it and warnings do not, and MUST NOT say that CI does not run
+              the validator over the corpus.
+          type: technical
+          enforcement: error
 
     acceptance_criteria:
         - id: AC-01
           description: |
               kensa-validate --rules-dir rules exits 0 on the shipped corpus,
               from the unit suite.
+          inputs:
+              rules_dir: rules/ as shipped
+          expected_output:
+              exit_code: 0
           references_constraints: [C-01, C-03]
           priority: critical
         - id: AC-02
@@ -64,6 +77,11 @@ spec:
               A copy of a shipped rule with a manual step exits 0 as shipped
               and exits 1 with its transactional:false line removed or set
               to true.
+          inputs:
+              rule: rules/filesystem/separate-filesystem-home.yml, copied alone
+              variants: [as shipped, transactional line removed, transactional set true]
+          expected_output:
+              exit_codes: [0, 1, 1]
           references_constraints: [C-01]
           priority: critical
         - id: AC-03
@@ -72,7 +90,25 @@ spec:
               github.event_name != 'schedule', and has a step whose run is
               `make rules-validate`; the Makefile's rules-validate recipe is
               `go run ./cmd/kensa-validate --rules-dir rules`.
+          inputs:
+              files: [.github/workflows/ci.yml, Makefile]
+          expected_output:
+              job: cli-smoke named "CLI Smoke Tests", if github.event_name != 'schedule'
+              step_run: make rules-validate
+              recipe: go run ./cmd/kensa-validate --rules-dir rules
           references_constraints: [C-02, C-01]
           priority: high
+        - id: AC-04
+          description: |
+              The rule authoring guide names `make rules-validate` and the
+              CLI Smoke Tests job, says errors fail the gate and warnings do
+              not, and no longer says CI does not run the validator.
+          inputs:
+              file: docs/guide/06-rule-authoring.md
+          expected_output:
+              contains: ["make rules-validate", "CLI Smoke Tests", "fails on any error", "warnings do not fail it"]
+              absent: ["CI does not run this binary"]
+          references_constraints: [C-04]
+          priority: medium
 
     tags: [ci, rules, validation, tier-2]
