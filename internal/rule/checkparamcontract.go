@@ -81,3 +81,26 @@ func KnownNonConformingCheck() map[string]string {
 	}
 	return out
 }
+
+// validateCheckDefinitions is constraint (14): no check definition is invalid
+// in a way its parameter contract cannot express, such as a service_state
+// that sets neither enabled nor active, a mount_option with no options, or an
+// audit_rule_exists rule of comment lines only. Such a check would report
+// ERROR on every host; the rule is refused at load instead.
+func validateCheckDefinitions(r *api.Rule, add func(field, msg string)) {
+	for i := range r.Implementations {
+		walkCheckDefinition(fmt.Sprintf("implementations[%d].check", i), &r.Implementations[i].Check, add)
+	}
+}
+
+func walkCheckDefinition(field string, c *api.Check, add func(field, msg string)) {
+	if len(c.Checks) > 0 {
+		for j := range c.Checks {
+			walkCheckDefinition(fmt.Sprintf("%s.checks[%d]", field, j), &c.Checks[j], add)
+		}
+		return
+	}
+	for _, problem := range check.DefinitionProblems(c.Method, c.Params) {
+		add(field, problem)
+	}
+}

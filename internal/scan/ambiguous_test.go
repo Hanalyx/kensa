@@ -29,7 +29,7 @@ func auditWatchRule(id string) *api.Rule {
 // not change the host: on a host that loads the watch under the rule's own
 // key and on one that loads it under another key, remediate never runs the
 // engine and records the platform gate's skip seam. An unreadable ruleset is
-// a different case and still reaches the engine.
+// a different case, a check error, and still reaches the engine.
 //
 // @spec scan-compliance-outcome
 // @ac AC-10
@@ -76,7 +76,7 @@ func TestRemediate_AmbiguousPreCheckNeverReachesEngine(t *testing.T) {
 			t.Fatal(err)
 		}
 		if eng.runs != 1 {
-			t.Errorf("an unreadable ruleset reached the engine %d times, want 1 (unchanged behavior)", eng.runs)
+			t.Errorf("an unreadable ruleset (a check error) reached the engine %d times, want 1 (unchanged behavior)", eng.runs)
 		}
 	})
 }
