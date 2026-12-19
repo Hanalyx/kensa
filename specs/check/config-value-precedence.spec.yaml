@@ -116,7 +116,11 @@ spec:
               - A non-zero exit from the reader command is a failed read.
                 The outcome is ERROR.
               One denied or failed source gives ERROR even when another
-              source holds a compliant value.
+              source holds a compliant value. This holds even where the
+              program itself skips a source it can't open, as libpwquality
+              skips a drop-in that fails to open: the check can't know a
+              value it couldn't read, so it never judges the rest
+              (check-outcome-contract C-02 and C-03).
           type: security
           enforcement: error
           evidence_required: true
@@ -150,7 +154,11 @@ spec:
               is libpwquality's precedence (settings.c
               pwquality_read_config and read_config_file, libpwquality
               1.4.4 and 1.4.5), confirmed with pwscore on EL8, EL9, EL10,
-              Ubuntu 22.04 and Ubuntu 24.04. The rules pam-pwquality-maxrepeat,
+              Ubuntu 22.04 and Ubuntu 24.04. Later upstream sources also
+              merge a vendor default .d directory by name. The libraries
+              shipped on those five systems name only
+              /etc/security/pwquality.conf and its .d directory, so this
+              spec does not model a vendor directory. The rules pam-pwquality-maxrepeat,
               pwquality-maxsequence and pwquality-root-enforce use
               config_value, so they read in the same order.
           type: business
