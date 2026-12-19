@@ -255,12 +255,12 @@ func isGrubCmdlineVar(name string) bool {
 // is evaluated. Any other line that names either variable (+=, a
 // condition, several commands on a line) and any value with another
 // expansion, an escape, a glued word or an unclosed quote is an error. So
-// is a file with a construct that spans lines (grubMultiLine), where a
-// line that looks like an assignment may not run as one. It reads only
-// the constructs listed here; it is not a shell, and a file outside them
-// is an error rather than a guess.
+// is any file with a line that is not a plain assignment or export
+// (grubAllowlist), where a line that looks like an assignment may not run
+// as one. It reads only the constructs listed here; it is not a shell, and
+// a file outside them is an error rather than a guess.
 func grubCmdlineTokens(lines []string) ([]string, error) {
-	if err := grubMultiLine(lines); err != nil {
+	if err := grubAllowlist(lines); err != nil {
 		return nil, fmt.Errorf("%s: %w", grubDefaultFile, err)
 	}
 	vars := map[string]string{}
@@ -289,35 +289,39 @@ func grubCmdlineTokens(lines []string) ([]string, error) {
 	return strings.Fields(vars["GRUB_CMDLINE_LINUX"] + " " + vars["GRUB_CMDLINE_LINUX_DEFAULT"]), nil
 }
 
-// grubParamExpansion matches a non-nested ${...} parameter expansion, whose
-// braces are not a command group.
-var grubParamExpansion = regexp.MustCompile(`\$\{[^{}]*\}`)
+// grubAnyAssign matches an assignment to any shell name, with an optional
+// export; the group is the text after "=".
+var grubAnyAssign = regexp.MustCompile(`^\s*(?:export\s+)?[A-Za-z_][A-Za-z0-9_]*=(.*)$`)
 
-// grubMultiLine reports a construct that can span lines, outside comments:
-// a line that ends with a backslash, a heredoc (<<), a brace group or
-// function body ({ or } outside a ${...} expansion), or a quote left open
-// at the end of a line. Inside any of them a line that looks like an
-// assignment may be data, a comment or code that never runs.
-func grubMultiLine(lines []string) error {
+// grubExportNames matches a line that only exports names.
+var grubExportNames = regexp.MustCompile(`^\s*export(?:\s+[A-Za-z_][A-Za-z0-9_]*)+\s*$`)
+
+// grubAllowlist accepts a file only when every line, once its comment is
+// removed, is empty, a bare "export NAME...", or "[export] NAME=<one word>"
+// with every quote closed on the line. Any other line (a condition, a
+// loop, a subshell, a function, a here-document, a continued or chained
+// command, eval) can change what the file leaves in the variables, so the
+// file is refused rather than guessed.
+func grubAllowlist(lines []string) error {
 	for i, l := range lines {
-		code, open := grubCode(l)
+		code, closed := grubCode(l)
 		switch {
-		case open:
-			return fmt.Errorf("line %d leaves a quote open across lines", i+1)
-		case strings.HasSuffix(code, "\\"):
-			return fmt.Errorf("line %d continues on the next line", i+1)
-		case strings.Contains(code, "<<"):
-			return fmt.Errorf("line %d starts a here-document", i+1)
-		case strings.ContainsAny(grubParamExpansion.ReplaceAllString(code, ""), "{}"):
-			return fmt.Errorf("line %d holds a brace group or function body", i+1)
+		case !closed:
+			return fmt.Errorf("line %d leaves a quote open", i+1)
+		case strings.TrimSpace(code) == "", grubExportNames.MatchString(code):
+			continue
+		}
+		m := grubAnyAssign.FindStringSubmatch(code)
+		if m == nil || !grubOneWord(m[1]) {
+			return fmt.Errorf("line %d is not a plain assignment or export", i+1)
 		}
 	}
 	return nil
 }
 
 // grubCode returns the part of line before an unquoted comment, and
-// whether a quote is still open at its end. A backslash outside single
-// quotes escapes the next character.
+// whether every quote (single, double or backquote) is closed by its end.
+// A backslash outside single quotes escapes the next character.
 func grubCode(line string) (string, bool) {
 	quote := byte(0)
 	for i := 0; i < len(line); i++ {
@@ -328,18 +332,49 @@ func grubCode(line string) (string, bool) {
 				quote = 0
 			}
 		case c == '\\':
+			if i == len(line)-1 {
+				return line, false
+			}
 			i++
-		case quote == '"':
-			if c == '"' {
+		case quote != 0:
+			if c == quote {
 				quote = 0
 			}
-		case c == '\'' || c == '"':
+		case c == '\'' || c == '"' || c == '`':
 			quote = c
 		case c == '#' && (i == 0 || line[i-1] == ' ' || line[i-1] == '\t'):
-			return line[:i], false
+			return line[:i], true
 		}
 	}
-	return line, quote != 0
+	return line, quote == 0
+}
+
+// grubOneWord reports whether v is one shell word, quotes closed, with
+// nothing but whitespace after it and no unquoted operator in it.
+func grubOneWord(v string) bool {
+	quote := byte(0)
+	for i := 0; i < len(v); i++ {
+		c := v[i]
+		switch {
+		case quote == '\'':
+			if c == '\'' {
+				quote = 0
+			}
+		case c == '\\':
+			i++
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			}
+		case c == '\'' || c == '"' || c == '`':
+			quote = c
+		case c == ' ' || c == '\t':
+			return quote == 0 && strings.TrimSpace(v[i:]) == ""
+		case strings.IndexByte(";&|<>()", c) >= 0:
+			return false
+		}
+	}
+	return quote == 0
 }
 
 // grubExpand expands $NAME and ${NAME} for the two variables in s. Any

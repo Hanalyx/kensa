@@ -65,6 +65,18 @@ func TestGrubCmdlineTokens_AgreesWithShell(t *testing.T) {
 		{"a function body", "GRUB_CMDLINE_LINUX=\"audit=0\"\nf() {\nGRUB_CMDLINE_LINUX=\"audit=1\"\n}", refuses},
 		{"Ubuntu's distributor line", "GRUB_DISTRIBUTOR=`( . /etc/os-release; echo ${NAME:-Ubuntu} ) 2>/dev/null || echo Ubuntu`\nGRUB_CMDLINE_LINUX_DEFAULT=\"quiet splash\"\nGRUB_CMDLINE_LINUX=\"audit=1\"", evaluates},
 		{"an apostrophe in a comment", "# don't edit by hand\nGRUB_CMDLINE_LINUX=\"audit=1\" # it's set", evaluates},
+		{"a multi-line if", "GRUB_CMDLINE_LINUX=\"audit=0\"\nif false; then\nGRUB_CMDLINE_LINUX=\"audit=1\"\nfi", refuses},
+		{"a multi-line case", "GRUB_CMDLINE_LINUX=\"audit=0\"\ncase x in y)\nGRUB_CMDLINE_LINUX=\"audit=1\"\n;; esac", refuses},
+		{"a multi-line while", "GRUB_CMDLINE_LINUX=\"audit=0\"\nwhile false; do\nGRUB_CMDLINE_LINUX=\"audit=1\"\ndone", refuses},
+		{"a subshell", "GRUB_CMDLINE_LINUX=\"audit=0\"\n(\nGRUB_CMDLINE_LINUX=\"audit=1\"\n)", refuses},
+		{"a multi-line command substitution", "GRUB_CMDLINE_LINUX=\"audit=0\"\nX=$(\nGRUB_CMDLINE_LINUX=\"audit=1\"\n)", refuses},
+		{"a multi-line backquote", "GRUB_CMDLINE_LINUX=\"audit=0\"\nX=`\nGRUB_CMDLINE_LINUX=\"audit=1\"\n`", refuses},
+		{"a line ending in &&", "GRUB_CMDLINE_LINUX=\"audit=0\"\nfalse &&\nGRUB_CMDLINE_LINUX=\"audit=1\"", refuses},
+		{"a line ending in a pipe", "GRUB_CMDLINE_LINUX=\"audit=0\"\ntrue |\nGRUB_CMDLINE_LINUX=\"audit=1\"", refuses},
+		{"eval with a split name", "GRUB_CMDLINE_LINUX=\"audit=1\"\neval \"GRUB_CMDLINE_\"\"LINUX=audit=0\"", refuses},
+		{"the EL installer distributor line", "GRUB_TIMEOUT=5\nGRUB_DISTRIBUTOR=\"$(sed 's, release .*$,,g' /etc/system-release)\"\nGRUB_CMDLINE_LINUX=\"crashkernel=auto rhgb quiet audit=1\"", evaluates},
+		// Captured from a Rocky Linux 9.8 cloud guest (template image, 291 bytes).
+		{"Rocky 9.8 stock file", "GRUB_DEFAULT=saved\nGRUB_CMDLINE_LINUX_DEFAULT=\"console=ttyS0,115200n8 no_timer_check crashkernel=1G-4G:192M,4G-64G:256M,64G-:512M net.ifnames=0\"\nGRUB_ENABLE_BLSCFG=true\nGRUB_GFXMODE=auto\nGRUB_TERMINAL_INPUT=\"console\"\nGRUB_TERMINAL_OUTPUT=\"gfxterm\"\nGRUB_TIMEOUT=1\nGRUB_DISABLE_OS_PROBER=true", evaluates}, // pragma: allowlist secret
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "grub")
