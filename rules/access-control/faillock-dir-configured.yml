@@ -36,6 +36,10 @@ implementations:
       path: "/etc/security/faillock.conf"
       key: "dir"
       expected: "/var/log/faillock"
+      match: "last"
+      key_case: "sensitive"
+      inline_comment: "#"
+      delimiter_alternative: "whitespace"
     remediation:
       mechanism: config_set
       path: "/etc/security/faillock.conf"

@@ -67,6 +67,20 @@ implementations:
           key: "deny"
           expected: "{{ pam_faillock_deny }}"
           comparator: "<="
+          match: "last"
+          key_case: "sensitive"
+          inline_comment: "#"
+          delimiter_alternative: "whitespace"
+        # deny = 0 turns locking off, so the value must also be at least 1.
+        - method: config_value
+          path: "/etc/security/faillock.conf"
+          key: "deny"
+          expected: "1"
+          comparator: ">="
+          match: "last"
+          key_case: "sensitive"
+          inline_comment: "#"
+          delimiter_alternative: "whitespace"
         - method: command
           run: "authselect current | grep with-faillock"
           expected_exit: 0
@@ -83,11 +97,26 @@ implementations:
 
   - default: true
     check:
-      method: config_value
-      path: "/etc/security/faillock.conf"
-      key: "deny"
-      expected: "{{ pam_faillock_deny }}"
-      comparator: "<="
+      checks:
+        - method: config_value
+          path: "/etc/security/faillock.conf"
+          key: "deny"
+          expected: "{{ pam_faillock_deny }}"
+          comparator: "<="
+          match: "last"
+          key_case: "sensitive"
+          inline_comment: "#"
+          delimiter_alternative: "whitespace"
+        # deny = 0 turns locking off, so the value must also be at least 1.
+        - method: config_value
+          path: "/etc/security/faillock.conf"
+          key: "deny"
+          expected: "1"
+          comparator: ">="
+          match: "last"
+          key_case: "sensitive"
+          inline_comment: "#"
+          delimiter_alternative: "whitespace"
     remediation:
       mechanism: config_set
       path: "/etc/security/faillock.conf"

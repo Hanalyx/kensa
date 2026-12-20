@@ -36,8 +36,13 @@ implementations:
     check:
       method: config_value
       path: "/etc/dnf/dnf.conf"
+      line_rules: "ini"
       key: "localpkg_gpgcheck"
       expected: "1"
+      section: "main"
+      match: "last"
+      key_case: "sensitive"
+      delimiter_alternative: "none"
     remediation:
       mechanism: config_set
       path: "/etc/dnf/dnf.conf"

@@ -34,12 +34,25 @@ platforms:
 implementations:
   - default: true
     check:
+      # login.defs has readers that disagree on which line wins, on key
+      # case and on "=" (shadow-utils; PAM through pam_modutil_search_key;
+      # libeconf builds also read /etc/login.defs.d/*.defs). match all fails
+      # on any line any of them might take that does not comply, and passes
+      # only with a compliant canonical line ("KEY value") in the base file.
       method: config_value
-      delimiter: " "
       path: "/etc/login.defs"
       key: "FAIL_DELAY"
       expected: "4"
       comparator: ">="
+      dropin_dir: "/etc/login.defs.d"
+      dropin_suffix: ".defs"
+      read_order: "base_first"
+      match: "all"
+      key_case: "insensitive"
+      delimiter: "="
+      delimiter_alternative: "whitespace"
+      inline_comment: "#"
+      canonical_delimiter: " "
     remediation:
       mechanism: config_set
       path: "/etc/login.defs"

@@ -11,7 +11,8 @@ import (
 // libpwqualityPrecedence is how libpwquality reads its files (settings.c
 // pwquality_read_config and read_config_file): pwquality.conf.d/*.conf in
 // byte order, then pwquality.conf; the last value wins; keys in any case;
-// "#" starts a comment anywhere; "=" or whitespace separates key and value.
+// "#" starts a comment anywhere; "=" or whitespace separates key and value;
+// a directory or dangling link in place of pwquality.conf is skipped.
 var libpwqualityPrecedence = map[string]string{
 	"dropin_dir":            "/etc/security/pwquality.conf.d",
 	"read_order":            "dropins_first",
@@ -19,6 +20,7 @@ var libpwqualityPrecedence = map[string]string{
 	"key_case":              "insensitive",
 	"inline_comment":        "#",
 	"delimiter_alternative": "whitespace",
+	"base_nonregular":       "skip",
 }
 
 // walkChecks calls fn on every single check in c, nested ones included.

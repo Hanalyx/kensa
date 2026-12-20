@@ -136,12 +136,26 @@ Each implementation has a `check` and a `remediation`:
   `delimiter` (`=`, the default, `" "` or `:`). Set `delimiter: " "` for
   whitespace-separated files such as `/etc/login.defs` (`KEY value`).
   A `config_value` check can declare how its program reads its files:
-  `read_order` (`base_first` or `dropins_first`) and `match` (`first` or
-  `last`), both required with `dropin_dir`; `key_case` (`sensitive` or
+  `read_order` (`base_first` or `dropins_first`) and `match` (`first`,
+  `last` or `all`), both required with `dropin_dir`; `dropin_suffix`
+  (`.conf`, the default, or `.defs`); `key_case` (`sensitive` or
   `insensitive`); `section` (only keys under `[name]` count);
   `inline_comment: "#"`; and `delimiter_alternative` (`colon`, the default,
-  `whitespace` or `none`). A check that declares none of them reads the first
-  match in one file. A file the scan can't read gives ERROR, not FAIL.
+  `whitespace` or `none`). Use `match: all` when the programs that read a
+  file disagree on which line wins. It requires `canonical_delimiter` (`" "`
+  or `=`). It fails when any matching line doesn't meet the expected value,
+  and passes only when the base file also holds a compliant line with the
+  key in exact case, that separator, and no `#`. It also fails on a line
+  of one word, and when the last line in the base file of the form `KEY
+  value` has a value that doesn't meet the expected value as written, with
+  any `#` or `=` in it. A dangling link among `.defs` drop-ins gives ERROR.
+  `base_nonregular: skip`
+  skips a directory or dangling link in place of the base file and still
+  reads the drop-ins; by default it gives ERROR. `line_rules: auditd`
+  ignores a final line with no newline and fails on a key line of 159
+  bytes or more. `line_rules: ini` (with `section`) gives ERROR on an
+  indented line in that section. A check that declares none of them reads the
+  first match in one file. A file the scan can't read gives ERROR, not FAIL.
   Since v0.14.0, `audit_rule_exists`
   checks that a loaded rule covers the line, not the `-k` key label, and
   `key_required` is new: a host that audits the same events under another key
