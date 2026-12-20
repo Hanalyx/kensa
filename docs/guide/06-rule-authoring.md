@@ -163,7 +163,8 @@ Each implementation has a `check` and a `remediation`:
   `match: last` and `delimiter_alternative: none`, and gives ERROR on a
   line ending in a backslash. `value_case: sensitive` compares the value
   in exact case. An empty `expected` with `comparator: "!="` passes on any
-  value that is not empty. A check that declares none of them reads the
+  value that is not empty. `value_min` (a whole number) fails a value below
+  it, or one that is not a whole number, whatever the comparator says. A check that declares none of them reads the
   first match in one file. A file the scan can't read gives ERROR, not FAIL.
   Since v0.14.0, `audit_rule_exists`
   checks that a loaded rule covers the line, not the `-k` key label, and

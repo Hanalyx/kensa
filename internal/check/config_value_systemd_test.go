@@ -179,3 +179,25 @@ func TestConfigValueValueCaseExecAndNonEmpty(t *testing.T) {
 		})
 	}
 }
+
+// TestConfigValueValueMin covers value_min: a value below it, or not a whole
+// number, fails whatever the comparator says (C-19).
+//
+// @spec check-config-value-precedence
+// @ac AC-37
+func TestConfigValueValueMin(t *testing.T) {
+	chk := api.Params{"key": "PASS_MAX_DAYS", "expected": "60", "comparator": "<=", "delimiter": " ", "value_min": "0"}
+	for _, tc := range []struct{ value, want string }{
+		{"-1", "fail"}, {"0", "pass"}, {"60", "pass"}, {"61", "fail"}, {"x", "fail"},
+	} {
+		t.Run("check-config-value-precedence/AC-37/PASS_MAX_DAYS "+tc.value, func(t *testing.T) {
+			p := filepath.Join(t.TempDir(), "login.defs")
+			if err := os.WriteFile(p, []byte("PASS_MAX_DAYS "+tc.value+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if got, detail := outcome(t, &shellTransport{}, withParams(chk, api.Params{"path": p})); got != tc.want {
+				t.Errorf("got %s, want %s; detail=%q", got, tc.want, detail)
+			}
+		})
+	}
+}

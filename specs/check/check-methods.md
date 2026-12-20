@@ -12,7 +12,7 @@ Generated from [CheckContracts](../../internal/check/contract.go). Regenerate fr
 | `apparmor_state` | - | - | `state` |
 | `audit_rule_exists` | `rule` | - | `key_required` |
 | `command` | - | `cmd` or `run` | `expected_output`, `expected_stdout`, `expected_exit`, `not_assessable_exit` |
-| `config_value` | `path`, `key`, `expected` | - | `delimiter`, `scan_pattern`, `comparator`, `dropin_dir`, `read_order`, `match`, `key_case`, `section`, `inline_comment`, `delimiter_alternative`, `dropin_suffix`, `canonical_delimiter`, `base_nonregular`, `line_rules`, `reader`, `value_case` |
+| `config_value` | `path`, `key`, `expected` | - | `delimiter`, `scan_pattern`, `comparator`, `dropin_dir`, `read_order`, `match`, `key_case`, `section`, `inline_comment`, `delimiter_alternative`, `dropin_suffix`, `canonical_delimiter`, `base_nonregular`, `line_rules`, `reader`, `value_case`, `value_min` |
 | `dpkg_absent` | `name` | - | - |
 | `dpkg_installed` | `name` | - | - |
 | `file_absent` | `path` | - | - |
