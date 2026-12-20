@@ -141,8 +141,8 @@ spec:
           description: |
               Every OS in images.yaml has a case scanned as root and a case
               where kfx must see ERROR on a rule that some case on that OS
-              expects to be PASS or FAIL, and without the denied-read cases
-              this no longer holds. The runner runs each setup with
+              expects to be PASS or FAIL, and without the cases that
+              expect a kfx outcome this no longer holds. The runner runs each setup with
               sh -e, starts targets with no network, scans as each identity,
               and runs the reader tests as uid 0 and 65534. The non-root run
               requires TestConfigValueDeniedSourcesReal to pass.

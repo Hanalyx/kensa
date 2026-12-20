@@ -69,6 +69,7 @@ implementations:
     expected: '{{ pam_pwquality_difok }}'
     comparator: '>='
     dropin_dir: /etc/security/pwquality.conf.d
+    base_nonregular: "skip"
     read_order: dropins_first
     match: last
     key_case: insensitive

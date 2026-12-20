@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"syscall"
 	"testing"
 
 	"github.com/Hanalyx/kensa/api"
@@ -45,6 +46,9 @@ func (s *shellTransport) Close() error                                          
 const (
 	fxDir      = "\x00dir"      // a directory
 	fxDangling = "\x00dangling" // a symbolic link to nothing
+	fxFIFO     = "\x00fifo"     // a named pipe
+	fxSocket   = "\x00socket"   // a socket node
+	fxToFIFO   = "\x00tofifo"   // a symbolic link to a named pipe
 )
 
 // writeFixture creates files under root. A value of fxDir makes a directory,
@@ -63,6 +67,22 @@ func writeFixture(t *testing.T, root string, files map[string]string) {
 			}
 		case fxDangling:
 			if err := os.Symlink(filepath.Join(root, "does-not-exist"), p); err != nil {
+				t.Fatal(err)
+			}
+		case fxFIFO:
+			if err := syscall.Mkfifo(p, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		case fxSocket:
+			if err := syscall.Mknod(p, syscall.S_IFSOCK|0o644, 0); err != nil {
+				t.Fatal(err)
+			}
+		case fxToFIFO:
+			target := filepath.Join(root, "fifo-target")
+			if err := syscall.Mkfifo(target, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, p); err != nil {
 				t.Fatal(err)
 			}
 		default:

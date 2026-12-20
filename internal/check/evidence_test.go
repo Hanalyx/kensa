@@ -19,7 +19,7 @@ func TestRun_CapturesObservationEvidence(t *testing.T) {
 	t.Run("check-observation-evidence/AC-01", func(t *testing.T) {
 		// @spec check-observation-evidence
 		// @ac AC-01
-		const cmd = "sysctl -n 'net.ipv4.ip_forward'"
+		cmd := sysctlCommand("/proc/sys/net/ipv4/ip_forward")
 		ft := &fakeTransport{cmdResult: map[string]api.CommandResult{
 			cmd: {Stdout: "1", ExitCode: 0},
 		}}
@@ -61,7 +61,7 @@ func TestRun_CapturesObservationEvidence(t *testing.T) {
 	t.Run("check-observation-evidence/AC-02", func(t *testing.T) {
 		// @spec check-observation-evidence
 		// @ac AC-02
-		const cmd = "sysctl -n 'kernel.big'"
+		cmd := sysctlCommand("/proc/sys/kernel/big")
 		big := strings.Repeat("A", maxEvidenceFieldBytes+4096)
 		ft := &fakeTransport{cmdResult: map[string]api.CommandResult{
 			cmd: {Stdout: big, ExitCode: 0},
@@ -88,8 +88,8 @@ func TestRun_CapturesObservationEvidence(t *testing.T) {
 		// @spec check-observation-evidence
 		// @ac AC-03
 		ft := &fakeTransport{cmdResult: map[string]api.CommandResult{
-			"sysctl -n 'a.b'": {Stdout: "0", ExitCode: 0},
-			"test -e /etc/foo && echo present || echo absent": {Stdout: "present", ExitCode: 0},
+			sysctlCommand("/proc/sys/a/b"): {Stdout: "0", ExitCode: 0},
+			fileAbsentCommand("/etc/foo"):  {Stdout: "present\n", ExitCode: 0},
 		}}
 		chk := api.Check{Checks: []api.Check{
 			{Method: "sysctl_value", Params: api.Params{"key": "a.b", "expected": "0"}},

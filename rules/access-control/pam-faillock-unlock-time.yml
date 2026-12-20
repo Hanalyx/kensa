@@ -47,6 +47,10 @@ implementations:
       path: "/etc/security/faillock.conf"
       key: "unlock_time"
       expected: "{{ pam_faillock_unlock_time }}"
+      match: "last"
+      key_case: "sensitive"
+      inline_comment: "#"
+      delimiter_alternative: "whitespace"
     remediation:
       mechanism: config_set
       path: "/etc/security/faillock.conf"

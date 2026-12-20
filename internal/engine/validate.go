@@ -19,10 +19,11 @@ import (
 //  1. The mandatory post-apply desired-state RE-CHECK: the rule's own
 //     check (txn.Check) is re-run against the live
 //     host to confirm the apply actually achieved the rule's intent. A
-//     clean Passed==false drives rollback. Crucially ERROR != FAIL — a
-//     transport/tool error on the re-read yields committed-but-unverified,
-//     never an automatic rollback (a read we could not perform is not
-//     evidence the change failed). Disabled by WithPostApplyRecheck(false).
+//     clean Passed==false drives rollback, and so does a re-check that
+//     could not read the host: a change Kensa cannot verify is a failed
+//     remediation, rolled back first. A re-check that read the host and
+//     cannot show the result (ErrAmbiguousEvidence) commits unverified.
+//     Disabled by WithPostApplyRecheck(false).
 //
 //  2. Injected validators, registered via [WithValidators] — service-health
 //     / config-syntax verifiers wired at engine-construction time.
@@ -40,12 +41,11 @@ import (
 // privilege the APPLY had: in agent mode apply runs as root via the agent
 // while the check reads over the SSH transport (e.g. owadmin). If an apply
 // makes a file root-only-readable, the unprivileged re-read typically
-// surfaces as a clean non-match (exit 1 -> Passed:false), NOT a transport
-// error, so ERROR != FAIL does NOT rescue it — it drives a rollback of an
-// otherwise-correct change. That reversal is byte-perfect (the host returns
-// to its pre-apply state, never damaged), but it is a real correctness/
+// surfaces as a denied read (ERROR) or a clean non-match (FAIL); either
+// drives a rollback of an otherwise-correct change. That reversal is held
+// to a read-back of the pre-apply state, but it is a real correctness/
 // convergence concern handled by the corpus check/remediation audit and the
-// WithPostApplyRecheck kill-switch, not by ERROR != FAIL.
+// WithPostApplyRecheck kill-switch.
 //
 // The third result says what the re-check established. It is decided in
 // recheck, beside the signed ValidatorResult it describes, and is
@@ -110,10 +110,10 @@ const (
 	recheckNotRun recheckOutcome = iota
 	// recheckVerified: the rule's check ran after apply and passed.
 	recheckVerified
-	// recheckUnverified: the check could not read the host, or read it
-	// and could not show the result. The change is left applied, except
-	// when the re-check got no answer (completion.ErrConnectionLost), which
-	// fails VALIDATE and so is not committed.
+	// recheckUnverified: the check could not read the host, got no
+	// answer, or read it and could not show the result. The first two
+	// fail VALIDATE, so the change is rolled back; the last commits
+	// unverified.
 	recheckUnverified
 	// recheckFailed: the check ran and the rule still fails. This drives
 	// a rollback.
@@ -129,9 +129,12 @@ const (
 //     because nothing shows the change left the host reachable and correct.
 //     The detail says only that: it is written before the inline rollback
 //     runs, so it claims no outcome of that rollback.
-//   - check errored (transport/tool failure) → Passed:true, committed-but-
-//     unverified. A read we could not perform is NOT evidence the change
-//     failed; never roll back a correct change over an unreadable re-check.
+//   - check errored (a failed or denied read) → Passed:false: the change
+//     cannot be verified, so it is a failed remediation and is rolled back
+//     (the deadman stays armed until the rollback is confirmed). Only a
+//     re-check with no answer sets lost.
+//   - check read the host and cannot show the result (ErrAmbiguousEvidence)
+//     → Passed:true, committed-but-unverified.
 //   - check Passed                            → Passed:true, verified.
 //   - check cleanly returned not-passing      → Passed:false, drives rollback.
 func (e *Engine) recheck(ctx context.Context, transport api.Transport, chk api.Check) (api.ValidatorResult, recheckOutcome, error) {
@@ -143,12 +146,15 @@ func (e *Engine) recheck(ctx context.Context, transport api.Transport, chk api.C
 		vr.Detail = "unverified: the post-apply re-check got no answer, so whether it ran, and what it returned, is unknown; the change is not committed (" + err.Error() + ")"
 		return vr, recheckUnverified, err
 	case errors.Is(err, check.ErrAmbiguousEvidence):
+		// Not a failed read: the host was read and may hold the setting.
+		// An arch-less audit watch always lists this way, so a rollback
+		// here would undo every such remediation.
 		vr.Passed = true
 		vr.Detail = "unverified: post-apply re-check read the host but cannot show the result (change left applied): " + err.Error()
 		return vr, recheckUnverified, nil
 	case err != nil:
-		vr.Passed = true
-		vr.Detail = "unverified: post-apply re-check could not read host state (ERROR != FAIL, change left applied): " + err.Error()
+		vr.Passed = false
+		vr.Detail = "unverified: post-apply re-check could not read host state, so the change is rolled back: " + err.Error()
 		return vr, recheckUnverified, nil
 	case res.Passed:
 		vr.Passed = true

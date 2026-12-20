@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/Hanalyx/kensa/api"
@@ -27,14 +28,29 @@ import (
 // configValueEnums is the closed value set of each precedence parameter.
 var configValueEnums = map[string][]string{
 	"read_order":            {"base_first", "dropins_first"},
-	"match":                 {"first", "last"},
+	"match":                 {"first", "last", "all"},
 	"key_case":              {"sensitive", "insensitive"},
 	"inline_comment":        {"#"},
 	"delimiter_alternative": {"colon", "whitespace", "none"},
 	// delimiter reaches a regular-expression bracket expression unescaped
 	// in the original pattern, so it is a closed set too.
-	"delimiter": {"=", " ", ":"},
+	"delimiter":           {"=", " ", ":"},
+	"dropin_suffix":       {".conf", ".defs"},
+	"canonical_delimiter": {" ", "="},
+	"base_nonregular":     {"error", "skip"},
+	// line_rules names a program's line-level reading that the other
+	// parameters can't express.
+	//   auditd: auditd skips a final line with no newline (audit 3 and 4),
+	//     and audit 3 skips a line of auditdMaxLine bytes or more, which
+	//     audit 4 reads.
+	//   ini: libdnf takes an indented line as a continuation of the line
+	//     before it, or refuses the file.
+	"line_rules": {"auditd", "ini"},
 }
+
+// auditdMaxLine is the shortest line, in bytes without its newline, that
+// audit 3's get_line skips as too long (measured on audit 3.1.2 and 3.1.5).
+const auditdMaxLine = 159
 
 // configValueSpec is a validated config_value definition.
 type configValueSpec struct {
@@ -47,10 +63,15 @@ type configValueSpec struct {
 	scanPattern         string
 	dropinsFirst        bool
 	matchLast           bool
+	matchAll            bool
+	canonicalDelim      string
+	baseSkip            bool
+	dropinSuffix        string
 	insensitive         bool
 	section             string
 	inlineComment       string
 	comparator          string
+	lineRules           string
 }
 
 // ConfigValueParamProblems reports every invalid precedence parameter or
@@ -85,6 +106,11 @@ func ConfigValueParamProblems(params api.Params) []string {
 			problems = append(problems, fmt.Sprintf("param '%s' value %q is not in the allowed set %v", name, v, configValueEnums[name]))
 		}
 	}
+	// grep -e splits a pattern at a newline, so a key holding one would
+	// become two patterns; refuse every control character in the key.
+	if key, ok := params["key"].(string); ok && strings.ContainsFunc(key, isControlByte) {
+		problems = append(problems, fmt.Sprintf("param 'key' value %q holds a control character", key))
+	}
 	if sec, ok := str("section"); ok {
 		if sec == "" || strings.ContainsAny(sec, "]\n\r") {
 			problems = append(problems, fmt.Sprintf("param 'section' value %q must be a non-empty name without ']' or a line break", sec))
@@ -99,13 +125,37 @@ func ConfigValueParamProblems(params api.Params) []string {
 		problems = append(problems, "dropin_dir requires read_order (base_first or dropins_first)")
 	}
 	if hasDropin && !hasMatch {
-		problems = append(problems, "dropin_dir requires match (first or last)")
+		problems = append(problems, "dropin_dir requires match (first, last or all)")
+	}
+	if _, hasSuffix := params["dropin_suffix"]; hasSuffix && !hasDropin {
+		problems = append(problems, "dropin_suffix is allowed only with dropin_dir")
+	}
+	_, hasCanon := params["canonical_delimiter"]
+	if m, _ := params["match"].(string); m == "all" {
+		if !hasCanon {
+			problems = append(problems, "match all requires canonical_delimiter")
+		}
+		if e, _ := params["expected"].(string); e == "" {
+			problems = append(problems, "match all needs a non-empty expected value")
+		}
+	} else if hasCanon {
+		problems = append(problems, "canonical_delimiter is allowed only with match all")
 	}
 	if hasOrder && !hasDropin {
 		problems = append(problems, "read_order is allowed only with dropin_dir")
 	}
 	if hasDropin && hasScan {
 		problems = append(problems, "scan_pattern and dropin_dir can't be used together")
+	}
+	switch lr, _ := params["line_rules"].(string); lr {
+	case "auditd":
+		if m, _ := params["match"].(string); m != "last" || hasDropin || hasScan {
+			problems = append(problems, "line_rules auditd requires match last on one file")
+		}
+	case "ini":
+		if _, ok := params["section"]; !ok {
+			problems = append(problems, "line_rules ini requires section")
+		}
 	}
 	if _, ok := params["delimiter_alternative"]; ok {
 		if d, _ := params["delimiter"].(string); d == " " {
@@ -114,6 +164,10 @@ func ConfigValueParamProblems(params api.Params) []string {
 	}
 	return problems
 }
+
+// isControlByte reports a byte below 0x20 or 0x7f, the set kv_safe refuses
+// in names under LC_ALL=C.
+func isControlByte(r rune) bool { return r < 0x20 || r == 0x7f }
 
 func valueAllowed(set []string, v string) bool {
 	for _, s := range set {
@@ -152,20 +206,25 @@ func parseConfigValueSpec(params api.Params) (*configValueSpec, error) {
 		return nil, fmt.Errorf("check config_value: invalid definition: %s", strings.Join(problems, "; "))
 	}
 	s := &configValueSpec{
-		path:          path,
-		key:           key,
-		expected:      expected,
-		bare:          expected == "",
-		delimiter:     optionalStringParam(params, "delimiter", "="),
-		delimAlt:      optionalStringParam(params, "delimiter_alternative", "colon"),
-		dropinDir:     optionalStringParam(params, "dropin_dir", ""),
-		scanPattern:   optionalStringParam(params, "scan_pattern", ""),
-		dropinsFirst:  optionalStringParam(params, "read_order", "") == "dropins_first",
-		matchLast:     optionalStringParam(params, "match", "first") == "last",
-		insensitive:   optionalStringParam(params, "key_case", "sensitive") == "insensitive",
-		section:       optionalStringParam(params, "section", ""),
-		inlineComment: optionalStringParam(params, "inline_comment", ""),
-		comparator:    optionalStringParam(params, "comparator", "=="),
+		path:           path,
+		key:            key,
+		expected:       expected,
+		bare:           expected == "",
+		delimiter:      optionalStringParam(params, "delimiter", "="),
+		delimAlt:       optionalStringParam(params, "delimiter_alternative", "colon"),
+		dropinDir:      optionalStringParam(params, "dropin_dir", ""),
+		scanPattern:    optionalStringParam(params, "scan_pattern", ""),
+		dropinsFirst:   optionalStringParam(params, "read_order", "") == "dropins_first",
+		matchLast:      optionalStringParam(params, "match", "first") == "last",
+		matchAll:       optionalStringParam(params, "match", "first") == "all",
+		canonicalDelim: optionalStringParam(params, "canonical_delimiter", ""),
+		baseSkip:       optionalStringParam(params, "base_nonregular", "error") == "skip",
+		dropinSuffix:   optionalStringParam(params, "dropin_suffix", ".conf"),
+		insensitive:    optionalStringParam(params, "key_case", "sensitive") == "insensitive",
+		section:        optionalStringParam(params, "section", ""),
+		inlineComment:  optionalStringParam(params, "inline_comment", ""),
+		comparator:     optionalStringParam(params, "comparator", "=="),
+		lineRules:      optionalStringParam(params, "line_rules", ""),
 	}
 	// A delimiter of " " means the file is WHITESPACE-delimited ("KEY value"
 	// or "KEY\tvalue", e.g. /etc/login.defs).
@@ -200,6 +259,14 @@ func (s *configValueSpec) keyPattern() string {
 		// section each key line is in.
 		pat = "(" + pat + `)|^\s*\[`
 	}
+	if s.lineRules == "ini" {
+		// Every indented line, so a continuation is seen.
+		pat += `|^[[:blank:]]+[^[:space:]]`
+	}
+	if s.matchAll {
+		// Every line of one word, which libeconf appends to the line before.
+		pat = "(" + pat + `)|^[[:blank:]]*[^[:space:]#][^[:space:]]*[[:blank:]]*$`
+	}
 	return pat
 }
 
@@ -211,9 +278,11 @@ func (s *configValueSpec) keyPattern() string {
 //	!F path  drop-in or scanned file opened; its matching lines follow
 //	!O path  directory listed
 //	!A path  absent, including when an ancestor is a file, not a directory
-//	!S path  drop-in entry skipped: not a regular file
+//	!S path  drop-in entry skipped: a directory or a dangling symbolic link
 //	!D path  denied: the scan can't read it or search its directory
-//	!E path  failed: the path itself has the wrong type, or grep could not read it
+//	!E path  failed: wrong type (a FIFO, socket or device drop-in too), or grep could not read it;
+//	         with dropin_suffix ".defs", also a dangling link (libeconf then reads no file)
+//	!U n     line_rules auditd: line n of the file just read is its last and has no newline
 //	!C       a source name holds a control character; nothing was read
 //	!Z       end of output
 //
@@ -247,6 +316,18 @@ if [ "$kv_rc" -gt 1 ]; then printf '!E %s\n' "$1"; fi
 else printf '!D %s\n' "$1"; fi
 }
 `
+	// kvFuncReadTail is kv_read for line_rules auditd: it also reports a
+	// final line with no newline. tail and wc see a NUL byte as any other.
+	kvFuncReadTail = `kv_read() {
+if [ -r "$1" ]; then
+printf '!%s %s\n' "$2" "$1"
+grep -a -n $kv_i -E -e "$kv_p" -- "$1"; kv_rc=$?
+if [ "$kv_rc" -gt 1 ]; then printf '!E %s\n' "$1"; return; fi
+kv_nl=$(tail -c 1 -- "$1" | wc -l) && kv_n=$(wc -l < "$1") || { printf '!E %s\n' "$1"; return; }
+if [ -s "$1" ] && [ $kv_nl -eq 0 ]; then printf '!U %s\n' $((kv_n + 1)); fi
+else printf '!D %s\n' "$1"; fi
+}
+`
 	kvFuncFile = `kv_file() {
 kv_safe "$1" || return 0
 if [ -f "$1" ]; then kv_read "$1" B
@@ -257,8 +338,47 @@ else kv_absent "$1"; fi
 	kvFuncEntry = `kv_entry() {
 kv_safe "$1" || return 0
 if [ -f "$1" ]; then kv_read "$1" F
-elif [ -e "$1" ] || [ -L "$1" ]; then printf '!S %s\n' "$1"
+elif [ -d "$1" ]; then printf '!S %s\n' "$1"
+elif [ -e "$1" ]; then printf '!E %s\n' "$1"
+elif [ -L "$1" ]; then kv_dangling "$1"
 fi
+}
+`
+	// kvFuncDangling handles a link test -e can't follow. It is skipped, as
+	// the program skips it, only when the reading shell's effective uid is 0
+	// (a sudo scan counts) and the target is provably absent: the target is
+	// not itself a link, and its nearest existing ancestor is a directory
+	// the shell can search. Otherwise the target may exist out of the
+	// scan's reach while the program, running as root, reads it, so the read
+	// is denied.
+	kvFuncDangling = `kv_dangling() {
+if [ "$(id -u)" != 0 ]; then printf '!D %s\n' "$1"; return; fi
+kv_t=$(readlink "$1") || { printf '!D %s\n' "$1"; return; }
+case $kv_t in /*) ;; *) kv_t=${1%/*}/$kv_t ;; esac
+if [ -e "$kv_t" ] || [ -L "$kv_t" ]; then printf '!D %s\n' "$1"; return; fi
+kv_a=$kv_t
+while :; do
+kv_up=${kv_a%/*}; [ -n "$kv_up" ] || kv_up=/
+if [ "$kv_up" = "$kv_a" ]; then printf '!D %s\n' "$1"; return; fi
+kv_a=$kv_up
+if [ -d "$kv_a" ]; then
+if [ -x "$kv_a" ]; then printf '!S %s\n' "$1"; else printf '!D %s\n' "$1"; fi
+return
+fi
+if [ -e "$kv_a" ] || [ -L "$kv_a" ]; then printf '!D %s\n' "$1"; return; fi
+done
+}
+`
+	// kvFuncFileSkip is kv_file for base_nonregular skip: a directory or a
+	// dangling link in place of the base file is skipped, as libpwquality
+	// skips it and still applies the drop-ins.
+	kvFuncFileSkip = `kv_file() {
+kv_safe "$1" || return 0
+if [ -f "$1" ]; then kv_read "$1" B
+elif [ -d "$1" ]; then printf '!S %s\n' "$1"
+elif [ -e "$1" ]; then printf '!E %s\n' "$1"
+elif [ -L "$1" ]; then kv_dangling "$1"
+else kv_absent "$1"; fi
 }
 `
 	kvFuncDropins = `kv_dropins() {
@@ -298,20 +418,39 @@ else kv_absent "$1"; fi
 func (s *configValueSpec) readerCommand() string {
 	var b strings.Builder
 	b.WriteString("LC_ALL=C; export LC_ALL\n")
+	// A login shell's startup file can turn off globbing, make a glob that
+	// matches nothing abort its command, hide names with GLOBIGNORE, or make
+	// case patterns ignore case. Each would change which drop-ins the loop
+	// reads, so the reader turns them back to the POSIX default.
+	b.WriteString("set +f\nunset GLOBIGNORE\nif [ -n \"${BASH_VERSION-}\" ]; then shopt -u failglob nocasematch nullglob dotglob nocaseglob; fi\n")
 	fmt.Fprintf(&b, "kv_p=%s\n", shellQuote(s.keyPattern()))
 	if s.insensitive {
 		b.WriteString("kv_i=-i\n")
 	} else {
 		b.WriteString("kv_i=\n")
 	}
-	b.WriteString(kvFuncSafe + kvFuncAbsent + kvFuncRead)
+	read := kvFuncRead
+	if s.lineRules == "auditd" {
+		read = kvFuncReadTail
+	}
+	b.WriteString(kvFuncSafe + kvFuncAbsent + read + kvFuncDangling)
+	entry := kvFuncEntry
+	if s.dropinSuffix == ".defs" {
+		// libeconf reads no file at all when a drop-in is a dangling link
+		// (measured on EL10 shadow 4.15), so the link is a failed read.
+		entry = strings.Replace(entry, `kv_dangling "$1"`, `printf '!E %s\n' "$1"`, 1)
+	}
+	file := kvFuncFile
+	if s.baseSkip {
+		file = kvFuncFileSkip
+	}
 	switch {
 	case s.scanPattern != "":
-		b.WriteString(kvFuncEntry + kvFuncScan)
+		b.WriteString(entry + kvFuncScan)
 	case s.dropinDir != "":
-		b.WriteString(kvFuncFile + kvFuncEntry + kvFuncDropins)
+		b.WriteString(file + entry + s.dropinsFunc())
 	default:
-		b.WriteString(kvFuncFile)
+		b.WriteString(file)
 	}
 	switch {
 	case s.scanPattern != "":
@@ -332,6 +471,11 @@ type configValueSource struct {
 	path   string
 	dropin bool
 	lines  []string
+	// nums holds the file line number of each entry of lines, and
+	// unterminated the number of a final line with no newline (0 if none
+	// or not reported).
+	nums         []int
+	unterminated int
 }
 
 // parseReaderOutput turns the reader's output into the files it read, in the
@@ -358,6 +502,14 @@ func (s *configValueSpec) parseReaderOutput(res *api.CommandResult) ([]configVal
 		if ln == "!C" {
 			return nil, fmt.Errorf("check config_value: read failed: a source name holds a control character")
 		}
+		if len(ln) >= 3 && ln[0] == '!' && ln[1] == 'U' && ln[2] == ' ' && s.lineRules == "auditd" {
+			n, err := strconv.Atoi(ln[3:])
+			if cur == nil || err != nil || n < 1 {
+				return nil, fmt.Errorf("check config_value: read failed: unexpected reader line %q", firstLine(ln))
+			}
+			cur.unterminated = n
+			continue
+		}
 		if len(ln) >= 3 && ln[0] == '!' && ln[2] == ' ' {
 			p := ln[3:]
 			cur = nil
@@ -382,7 +534,9 @@ func (s *configValueSpec) parseReaderOutput(res *api.CommandResult) ([]configVal
 		if cur == nil || i <= 0 || strings.Trim(ln[:i], "0123456789") != "" {
 			return nil, fmt.Errorf("check config_value: read failed: unexpected reader line %q", firstLine(ln))
 		}
+		n, _ := strconv.Atoi(ln[:i])
 		cur.lines = append(cur.lines, ln[i+1:])
+		cur.nums = append(cur.nums, n)
 	}
 	if !ended {
 		return nil, fmt.Errorf("check config_value: read failed: the reader output ended early")
@@ -402,21 +556,76 @@ var sectionHeaderRe = regexp.MustCompile(`^\s*\[([^\]]*)\]`)
 func (s *configValueSpec) candidates(sources []configValueSource) []string {
 	var out []string
 	for _, src := range sources {
-		current := ""
-		for _, ln := range src.lines {
-			if s.section != "" {
+		out = append(out, s.sourceCandidates(src)...)
+	}
+	return out
+}
+
+// sourceCandidates is candidates for one source.
+func (s *configValueSpec) sourceCandidates(src configValueSource) []string {
+	var out []string
+	current := ""
+	for _, ln := range src.lines {
+		if s.section != "" {
+			if m := sectionHeaderRe.FindStringSubmatch(ln); m != nil {
+				current = strings.TrimSpace(m[1])
+				continue
+			}
+			if current != s.section {
+				continue
+			}
+		}
+		out = append(out, ln)
+	}
+	return out
+}
+
+// applyLineRules applies line_rules to the sources the reader returned.
+//
+// auditd: a key line that is the file's final line with no newline is
+// dropped, as auditd drops it. A key line of auditdMaxLine bytes or more
+// gives FAIL: audit 3 skips it and audit 4 reads it, so the check can't
+// know which line the host's auditd takes.
+//
+// ini: an indented line inside the declared section gives ERROR. libdnf
+// appends it to the line before it, which makes that value invalid and
+// sets the option's default, or, after a blank line or a section header,
+// refuses the whole file (measured on dnf 4.7, 4.14 and 4.20).
+func (s *configValueSpec) applyLineRules(sources []configValueSource) ([]configValueSource, string, error) {
+	switch s.lineRules {
+	case "auditd":
+		out := make([]configValueSource, len(sources))
+		for i, src := range sources {
+			kept := src
+			kept.lines, kept.nums = nil, nil
+			for j, ln := range src.lines {
+				if len(ln) >= auditdMaxLine {
+					return nil, fmt.Sprintf("config_value: %s line %d is %d bytes long: audit 3 skips a line of %d bytes or more and audit 4 reads it", src.path, src.nums[j], len(ln), auditdMaxLine), nil
+				}
+				if src.unterminated != 0 && src.nums[j] == src.unterminated {
+					continue
+				}
+				kept.lines = append(kept.lines, ln)
+				kept.nums = append(kept.nums, src.nums[j])
+			}
+			out[i] = kept
+		}
+		return out, "", nil
+	case "ini":
+		for _, src := range sources {
+			current := ""
+			for j, ln := range src.lines {
 				if m := sectionHeaderRe.FindStringSubmatch(ln); m != nil {
 					current = strings.TrimSpace(m[1])
 					continue
 				}
-				if current != s.section {
-					continue
+				if current == s.section && ln != "" && (ln[0] == ' ' || ln[0] == '\t') {
+					return nil, "", fmt.Errorf("check config_value: %s line %d in [%s] is indented: dnf reads it as part of the line before it, or refuses the file", src.path, src.nums[j], s.section)
 				}
 			}
-			out = append(out, ln)
 		}
 	}
-	return out
+	return sources, "", nil
 }
 
 // value extracts the value from the selected key line.
@@ -442,7 +651,15 @@ func (s *configValueSpec) value(line string) (string, bool) {
 			got := strings.TrimSpace(rest)
 			return got, got != ""
 		}
-		t := strings.TrimLeft(rest, " \t")
+		// With delimiter_alternative whitespace, the separator is any
+		// isspace byte, as libpwquality and pam_faillock read it (a vertical
+		// tab or form feed too). With none, only spaces and tabs may surround
+		// the delimiter; auditd and dnf reject or ignore a line with another.
+		pad := " \t"
+		if s.delimAlt == "whitespace" {
+			pad = " \t\r\v\f"
+		}
+		t := strings.TrimLeft(rest, pad)
 		switch {
 		case strings.HasPrefix(t, s.delimiter):
 			t = t[len(s.delimiter):]
@@ -467,7 +684,7 @@ func (s *configValueSpec) value(line string) (string, bool) {
 func (s *configValueSpec) where() string {
 	switch {
 	case s.dropinDir != "":
-		return fmt.Sprintf("%s or %s/*.conf", s.path, s.dropinDir)
+		return fmt.Sprintf("%s or %s/*%s", s.path, s.dropinDir, s.dropinSuffix)
 	case s.scanPattern != "":
 		return fmt.Sprintf("%s/*.%s", s.path, s.scanPattern)
 	}
@@ -490,6 +707,13 @@ func checkConfigValue(ctx context.Context, transport api.Transport, params api.P
 	if err != nil {
 		return false, "", err
 	}
+	sources, failDetail, err := s.applyLineRules(sources)
+	if err != nil {
+		return false, "", err
+	}
+	if failDetail != "" {
+		return false, failDetail, nil
+	}
 	lines := s.candidates(sources)
 
 	if s.bare {
@@ -497,6 +721,9 @@ func checkConfigValue(ctx context.Context, transport api.Transport, params api.P
 			return false, fmt.Sprintf("config_value: bare key %q not found in %s", s.key, s.where()), nil
 		}
 		return true, fmt.Sprintf("config_value: bare key %q present in %s", s.key, s.where()), nil
+	}
+	if s.matchAll {
+		return s.judgeAll(sources)
 	}
 	if len(lines) == 0 {
 		return false, fmt.Sprintf("config_value: key %q not found in %s", s.key, s.where()), nil
@@ -513,4 +740,103 @@ func checkConfigValue(ctx context.Context, transport api.Transport, params api.P
 		return false, fmt.Sprintf("config_value: key %q: got %q, expected %s %q", s.key, got, s.comparator, s.expected), nil
 	}
 	return true, fmt.Sprintf("config_value: key %q = %q (%s %q)", s.key, got, s.comparator, s.expected), nil
+}
+
+// dropinsFunc returns kv_dropins for the declared suffix, which comes from a
+// closed set. For ".conf" it keeps libpwquality's filter_conf rule: a name
+// with ".conf" earlier in it is skipped. For ".defs" every name that ends in
+// ".defs" is read, hidden names included, so no file a reader might take is
+// left out.
+func (s *configValueSpec) dropinsFunc() string {
+	if s.dropinSuffix == ".conf" {
+		return kvFuncDropins
+	}
+	f := strings.Replace(kvFuncDropins, "case ${kv_n%.conf} in *.conf*) continue ;; esac\n", "", 1)
+	return strings.ReplaceAll(f, ".conf", s.dropinSuffix)
+}
+
+// judgeAll decides match all as an ordered first-match list. A source the
+// scan can't read has already returned ERROR (parseReaderOutput), and so has
+// a dangling ".defs" drop-in.
+//  1. Any matching line, in any source, whose value doesn't meet the
+//     expectation or can't be parsed gives FAIL: the readers of the file
+//     disagree on which line wins, so any of them might be the one used.
+//  2. Any line of one word, in any source, gives FAIL: libeconf appends it
+//     to the line before, so the value there is no longer a number or a
+//     name (measured on EL10 shadow 4.15).
+//  3. The last line in the base file that classic shadow takes (the key in
+//     exact case, then blanks, then a value) gives FAIL unless its whole
+//     value meets the expectation, read as shadow reads it: a "#" or a
+//     leading "=" stays part of the value, and shadow then uses its
+//     default (measured on shadow 4.6, 4.8, 4.9, 4.13 and 4.17).
+//  4. No canonical line in the base file that meets the expectation gives
+//     FAIL: a line only a lenient reader takes proves nothing to a strict one.
+//  5. Otherwise PASS.
+//
+// A canonical line has the key in exact case, canonical_delimiter as its
+// only separator, and no "#" anywhere.
+func (s *configValueSpec) judgeAll(sources []configValueSource) (bool, string, error) {
+	n := 0
+	for _, src := range sources {
+		for _, line := range s.sourceCandidates(src) {
+			got, ok := s.value(line)
+			if !ok && oneWordRe.MatchString(line) {
+				continue // a line of one word other than key=value: rule 2
+			}
+			n++
+			if !ok {
+				return false, fmt.Sprintf("config_value: could not parse value from line %q in %s", line, src.path), nil
+			}
+			if !compareValue(got, s.expected, s.comparator, true) {
+				return false, fmt.Sprintf("config_value: key %q: %s holds %q, expected %s %q on every line", s.key, src.path, got, s.comparator, s.expected), nil
+			}
+		}
+	}
+	for _, src := range sources {
+		for _, line := range s.sourceCandidates(src) {
+			if oneWordRe.MatchString(line) {
+				return false, fmt.Sprintf("config_value: %s holds the one-word line %q, which libeconf reads as part of the line before it", src.path, strings.TrimSpace(line)), nil
+			}
+		}
+	}
+	shadow := regexp.MustCompile(`^[ \t]*` + regexp.QuoteMeta(s.key) + `[ \t]+(\S.*?)[ \t]*$`)
+	for _, src := range sources {
+		if src.dropin {
+			continue
+		}
+		last := ""
+		for _, line := range s.sourceCandidates(src) {
+			if m := shadow.FindStringSubmatch(line); m != nil {
+				last = m[1]
+			}
+		}
+		if last != "" && !compareValue(last, s.expected, s.comparator, true) {
+			return false, fmt.Sprintf("config_value: key %q: the last line in %s that shadow reads has the value %q, which shadow can't use or which does not meet %s %q", s.key, src.path, last, s.comparator, s.expected), nil
+		}
+	}
+	canon := s.canonicalRe()
+	for _, src := range sources {
+		if src.dropin {
+			continue
+		}
+		for _, line := range s.sourceCandidates(src) {
+			m := canon.FindStringSubmatch(line)
+			if m != nil && compareValue(m[1], s.expected, s.comparator, true) {
+				return true, fmt.Sprintf("config_value: key %q: all %d lines meet %s %q, and %s holds a canonical line", s.key, n, s.comparator, s.expected, src.path), nil
+			}
+		}
+	}
+	return false, fmt.Sprintf("config_value: key %q: %s holds no canonical line (exact-case key, %q separator, no \"#\") that meets %s %q", s.key, s.path, s.canonicalDelim, s.comparator, s.expected), nil
+}
+
+// oneWordRe matches a line holding one word and nothing else.
+var oneWordRe = regexp.MustCompile(`^[ \t]*[^\s#]\S*[ \t]*$`)
+
+// canonicalRe matches a canonical line and captures its value.
+func (s *configValueSpec) canonicalRe() *regexp.Regexp {
+	key := regexp.QuoteMeta(s.key)
+	if s.canonicalDelim == "=" {
+		return regexp.MustCompile(`^[ \t]*` + key + `[ \t]*=[ \t]*([^#\s][^#]*?)[ \t]*$`)
+	}
+	return regexp.MustCompile(`^[ \t]*` + key + `[ \t]+([^#\s=][^#]*?)[ \t]*$`)
 }

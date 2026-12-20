@@ -8,6 +8,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/Hanalyx/kensa/internal/check"
+
 	"github.com/Hanalyx/kensa/api"
 )
 
@@ -43,7 +45,7 @@ func (f *fakeFactory) Connect(_ context.Context, _ api.HostConfig) (api.Transpor
 // passingSysctl maps the plainRule check to a passing result.
 func passingSysctl() map[string]api.CommandResult {
 	return map[string]api.CommandResult{
-		"sysctl -n 'net.ipv4.ip_forward'": {Stdout: "0", ExitCode: 0},
+		check.SysctlReadCommand("net.ipv4.ip_forward"): {Stdout: "0", ExitCode: 0},
 	}
 }
 

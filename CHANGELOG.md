@@ -53,6 +53,48 @@ any pair).
     when `auditctl` is not installed. Both were `skipped` with reason
     `evidence_unavailable`, which no check gives now.
 
+- **A check reports `error`, not `fail`, when it could not read the host.**
+  A failed or denied read gave `fail`, a finding about the host that was
+  never observed. It is now an `error`, while an answer, including a
+  subject proved absent, still passes or fails:
+  - `sysctl_value` reads the key's file under `/proc/sys`, which `sysctl`
+    itself reads, so it no longer needs `sysctl` installed. A key with no
+    entry, or an entry the scan identity cannot read, is an error. A key
+    naming an interface whose name holds a dot uses `/` for that dot, as
+    in `sysctl`.
+  - `package_installed`, `package_state` with `state: present` and
+    `dpkg_installed` fail only when a package database answers that the
+    package is not installed. A database that cannot be opened, or a host
+    where neither rpm nor dpkg answers, is an error. A package that dpkg
+    holds now passes.
+  - `file_exists`, `file_permissions`, `file_content` and
+    `file_content_match` fail for a path proved absent, and report an
+    error for a path the scan identity cannot reach or read.
+  - `service_enabled`, `service_active`, and `service_state` with
+    `enabled: true` or `active: true`, report an error when `systemctl`
+    prints no unit state and the unit's file exists, and, for
+    `enabled`, when a unit directory cannot be read.
+  - `systemd_target` with `expected` reports an error when
+    `systemctl get-default` names no target or a unit directory cannot be
+    read.
+  - `sshd_effective_config` reports an error when `sshd -T` fails or does
+    not print the key. `mount_option` reports an error when `findmnt`
+    fails other than by finding no mount. `selinux_state` reports an error
+    when `getenforce` fails or prints no mode. `apparmor_state` judges the
+    exit status `aa-status` defines, and reports an error for one that
+    says it could not read the state.
+  - `grub_parameter` reports an error when `/proc/cmdline` or
+    `/etc/default/grub` cannot be read. A missing `/etc/default/grub`
+    still fails.
+
+- **`grub_parameter` no longer passes on a different value in
+  `/etc/default/grub`.** The persistent setting passed when the line held
+  the parameter's name anywhere, so `audit=0` or `audit_backlog_limit=8192`
+  satisfied `audit=1`. It now needs the parameter with the expected value
+  as a whole word in the value of `GRUB_CMDLINE_LINUX` or
+  `GRUB_CMDLINE_LINUX_DEFAULT`, and the last occurrence wins, as on the
+  running kernel's command line.
+
 - **A check that asks for nothing is refused.** A rule is refused at load,
   and such a check reports `error` without reading the host, when
   `service_state` sets neither `enabled` nor `active` or sets one to a value

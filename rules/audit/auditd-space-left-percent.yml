@@ -38,8 +38,12 @@ implementations:
     check:
       method: config_value
       path: "/etc/audit/auditd.conf"
+      line_rules: "auditd"
       key: "space_left"
       expected: "25%"
+      match: "last"
+      key_case: "insensitive"
+      delimiter_alternative: "none"
     remediation:
       mechanism: config_set
       path: "/etc/audit/auditd.conf"

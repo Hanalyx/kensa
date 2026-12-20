@@ -44,6 +44,9 @@ implementations:
       path: "/etc/security/faillock.conf"
       key: "even_deny_root"
       expected: ""
+      match: "last"
+      key_case: "sensitive"
+      inline_comment: "#"
     remediation:
       mechanism: config_append
       path: "/etc/security/faillock.conf"

@@ -89,8 +89,8 @@ func TestOutcomeContract_InvalidDefinitionSendsNothing(t *testing.T) {
 			t.Run(chk.Method, func(t *testing.T) {
 				h := &hostTransport{answers: map[string]api.CommandResult{
 					// Answers that would pass the check if it ran.
-					"findmnt -n -o OPTIONS '/tmp' 2>/dev/null": result(0, "rw,nosuid"),
-					"auditctl -l": result(0, "No rules"),
+					findmntCommand("/tmp"): result(0, "rw,nosuid"),
+					"auditctl -l":          result(0, "No rules"),
 				}}
 				res, err := Run(context.Background(), h, chk)
 				if got := verdict(res, err); got != "error" {
@@ -169,13 +169,13 @@ func TestOutcomeContract_FailedReadIsError(t *testing.T) {
 			}},
 			{"service_state enabled false, systemctl exits 127",
 				api.Check{Method: "service_state", Params: api.Params{"name": "telnet.socket", "enabled": false}},
-				map[string]api.CommandResult{"systemctl is-enabled 'telnet.socket'": {ExitCode: 127, Stderr: "sh: systemctl: command not found"}}},
+				map[string]api.CommandResult{isEnabledCommand("telnet.socket"): {ExitCode: 127, Stderr: "sh: systemctl: command not found"}}},
 			{"service_state active false, systemctl cannot reach systemd",
 				api.Check{Method: "service_state", Params: api.Params{"name": "telnet.socket", "active": false}},
-				map[string]api.CommandResult{"systemctl is-active 'telnet.socket'": {ExitCode: 1, Stderr: "System has not been booted with systemd as init system (PID 1). Can't operate."}}},
+				map[string]api.CommandResult{isActiveCommand("telnet.socket"): {ExitCode: 1, Stderr: "System has not been booted with systemd as init system (PID 1). Can't operate."}}},
 			{"systemd_target not_expected, get-default exits 1 with no output",
 				api.Check{Method: "systemd_target", Params: api.Params{"not_expected": "graphical.target"}},
-				map[string]api.CommandResult{"systemctl get-default 2>/dev/null": result(1, "")}},
+				map[string]api.CommandResult{getDefaultCommand: result(1, "")}},
 			{"package_state absent, the rpm database cannot be opened",
 				api.Check{Method: "package_state", Params: api.Params{"name": "telnet-server", "state": "absent"}},
 				map[string]api.CommandResult{
@@ -340,8 +340,8 @@ func TestDpkgAbsent_NeedsTheDpkgDatabase(t *testing.T) {
 // systemctl documents, or on proof that the unit has no unit file.
 func TestServiceStateFalse_NeedsAnAnswer(t *testing.T) {
 	const unit = "telnet.socket"
-	isEnabled := "systemctl is-enabled 'telnet.socket'"
-	isActive := "systemctl is-active 'telnet.socket'"
+	isEnabled := isEnabledCommand("telnet.socket")
+	isActive := isActiveCommand("telnet.socket")
 	enabledFalse := api.Check{Method: "service_state", Params: api.Params{"name": unit, "enabled": false}}
 	activeFalse := api.Check{Method: "service_state", Params: api.Params{"name": unit, "active": false}}
 	both := api.Check{Method: "service_state", Params: api.Params{"name": unit, "enabled": false, "active": false}}
@@ -448,8 +448,8 @@ func TestSystemdTargetNotExpected_NeedsATarget(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := &hostTransport{answers: map[string]api.CommandResult{
-				"systemctl get-default 2>/dev/null": c.res,
-				unitFileCommand("default.target"):   c.probe,
+				getDefaultCommand:                 c.res,
+				unitFileCommand("default.target"): c.probe,
 			}}
 			res, err := Run(context.Background(), h, chk)
 			if got := verdict(res, err); got != c.want {
@@ -631,7 +631,7 @@ func TestOutcomeContract_ReaderFixtures(t *testing.T) {
 		blacklisted := api.Check{Method: "kernel_module_state", Params: api.Params{"name": "atm", "state": "blacklisted"}}
 		disabled := api.Check{Method: "kernel_module_state", Params: api.Params{"name": "atm", "state": "disabled"}}
 		audit := api.Check{Method: "audit_rule_exists", Params: api.Params{"rule": "-w /etc/passwd -p wa -k identity"}}
-		isEnabled, isActive := "systemctl is-enabled 'telnet.socket'", "systemctl is-active 'telnet.socket'"
+		isEnabled, isActive := isEnabledCommand("telnet.socket"), isActiveCommand("telnet.socket")
 		blacklistOK := result(0, "blacklist atm\nkensa-exit 0\n")
 		fixtures := []readerFixture{
 			{"rpm", "failed", pkgAbsent, map[string]api.CommandResult{
@@ -659,10 +659,10 @@ func TestOutcomeContract_ReaderFixtures(t *testing.T) {
 			{"service_state active false", "denied", activeFalse, map[string]api.CommandResult{
 				isActive: {ExitCode: 1, Stderr: "Failed to connect to bus: Permission denied"}}, "error"},
 			{"systemd_target not_expected", "failed", target, map[string]api.CommandResult{
-				"systemctl get-default 2>/dev/null": result(127, "")}, "error"},
+				getDefaultCommand: result(127, "")}, "error"},
 			{"systemd_target not_expected", "denied", target, map[string]api.CommandResult{
-				"systemctl get-default 2>/dev/null": result(0, "multi-user.target"),
-				unitFileCommand("default.target"):   result(0, "denied\npresent")}, "error"},
+				getDefaultCommand:                 result(0, "multi-user.target"),
+				unitFileCommand("default.target"): result(0, "denied\npresent")}, "error"},
 			{"/proc/modules", "failed", blacklisted, map[string]api.CommandResult{
 				procModulesCommand: result(1, "cat: /proc/modules: No such file or directory"), modprobeConfigCommand(): blacklistOK}, "error"},
 			{"/proc/modules", "denied", blacklisted, map[string]api.CommandResult{

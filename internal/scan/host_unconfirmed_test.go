@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/check"
 	"github.com/Hanalyx/kensa/internal/engine"
 	"github.com/Hanalyx/kensa/internal/scan"
 )
@@ -98,7 +99,7 @@ func TestRecordsWithoutAChangeAreNotUnconfirmed(t *testing.T) {
 		}
 	})
 	t.Run("cli-remediate-exit-code/AC-02/already-compliant", func(t *testing.T) {
-		tp := &fakeTransport{results: map[string]api.CommandResult{"sysctl -n 'net.ipv4.ip_forward'": {Stdout: "0"}}}
+		tp := &fakeTransport{results: map[string]api.CommandResult{check.SysctlReadCommand("net.ipv4.ip_forward"): {Stdout: "0"}}}
 		eng := &fakeEngine{}
 		res, err := scan.New(eng).Remediate(context.Background(), tp, []*api.Rule{remediableRule("rule-met")})
 		if err != nil || eng.runs != 0 || len(res.Transactions) != 1 || !res.Transactions[0].AlreadyCompliant {

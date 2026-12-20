@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Hanalyx/kensa/internal/check"
+
 	"github.com/google/uuid"
 
 	"github.com/Hanalyx/kensa/api"
@@ -128,7 +130,7 @@ func minimalRule(id string) *api.Rule {
 // returns the expected sysctl value.
 func TestScan_AllPass(t *testing.T) {
 	tp := &fakeTransport{results: map[string]api.CommandResult{
-		"sysctl -n 'net.ipv4.ip_forward'": {Stdout: "0", ExitCode: 0},
+		check.SysctlReadCommand("net.ipv4.ip_forward"): {Stdout: "0", ExitCode: 0},
 	}}
 	rules := []*api.Rule{minimalRule("rule-1"), minimalRule("rule-2")}
 	runner := scan.New(nil)
@@ -150,7 +152,7 @@ func TestScan_AllPass(t *testing.T) {
 // the wrong value.
 func TestScan_OneFail(t *testing.T) {
 	tp := &fakeTransport{results: map[string]api.CommandResult{
-		"sysctl -n 'net.ipv4.ip_forward'": {Stdout: "1", ExitCode: 0},
+		check.SysctlReadCommand("net.ipv4.ip_forward"): {Stdout: "1", ExitCode: 0},
 	}}
 	runner := scan.New(nil)
 	result, err := runner.Scan(context.Background(), tp, []*api.Rule{minimalRule("rule-fail")})
@@ -169,7 +171,7 @@ func TestScan_OneFail(t *testing.T) {
 // desired state is recorded as committed and skipped.
 func TestRemediate_SkipsPassingRule(t *testing.T) {
 	tp := &fakeTransport{results: map[string]api.CommandResult{
-		"sysctl -n 'net.ipv4.ip_forward'": {Stdout: "0", ExitCode: 0},
+		check.SysctlReadCommand("net.ipv4.ip_forward"): {Stdout: "0", ExitCode: 0},
 	}}
 	runner := scan.New(&fakeEngine{})
 	result, err := runner.Remediate(context.Background(), tp, []*api.Rule{minimalRule("skip-rule")})
@@ -188,7 +190,7 @@ func TestRemediate_SkipsPassingRule(t *testing.T) {
 // the check is sent to the engine.
 func TestRemediate_RunsEngineForFailingRule(t *testing.T) {
 	tp := &fakeTransport{results: map[string]api.CommandResult{
-		"sysctl -n 'net.ipv4.ip_forward'": {Stdout: "1", ExitCode: 0},
+		check.SysctlReadCommand("net.ipv4.ip_forward"): {Stdout: "1", ExitCode: 0},
 	}}
 	eng := &fakeEngine{}
 	runner := scan.New(eng)
@@ -223,7 +225,7 @@ func TestRemediate_NoEngine(t *testing.T) {
 func TestScan_NoSinkUnchanged(t *testing.T) {
 	t.Run("progress-emission/AC-01", func(t *testing.T) {
 		tp := &fakeTransport{results: map[string]api.CommandResult{
-			"sysctl -n 'net.ipv4.ip_forward'": {Stdout: "0", ExitCode: 0},
+			check.SysctlReadCommand("net.ipv4.ip_forward"): {Stdout: "0", ExitCode: 0},
 		}}
 		rules := []*api.Rule{minimalRule("r1"), minimalRule("r2")}
 
@@ -270,8 +272,8 @@ func TestScan_EmitsRuleChecked(t *testing.T) {
 			"key": "net.ipv4.conf.all.rp_filter", "expected": "1",
 		}
 		tp := &fakeTransport{results: map[string]api.CommandResult{
-			"sysctl -n 'net.ipv4.ip_forward'":         {Stdout: "0", ExitCode: 0},
-			"sysctl -n 'net.ipv4.conf.all.rp_filter'": {Stdout: "0", ExitCode: 0},
+			check.SysctlReadCommand("net.ipv4.ip_forward"):         {Stdout: "0", ExitCode: 0},
+			check.SysctlReadCommand("net.ipv4.conf.all.rp_filter"): {Stdout: "0", ExitCode: 0},
 		}}
 
 		sink := &recordingSink{}
@@ -321,7 +323,7 @@ func TestScan_EmitsRuleChecked(t *testing.T) {
 func TestScan_PanicSinkDoesNotBreak(t *testing.T) {
 	t.Run("progress-emission/AC-05", func(t *testing.T) {
 		tp := &fakeTransport{results: map[string]api.CommandResult{
-			"sysctl -n 'net.ipv4.ip_forward'": {Stdout: "0", ExitCode: 0},
+			check.SysctlReadCommand("net.ipv4.ip_forward"): {Stdout: "0", ExitCode: 0},
 		}}
 		runner := scan.New(nil, scan.WithProgress(panicSink{}))
 		result, err := runner.Scan(context.Background(), tp,
@@ -359,8 +361,8 @@ func TestRemediateWithProgress_EmitsPerRule(t *testing.T) {
 	okRule := ruleForKey("rule-ok", "net.a")   // check passes -> already compliant
 	fixRule := ruleForKey("rule-fix", "net.b") // check fails -> remediated (fakeEngine commits)
 	tp := &fakeTransport{results: map[string]api.CommandResult{
-		"sysctl -n 'net.a'": {Stdout: "0", ExitCode: 0},
-		"sysctl -n 'net.b'": {Stdout: "1", ExitCode: 0},
+		check.SysctlReadCommand("net.a"): {Stdout: "0", ExitCode: 0},
+		check.SysctlReadCommand("net.b"): {Stdout: "1", ExitCode: 0},
 	}}
 	sink := &recordingSink{}
 	runner := scan.New(&fakeEngine{}, scan.WithProgress(sink))
@@ -380,7 +382,7 @@ func TestRemediateWithProgress_EmitsPerRule(t *testing.T) {
 }
 
 // sysctlRule returns a rule with a single default sysctl_value check on key,
-// expecting expected. The probe command is `sysctl -n '<key>'`.
+// expecting expected. The probe command reads the key's /proc/sys file.
 func sysctlRule(id, severity, key, expected string) *api.Rule {
 	return &api.Rule{
 		ID:       id,
@@ -447,8 +449,8 @@ func TestScan_Outcomes(t *testing.T) {
 	// on a distinct sysctl key so one transport drives both. Each AC is its own
 	// named subtest so the coverage gate credits a passing case per AC.
 	pfTransport := &fakeTransport{results: map[string]api.CommandResult{
-		"sysctl -n 'net.ipv4.ip_forward'":       {Stdout: "0", ExitCode: 0},
-		"sysctl -n 'kernel.randomize_va_space'": {Stdout: "1", ExitCode: 0},
+		check.SysctlReadCommand("net.ipv4.ip_forward"):       {Stdout: "0", ExitCode: 0},
+		check.SysctlReadCommand("kernel.randomize_va_space"): {Stdout: "1", ExitCode: 0},
 	}}
 	pf, err := scan.New(nil).Scan(context.Background(), pfTransport, []*api.Rule{
 		sysctlRule("rule-pass", "medium", "net.ipv4.ip_forward", "0"),
@@ -575,7 +577,7 @@ func TestScan_Outcomes(t *testing.T) {
 		r := sysctlRule("rule-fw", "medium", "net.ipv4.ip_forward", "0")
 		r.References = map[string]interface{}{"nist_800_53": []interface{}{"AC-6", "AC-17"}}
 		tp := &fakeTransport{results: map[string]api.CommandResult{
-			"sysctl -n 'net.ipv4.ip_forward'": {Stdout: "0", ExitCode: 0},
+			check.SysctlReadCommand("net.ipv4.ip_forward"): {Stdout: "0", ExitCode: 0},
 		}}
 		result, err := scan.New(nil).Scan(context.Background(), tp, []*api.Rule{r})
 		if err != nil {
@@ -600,8 +602,8 @@ func TestScan_Outcomes(t *testing.T) {
 		// @ac AC-07
 		// (a) rhel>=9 rule on a rhel 8 host: skipped (would PASS if evaluated).
 		tp8 := &fakeTransport{results: map[string]api.CommandResult{
-			detect.OSReleaseCommand:           osReleaseResult("rhel", "8.10"),
-			"sysctl -n 'net.ipv4.ip_forward'": {Stdout: "0", ExitCode: 0},
+			detect.OSReleaseCommand:                        osReleaseResult("rhel", "8.10"),
+			check.SysctlReadCommand("net.ipv4.ip_forward"): {Stdout: "0", ExitCode: 0},
 		}}
 		r8, err := scan.New(nil).Scan(context.Background(), tp8, []*api.Rule{rhelMinRule("rule-rhel9", 9)})
 		if err != nil {
@@ -613,8 +615,8 @@ func TestScan_Outcomes(t *testing.T) {
 
 		// (b) same rule on a rhel 9 host: evaluated -> pass.
 		tp9 := &fakeTransport{results: map[string]api.CommandResult{
-			detect.OSReleaseCommand:           osReleaseResult("rhel", "9.6"),
-			"sysctl -n 'net.ipv4.ip_forward'": {Stdout: "0", ExitCode: 0},
+			detect.OSReleaseCommand:                        osReleaseResult("rhel", "9.6"),
+			check.SysctlReadCommand("net.ipv4.ip_forward"): {Stdout: "0", ExitCode: 0},
 		}}
 		r9, err := scan.New(nil).Scan(context.Background(), tp9, []*api.Rule{rhelMinRule("rule-rhel9b", 9)})
 		if err != nil {
@@ -637,7 +639,7 @@ func TestScan_Outcomes(t *testing.T) {
 		// (d) an os-release read that answers exit 0 with no ID line (here,
 		// empty output) gives an empty Family and must NOT gate.
 		tpNoID := &fakeTransport{results: map[string]api.CommandResult{
-			"sysctl -n 'net.ipv4.ip_forward'": {Stdout: "0", ExitCode: 0},
+			check.SysctlReadCommand("net.ipv4.ip_forward"): {Stdout: "0", ExitCode: 0},
 		}}
 		rNoID, err := scan.New(nil).Scan(context.Background(), tpNoID, []*api.Rule{rhelMinRule("rule-no-id", 9)})
 		if err != nil {
@@ -659,7 +661,7 @@ func TestScan_PopulatesOutcomeEvidence(t *testing.T) {
 		// @spec check-observation-evidence
 		// @ac AC-04
 		tp := &fakeTransport{results: map[string]api.CommandResult{
-			"sysctl -n 'net.ipv4.ip_forward'": {Stdout: "1", ExitCode: 0}, // != expected 0 -> fail
+			check.SysctlReadCommand("net.ipv4.ip_forward"): {Stdout: "1", ExitCode: 0}, // != expected 0 -> fail
 		}}
 		rule := sysctlRule("rule-ev", "medium", "net.ipv4.ip_forward", "0")
 		res, err := scan.New(nil).Scan(context.Background(), tp, []*api.Rule{rule})
@@ -677,7 +679,7 @@ func TestScan_PopulatesOutcomeEvidence(t *testing.T) {
 		if ev.Method != "sysctl_value" {
 			t.Errorf("evidence method: want sysctl_value, got %q", ev.Method)
 		}
-		if ev.Command != "sysctl -n 'net.ipv4.ip_forward'" {
+		if ev.Command != check.SysctlReadCommand("net.ipv4.ip_forward") {
 			t.Errorf("evidence command: got %q", ev.Command)
 		}
 		if ev.Stdout != "1" || ev.Expected != "0" {
@@ -696,8 +698,8 @@ func TestScan_PopulatesHostContext(t *testing.T) {
 		// @spec output-native-evidence
 		// @ac AC-03
 		tp := &fakeTransport{results: map[string]api.CommandResult{
-			detect.OSReleaseCommand:           osReleaseResult("rhel", "9.6"),
-			"sysctl -n 'net.ipv4.ip_forward'": {Stdout: "0", ExitCode: 0},
+			detect.OSReleaseCommand:                        osReleaseResult("rhel", "9.6"),
+			check.SysctlReadCommand("net.ipv4.ip_forward"): {Stdout: "0", ExitCode: 0},
 		}}
 		rule := sysctlRule("rule-ctx", "low", "net.ipv4.ip_forward", "0")
 		res, err := scan.New(nil).Scan(context.Background(), tp, []*api.Rule{rule})
@@ -729,8 +731,8 @@ func TestRemediate_PlatformGate(t *testing.T) {
 		failing := minimalRule("rule-rhel9-remediate")
 		failing.Platforms = []api.Platform{{Family: "rhel", MinVersion: 9}}
 		tp := &fakeTransport{results: map[string]api.CommandResult{
-			detect.OSReleaseCommand:           osReleaseResult("rhel", "8.10"),
-			"sysctl -n 'net.ipv4.ip_forward'": {Stdout: "1", ExitCode: 0},
+			detect.OSReleaseCommand:                        osReleaseResult("rhel", "8.10"),
+			check.SysctlReadCommand("net.ipv4.ip_forward"): {Stdout: "1", ExitCode: 0},
 		}}
 		eng := &fakeEngine{}
 		sink := &recordingSink{}
@@ -752,8 +754,8 @@ func TestRemediate_PlatformGate(t *testing.T) {
 
 		// Control: same failing rule on rhel 9 — the engine MUST run.
 		tp9 := &fakeTransport{results: map[string]api.CommandResult{
-			detect.OSReleaseCommand:           osReleaseResult("rhel", "9.6"),
-			"sysctl -n 'net.ipv4.ip_forward'": {Stdout: "1", ExitCode: 0},
+			detect.OSReleaseCommand:                        osReleaseResult("rhel", "9.6"),
+			check.SysctlReadCommand("net.ipv4.ip_forward"): {Stdout: "1", ExitCode: 0},
 		}}
 		if _, err := runner.Remediate(context.Background(), tp9, []*api.Rule{failing}); err != nil {
 			t.Fatalf("rhel9 Remediate: %v", err)

@@ -54,8 +54,12 @@ implementations:
   check:
     method: config_value
     path: /etc/audit/auditd.conf
+    line_rules: "auditd"
     key: action_mail_acct
     expected: root
+    match: "last"
+    key_case: "insensitive"
+    delimiter_alternative: "none"
   remediation:
     mechanism: config_set
     path: /etc/audit/auditd.conf

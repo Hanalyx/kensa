@@ -246,16 +246,16 @@ func TestEveryOSCoversRootAndDeniedNonRoot(t *testing.T) {
 		if bad := uncovered(d); len(bad) > 0 {
 			t.Errorf("no root case or no discriminating non-root ERROR on: %v", bad)
 		}
-		// The check must be able to fail: without the denied-read cases,
-		// the shipped data no longer covers every OS.
+		// The check must be able to fail: without the cases that expect a
+		// non-root ERROR, the shipped data no longer covers every OS.
 		cut := &Data{Images: d.Images}
 		for _, c := range d.Cases {
-			if c.file != "denied-reads.yaml" {
+			if _, nonRoot := c.Expect[userKfx]; !nonRoot {
 				cut.Cases = append(cut.Cases, c)
 			}
 		}
 		if len(uncovered(cut)) == 0 {
-			t.Error("coverage holds with the denied-read cases removed; the check cannot fail")
+			t.Error("coverage holds with the non-root cases removed; the check cannot fail")
 		}
 		if readerNonRootTest != "TestConfigValueDeniedSourcesReal" || readerPattern != "ConfigValue|CheckConfigValue" {
 			t.Error("the reader-test selection changed; update the spec")

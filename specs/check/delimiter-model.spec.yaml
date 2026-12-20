@@ -61,8 +61,11 @@ spec:
           priority: critical
         - id: AC-02
           description: |
-              The 6 login.defs rules declare delimiter " " (corpus check) and
-              the corpus validates clean. Verified by kensa-validate over the
+              Every config_value check of the 6 login.defs rules finds a
+              whitespace-delimited key (delimiter " ", or delimiter_alternative
+              whitespace), each rule declares delimiter " " or
+              canonical_delimiter " " on a check, and the corpus validates
+              clean (corpus check). Verified by kensa-validate over the
               corpus + the live fleet run (login-defs-pass-max-days now finds
               the key and PASSes).
           references_constraints: [C-02]

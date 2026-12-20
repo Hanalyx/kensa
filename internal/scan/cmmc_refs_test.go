@@ -30,9 +30,9 @@ func TestScanReviewedCMMCPractice(t *testing.T) {
 			t.Fatalf("derived practices = %v", got)
 		}
 		tp := &fakeTransport{results: map[string]api.CommandResult{
-			"cat /etc/os-release 2>/dev/null": osReleaseResult("rhel", "9.4"),
-			"systemctl is-enabled 'chronyd'":  {Stdout: "enabled"},
-			"systemctl is-active 'chronyd'":   {Stdout: "active"},
+			"cat /etc/os-release 2>/dev/null":                         osReleaseResult("rhel", "9.4"),
+			"LC_ALL=C; export LC_ALL; systemctl is-enabled 'chronyd'": {Stdout: "enabled"},
+			"LC_ALL=C; export LC_ALL; systemctl is-active 'chronyd'":  {Stdout: "active"},
 		}}
 		result, err := scan.New(nil).Scan(t.Context(), tp, []*api.Rule{r})
 		if err != nil {

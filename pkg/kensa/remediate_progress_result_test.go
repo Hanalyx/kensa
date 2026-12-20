@@ -18,6 +18,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Hanalyx/kensa/internal/check"
+
 	"github.com/google/uuid"
 
 	"github.com/Hanalyx/kensa/api"
@@ -136,7 +138,7 @@ func installRemediationSSH(t *testing.T, rejectConnect bool) {
 		fixture.Commands[command] = api.CommandResult{ExitCode: 1}
 	}
 	fixture.Commands[detect.OSReleaseCommand] = api.CommandResult{Stdout: "ID=rhel\nVERSION_ID=\"9.6\"\n"}
-	fixture.Commands["sysctl -n 'net.ipv4.ip_forward'"] = api.CommandResult{Stdout: "1\n"}
+	fixture.Commands[check.SysctlReadCommand("net.ipv4.ip_forward")] = api.CommandResult{Stdout: "1\n"}
 	data, err := json.Marshal(fixture)
 	if err != nil {
 		t.Fatal(err)

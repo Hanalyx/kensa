@@ -97,7 +97,7 @@ func (h *cancelHost) Run(ctx context.Context, cmd string) (*api.CommandResult, e
 		return &api.CommandResult{Stdout: "ID=rhel\nVERSION_ID=\"9.6\"\n"}, nil
 	}
 	for key, value := range h.sysctl {
-		if cmd == "sysctl -n '"+key+"'" {
+		if cmd == check.SysctlReadCommand(key) {
 			return &api.CommandResult{Stdout: value + "\n"}, nil
 		}
 	}
@@ -261,14 +261,14 @@ type cancelCase struct {
 }
 
 func isCheck(key string) func(string) bool {
-	return func(cmd string) bool { return cmd == "sysctl -n '"+key+"'" }
+	return func(cmd string) bool { return cmd == check.SysctlReadCommand(key) }
 }
 
 // nthCheck ends on the nth read of key.
 func nthCheck(key string, n int) func(string) bool {
 	seen := 0
 	return func(cmd string) bool {
-		if cmd != "sysctl -n '"+key+"'" {
+		if cmd != check.SysctlReadCommand(key) {
 			return false
 		}
 		seen++
@@ -491,7 +491,7 @@ func runCancelCase(t *testing.T, tc cancelCase, endErr error, killErr bool) {
 	}
 	got, gotErr := k.Remediate(ctx, api.HostConfig{Hostname: "cancel-host"}, tc.rules)
 	if tc.ac == "AC-13" {
-		audit, interrupted := slices.Index(host.commands, "auditctl -l"), slices.Index(host.commands, "sysctl -n 'net.multi'")
+		audit, interrupted := slices.Index(host.commands, "auditctl -l"), slices.Index(host.commands, check.SysctlReadCommand("net.multi"))
 		if audit < 0 || interrupted <= audit || !host.ended {
 			t.Fatalf("multi check did not observe audit before the interrupted sysctl: commands=%v ended=%v", host.commands, host.ended)
 		}

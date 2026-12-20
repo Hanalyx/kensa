@@ -45,7 +45,7 @@ func refusedTxn() api.TransactionResult {
 
 func failingPreCheck() *fakeTransport {
 	return &fakeTransport{results: map[string]api.CommandResult{
-		"sysctl -n 'net.ipv4.ip_forward'": {Stdout: "1"},
+		check.SysctlReadCommand("net.ipv4.ip_forward"): {Stdout: "1"},
 	}}
 }
 
@@ -53,7 +53,7 @@ func failingPreCheck() *fakeTransport {
 type erroringPreCheckTransport struct{ fakeTransport }
 
 func (t *erroringPreCheckTransport) Run(ctx context.Context, cmd string) (*api.CommandResult, error) {
-	if cmd == "sysctl -n 'net.ipv4.ip_forward'" {
+	if cmd == check.SysctlReadCommand("net.ipv4.ip_forward") {
 		return nil, errors.New("induced transport failure on the check")
 	}
 	return t.fakeTransport.Run(ctx, cmd)
@@ -179,7 +179,7 @@ type sequenceTransport struct {
 }
 
 func (t *sequenceTransport) Run(ctx context.Context, cmd string) (*api.CommandResult, error) {
-	if cmd == "sysctl -n 'net.ipv4.ip_forward'" {
+	if cmd == check.SysctlReadCommand("net.ipv4.ip_forward") {
 		t.calls++
 		if t.calls == 1 {
 			return &api.CommandResult{Stdout: "1"}, nil
@@ -345,7 +345,7 @@ func (e *failingEngine) Run(context.Context, api.Transport, *api.Transaction, bo
 func TestRemediate_OutcomesAlignWithTransactions(t *testing.T) {
 	t.Run("remediation-outcome/AC-05", func(t *testing.T) {
 		tp := skipTransport("")
-		tp.results["sysctl -n 'net.ipv4.ip_forward'"] = api.CommandResult{Stdout: "1"}
+		tp.results[check.SysctlReadCommand("net.ipv4.ip_forward")] = api.CommandResult{Stdout: "1"}
 		rules := []*api.Rule{
 			rhelMinRule("rule-platform", 9),
 			sysctlRule("rule-compliant", "low", "net.ipv4.ip_forward", "1"),
@@ -400,7 +400,7 @@ type sysctlHost struct {
 
 func (h *sysctlHost) Run(ctx context.Context, cmd string) (*api.CommandResult, error) {
 	for k, v := range h.values {
-		if cmd == "sysctl -n '"+k+"'" {
+		if cmd == check.SysctlReadCommand(k) {
 			h.reads = append(h.reads, k)
 			if v == "ERR" {
 				return nil, errors.New("induced read failure")
