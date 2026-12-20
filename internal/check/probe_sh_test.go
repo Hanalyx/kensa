@@ -43,7 +43,9 @@ func (s *shTransport) Run(ctx context.Context, cmd string) (*api.CommandResult, 
 	} else if err != nil {
 		return nil, err
 	}
-	return &api.CommandResult{ExitCode: code, Stdout: out.String(), Stderr: errb.String()}, nil
+	// Like the ssh transport, drop one trailing newline (the agent drops
+	// them all), so a reader sees output as production gives it.
+	return &api.CommandResult{ExitCode: code, Stdout: strings.TrimSuffix(out.String(), "\n"), Stderr: strings.TrimSuffix(errb.String(), "\n")}, nil
 }
 
 func (s *shTransport) Put(context.Context, string, string, fs.FileMode) error { return nil }
@@ -311,7 +313,7 @@ func TestServiceStateFalse_InstanceEnabledThroughWants(t *testing.T) {
 	tr, dirs := unitTree(t)
 	mk(t, dirs[0]+"/getty.target.wants", 0o755)
 	mustLink(t, "/usr/lib/systemd/system/serial-getty@.service", dirs[0]+"/getty.target.wants/serial-getty@ttyS0.service")
-	tr.canned = map[string]api.CommandResult{"systemctl is-enabled 'serial-getty@ttyS0'": {ExitCode: 1}}
+	tr.canned = map[string]api.CommandResult{isEnabledCommand("serial-getty@ttyS0"): {ExitCode: 1}}
 	chk := api.Check{Method: "service_state", Params: api.Params{"name": "serial-getty@ttyS0", "enabled": false}}
 	res, err := Run(context.Background(), tr, chk)
 	if got := verdict(res, err); got != "error" {

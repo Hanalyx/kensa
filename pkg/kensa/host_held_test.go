@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Hanalyx/kensa/internal/check"
+
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/engine"
 	"github.com/Hanalyx/kensa/internal/handler"
@@ -36,7 +38,7 @@ func TestALibraryCallerReadsAHoldWithErrorsAs(t *testing.T) {
 	h := &libraryCanceledFile{path: path, cancel: cancel}
 	reg := handler.NewRegistry()
 	reg.Register(h)
-	tf := &fakeFactory{results: map[string]api.CommandResult{"sysctl -n 'net.ipv4.ip_forward'": {Stdout: "1"}}}
+	tf := &fakeFactory{results: map[string]api.CommandResult{check.SysctlReadCommand("net.ipv4.ip_forward"): {Stdout: "1"}}}
 	dbPath := filepath.Join(root, "kensa store", "remediation.db")
 	svc, err := DefaultWithTransportFactory(context.Background(), dbPath, tf, engine.WithRegistry(reg))
 	if err != nil {

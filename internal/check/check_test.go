@@ -361,7 +361,7 @@ func TestCheckConfigValue_KeyNotFound(t *testing.T) {
 func TestCheckSysctlValue_Pass(t *testing.T) {
 	ft := &fakeTransport{
 		cmdResult: map[string]api.CommandResult{
-			"sysctl -n 'net.ipv4.ip_forward'": result(0, "0\n"),
+			sysctlCommand("/proc/sys/net/ipv4/ip_forward"): result(0, "0\n"),
 		},
 	}
 	chk := api.Check{
@@ -382,7 +382,7 @@ func TestCheckSysctlValue_Pass(t *testing.T) {
 func TestCheckSysctlValue_Fail(t *testing.T) {
 	ft := &fakeTransport{
 		cmdResult: map[string]api.CommandResult{
-			"sysctl -n 'net.ipv4.ip_forward'": result(0, "1\n"),
+			sysctlCommand("/proc/sys/net/ipv4/ip_forward"): result(0, "1\n"),
 		},
 	}
 	chk := api.Check{
@@ -403,7 +403,8 @@ func TestCheckSysctlValue_Fail(t *testing.T) {
 func TestCheckPackageInstalled_Pass(t *testing.T) {
 	ft := &fakeTransport{
 		cmdResult: map[string]api.CommandResult{
-			"rpm -q 'aide' >/dev/null 2>&1 || (command -v dpkg >/dev/null 2>&1 && dpkg -l 'aide' 2>/dev/null | grep -q '^ii')": result(0, ""),
+			rpmAbsenceCommand("aide"):  result(0, rpmDBOK+rpmInst("aide")),
+			dpkgAbsenceCommand("aide"): result(0, noTool),
 		},
 	}
 	chk := api.Check{
@@ -422,7 +423,7 @@ func TestCheckPackageInstalled_Pass(t *testing.T) {
 // TestCheckPackageInstalled_Fail verifies that package_installed fails
 // when rpm exits non-zero.
 func TestCheckPackageInstalled_Fail(t *testing.T) {
-	ft := &fakeTransport{cmdResult: map[string]api.CommandResult{}}
+	ft := &fakeTransport{cmdResult: rpmHostAnswer("aide", rpmNotInst("aide"))}
 	chk := api.Check{
 		Method: "package_installed",
 		Params: api.Params{"name": "aide"},
@@ -475,7 +476,7 @@ func TestCheckPackageAbsent_Fail(t *testing.T) {
 func TestCheckFileExists_Pass(t *testing.T) {
 	ft := &fakeTransport{
 		cmdResult: map[string]api.CommandResult{
-			"[ -e '/etc/passwd' ]": result(0, ""),
+			fileAbsentCommand("/etc/passwd"): result(0, "present\n"),
 		},
 	}
 	chk := api.Check{
@@ -494,7 +495,9 @@ func TestCheckFileExists_Pass(t *testing.T) {
 // TestCheckFileExists_Fail verifies that file_exists fails when the
 // test command exits non-zero.
 func TestCheckFileExists_Fail(t *testing.T) {
-	ft := &fakeTransport{cmdResult: map[string]api.CommandResult{}}
+	ft := &fakeTransport{cmdResult: map[string]api.CommandResult{
+		fileAbsentCommand("/etc/passwd"): result(0, "absent\n"),
+	}}
 	chk := api.Check{
 		Method: "file_exists",
 		Params: api.Params{"path": "/etc/passwd"},
@@ -553,7 +556,7 @@ func TestCheckFileAbsent_Fail(t *testing.T) {
 func TestCheckFilePermissions_Pass(t *testing.T) {
 	ft := &fakeTransport{
 		cmdResult: map[string]api.CommandResult{
-			"stat -c '%a %U %G' '/etc/shadow'": result(0, "640 root shadow\n"),
+			fileStatCommand("/etc/shadow"): result(0, "present\nkensa-stat 640 root shadow\n"),
 		},
 	}
 	chk := api.Check{
@@ -579,7 +582,7 @@ func TestCheckFilePermissions_Pass(t *testing.T) {
 func TestCheckFilePermissions_WrongMode(t *testing.T) {
 	ft := &fakeTransport{
 		cmdResult: map[string]api.CommandResult{
-			"stat -c '%a %U %G' '/etc/shadow'": result(0, "644 root shadow\n"),
+			fileStatCommand("/etc/shadow"): result(0, "present\nkensa-stat 644 root shadow\n"),
 		},
 	}
 	chk := api.Check{
@@ -605,7 +608,7 @@ func TestCheckFilePermissions_WrongMode(t *testing.T) {
 func TestCheckFilePermissions_WrongOwner(t *testing.T) {
 	ft := &fakeTransport{
 		cmdResult: map[string]api.CommandResult{
-			"stat -c '%a %U %G' '/etc/shadow'": result(0, "640 nobody shadow\n"),
+			fileStatCommand("/etc/shadow"): result(0, "present\nkensa-stat 640 nobody shadow\n"),
 		},
 	}
 	chk := api.Check{
@@ -631,7 +634,7 @@ func TestCheckFilePermissions_WrongOwner(t *testing.T) {
 func TestCheckFileContentMatch_Pass(t *testing.T) {
 	ft := &fakeTransport{
 		cmdResult: map[string]api.CommandResult{
-			"grep -qE 'PermitRootLogin\\s+no' '/etc/ssh/sshd_config'": result(0, ""),
+			fileGrepCommand("/etc/ssh/sshd_config", "-qE", "PermitRootLogin\\s+no"): result(0, "present\nkensa-grep 0\n"),
 		},
 	}
 	chk := api.Check{
@@ -653,7 +656,9 @@ func TestCheckFileContentMatch_Pass(t *testing.T) {
 // TestCheckFileContentMatch_Fail verifies that file_content_match
 // fails when grep exits non-zero (pattern absent).
 func TestCheckFileContentMatch_Fail(t *testing.T) {
-	ft := &fakeTransport{cmdResult: map[string]api.CommandResult{}}
+	ft := &fakeTransport{cmdResult: map[string]api.CommandResult{
+		fileGrepCommand("/etc/ssh/sshd_config", "-qE", "PermitRootLogin\\s+no"): result(0, "present\nkensa-grep 1\n"),
+	}}
 	chk := api.Check{
 		Method: "file_content_match",
 		Params: api.Params{
@@ -675,7 +680,7 @@ func TestCheckFileContentMatch_Fail(t *testing.T) {
 func TestCheckServiceEnabled_Pass(t *testing.T) {
 	ft := &fakeTransport{
 		cmdResult: map[string]api.CommandResult{
-			"systemctl is-enabled 'auditd'": result(0, "enabled\n"),
+			isEnabledCommand("auditd"): result(0, "enabled\n"),
 		},
 	}
 	chk := api.Check{
@@ -696,7 +701,8 @@ func TestCheckServiceEnabled_Pass(t *testing.T) {
 func TestCheckServiceEnabled_Fail(t *testing.T) {
 	ft := &fakeTransport{
 		cmdResult: map[string]api.CommandResult{
-			"systemctl is-enabled 'auditd'": result(1, "disabled\n"),
+			isEnabledCommand("auditd"): result(1, "disabled\n"),
+			unitFileCommand("auditd"):  result(0, "absent\nabsent\n"),
 		},
 	}
 	chk := api.Check{
@@ -721,7 +727,7 @@ func TestCheckServiceEnabled_StaticCountsAsEnabled(t *testing.T) {
 	// On-by-design states that satisfy "must be enabled".
 	for _, status := range []string{"static", "generated", "enabled-runtime"} {
 		ft := &fakeTransport{cmdResult: map[string]api.CommandResult{
-			"systemctl is-enabled 'systemd-journald'": result(0, status+"\n"),
+			isEnabledCommand("systemd-journald"): result(0, status+"\n"),
 		}}
 		chk := api.Check{Method: "service_enabled", Params: api.Params{"name": "systemd-journald"}}
 		passed, _, err := runForTest(context.Background(), ft, chk)
@@ -737,7 +743,8 @@ func TestCheckServiceEnabled_StaticCountsAsEnabled(t *testing.T) {
 	// PASS masking non-compliance (panel finding).
 	for _, status := range []string{"indirect", "alias", "disabled", "masked"} {
 		ft := &fakeTransport{cmdResult: map[string]api.CommandResult{
-			"systemctl is-enabled 'svc'": result(0, status+"\n"),
+			isEnabledCommand("svc"): result(0, status+"\n"),
+			unitFileCommand("svc"):  result(0, "present\nabsent\n"),
 		}}
 		chk := api.Check{Method: "service_enabled", Params: api.Params{"name": "svc"}}
 		passed, _, err := runForTest(context.Background(), ft, chk)
@@ -772,7 +779,7 @@ func TestCheckServiceState_EnabledDirection(t *testing.T) {
 	}
 	for _, c := range cases {
 		ft := &fakeTransport{cmdResult: map[string]api.CommandResult{
-			"systemctl is-enabled 'svc'": result(0, c.status+"\n"),
+			isEnabledCommand("svc"): result(0, c.status+"\n"),
 			// Every unit directory readable, so systemctl's answer is complete.
 			unitFileCommand("svc"): result(0, "present\nabsent\n"),
 		}}
@@ -792,7 +799,7 @@ func TestCheckServiceState_EnabledDirection(t *testing.T) {
 func TestCheckServiceActive_Pass(t *testing.T) {
 	ft := &fakeTransport{
 		cmdResult: map[string]api.CommandResult{
-			"systemctl is-active 'sshd'": result(0, "active\n"),
+			isActiveCommand("sshd"): result(0, "active\n"),
 		},
 	}
 	chk := api.Check{
@@ -811,7 +818,9 @@ func TestCheckServiceActive_Pass(t *testing.T) {
 // TestCheckServiceActive_Fail verifies that service_active fails when
 // systemctl is-active exits non-zero.
 func TestCheckServiceActive_Fail(t *testing.T) {
-	ft := &fakeTransport{cmdResult: map[string]api.CommandResult{}}
+	ft := &fakeTransport{cmdResult: map[string]api.CommandResult{
+		isActiveCommand("sshd"): result(3, "inactive\n"),
+	}}
 	chk := api.Check{
 		Method: "service_active",
 		Params: api.Params{"name": "sshd"},
@@ -927,9 +936,9 @@ func TestCheckUnknownMethod(t *testing.T) {
 func TestCheckMulti_AllPass(t *testing.T) {
 	ft := &fakeTransport{
 		cmdResult: map[string]api.CommandResult{
-			"[ -e '/etc/passwd' ]": result(0, ""),
-			"[ -e '/etc/shadow' ]": result(0, ""),
-			"[ -e '/etc/hosts' ]":  result(0, ""),
+			fileAbsentCommand("/etc/passwd"): result(0, "present\n"),
+			fileAbsentCommand("/etc/shadow"): result(0, "present\n"),
+			fileAbsentCommand("/etc/hosts"):  result(0, "present\n"),
 		},
 	}
 	chk := api.Check{
@@ -953,8 +962,8 @@ func TestCheckMulti_AllPass(t *testing.T) {
 func TestCheckMulti_OneFails(t *testing.T) {
 	ft := &fakeTransport{
 		cmdResult: map[string]api.CommandResult{
-			"[ -e '/etc/passwd' ]": result(0, ""),
-			// /etc/missing returns default exit 1
+			fileAbsentCommand("/etc/passwd"):  result(0, "present\n"),
+			fileAbsentCommand("/etc/missing"): result(0, "absent\n"),
 		},
 	}
 	chk := api.Check{
@@ -975,7 +984,10 @@ func TestCheckMulti_OneFails(t *testing.T) {
 // TestCheckMulti_AllFail verifies that multi-check AND composition
 // fails when every child fails.
 func TestCheckMulti_AllFail(t *testing.T) {
-	ft := &fakeTransport{cmdResult: map[string]api.CommandResult{}}
+	ft := &fakeTransport{cmdResult: map[string]api.CommandResult{
+		fileAbsentCommand("/nonexistent/a"): result(0, "absent\n"),
+		fileAbsentCommand("/nonexistent/b"): result(0, "absent\n"),
+	}}
 	chk := api.Check{
 		Checks: []api.Check{
 			{Method: "file_exists", Params: api.Params{"path": "/nonexistent/a"}},
@@ -1249,7 +1261,8 @@ func TestCheckAuditRuleExists_UnreadableRuleset(t *testing.T) {
 // settles it.
 func TestRunMulti_ProvenFailBeatsAnUndecidedMember(t *testing.T) {
 	ft := &fakeTransport{cmdResult: map[string]api.CommandResult{
-		"auditctl -l": result(0, "-w /etc/passwd -p wa -k identity"),
+		"auditctl -l":                          result(0, "-w /etc/passwd -p wa -k identity"),
+		fileAbsentCommand("/etc/kensa-absent"): result(0, "absent\n"),
 	}}
 	chk := api.Check{Checks: []api.Check{
 		{Method: "file_exists", Params: api.Params{"path": "/etc/kensa-absent"}},

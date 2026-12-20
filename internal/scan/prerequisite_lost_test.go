@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/Hanalyx/kensa/internal/check"
+
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/completion"
 	"github.com/Hanalyx/kensa/internal/scan"
@@ -19,13 +21,13 @@ import (
 func remediateWithLostPrerequisite(t *testing.T) (*api.RemediationResult, *prerequisiteTransport, *fakeEngine, *recordingSink) {
 	t.Helper()
 	tr := &prerequisiteTransport{reads: map[string]int{}, onRecheck: func() (*api.CommandResult, error) {
-		return nil, fmt.Errorf("run %q: %w", "sysctl -n 'test.required'", completion.ErrConnectionLost)
+		return nil, fmt.Errorf("run %q: %w", check.SysctlReadCommand("test.required"), completion.ErrConnectionLost)
 	}}
 	required, change, child := minimalRule("required"), minimalRule("change"), minimalRule("child")
 	required.Implementations[0].Check.Params["key"] = "test.required"
 	child.Implementations[0].Check.Params["key"] = "test.child"
 	child.DependsOn = []string{required.ID}
-	tr.results = map[string]api.CommandResult{"sysctl -n 'net.ipv4.ip_forward'": {Stdout: "1"}}
+	tr.results = map[string]api.CommandResult{check.SysctlReadCommand("net.ipv4.ip_forward"): {Stdout: "1"}}
 	eng := &fakeEngine{}
 	sink := &recordingSink{}
 	result, err := scan.New(eng, scan.WithProgress(sink)).Remediate(context.Background(), tr, []*api.Rule{required, change, child})
@@ -48,13 +50,13 @@ func remediateWithLostPrerequisite(t *testing.T) (*api.RemediationResult, *prere
 func TestLostPrerequisiteRecheckLeavesTheDependentError(t *testing.T) {
 	t.Log("// @spec ssh-connection\n// @ac AC-05")
 	result, tr, eng, sink := remediateWithLostPrerequisite(t)
-	if tr.reads["sysctl -n 'test.required'"] < 2 {
+	if tr.reads[check.SysctlReadCommand("test.required")] < 2 {
 		t.Fatalf("the prerequisite was not re-checked: reads %v", tr.reads)
 	}
 	if eng.runs != 1 {
 		t.Errorf("engine.Run reached %d times, want 1 (change only)", eng.runs)
 	}
-	if n := tr.reads["sysctl -n 'test.child'"]; n != 0 {
+	if n := tr.reads[check.SysctlReadCommand("test.child")]; n != 0 {
 		t.Errorf("the dependent's own check ran %d times after its prerequisite got no answer", n)
 	}
 	txn := result.Transactions[2]

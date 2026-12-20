@@ -255,8 +255,8 @@ func firstLine(s string) string {
 	return s
 }
 
-// checkSysctlValue checks a kernel parameter value via sysctl -n.
-// Params: key, expected.
+// checkSysctlValue checks a kernel parameter's running value, read from
+// its /proc/sys file (sysctlProcPath). Params: key, expected, comparator.
 func checkSysctlValue(ctx context.Context, transport api.Transport, params api.Params) (bool, string, error) {
 	key, err := stringParam(params, "key")
 	if err != nil {
@@ -266,14 +266,22 @@ func checkSysctlValue(ctx context.Context, transport api.Transport, params api.P
 	if err != nil {
 		return false, "", err
 	}
-
-	cmd := fmt.Sprintf("sysctl -n %s", shellQuote(key))
-	res, err := transport.Run(ctx, cmd)
+	path, err := sysctlProcPath(key)
+	if err != nil {
+		return false, "", err
+	}
+	// The kernel's value is the /proc/sys file sysctl itself reads. A file
+	// that is missing or cannot be read holds no value to judge
+	// (check-outcome-contract C-03). A read that succeeds with no output is
+	// an empty value: the kernel prints only a newline, and the transports
+	// drop it.
+	res, err := transport.Run(ctx, sysctlCommand(path))
 	if err != nil {
 		return false, "", fmt.Errorf("check sysctl_value: transport error: %w", err)
 	}
 	if res.ExitCode != 0 {
-		return false, fmt.Sprintf("sysctl_value: sysctl -n %s failed (exit %d)", key, res.ExitCode), nil
+		return false, "", fmt.Errorf("check sysctl_value: cannot read %s for %s: the read exited %d: %s",
+			path, key, res.ExitCode, brief(res.Stdout, res.Stderr))
 	}
 	got := strings.TrimSpace(res.Stdout)
 	comparator := optionalStringParam(params, "comparator", "==")
@@ -290,21 +298,7 @@ func checkPackageInstalled(ctx context.Context, transport api.Transport, params 
 	if err != nil {
 		return false, "", err
 	}
-	// Try rpm first; fall back to dpkg when rpm is absent or the package
-	// is not in the rpm database. This single command works on both
-	// RHEL (rpm path succeeds) and Debian/Ubuntu (dpkg path succeeds).
-	cmd := fmt.Sprintf(
-		`rpm -q %[1]s >/dev/null 2>&1 || (command -v dpkg >/dev/null 2>&1 && dpkg -l %[1]s 2>/dev/null | grep -q '^ii')`,
-		shellQuote(name),
-	)
-	res, err := transport.Run(ctx, cmd)
-	if err != nil {
-		return false, "", fmt.Errorf("check package_installed: transport error: %w", err)
-	}
-	if res.ExitCode != 0 {
-		return false, fmt.Sprintf("package_installed: %s is not installed", name), nil
-	}
-	return true, fmt.Sprintf("package_installed: %s is installed", name), nil
+	return packagePresence(ctx, transport, "package_installed", name, true)
 }
 
 // checkPackageAbsent checks that a package is installed in neither the rpm
@@ -375,15 +369,7 @@ func checkDpkgInstalled(ctx context.Context, transport api.Transport, params api
 	if err != nil {
 		return false, "", err
 	}
-	cmd := fmt.Sprintf("dpkg -l %s 2>/dev/null | grep -q '^ii'", shellQuote(name))
-	res, err := transport.Run(ctx, cmd)
-	if err != nil {
-		return false, "", fmt.Errorf("check dpkg_installed: transport error: %w", err)
-	}
-	if res.ExitCode != 0 {
-		return false, fmt.Sprintf("dpkg_installed: %s is not installed", name), nil
-	}
-	return true, fmt.Sprintf("dpkg_installed: %s is installed", name), nil
+	return packagePresence(ctx, transport, "dpkg_installed", name, false)
 }
 
 // checkDpkgAbsent checks that a package is not installed in the dpkg
@@ -401,23 +387,24 @@ func checkDpkgAbsent(ctx context.Context, transport api.Transport, params api.Pa
 // optional state (default "enforcing") — "enforcing" or "loaded".
 func checkApparmorState(ctx context.Context, transport api.Transport, params api.Params) (bool, string, error) {
 	want := optionalStringParam(params, "state", "enforcing")
-	var cmd string
-	switch want {
-	case "enforcing":
-		cmd = `aa-status 2>/dev/null | grep -q 'apparmor module is loaded' && [ "$(cat /sys/kernel/security/apparmor/profiles 2>/dev/null | wc -l)" -gt 0 ]`
-	case "loaded":
-		cmd = `aa-status 2>/dev/null | grep -q 'apparmor module is loaded'`
-	default:
+	if want != "enforcing" && want != "loaded" {
 		return false, "", fmt.Errorf("check apparmor_state: unsupported state %q (want enforcing or loaded)", want)
 	}
-	res, err := transport.Run(ctx, cmd)
+	res, err := transport.Run(ctx, aaStatusCommand)
 	if err != nil {
 		return false, "", fmt.Errorf("check apparmor_state: transport error: %w", err)
 	}
-	if res.ExitCode != 0 {
-		return false, fmt.Sprintf("apparmor_state: AppArmor is not %s", want), nil
+	// aa-status(8) defines its exit status: 0 enabled with policy loaded,
+	// 1 not enabled, 2 enabled with no policy. 3 (control files not
+	// available), 4 (insufficient privileges) and anything else are reads
+	// that failed.
+	switch {
+	case res.ExitCode == 0, res.ExitCode == 2 && want == "loaded":
+		return true, fmt.Sprintf("apparmor_state: AppArmor is %s", want), nil
+	case res.ExitCode == 1, res.ExitCode == 2:
+		return false, fmt.Sprintf("apparmor_state: AppArmor is not %s (aa-status exit %d)", want, res.ExitCode), nil
 	}
-	return true, fmt.Sprintf("apparmor_state: AppArmor is %s", want), nil
+	return false, "", fmt.Errorf("check apparmor_state: cannot read the AppArmor state: aa-status exited %d", res.ExitCode)
 }
 
 // checkFileExists checks whether a path exists on the remote host.
@@ -427,15 +414,23 @@ func checkFileExists(ctx context.Context, transport api.Transport, params api.Pa
 	if err != nil {
 		return false, "", err
 	}
-	cmd := fmt.Sprintf("[ -e %s ]", shellQuote(path))
-	res, err := transport.Run(ctx, cmd)
+	// `[ -e PATH ]` is also false when the scan identity cannot reach PATH,
+	// so absence needs kensa_absent's proof (check-outcome-contract C-02).
+	res, err := transport.Run(ctx, fileAbsentCommand(path))
 	if err != nil {
 		return false, "", fmt.Errorf("check file_exists: transport error: %w", err)
 	}
-	if res.ExitCode != 0 {
+	answers, err := parsePathAnswers(res, 1)
+	if err != nil {
+		return false, "", fmt.Errorf("check file_exists: cannot tell whether %s exists: %w", path, err)
+	}
+	switch answers[0] {
+	case pathPresent:
+		return true, fmt.Sprintf("file_exists: %s exists", path), nil
+	case pathAbsent:
 		return false, fmt.Sprintf("file_exists: %s does not exist", path), nil
 	}
-	return true, fmt.Sprintf("file_exists: %s exists", path), nil
+	return false, "", fmt.Errorf("check file_exists: the scan identity cannot read or search the directory that would hold %s, so it cannot tell whether the path exists", path)
 }
 
 // checkFileAbsent checks that a path does not exist on the remote host.
@@ -484,20 +479,28 @@ func checkFilePermissions(ctx context.Context, transport api.Transport, params a
 		return false, "", fmt.Errorf("check file_permissions: at least one of 'mode', 'owner', or 'group' is required")
 	}
 
-	cmd := fmt.Sprintf("stat -c '%%a %%U %%G' %s", shellQuote(path))
-	res, err := transport.Run(ctx, cmd)
+	res, err := transport.Run(ctx, fileStatCommand(path))
 	if err != nil {
 		return false, "", fmt.Errorf("check file_permissions: transport error: %w", err)
 	}
-	if res.ExitCode != 0 {
-		return false, fmt.Sprintf("file_permissions: stat failed for %s (exit %d)", path, res.ExitCode), nil
+	answer, rest, err := fileAnswer(res)
+	if err != nil {
+		return false, "", fmt.Errorf("check file_permissions: cannot read %s: %w", path, err)
 	}
-
-	fields := strings.Fields(strings.TrimSpace(res.Stdout))
-	if len(fields) < 3 {
-		return false, fmt.Sprintf("file_permissions: unexpected stat output: %q", res.Stdout), nil
+	switch answer {
+	case pathAbsent:
+		return false, fmt.Sprintf("file_permissions: %s does not exist", path), nil
+	case pathDenied:
+		return false, "", fmt.Errorf("check file_permissions: the scan identity cannot reach %s, so its mode and owner cannot be read", path)
 	}
-	gotMode, gotOwner, gotGroup := fields[0], fields[1], fields[2]
+	var m []string
+	if len(rest) == 1 {
+		m = statLine.FindStringSubmatch(rest[0])
+	}
+	if m == nil {
+		return false, "", fmt.Errorf("check file_permissions: stat gave no mode and owner for %s: %s", path, brief(strings.Join(rest, "\n"), res.Stderr))
+	}
+	gotMode, gotOwner, gotGroup := m[1], m[2], m[3]
 
 	// Normalize: strip leading zeros from both sides for comparison.
 	wantMode := strings.TrimLeft(mode, "0")
@@ -536,15 +539,43 @@ func checkFileContentMatch(ctx context.Context, transport api.Transport, params 
 	if err != nil {
 		return false, "", err
 	}
-	cmd := fmt.Sprintf("grep -qE %s %s", shellQuote(pattern), shellQuote(path))
-	res, err := transport.Run(ctx, cmd)
+	found, err := fileGrep(ctx, transport, "file_content_match", path, "-qE", pattern)
 	if err != nil {
-		return false, "", fmt.Errorf("check file_content_match: transport error: %w", err)
+		return false, "", err
 	}
-	if res.ExitCode != 0 {
+	if !found {
 		return false, fmt.Sprintf("file_content_match: pattern %q not found in %s", pattern, path), nil
 	}
 	return true, fmt.Sprintf("file_content_match: pattern %q found in %s", pattern, path), nil
+}
+
+// fileGrep reports whether grep with flags finds pattern in path. A path
+// proved absent has no match; one the scan identity cannot reach or read,
+// or a grep that exits with neither 0 (match) nor 1 (no match), is an error.
+func fileGrep(ctx context.Context, transport api.Transport, method, path, flags, pattern string) (bool, error) {
+	res, err := transport.Run(ctx, fileGrepCommand(path, flags, pattern))
+	if err != nil {
+		return false, fmt.Errorf("check %s: transport error: %w", method, err)
+	}
+	answer, rest, err := fileAnswer(res)
+	if err != nil {
+		return false, fmt.Errorf("check %s: cannot read %s: %w", method, path, err)
+	}
+	switch answer {
+	case pathAbsent:
+		return false, nil
+	case pathDenied:
+		return false, fmt.Errorf("check %s: the scan identity cannot reach %s, so its content cannot be read", method, path)
+	}
+	if len(rest) == 1 {
+		switch rest[0] {
+		case "kensa-grep 0":
+			return true, nil
+		case "kensa-grep 1":
+			return false, nil
+		}
+	}
+	return false, fmt.Errorf("check %s: cannot read %s: grep gave no answer: %s", method, path, brief(strings.Join(rest, "\n"), res.Stderr))
 }
 
 // serviceCountsAsEnabled classifies `systemctl is-enabled` output for a
@@ -589,16 +620,46 @@ func checkServiceEnabled(ctx context.Context, transport api.Transport, params ap
 	if err != nil {
 		return false, "", err
 	}
-	cmd := fmt.Sprintf("systemctl is-enabled %s", shellQuote(name))
-	res, err := transport.Run(ctx, cmd)
+	out, err := enabledState(ctx, transport, "service_enabled", name, serviceCountsAsEnabled)
 	if err != nil {
-		return false, "", fmt.Errorf("check service_enabled: transport error: %w", err)
+		return false, "", err
 	}
-	out := strings.TrimSpace(res.Stdout)
 	if !serviceCountsAsEnabled(out) {
 		return false, fmt.Sprintf("service_enabled: %s is not enabled (status: %q)", name, out), nil
 	}
 	return true, fmt.Sprintf("service_enabled: %s is enabled", name), nil
+}
+
+// enabledState returns the state `systemctl is-enabled` prints for name.
+// When decides(state) is false, the state settles the requirement only if
+// systemctl saw every unit directory: it skips one it cannot read, so it
+// can miss the link that enables the unit or the one that masks it
+// (unitFilesReadable). No state, or "not-found", also needs proof that no
+// directory holds the unit's file: systemd before 254 answers for a unit
+// with no file with nothing on stdout and exit 1, the same as for a read
+// that failed, and later versions print "not-found" also for a file they
+// could not reach. A unit proved absent is "not-found".
+func enabledState(ctx context.Context, transport api.Transport, method, name string, decides func(string) bool) (string, error) {
+	res, err := transport.Run(ctx, isEnabledCommand(name))
+	if err != nil {
+		return "", fmt.Errorf("check %s: transport error: %w", method, err)
+	}
+	out := strings.TrimSpace(res.Stdout)
+	if decides(out) {
+		return out, nil
+	}
+	noState := !isEnabledStates[out] || out == "not-found"
+	if noState && (res.ExitCode == 0 || res.ExitCode == 126 || res.ExitCode == 127 || (out != "" && out != "not-found")) {
+		return "", fmt.Errorf("check %s: cannot read whether %s is enabled: systemctl is-enabled exited %d with no unit state: %s",
+			method, name, res.ExitCode, brief(res.Stdout, res.Stderr))
+	}
+	if err := unitFilesReadable(ctx, transport, name, noState); err != nil {
+		return "", fmt.Errorf("check %s: cannot read whether %s is enabled: %w", method, name, err)
+	}
+	if noState {
+		out = "not-found"
+	}
+	return out, nil
 }
 
 // checkServiceActive checks whether a systemd service is active.
@@ -608,13 +669,16 @@ func checkServiceActive(ctx context.Context, transport api.Transport, params api
 	if err != nil {
 		return false, "", err
 	}
-	cmd := fmt.Sprintf("systemctl is-active %s", shellQuote(name))
-	res, err := transport.Run(ctx, cmd)
+	res, err := transport.Run(ctx, isActiveCommand(name))
 	if err != nil {
 		return false, "", fmt.Errorf("check service_active: transport error: %w", err)
 	}
+	out, err := isActiveAnswer("service_active", name, res)
+	if err != nil {
+		return false, "", err
+	}
 	if res.ExitCode != 0 {
-		return false, fmt.Sprintf("service_active: %s is not active (exit %d)", name, res.ExitCode), nil
+		return false, fmt.Sprintf("service_active: %s is not active (status: %q)", name, out), nil
 	}
 	return true, fmt.Sprintf("service_active: %s is active", name), nil
 }
@@ -728,13 +792,11 @@ func checkFileContent(ctx context.Context, transport api.Transport, params api.P
 	if err != nil {
 		return false, "", err
 	}
-	// Use fgrep for literal match.
-	cmd := fmt.Sprintf("grep -qF %s %s", shellQuote(expected), shellQuote(path))
-	res, err := transport.Run(ctx, cmd)
+	found, err := fileGrep(ctx, transport, "file_content", path, "-qF", expected)
 	if err != nil {
-		return false, "", fmt.Errorf("check file_content: transport error: %w", err)
+		return false, "", err
 	}
-	if res.ExitCode != 0 {
+	if !found {
 		return false, fmt.Sprintf("file_content: expected content not found in %s", path), nil
 	}
 	return true, fmt.Sprintf("file_content: expected content found in %s", path), nil
@@ -761,27 +823,13 @@ func checkServiceState(ctx context.Context, transport api.Transport, params api.
 
 	if wantEnabled, ok := params["enabled"]; ok {
 		want, _ := wantEnabled.(bool)
-		cmd := fmt.Sprintf("systemctl is-enabled %s", shellQuote(name))
-		res, err := transport.Run(ctx, cmd)
-		if err != nil {
-			return false, "", fmt.Errorf("check service_state: transport error: %w", err)
+		decides := serviceCountsAsEnabled
+		if !want {
+			decides = serviceExplicitlyEnabled
 		}
-		out := strings.TrimSpace(res.Stdout)
-		// "Must not be enabled" passes only on an answer that covers every
-		// unit directory. No state, or "not-found", also needs proof that
-		// no directory holds the unit's file (unitFilesReadable).
-		if !want && !serviceExplicitlyEnabled(out) {
-			noState := !isEnabledStates[out] || out == "not-found"
-			if noState && (res.ExitCode == 0 || res.ExitCode == 126 || res.ExitCode == 127 || (out != "" && out != "not-found")) {
-				return false, "", fmt.Errorf("check service_state: cannot read whether %s is enabled: systemctl is-enabled exited %d with no unit state: %s",
-					name, res.ExitCode, brief(res.Stdout, res.Stderr))
-			}
-			if err := unitFilesReadable(ctx, transport, name, noState); err != nil {
-				return false, "", fmt.Errorf("check service_state: cannot read whether %s is enabled: %w", name, err)
-			}
-			if noState {
-				out = "not-found"
-			}
+		out, err := enabledState(ctx, transport, "service_state", name, decides)
+		if err != nil {
+			return false, "", err
 		}
 		// want=enabled is satisfied by static/generated units (on-by-design, no
 		// [Install]); indirect/alias are NOT (the queried unit isn't itself
@@ -801,15 +849,13 @@ func checkServiceState(ctx context.Context, transport api.Transport, params api.
 
 	if wantActive, ok := params["active"]; ok {
 		want, _ := wantActive.(bool)
-		cmd := fmt.Sprintf("systemctl is-active %s", shellQuote(name))
-		res, err := transport.Run(ctx, cmd)
+		res, err := transport.Run(ctx, isActiveCommand(name))
 		if err != nil {
 			return false, "", fmt.Errorf("check service_state: transport error: %w", err)
 		}
-		out := strings.TrimSpace(res.Stdout)
-		if !want && !isActiveStates[out] {
-			return false, "", fmt.Errorf("check service_state: cannot read whether %s is active: systemctl is-active exited %d with no unit state: %s",
-				name, res.ExitCode, brief(res.Stdout, res.Stderr))
+		out, err := isActiveAnswer("service_state", name, res)
+		if err != nil {
+			return false, "", err
 		}
 		isActive := res.ExitCode == 0
 		switch {
@@ -1364,21 +1410,32 @@ func checkSshdEffectiveConfig(ctx context.Context, transport api.Transport, para
 		return false, "", err
 	}
 
-	// sshd -T dumps key value pairs (lowercase keys), one per line.
-	pattern := fmt.Sprintf(`^%s `, strings.ToLower(key))
-	cmd := fmt.Sprintf("sshd -T 2>/dev/null | grep -i %s", shellQuote(pattern))
-	res, err := transport.Run(ctx, cmd)
+	// sshd -T prints every setting, one "key value" per line with the key in
+	// lower case, and exits non-zero when it cannot (a bad configuration,
+	// host keys it cannot read, sshd not installed). Its status is read
+	// directly, not through a pipe.
+	res, err := transport.Run(ctx, sshdCommand)
 	if err != nil {
 		return false, "", fmt.Errorf("check sshd_effective_config: transport error: %w", err)
 	}
 	if res.ExitCode != 0 {
-		return false, fmt.Sprintf("sshd_effective_config: key %q not found in sshd -T output", key), nil
+		return false, "", fmt.Errorf("check sshd_effective_config: cannot read the effective sshd configuration: sshd -T exited %d: %s",
+			res.ExitCode, brief(res.Stderr))
 	}
-
-	line := strings.TrimSpace(strings.SplitN(res.Stdout, "\n", 2)[0])
+	want := strings.ToLower(key)
+	line, found := "", false
+	for _, l := range splitLines(res.Stdout) {
+		if k, _, _ := strings.Cut(strings.TrimSpace(l), " "); strings.ToLower(k) == want {
+			line, found = strings.TrimSpace(l), true
+			break
+		}
+	}
+	if !found {
+		return false, "", fmt.Errorf("check sshd_effective_config: sshd -T printed no %q setting, so its value cannot be read", key)
+	}
 	parts := strings.SplitN(line, " ", 2)
 	if len(parts) < 2 {
-		return false, fmt.Sprintf("sshd_effective_config: could not parse value from %q", line), nil
+		return false, "", fmt.Errorf("check sshd_effective_config: could not parse value from %q", line)
 	}
 	got := strings.TrimSpace(parts[1])
 	if !strings.EqualFold(got, expected) {
@@ -1399,18 +1456,28 @@ func checkMountOption(ctx context.Context, transport api.Transport, params api.P
 		return false, "", err
 	}
 
-	cmd := fmt.Sprintf("findmnt -n -o OPTIONS %s 2>/dev/null", shellQuote(mp))
-	res, err := transport.Run(ctx, cmd)
+	// findmnt(8) exits 1 when no file system matches, and also when it
+	// cannot read the mount table. Only exit 1 with findmntNotMounted, which
+	// the command prints after it read the root file system, is the answer
+	// "not a mount point"; any other non-zero status is a read that failed.
+	res, err := transport.Run(ctx, findmntCommand(mp))
 	if err != nil {
 		return false, "", fmt.Errorf("check mount_option: transport error: %w", err)
 	}
-	if res.ExitCode != 0 {
+	switch {
+	case res.ExitCode == 1 && strings.TrimSpace(res.Stdout) == findmntNotMounted:
 		return false, fmt.Sprintf("mount_option: %s is not mounted", mp), nil
+	case res.ExitCode != 0:
+		return false, "", fmt.Errorf("check mount_option: cannot read the mounts: findmnt exited %d: %s", res.ExitCode, brief(res.Stderr))
 	}
-
-	// findmnt returns comma-separated options; split into a set.
+	lines := splitLines(strings.TrimSpace(res.Stdout))
+	if len(lines) == 0 {
+		return false, "", fmt.Errorf("check mount_option: findmnt found %s but printed no options", mp)
+	}
+	// With file systems stacked on one mount point, the last one listed is
+	// the one in effect.
 	present := make(map[string]bool)
-	for _, o := range strings.Split(strings.TrimSpace(res.Stdout), ",") {
+	for _, o := range strings.Split(strings.TrimSpace(lines[len(lines)-1]), ",") {
 		// Strip =value suffix for flag-only checks (e.g. "rw" not "rw=1").
 		present[strings.SplitN(strings.TrimSpace(o), "=", 2)[0]] = true
 	}
@@ -1567,48 +1634,66 @@ func checkGrubParameter(ctx context.Context, transport api.Transport, params api
 		return false, "", err
 	}
 
-	// Check running kernel cmdline first.
-	needle := key + "=" + expected
-	needleFlag := key // for boolean params like "audit=1" vs bare "audit"
+	// Two requirements, both read: the running kernel's command line and
+	// the persistent one in /etc/default/grub. As for every check, a read
+	// that failed ranks above a FAIL (check-outcome-contract C-01).
+	var fails, errs []string
 
-	cmdlineCmd := "cat /proc/cmdline 2>/dev/null"
-	res, err := transport.Run(ctx, cmdlineCmd)
+	res, err := transport.Run(ctx, cmdlineCommand)
 	if err != nil {
 		return false, "", fmt.Errorf("check grub_parameter: transport error: %w", err)
 	}
-	cmdline := strings.TrimSpace(res.Stdout)
-	runningOK := containsCmdlineParam(cmdline, needleFlag, expected)
+	if res.ExitCode != 0 || strings.TrimSpace(res.Stdout) == "" {
+		errs = append(errs, fmt.Sprintf("cannot read /proc/cmdline: the read exited %d", res.ExitCode))
+	} else if !cmdlineHas(strings.Fields(res.Stdout), key, expected) {
+		fails = append(fails, fmt.Sprintf("grub_parameter: %s not set to %q in /proc/cmdline", key, expected))
+	}
 
-	// Check persistent GRUB configuration.
-	grubCmd := `grep -E 'GRUB_CMDLINE_LINUX' /etc/default/grub 2>/dev/null`
-	res, err = transport.Run(ctx, grubCmd)
+	res, err = transport.Run(ctx, grubDefaultCommand)
 	if err != nil {
 		return false, "", fmt.Errorf("check grub_parameter: transport error: %w", err)
 	}
-	persistentOK := strings.Contains(res.Stdout, needle) || strings.Contains(res.Stdout, needleFlag)
-
-	if !runningOK {
-		return false, fmt.Sprintf("grub_parameter: %s not set to %q in /proc/cmdline", key, expected), nil
+	lines := splitLines(res.Stdout)
+	marker := ""
+	if len(lines) > 0 {
+		marker = lines[len(lines)-1]
 	}
-	if !persistentOK {
-		return false, fmt.Sprintf("grub_parameter: %s not found in /etc/default/grub GRUB_CMDLINE_LINUX", key), nil
+	switch {
+	case res.ExitCode != 0:
+		errs = append(errs, fmt.Sprintf("cannot read %s: the read exited %d", grubDefaultFile, res.ExitCode))
+	case marker == "kensa-absent":
+		fails = append(fails, fmt.Sprintf("grub_parameter: %s does not exist, so %s is not set persistently", grubDefaultFile, key))
+	case marker == "kensa-read":
+		var content []string
+		ok := true
+		for _, l := range lines[:len(lines)-1] {
+			c, found := strings.CutPrefix(l, "| ")
+			if !found && l != "|" {
+				ok = false
+				break
+			}
+			content = append(content, c)
+		}
+		tokens, perr := grubCmdlineTokens(content)
+		switch {
+		case !ok:
+			errs = append(errs, fmt.Sprintf("cannot read %s: unexpected output", grubDefaultFile))
+		case perr != nil:
+			errs = append(errs, perr.Error())
+		case !cmdlineHas(tokens, key, expected):
+			fails = append(fails, fmt.Sprintf("grub_parameter: %s not set to %q in %s GRUB_CMDLINE_LINUX", key, expected, grubDefaultFile))
+		}
+	default:
+		errs = append(errs, fmt.Sprintf("the scan identity cannot read %s", grubDefaultFile))
+	}
+
+	if len(errs) > 0 {
+		return false, "", fmt.Errorf("check grub_parameter: %s", strings.Join(errs, "; "))
+	}
+	if len(fails) > 0 {
+		return false, strings.Join(fails, "; "), nil
 	}
 	return true, fmt.Sprintf("grub_parameter: %s=%s (running and persistent)", key, expected), nil
-}
-
-// containsCmdlineParam checks whether a kernel cmdline string contains
-// key=expected or the bare key (for boolean 0/1 parameters).
-func containsCmdlineParam(cmdline, key, expected string) bool {
-	for _, token := range strings.Fields(cmdline) {
-		if token == key+"="+expected {
-			return true
-		}
-		// Boolean flag with no value (e.g. "quiet").
-		if expected == "1" && token == key {
-			return true
-		}
-	}
-	return false
 }
 
 // checkSelinuxState checks the current SELinux enforcement state.
@@ -1618,11 +1703,15 @@ func checkSelinuxState(ctx context.Context, transport api.Transport, params api.
 	if err != nil {
 		return false, "", err
 	}
-	res, err := transport.Run(ctx, "getenforce 2>/dev/null")
+	res, err := transport.Run(ctx, getenforceCommand)
 	if err != nil {
 		return false, "", fmt.Errorf("check selinux_state: transport error: %w", err)
 	}
 	got := strings.TrimSpace(res.Stdout)
+	if res.ExitCode != 0 || (got != "Enforcing" && got != "Permissive" && got != "Disabled") {
+		return false, "", fmt.Errorf("check selinux_state: cannot read the SELinux mode: getenforce exited %d: %s",
+			res.ExitCode, brief(res.Stdout, res.Stderr))
+	}
 	if !strings.EqualFold(got, want) {
 		return false, fmt.Sprintf("selinux_state: got %q, expected %q", got, want), nil
 	}
@@ -1636,40 +1725,40 @@ var defaultTarget = regexp.MustCompile(`^[A-Za-z0-9:_.@\\-]+\.target$`)
 // expected (exact target name, e.g. "multi-user.target") or
 // not_expected (target that must NOT be the default).
 func checkSystemdTarget(ctx context.Context, transport api.Transport, params api.Params) (bool, string, error) {
-	res, err := transport.Run(ctx, "systemctl get-default 2>/dev/null")
+	expected, hasExpected := params["expected"]
+	notExpected, hasNotExpected := params["not_expected"]
+	if !hasExpected && !hasNotExpected {
+		return false, "", fmt.Errorf("check systemd_target: must specify 'expected' or 'not_expected' param")
+	}
+	res, err := transport.Run(ctx, getDefaultCommand)
 	if err != nil {
 		return false, "", fmt.Errorf("check systemd_target: transport error: %w", err)
 	}
 	got := strings.TrimSpace(res.Stdout)
+	// Either direction is judged only on an answer: get-default exited 0
+	// and printed one target name.
+	if res.ExitCode != 0 || !defaultTarget.MatchString(got) {
+		return false, "", fmt.Errorf("check systemd_target: cannot read the default target: systemctl get-default exited %d and printed %q",
+			res.ExitCode, brief(got))
+	}
+	// get-default reads default.target from the unit directories and
+	// skips one it cannot read, falling back to the vendor default.
+	if err := unitFilesReadable(ctx, transport, "default.target", false); err != nil {
+		return false, "", fmt.Errorf("check systemd_target: cannot read the default target: %w", err)
+	}
 
-	if expected, ok := params["expected"]; ok {
+	if hasExpected {
 		want, _ := expected.(string)
 		if !strings.EqualFold(got, want) {
 			return false, fmt.Sprintf("systemd_target: default is %q, expected %q", got, want), nil
 		}
 		return true, fmt.Sprintf("systemd_target: default is %q", got), nil
 	}
-
-	if notExpected, ok := params["not_expected"]; ok {
-		bad, _ := notExpected.(string)
-		// "Must not be" passes only on an answer: get-default exited 0 and
-		// printed one target name. An empty or failed read used to pass.
-		if res.ExitCode != 0 || !defaultTarget.MatchString(got) {
-			return false, "", fmt.Errorf("check systemd_target: cannot read the default target: systemctl get-default exited %d and printed %q",
-				res.ExitCode, brief(got))
-		}
-		// get-default reads default.target from the unit directories and
-		// skips one it cannot read, falling back to the vendor default.
-		if err := unitFilesReadable(ctx, transport, "default.target", false); err != nil {
-			return false, "", fmt.Errorf("check systemd_target: cannot read the default target: %w", err)
-		}
-		if strings.EqualFold(got, bad) {
-			return false, fmt.Sprintf("systemd_target: default is %q (must not be %q)", got, bad), nil
-		}
-		return true, fmt.Sprintf("systemd_target: default is %q (not %q)", got, bad), nil
+	bad, _ := notExpected.(string)
+	if strings.EqualFold(got, bad) {
+		return false, fmt.Sprintf("systemd_target: default is %q (must not be %q)", got, bad), nil
 	}
-
-	return false, "", fmt.Errorf("check systemd_target: must specify 'expected' or 'not_expected' param")
+	return true, fmt.Sprintf("systemd_target: default is %q (not %q)", got, bad), nil
 }
 
 // stringSliceParam extracts a required []string parameter from params.

@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Hanalyx/kensa/internal/check"
+
 	"github.com/google/uuid"
 
 	"github.com/Hanalyx/kensa/api"
@@ -60,7 +62,7 @@ func (h *callerKeyed) Rollback(context.Context, api.Transport, *api.PreState) (*
 	return &api.RollbackResult{Success: true}, nil
 }
 
-const forwardCheck = "sysctl -n 'net.ipv4.ip_forward'"
+var forwardCheck = check.SysctlReadCommand("net.ipv4.ip_forward")
 
 // callerFixture is a library service with a committing handler and one that
 // leaves its transaction unfinished, over a transport that reports no host

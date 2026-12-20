@@ -98,11 +98,11 @@ func TestEngine_VerifiedEqualsTheSignedRecheck(t *testing.T) {
 				wantStatus: api.StatusCommitted, want: true,
 			},
 			{
-				name: "committed, re-check could not read the host", signer: signer,
+				name: "rolled back, re-check could not read the host", signer: signer,
 				eng:        withRecheck(nil, signer, true, capturable("v_err")),
 				transport:  &erroringTransport{FakeTransport: engine.NewFakeTransport(), errOn: "rc-err"},
 				txn:        func() *api.Transaction { return checkTxn("v_err", "rc-err") },
-				wantStatus: api.StatusCommitted,
+				wantStatus: api.StatusRolledBack,
 			},
 			{
 				name: "committed, re-check read the host and cannot show the result", signer: signer,

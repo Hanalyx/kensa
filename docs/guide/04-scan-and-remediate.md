@@ -97,7 +97,11 @@ transaction armed a deadman with a durable leg (`systemd-run` or `at`),
 the deadman is kept, the transaction ends `rollback_failed`, and new work
 on the host waits for the acknowledgment the outcome names. An inert arm,
 which has no durable leg, is canceled, and the status follows the inline
-rollback.
+rollback. A post-apply re-check that cannot read the host for any other
+reason also does not commit the change: the inline rollback runs, and the
+deadman stays armed until the restore reads back. A restored host ends
+`rolled_back`; a restore that cannot be confirmed ends `rollback_failed`,
+and `remediate` exits 1.
 
 The same check and remediation rules apply if the local SSH client
 cannot start or returns no status. A closed transport or a startup
@@ -105,13 +109,9 @@ failure means the command was never sent. After startup, a missing
 status leaves the command's completion unknown.
 
 A remote command that itself exits 255, or that a signal ends, is reported
-the same way. Measured on distribution builds, `sysctl -n` of a key the
-kernel does not have exits 255 on Rocky Linux 8 and Ubuntu 22.04, so a
-`sysctl_value` check of an absent key reports ERROR there (it exits 1 on
-Rocky Linux 9 and 10 and Ubuntu 24.04, which is not read as a lost
-connection). Where `auditctl -l`
-lacks `CAP_AUDIT_CONTROL` (as in many containers) it exits 255, so
-`audit_rule_exists` rules report ERROR there, not SKIP.
+the same way. Where `auditctl -l` lacks `CAP_AUDIT_CONTROL` (as in many
+containers) it exits 255, so `audit_rule_exists` rules report ERROR there,
+not SKIP.
 
 ### Inventory (`check` only)
 

@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Hanalyx/kensa/internal/check"
+
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/progress"
 )
@@ -223,7 +225,7 @@ func TestRemediateWithProgressDeadlineDuringDetection(t *testing.T) {
 func TestRemediateWithProgressDeadlineDuringCheck(t *testing.T) {
 	t.Run("remediation-cancellation/AC-09", func(t *testing.T) {
 		installDeadlineSSH(t)
-		slowCommand(t, "sysctl -n 'net.ipv4.ip_forward'")
+		slowCommand(t, check.SysctlReadCommand("net.ipv4.ip_forward"))
 		engine := &endingEngine{status: map[string]api.TransactionStatus{}}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -235,7 +237,7 @@ func TestRemediateWithProgressDeadlineDuringCheck(t *testing.T) {
 		if took := time.Since(start); took > 20*time.Second {
 			t.Fatalf("took %s: the slow check was not stopped", took)
 		}
-		requireInterruptedSSHCommand(t, "sysctl -n 'net.ipv4.ip_forward'")
+		requireInterruptedSSHCommand(t, check.SysctlReadCommand("net.ipv4.ip_forward"))
 	})
 }
 
