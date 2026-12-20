@@ -1176,3 +1176,11 @@ cases:
       echo 'ENCRYPT_METHOD SHA512' >> /etc/login.defs
     expect:
       root: {password-encrypt-method-sha512: PASS}
+  - id: login-defs-pass-max-days-never-expires
+    os: [all]
+    rules: [rules/access-control/login-defs-pass-max-days.yml]
+    setup: |
+      sed -i '/^[[:space:]]*PASS_MAX_DAYS\b/Id' /etc/login.defs
+      echo 'PASS_MAX_DAYS -1' >> /etc/login.defs
+    expect:
+      root: {login-defs-pass-max-days: FAIL}

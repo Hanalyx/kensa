@@ -99,6 +99,10 @@ type configValueSpec struct {
 	lineRules           string
 	systemd             bool
 	valueSensitive      bool
+	// valueMin, when set, is the lowest value that passes; a value below it
+	// or not a whole number fails whatever the comparator says.
+	valueMin    int64
+	hasValueMin bool
 }
 
 // ConfigValueParamProblems reports every invalid precedence parameter or
@@ -186,6 +190,11 @@ func ConfigValueParamProblems(params api.Params) []string {
 	}
 	if r, _ := params["reader"].(string); r == "systemd" {
 		problems = append(problems, systemdReaderProblems(params)...)
+	}
+	if v, ok := str("value_min"); ok && !strings.Contains(v, "{{") {
+		if _, err := strconv.ParseInt(v, 10, 64); err != nil {
+			problems = append(problems, fmt.Sprintf("param 'value_min' value %q is not a whole number", v))
+		}
 	}
 	if c, _ := params["comparator"].(string); c == "in" {
 		if e, _ := params["expected"].(string); e == "" || strings.Contains("|"+e+"|", "||") {
@@ -296,6 +305,10 @@ func parseConfigValueSpec(params api.Params) (*configValueSpec, error) {
 		lineRules:      optionalStringParam(params, "line_rules", ""),
 		systemd:        optionalStringParam(params, "reader", "") == "systemd",
 		valueSensitive: optionalStringParam(params, "value_case", "insensitive") == "sensitive",
+	}
+	if v, ok := params["value_min"].(string); ok {
+		s.valueMin, _ = strconv.ParseInt(v, 10, 64)
+		s.hasValueMin = true
 	}
 	// An empty expected value means a bare key, except with "!=", where it
 	// means any value that is not empty.
@@ -944,7 +957,7 @@ func checkConfigValue(ctx context.Context, transport api.Transport, params api.P
 	if !ok {
 		return false, fmt.Sprintf("config_value: could not parse value from line %q", line), nil
 	}
-	if !compareValue(got, s.expected, s.comparator, !s.valueSensitive) {
+	if !s.compare(got) {
 		return false, fmt.Sprintf("config_value: key %q: got %q, expected %s %q", s.key, got, s.comparator, s.expected), nil
 	}
 	return true, fmt.Sprintf("config_value: key %q = %q (%s %q)", s.key, got, s.comparator, s.expected), nil
@@ -995,7 +1008,7 @@ func (s *configValueSpec) judgeAll(sources []configValueSource) (bool, string, e
 			if !ok {
 				return false, fmt.Sprintf("config_value: could not parse value from line %q in %s", line, src.path), nil
 			}
-			if !compareValue(got, s.expected, s.comparator, !s.valueSensitive) {
+			if !s.compare(got) {
 				return false, fmt.Sprintf("config_value: key %q: %s holds %q, expected %s %q on every line", s.key, src.path, got, s.comparator, s.expected), nil
 			}
 		}
@@ -1018,7 +1031,7 @@ func (s *configValueSpec) judgeAll(sources []configValueSource) (bool, string, e
 				last = m[1]
 			}
 		}
-		if last != "" && !compareValue(last, s.expected, s.comparator, !s.valueSensitive) {
+		if last != "" && !s.compare(last) {
 			return false, fmt.Sprintf("config_value: key %q: the last line in %s that shadow reads has the value %q, which shadow can't use or which does not meet %s %q", s.key, src.path, last, s.comparator, s.expected), nil
 		}
 	}
@@ -1029,12 +1042,23 @@ func (s *configValueSpec) judgeAll(sources []configValueSource) (bool, string, e
 		}
 		for _, line := range s.sourceCandidates(src) {
 			m := canon.FindStringSubmatch(line)
-			if m != nil && compareValue(m[1], s.expected, s.comparator, !s.valueSensitive) {
+			if m != nil && s.compare(m[1]) {
 				return true, fmt.Sprintf("config_value: key %q: all %d lines meet %s %q, and %s holds a canonical line", s.key, n, s.comparator, s.expected, src.path), nil
 			}
 		}
 	}
 	return false, fmt.Sprintf("config_value: key %q: %s holds no canonical line (exact-case key, %q separator, no \"#\") that meets %s %q", s.key, s.path, s.canonicalDelim, s.comparator, s.expected), nil
+}
+
+// compare applies the comparator and value_min to one value.
+func (s *configValueSpec) compare(got string) bool {
+	if s.hasValueMin {
+		n, err := strconv.ParseInt(strings.TrimSpace(got), 10, 64)
+		if err != nil || n < s.valueMin {
+			return false
+		}
+	}
+	return compareValue(got, s.expected, s.comparator, !s.valueSensitive)
 }
 
 // oneWordRe matches a line holding one word and nothing else.

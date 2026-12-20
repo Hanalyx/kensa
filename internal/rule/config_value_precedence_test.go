@@ -57,6 +57,7 @@ func TestValidateConfigValuePrecedence(t *testing.T) {
 		"reader systemd without none":         {"path": "/etc/systemd/x.conf", "reader": "systemd", "section": "Journal", "match": "last"},
 		"reader systemd with key_case":        {"path": "/etc/systemd/x.conf", "reader": "systemd", "section": "Journal", "match": "last", "delimiter_alternative": "none", "key_case": "insensitive"},
 		"reader systemd with dropin_dir":      {"path": "/etc/systemd/x.conf", "reader": "systemd", "section": "Journal", "match": "last", "delimiter_alternative": "none", "dropin_dir": "/etc/x.d", "read_order": "base_first"},
+		"value_min not a whole number":        {"value_min": "one"},
 	}
 	for name, extra := range invalid {
 		t.Run("check-config-value-precedence/AC-01/"+name, func(t *testing.T) {

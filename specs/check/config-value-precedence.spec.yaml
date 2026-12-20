@@ -1,6 +1,6 @@
 spec:
     id: check-config-value-precedence
-    version: 0.3.0
+    version: 0.4.0
     status: draft
     tier: 1
 
@@ -480,6 +480,16 @@ spec:
           type: business
           enforcement: error
 
+        - id: C-19
+          description: |
+              value_min, a whole number, is the lowest value that passes. A
+              value below it, or not a whole number, fails whatever the
+              comparator says. login-defs-pass-max-days declares value_min
+              "0": shadow takes a negative PASS_MAX_DAYS (-1) as no expiry,
+              which "<=" alone accepts.
+          type: security
+          enforcement: error
+
     acceptance_criteria:
         - id: AC-01
           description: |
@@ -521,6 +531,7 @@ spec:
                   - {reader: systemd, path: /etc/systemd/x.conf, section: Journal, match: last}
                   - {reader: systemd, path: /etc/systemd/x.conf, section: Journal, match: last, delimiter_alternative: none, key_case: insensitive}
                   - {reader: systemd, path: /etc/systemd/x.conf, section: Journal, match: last, delimiter_alternative: none, dropin_dir: /etc/x.d, read_order: base_first}
+                  - {value_min: "one"}
           expected_output:
               validator: one error per definition
               status: error
@@ -1184,5 +1195,21 @@ spec:
               rules_reading_with_config_value: 13
               makestep_guard_statuses_in_order: [pass, pass, fail, fail, pass]
               space_low_warning_statuses_in_order: [fail, pass]
+
+
+        - id: AC-37
+          description: |
+              With comparator "<=", expected "60" and value_min "0", a
+              negative or non-numeric value fails and 0 to 60 pass. The
+              corpus rule login-defs-pass-max-days fails on
+              "PASS_MAX_DAYS -1" and passes on "PASS_MAX_DAYS 60".
+          references_constraints: [C-19]
+          priority: critical
+          inputs:
+              values: ["-1", "0", "60", "61", "x"]
+              corpus_lines: ["PASS_MAX_DAYS -1", "PASS_MAX_DAYS 60"]
+          expected_output:
+              statuses_in_order: [fail, pass, pass, fail, fail]
+              corpus_statuses_in_order: [fail, pass]
 
     tags: [check, config-value, precedence, fail-closed, tier-1]

@@ -169,3 +169,44 @@ func TestSpaceLowWarningRejectsSyslog(t *testing.T) {
 		})
 	}
 }
+
+// TestPassMaxDaysNegativeFails runs login-defs-pass-max-days's check against
+// real files: -1 turns expiry off and must fail.
+//
+// @spec check-config-value-precedence
+// @ac AC-37
+func TestPassMaxDaysNegativeFails(t *testing.T) {
+	var chk api.Check
+	for _, r := range loadCorpusRules(t) {
+		if r.ID == "login-defs-pass-max-days" {
+			chk = r.Implementations[0].Check
+		}
+	}
+	if chk.Method != "config_value" {
+		t.Fatalf("login-defs-pass-max-days: want a config_value check, got %q", chk.Method)
+	}
+	for _, tc := range []struct {
+		line string
+		pass bool
+	}{{"PASS_MAX_DAYS -1", false}, {"PASS_MAX_DAYS 60", true}} {
+		t.Run("check-config-value-precedence/AC-37/"+tc.line, func(t *testing.T) {
+			dir := t.TempDir()
+			f := filepath.Join(dir, "login.defs")
+			if err := os.WriteFile(f, []byte(tc.line+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			params := api.Params{}
+			for k, v := range chk.Params {
+				params[k] = v
+			}
+			params["path"], params["dropin_dir"], params["expected"] = f, filepath.Join(dir, "login.defs.d"), "60"
+			res, err := check.Run(context.Background(), local.New(), api.Check{Method: "config_value", Params: params})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Passed != tc.pass {
+				t.Errorf("passed=%v, want %v (%s)", res.Passed, tc.pass, res.Detail)
+			}
+		})
+	}
+}

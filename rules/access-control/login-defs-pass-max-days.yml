@@ -54,11 +54,14 @@ implementations:
       # libeconf builds also read /etc/login.defs.d/*.defs). match all fails
       # on any line any of them might take that does not comply, and passes
       # only with a compliant canonical line ("KEY value") in the base file.
+      # A negative PASS_MAX_DAYS (-1) turns password expiry off, so value_min
+      # fails it although it is below the maximum.
       method: config_value
       path: "/etc/login.defs"
       key: "PASS_MAX_DAYS"
       expected: "{{ login_defs_pass_max_days }}"
       comparator: "<="
+      value_min: "0"
       dropin_dir: "/etc/login.defs.d"
       dropin_suffix: ".defs"
       read_order: "base_first"
