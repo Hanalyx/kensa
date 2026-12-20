@@ -1025,10 +1025,11 @@ func (t *Transport) scpArgs(from, to string) []string {
 //
 // The command is wrapped via [sudoWrap] so it runs in a clean environment
 // whatever the login shell's startup file sets: `exec /usr/bin/env -i
-// PATH=... /bin/sh -c '...'`, or with sudo `... sudo -n sh -c '...'`
-// (non-interactive — a password prompt fails immediately) or
-// `... sudo -S -p ” sh -c '...'` with the password fed over stdin. The
-// password is never placed in argv; see [sudoWrap].
+// PATH=... /bin/sh -c 'umask 022; ...'`, or with sudo `... sudo -n
+// /usr/bin/env -i PATH=... /bin/sh -c 'umask 022; ...'` (non-interactive
+// — a password prompt fails immediately) or the same with `sudo -S -p ”`
+// and the password fed over stdin. The exact forms are in
+// [targetenv.Remote]. The password is never placed in argv; see [sudoWrap].
 func (t *Transport) Run(ctx context.Context, command string) (result *api.CommandResult, runErr error) {
 	notSent := false
 	defer func() {
@@ -1452,9 +1453,12 @@ func trimNewline(s string) string {
 // env -i with a fixed PATH ([targetenv.Remote]), so nothing the login
 // shell sets reaches it:
 //
-//   - sudo off              → ("exec /usr/bin/env -i PATH=... /bin/sh -c '<command>'", "")
-//   - sudo on, no password  → ("exec /usr/bin/env -i PATH=... sudo -n sh -c '<command>'", "")
-//   - sudo on, with password→ ("exec /usr/bin/env -i PATH=... sudo -S -p ” sh -c '<command>'", password+"\n")
+//   - sudo off              → ("exec E /bin/sh -c 'umask 022; <command>'", "")
+//   - sudo on, no password  → ("exec E sudo -n E /bin/sh -c 'umask 022; <command>'", "")
+//   - sudo on, with password→ ("exec E sudo -S -p ” E /bin/sh -c 'umask 022; <command>'", password+"\n")
+//
+// where E is `/usr/bin/env -i PATH=...`; sudo is started from a clean
+// environment and starts the shell from one again.
 //
 // In the password case the secret is returned ONLY as the stdin payload,
 // never interpolated into the returned command string — so it stays out

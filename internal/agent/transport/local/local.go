@@ -107,9 +107,8 @@ func NewAuto() *Transport {
 // CommandResult with the trimmed outputs + exit code + duration.
 //
 // Sudo wrapping: when useSudo is set, the command runs under
-// `sudo -n sh -c` (non-interactive sudo — matches the SSH
-// transport's convention), still started from env -i
-// ([targetenv.SudoArgv]). Handlers that need privilege
+// non-interactive `sudo -n`, which starts the shell from env -i again
+// with umask 022, as the SSH transport does ([targetenv.SudoArgv]). Handlers that need privilege
 // escalation work transparently.
 func (t *Transport) Run(ctx context.Context, cmd string) (*api.CommandResult, error) {
 	argv := targetenv.Argv(cmd)

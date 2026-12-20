@@ -9,7 +9,8 @@ import (
 
 // Read-only probe commands for the refuse-to-arm gate. Each is a fixed
 // command string (no host interpolation) so it is deterministic and
-// unit-testable; the SSH transport wraps them in `sudo -n sh -c`.
+// unit-testable; the SSH transport runs them in its clean form
+// ([targetenv.Remote]), under sudo when sudo is on.
 const (
 	// grubProbeCmd exits 0 when GRUB is the bootloader: a grub config
 	// generator is on PATH AND /etc/default/grub exists. Necessary because
