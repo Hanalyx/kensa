@@ -421,7 +421,7 @@ type loginStage struct {
 
 func (tr *loginStage) RunAsLogin(ctx context.Context, cmd string) (*api.CommandResult, error) {
 	tr.login = append(tr.login, cmd)
-	return tr.treeTransport.Run(ctx, cmd)
+	return tr.Run(ctx, cmd)
 }
 
 // @spec agent-bootstrap
