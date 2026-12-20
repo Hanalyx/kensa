@@ -132,7 +132,8 @@ Each implementation has a `check` and a `remediation`:
   `mount_option`, `command` (escape hatch), and others. Each method declares its
   required fields; for example `config_value` needs `path`, `key`, and
   `expected`, and takes an optional `comparator` (`==`, `!=`, `<`, `<=`, `>`,
-  `>=`; use `<=`/`>=` for thresholds like `PASS_MAX_DAYS <= 365`) and
+  `>=`; use `<=`/`>=` for thresholds like `PASS_MAX_DAYS <= 365`; `in`
+  accepts one of the values in `expected`, separated by `|`) and
   `delimiter` (`=`, the default, `" "` or `:`). Set `delimiter: " "` for
   whitespace-separated files such as `/etc/login.defs` (`KEY value`).
   A `config_value` check can declare how its program reads its files:
@@ -153,8 +154,16 @@ Each implementation has a `check` and a `remediation`:
   skips a directory or dangling link in place of the base file and still
   reads the drop-ins; by default it gives ERROR. `line_rules: auditd`
   ignores a final line with no newline and fails on a key line of 159
-  bytes or more. `line_rules: ini` (with `section`) gives ERROR on an
-  indented line in that section. A check that declares none of them reads the
+  bytes or more; it reads `exec PATH` as `exec`. `line_rules: ini` (with
+  `section`) gives ERROR on an indented line in that section.
+  `reader: systemd` reads a systemd daemon's configuration: `path` names
+  the main file in `/etc/systemd`, and the check also reads the main file
+  and `.conf` drop-ins in `/run`, `/usr/local/lib` and `/usr/lib`, in the
+  order and with the masking systemd uses. It needs `section`,
+  `match: last` and `delimiter_alternative: none`, and gives ERROR on a
+  line ending in a backslash. `value_case: sensitive` compares the value
+  in exact case. An empty `expected` with `comparator: "!="` passes on any
+  value that is not empty. A check that declares none of them reads the
   first match in one file. A file the scan can't read gives ERROR, not FAIL.
   Since v0.14.0, `audit_rule_exists`
   checks that a loaded rule covers the line, not the `-k` key label, and

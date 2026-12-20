@@ -1,6 +1,6 @@
 spec:
     id: check-config-value-precedence
-    version: 0.2.0
+    version: 0.3.0
     status: draft
     tier: 1
 
@@ -379,6 +379,107 @@ spec:
           enforcement: error
           evidence_required: true
 
+        - id: C-13
+          description: |
+              reader systemd reads a file as a systemd daemon does. path
+              names the main file NAME in /etc/systemd. The roots, highest
+              priority first, are /etc/systemd, /run/systemd,
+              /usr/local/lib/systemd and /usr/lib/systemd.
+              Main file: every version reads /etc/systemd/NAME when it
+              exists. Without it, systemd 255 and older read no main file,
+              and systemd 257 and newer read the first NAME found in the
+              other roots, in priority order. For another version, or when
+              systemctl gives none, the choice is unknown and the check
+              gives ERROR, but only when /etc/systemd/NAME is absent and
+              another main file exists.
+              Drop-ins: the names ending in ".conf" in NAME.d under every
+              root, merged and read in byte order of file name. A name in a
+              higher root masks the same name in a lower one. A link to
+              /dev/null, a directory or a dangling link masks the name and
+              adds nothing. A hidden name or another suffix is skipped.
+              Lines: each file starts outside any section; a header counts
+              only as "[NAME]" on a line stripped of blanks, compared
+              exactly; keys are compared in exact case; blanks around "="
+              and at both ends of the value are dropped; the last matching
+              line in the declared section wins. A line ending in a
+              backslash gives ERROR: systemd joins it to the next line (in
+              systemd 239 a comment line too). A header without its closing
+              "]" gives ERROR.
+              systemd ignores a value it can't parse and keeps the earlier
+              one, so a last value that is not the expected value fails
+              even where systemd would fall back to an earlier compliant
+              line (a false FAIL, fail-closed). For Storage= the value is
+              compared in exact case (value_case sensitive), as journald
+              ignores "PERSISTENT".
+              Measured by running systemd-journald and observing where it
+              stores the journal (Storage= persistent, volatile or none) on
+              systemd 239 (EL8), 249 (Ubuntu 22.04), 252 (EL9), 255 (Ubuntu
+              24.04), 257 (EL10) and 259 (Ubuntu 26.04). systemd-analyze
+              cat-config lists /usr/lib/systemd/NAME on systemd 252 although
+              journald does not read it, so the reader does not use it.
+          type: business
+          enforcement: error
+          evidence_required: true
+
+        - id: C-14
+          description: |
+              value_case sensitive compares the value in exact case with
+              ==, != and in. The default, insensitive, keeps config_value's
+              case-insensitive comparison (comparator-engine C-01).
+              comparator in accepts a value equal to one of the values in
+              expected, separated by "|"; an empty member is rejected.
+          type: technical
+          enforcement: error
+
+        - id: C-15
+          description: |
+              With line_rules auditd, a value of two words whose first is
+              "exec" compares as "exec": auditd passes the first word to the
+              action parser and keeps the second as the program to run
+              (measured on audit 3.1.2, 3.1.5 and 4.2.1).
+          type: business
+          enforcement: error
+          evidence_required: true
+
+        - id: C-16
+          description: |
+              An empty expected value means a bare key, except with
+              comparator "!=", where it means a key line whose value is not
+              empty.
+          type: technical
+          enforcement: error
+
+        - id: C-17
+          description: |
+              chronyd reads /etc/chrony/chrony.conf on Ubuntu, which ships a
+              confdir line. chrony-makestep-configured reads makestep with
+              match last and key_case insensitive, and fails when the file
+              has an include line, or when a "*.conf" file in a directory
+              its confdir lines name sets makestep or can't be read. A
+              confdir file without makestep can't change the value, so it
+              does not fail the rule.
+          type: business
+          enforcement: error
+
+        - id: C-18
+          description: |
+              These rules read their setting with config_value and the
+              program's precedence: auditd-admin-space-left-action,
+              auditd-disk-error-action, auditd-space-left-action,
+              auditd-max-log-file and auditd-space-low-warning (auditd.conf,
+              C-07); dnf-weak-deps-disabled (dnf.conf, C-09);
+              journald-compress, journald-no-forward-syslog,
+              journald-storage-persistent and journald-upload-configured
+              (reader systemd, C-13); chrony-makestep-configured and
+              chrony-network-management-disabled (C-10, C-17);
+              password-hashing-algorithm and password-encrypt-method-sha512
+              (login.defs, C-11, with value_case sensitive: shadow compares
+              the method in exact case). auditd-space-low-warning accepts
+              email, exec, single or halt, as CIS 6.3.2.4 requires; syslog
+              only logs.
+          type: business
+          enforcement: error
+
     acceptance_criteria:
         - id: AC-01
           description: |
@@ -411,6 +512,15 @@ spec:
                   - {line_rules: sshd}
                   - {line_rules: auditd}
                   - {line_rules: ini, match: last}
+                  - {reader: journald}
+                  - {value_case: upper}
+                  - {comparator: in, expected: "a||b"}
+                  - {reader: systemd, path: /etc/x.conf, section: Journal, match: last, delimiter_alternative: none}
+                  - {reader: systemd, path: /etc/systemd/x.conf, match: last, delimiter_alternative: none}
+                  - {reader: systemd, path: /etc/systemd/x.conf, section: Journal, delimiter_alternative: none}
+                  - {reader: systemd, path: /etc/systemd/x.conf, section: Journal, match: last}
+                  - {reader: systemd, path: /etc/systemd/x.conf, section: Journal, match: last, delimiter_alternative: none, key_case: insensitive}
+                  - {reader: systemd, path: /etc/systemd/x.conf, section: Journal, match: last, delimiter_alternative: none, dropin_dir: /etc/x.d, read_order: base_first}
           expected_output:
               validator: one error per definition
               status: error
@@ -716,7 +826,7 @@ spec:
               corpus: every rule under rules/
           expected_output:
               auditd_conf_checks_with_declared_precedence: every config_value check whose path is /etc/audit/auditd.conf, with line_rules auditd
-              minimum_checks: 11
+              minimum_checks: 16
 
         - id: AC-20
           description: |
@@ -745,7 +855,7 @@ spec:
               corpus: every rule under rules/
           expected_output:
               dnf_conf_checks_with_declared_precedence: every config_value check whose path is /etc/dnf/dnf.conf, with line_rules ini
-              minimum_checks: 4
+              minimum_checks: 5
 
         - id: AC-22
           description: |
@@ -830,7 +940,7 @@ spec:
               corpus: every rule under rules/
           expected_output:
               login_defs_rules_with_the_c11_check: every rule with a config_value check whose path is /etc/login.defs
-              minimum_rules: 8
+              minimum_rules: 10
 
         - id: AC-26
           description: |
@@ -971,5 +1081,108 @@ spec:
           expected_output:
               statuses_in_order: [fail, pass, fail]
               minimum_implementations: 2
+
+        - id: AC-33
+          description: |
+              reader systemd reads the main file and the drop-ins in systemd's
+              order and masking, takes only exact "[Journal]" headers and
+              exact-case keys, and gives ERROR on a line ending in a
+              backslash or a header without "]". Cases run as root with
+              systemd 257, each with /etc/systemd/journald.conf holding
+              "[Journal]" and "Storage=volatile" unless it says otherwise.
+          references_constraints: [C-13]
+          priority: critical
+          inputs:
+              check: {key: Storage, expected: persistent, section: Journal, match: last, delimiter_alternative: none, reader: systemd, value_case: sensitive}
+              cases:
+                  - {etc_main: persistent}
+                  - {usrlib_dropin: {50.conf: persistent}}
+                  - {etc_dropin: {50.conf: volatile}, usrlib_dropin: {60.conf: persistent}}
+                  - {etc_dropin: {60.conf: volatile}, usrlib_dropin: {60.conf: persistent}}
+                  - {run_dropin: {60.conf: volatile}, usrlib_dropin: {60.conf: persistent}}
+                  - {usrlocal_dropin: {70.conf: persistent}}
+                  - {etc_dropin: {60.conf: a link to /dev/null}, usrlib_dropin: {60.conf: persistent}}
+                  - {etc_dropin: {60.conf: a directory}, usrlib_dropin: {60.conf: persistent}}
+                  - {etc_dropin: {60.conf: a dangling link}, usrlib_dropin: {60.conf: persistent}}
+                  - {etc_dropin: {.60.conf: persistent, 60.conf.bak: persistent}}
+                  - {etc_dropin: {60.conf: "Storage=persistent, no header"}}
+                  - {etc_main: "[Other] then Storage=persistent"}
+                  - {etc_main: "storage=persistent"}
+                  - {etc_main: "[ Journal ] then Storage=persistent"}
+                  - {etc_main: "Storage = persistent  (blanks)"}
+                  - {etc_main: "Storage=PERSISTENT"}
+                  - {etc_main: "Storage=persistent # x"}
+                  - {etc_main: "Foo=a \\ then Storage=persistent"}
+                  - {etc_main: "[Journal then Storage=persistent"}
+                  - {etc_main: "persistent then Storage=volatile"}
+          expected_output:
+              statuses_in_order: [pass, pass, pass, fail, fail, pass, fail, fail, fail, fail, fail, fail, fail, fail, pass, fail, fail, error, error, fail]
+
+        - id: AC-34
+          description: |
+              reader systemd chooses the main file by systemd version when
+              /etc/systemd/journald.conf is absent and another main file
+              exists, and gives ERROR when the version can't decide.
+          references_constraints: [C-13]
+          priority: critical
+          inputs:
+              check: {key: Storage, expected: persistent, section: Journal, match: last, delimiter_alternative: none, reader: systemd}
+              cases:
+                  - {usrlib_main: persistent, version: "257"}
+                  - {usrlib_main: persistent, version: "255"}
+                  - {usrlib_main: persistent, version: "256"}
+                  - {usrlib_main: persistent, version: ""}
+                  - {run_main: volatile, usrlib_main: persistent, version: "259"}
+                  - {etc_main: volatile, usrlib_main: persistent, version: "257"}
+                  - {etc_main: persistent, usrlib_main: volatile, version: ""}
+                  - {version: ""}
+          expected_output:
+              statuses_in_order: [pass, fail, error, error, fail, fail, pass, fail]
+
+        - id: AC-35
+          description: |
+              value_case sensitive compares the value in exact case; with
+              line_rules auditd, "exec PATH" compares as "exec"; an empty
+              expected value with "!=" passes on a non-empty value and fails
+              on an empty one or none.
+          references_constraints: [C-14, C-15, C-16]
+          priority: critical
+          inputs:
+              cases:
+                  - {check: {key: m, expected: SHA512}, file: "m = sha512"}
+                  - {check: {key: m, expected: SHA512, value_case: sensitive}, file: "m = sha512"}
+                  - {check: {key: m, expected: "SHA512|YESCRYPT", comparator: in, value_case: sensitive}, file: "m = YESCRYPT"}
+                  - {check: {key: a, expected: "email|exec", comparator: in, match: last, key_case: insensitive, delimiter_alternative: none, line_rules: auditd}, file: "a = exec /usr/local/bin/x\n"}
+                  - {check: {key: a, expected: "email|exec", comparator: in, match: last, key_case: insensitive, delimiter_alternative: none, line_rules: auditd}, file: "a = exec /x y\n"}
+                  - {check: {key: a, expected: "email|exec", comparator: in, match: last, key_case: insensitive, delimiter_alternative: none, line_rules: auditd}, file: "a = emailx\n"}
+                  - {check: {key: URL, expected: "", comparator: "!="}, file: "URL=https://logs.example:19532"}
+                  - {check: {key: URL, expected: "", comparator: "!="}, file: "URL="}
+                  - {check: {key: URL, expected: "", comparator: "!="}, file: "Other=1"}
+          expected_output:
+              statuses_in_order: [pass, fail, pass, pass, fail, fail, pass, fail, fail]
+
+        - id: AC-36
+          description: |
+              Each rule C-18 names reads its key with config_value on its
+              file, and the journald rules with reader systemd. The
+              makestep guard passes on a stock Ubuntu file whose confdir
+              files do not set makestep and fails on an include line or a
+              confdir file that sets makestep. auditd-space-low-warning
+              fails on syslog and passes on email.
+          references_constraints: [C-17, C-18]
+          priority: critical
+          inputs:
+              corpus: every rule under rules/
+              makestep_guard_cases:
+                  - {chrony_conf: "confdir <dir>\nmakestep 1 -1", confdir_files: {}}
+                  - {chrony_conf: "confdir <dir>\nmakestep 1 -1", confdir_files: {50.conf: "server x"}}
+                  - {chrony_conf: "confdir <dir>\nmakestep 1 -1", confdir_files: {50.conf: "MAKESTEP 1 3"}}
+                  - {chrony_conf: "makestep 1 -1\ninclude /etc/x.conf", confdir_files: {}}
+                  - {chrony_conf: "makestep 1 -1", confdir_files: {}}
+              space_low_warning_lines: ["space_left_action = syslog", "space_left_action = Email"]
+          expected_output:
+              rules_reading_with_config_value: 13
+              makestep_guard_statuses_in_order: [pass, pass, fail, fail, pass]
+              space_low_warning_statuses_in_order: [fail, pass]
 
     tags: [check, config-value, precedence, fail-closed, tier-1]

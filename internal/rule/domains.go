@@ -23,11 +23,15 @@ import (
 // checkValueDomains maps a check method + param to its allowed values.
 var comparatorOps = []string{"==", "!=", "<", "<=", ">", ">="} // check.go compareValue
 
+// configValueComparators adds "in" (one of the values listed in expected,
+// separated by "|"), which only config_value accepts.
+var configValueComparators = []string{"==", "!=", "<", "<=", ">", ">=", "in"}
+
 var checkValueDomains = map[string]map[string][]string{
 	"apparmor_state":      {"state": {"enforcing", "loaded"}},     // check.go checkApparmorState
 	"kernel_module_state": {"state": {"blacklisted", "disabled"}}, // check.go checkKernelModuleState
 	"package_state":       {"state": {"absent", "present"}},       // check.go checkPackageState
-	"config_value":        {"comparator": comparatorOps},          // check.go compareValue
+	"config_value":        {"comparator": configValueComparators}, // check.go compareValue
 	"sysctl_value":        {"comparator": comparatorOps},          // check.go compareValue
 }
 

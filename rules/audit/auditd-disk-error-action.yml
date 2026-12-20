@@ -33,9 +33,15 @@ platforms:
 implementations:
   - default: true
     check:
-      method: command
-      run: "grep -qiE '^\\s*disk_error_action\\s*=\\s*(SYSLOG|SINGLE|HALT)' /etc/audit/auditd.conf"
-      expected_exit: 0
+      method: config_value
+      path: "/etc/audit/auditd.conf"
+      line_rules: "auditd"
+      key: "disk_error_action"
+      expected: "syslog|single|halt"
+      comparator: "in"
+      match: "last"
+      key_case: "insensitive"
+      delimiter_alternative: "none"
     remediation:
       mechanism: config_set
       path: "/etc/audit/auditd.conf"

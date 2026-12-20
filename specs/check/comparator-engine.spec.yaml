@@ -1,6 +1,6 @@
 spec:
     id: comparator-engine
-    version: 0.1.0
+    version: 0.2.0
     status: draft
     tier: 2
 
@@ -67,6 +67,13 @@ spec:
               rules MUST no longer appear in the check-param ratchet.
           type: technical
           enforcement: error
+        - id: C-04
+          description: |
+              comparator "in" takes expected as values separated by "|" and
+              accepts a value equal to one of them. It is valid on
+              config_value only.
+          type: technical
+          enforcement: error
 
     acceptance_criteria:
         - id: AC-01
@@ -89,6 +96,16 @@ spec:
               knownNonConformingCheckRules (covered by the check-param corpus
               ratchet). Locked by TestCheckParamCorpusRatchet (ratchet shrinks).
           references_constraints: [C-03]
+          priority: high
+        - id: AC-04
+          description: |
+              "in" accepts a value equal to one of the values in expected,
+              separated by "|", with the method's equality: case-insensitive
+              for config_value, exact otherwise. A value with a suffix, the
+              whole list or an empty value is not accepted. The value-domain
+              validator accepts "in" for config_value only. Locked by
+              TestCompareValue and TestComparatorInDomain.
+          references_constraints: [C-04]
           priority: high
 
     tags: [check, comparator, engine, drift, tier-2]

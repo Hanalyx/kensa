@@ -33,7 +33,7 @@ var programPrecedences = []programPrecedence{
 			"delimiter_alternative": "none",
 			"line_rules":            "auditd",
 		},
-		min: 11,
+		min: 16,
 	},
 	{
 		// faillock_config.c: "#" anywhere, "=" or whitespace, strcmp keys,
@@ -60,7 +60,7 @@ var programPrecedences = []programPrecedence{
 			"delimiter_alternative": "none",
 			"line_rules":            "ini",
 		},
-		min: 4,
+		min: 5,
 	},
 	{
 		// chrony conf.c: strcasecmp directives, the later line overwrites.
@@ -231,8 +231,8 @@ func TestLoginDefsRulesCheckEveryReader(t *testing.T) {
 				}
 			}
 		}
-		if rulesFound < 8 {
-			t.Errorf("found %d rules reading login.defs, want at least 8", rulesFound)
+		if rulesFound < 10 {
+			t.Errorf("found %d rules reading login.defs, want at least 10", rulesFound)
 		}
 	})
 }

@@ -37,18 +37,39 @@ platforms:
 implementations:
   - default: true
     check:
-      method: command
-      run: |
-        # STIG: 'grep -ir makestep /etc/chrony*' must yield exactly 'makestep 1 -1'.
-        ms=$(grep -rhiE '^[[:space:]]*makestep[[:space:]]' /etc/chrony.conf /etc/chrony/ 2>/dev/null | head -1)
-        [ -n "$ms" ] || { echo "FAIL: makestep not configured under /etc/chrony"; exit 1; }
-        norm=$(printf '%s\n' "$ms" | tr -s '[:space:]' ' ' | sed 's/^ *//; s/ *$//')
-        [ "$norm" = "makestep 1 -1" ] || {
-          echo "FAIL: makestep is '$norm', expected 'makestep 1 -1'"; exit 1; }
-        echo "OK: $norm"; exit 0
-      expected_exit: 0
+      # STIG: 'grep -ir makestep /etc/chrony*' must yield exactly 'makestep 1 -1'.
+      # chronyd matches directives in any case and the last makestep line wins.
+      # Ubuntu ships a confdir line, and confdir reads its files at its own
+      # position, which config_value can't follow: the rule fails when an
+      # include line is present or a confdir file sets makestep.
+      checks:
+        - method: config_value
+          path: "/etc/chrony/chrony.conf"
+          key: "makestep"
+          expected: "1 -1"
+          delimiter: " "
+          match: "last"
+          key_case: "insensitive"
+        - method: command
+          run: |
+            f=/etc/chrony/chrony.conf
+            if grep -Eiq '^[[:space:]]*include([[:space:]]|$)' "$f"; then
+              echo "FAIL: $f has an include directive; makestep may be set in another file"; exit 1
+            fi
+            for d in $(sed -n 's/^[[:space:]]*[Cc][Oo][Nn][Ff][Dd][Ii][Rr][[:space:]]\{1,\}//p' "$f"); do
+              for c in "$d"/*.conf; do
+                [ -e "$c" ] || continue
+                grep -Eiq '^[[:space:]]*makestep([[:space:]]|$)' "$c"; r=$?
+                if [ "$r" -ne 1 ]; then
+                  echo "FAIL: $c sets makestep, which chronyd reads at the confdir line, or can't be read"; exit 1
+                fi
+              done
+            done
+            exit 0
+          expected_exit: 0
     remediation:
       mechanism: manual
       note: >
-        Set 'makestep 1 -1' in /etc/chrony/chrony.conf (or a file under
-        /etc/chrony/conf.d/) and restart chrony: systemctl restart chrony.service
+        Set 'makestep 1 -1' in /etc/chrony/chrony.conf, remove makestep from
+        the files under /etc/chrony/conf.d/, and restart chrony:
+        systemctl restart chrony.service

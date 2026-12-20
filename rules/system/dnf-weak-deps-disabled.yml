@@ -22,9 +22,16 @@ platforms:
 implementations:
   - default: true
     check:
-      method: command
-      run: "grep -qiE '^[[:space:]]*install_weak_deps[[:space:]]*=[[:space:]]*(False|0|no)[[:space:]]*$' /etc/dnf/dnf.conf"
-      expected_exit: 0
+      method: config_value
+      path: "/etc/dnf/dnf.conf"
+      line_rules: "ini"
+      key: "install_weak_deps"
+      expected: "False|0|no"
+      comparator: "in"
+      section: "main"
+      match: "last"
+      key_case: "sensitive"
+      delimiter_alternative: "none"
     remediation:
       mechanism: config_set
       path: "/etc/dnf/dnf.conf"

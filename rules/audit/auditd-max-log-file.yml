@@ -31,9 +31,16 @@ platforms:
 implementations:
   - default: true
     check:
-      method: command
-      run: "grep -E '^max_log_file\\s*=' /etc/audit/auditd.conf | grep -E '[0-9]+'"
-      expected_exit: 0
+      # auditd reads max_log_file as a number of megabytes.
+      method: config_value
+      path: "/etc/audit/auditd.conf"
+      line_rules: "auditd"
+      key: "max_log_file"
+      expected: "0"
+      comparator: ">="
+      match: "last"
+      key_case: "insensitive"
+      delimiter_alternative: "none"
     remediation:
       mechanism: config_set
       path: "/etc/audit/auditd.conf"

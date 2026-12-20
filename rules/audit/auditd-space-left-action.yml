@@ -51,11 +51,15 @@ platforms:
 implementations:
 - default: true
   check:
-    # STIG accepts either "email" (notify) or "exec" (run a notifying script);
-    # asserting email-only would false-FAIL a compliant exec-configured host.
-    method: command
-    run: "grep -qiE '^[[:space:]]*space_left_action[[:space:]]*=[[:space:]]*(email|exec)\\b' /etc/audit/auditd.conf"
-    expected_exit: 0
+    method: config_value
+    path: "/etc/audit/auditd.conf"
+    line_rules: "auditd"
+    key: "space_left_action"
+    expected: "email|exec"
+    comparator: "in"
+    match: "last"
+    key_case: "insensitive"
+    delimiter_alternative: "none"
   remediation:
     mechanism: config_set
     path: /etc/audit/auditd.conf

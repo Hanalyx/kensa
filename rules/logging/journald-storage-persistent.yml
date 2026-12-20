@@ -32,10 +32,18 @@ platforms:
 implementations:
 - default: true
   check:
+    # systemd reads the main file and the journald.conf.d drop-ins in /etc,
+    # /run, /usr/local/lib and /usr/lib; the last assignment in [Journal] wins.
+    # journald ignores Storage= in another case, so the value is compared exactly.
     method: config_value
-    path: /etc/systemd/journald.conf
-    key: Storage
-    expected: persistent
+    path: "/etc/systemd/journald.conf"
+    reader: "systemd"
+    key: "Storage"
+    expected: "persistent"
+    section: "Journal"
+    match: "last"
+    delimiter_alternative: "none"
+    value_case: "sensitive"
   remediation:
     mechanism: config_set
     path: /etc/systemd/journald.conf

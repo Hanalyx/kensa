@@ -26,21 +26,16 @@ platforms:
 implementations:
   - default: true
     check:
-      method: command
-      run: |
-        # Check space_left_action in auditd.conf
-        action=$(grep -E '^space_left_action\s*=' /etc/audit/auditd.conf 2>/dev/null | awk -F= '{print $2}' | tr -d ' ')
-        case "$action" in
-          email|exec|single|halt|syslog)
-            echo "OK: space_left_action is set to $action"
-            exit 0
-            ;;
-          *)
-            echo "FAIL: space_left_action not properly configured (current: $action)"
-            exit 1
-            ;;
-        esac
-      expected_exit: 0
+      # CIS 6.3.2.4 accepts email, exec, single or halt; syslog only logs.
+      method: config_value
+      path: "/etc/audit/auditd.conf"
+      line_rules: "auditd"
+      key: "space_left_action"
+      expected: "email|exec|single|halt"
+      comparator: "in"
+      match: "last"
+      key_case: "insensitive"
+      delimiter_alternative: "none"
     remediation:
       mechanism: config_set
       path: "/etc/audit/auditd.conf"

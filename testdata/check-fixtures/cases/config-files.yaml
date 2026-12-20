@@ -871,3 +871,308 @@ cases:
       fi
     expect:
       root: {pam-faillock-deny: FAIL}
+  - id: auditd-admin-space-left-action-later-suspend
+    os: [el]
+    rules: [rules/audit/auditd-admin-space-left-action.yml]
+    setup: |
+      sed -i '/^[[:space:]]*admin_space_left_action\b/Id' /etc/audit/auditd.conf
+      printf 'admin_space_left_action = single\nadmin_space_left_action = suspend\n' >> /etc/audit/auditd.conf
+    expect:
+      root: {auditd-admin-space-left-action: FAIL}
+  - id: auditd-admin-space-left-action-halt-last
+    os: [el]
+    rules: [rules/audit/auditd-admin-space-left-action.yml]
+    setup: |
+      sed -i '/^[[:space:]]*admin_space_left_action\b/Id' /etc/audit/auditd.conf
+      printf 'admin_space_left_action = suspend\nadmin_space_left_action = HALT\n' >> /etc/audit/auditd.conf
+    expect:
+      root: {auditd-admin-space-left-action: PASS}
+  - id: auditd-disk-error-action-later-suspend
+    os: [el]
+    rules: [rules/audit/auditd-disk-error-action.yml]
+    setup: |
+      sed -i '/^[[:space:]]*disk_error_action\b/Id' /etc/audit/auditd.conf
+      printf 'disk_error_action = syslog\ndisk_error_action = suspend\n' >> /etc/audit/auditd.conf
+    expect:
+      root: {auditd-disk-error-action: FAIL}
+  - id: auditd-space-left-action-later-syslog
+    os: [el]
+    rules: [rules/audit/auditd-space-left-action.yml]
+    setup: |
+      sed -i '/^[[:space:]]*space_left_action\b/Id' /etc/audit/auditd.conf
+      printf 'space_left_action = email\nspace_left_action = syslog\n' >> /etc/audit/auditd.conf
+    expect:
+      root: {auditd-space-left-action: FAIL}
+  - id: auditd-space-left-action-exec-program
+    os: [el]
+    rules: [rules/audit/auditd-space-left-action.yml]
+    setup: |
+      sed -i '/^[[:space:]]*space_left_action\b/Id' /etc/audit/auditd.conf
+      printf 'space_left_action = exec /usr/local/sbin/notify\n' >> /etc/audit/auditd.conf
+    expect:
+      root: {auditd-space-left-action: PASS}
+  - id: auditd-max-log-file-later-junk
+    os: [el]
+    rules: [rules/audit/auditd-max-log-file.yml]
+    setup: |
+      sed -i '/^[[:space:]]*max_log_file[[:space:]]*=/Id' /etc/audit/auditd.conf
+      printf 'max_log_file = 8\nmax_log_file = 8x\n' >> /etc/audit/auditd.conf
+    expect:
+      root: {auditd-max-log-file: FAIL}
+  - id: auditd-max-log-file-upper-key
+    os: [el]
+    rules: [rules/audit/auditd-max-log-file.yml]
+    setup: |
+      sed -i '/^[[:space:]]*max_log_file[[:space:]]*=/Id' /etc/audit/auditd.conf
+      printf 'MAX_LOG_FILE = 8\n' >> /etc/audit/auditd.conf
+    expect:
+      root: {auditd-max-log-file: PASS}
+  - id: auditd-space-low-warning-syslog
+    os: [el]
+    rules: [rules/audit/auditd-space-low-warning.yml]
+    setup: |
+      sed -i '/^[[:space:]]*space_left_action\b/Id' /etc/audit/auditd.conf
+      printf 'space_left_action = syslog\n' >> /etc/audit/auditd.conf
+    expect:
+      root: {auditd-space-low-warning: FAIL}
+  - id: auditd-space-low-warning-email-mixed-case
+    os: [el]
+    rules: [rules/audit/auditd-space-low-warning.yml]
+    setup: |
+      sed -i '/^[[:space:]]*space_left_action\b/Id' /etc/audit/auditd.conf
+      printf 'space_left_action = Email\n' >> /etc/audit/auditd.conf
+    expect:
+      root: {auditd-space-low-warning: PASS}
+  - id: dnf-weak-deps-later-true
+    os: [el]
+    rules: [rules/system/dnf-weak-deps-disabled.yml]
+    setup: |
+      printf '[main]\ninstall_weak_deps=False\ninstall_weak_deps=True\n' > /etc/dnf/dnf.conf
+    expect:
+      root: {dnf-weak-deps-disabled: FAIL}
+  - id: dnf-weak-deps-other-section
+    os: [el]
+    rules: [rules/system/dnf-weak-deps-disabled.yml]
+    setup: |
+      printf '[main]\ngpgcheck=1\n[extra]\ninstall_weak_deps=False\n' > /etc/dnf/dnf.conf
+    expect:
+      root: {dnf-weak-deps-disabled: FAIL}
+  - id: dnf-weak-deps-false
+    os: [el]
+    rules: [rules/system/dnf-weak-deps-disabled.yml]
+    setup: |
+      printf '[main]\ninstall_weak_deps=False\n' > /etc/dnf/dnf.conf
+    expect:
+      root: {dnf-weak-deps-disabled: PASS}
+  - id: journald-compress-dropin-no
+    os: [el]
+    rules: [rules/logging/journald-compress.yml]
+    setup: |
+      rm -rf /etc/systemd/journald.conf.d /run/systemd/journald.conf.d
+      printf '[Journal]\nCompress=yes\n' > /etc/systemd/journald.conf
+      mkdir -p /etc/systemd/journald.conf.d
+      printf '[Journal]\nCompress=no\n' > /etc/systemd/journald.conf.d/50-site.conf
+    expect:
+      root: {journald-compress: FAIL}
+  - id: journald-compress-dropin-yes
+    os: [el]
+    rules: [rules/logging/journald-compress.yml]
+    setup: |
+      rm -rf /etc/systemd/journald.conf.d /run/systemd/journald.conf.d
+      printf '[Journal]\n' > /etc/systemd/journald.conf
+      mkdir -p /etc/systemd/journald.conf.d
+      printf '[Journal]\nCompress=yes\n' > /etc/systemd/journald.conf.d/50-site.conf
+    expect:
+      root: {journald-compress: PASS}
+  - id: journald-storage-upper-case-value
+    os: [el]
+    rules: [rules/logging/journald-storage-persistent.yml]
+    setup: |
+      rm -rf /etc/systemd/journald.conf.d /run/systemd/journald.conf.d
+      printf '[Journal]\nStorage=PERSISTENT\n' > /etc/systemd/journald.conf
+    expect:
+      root: {journald-storage-persistent: FAIL}
+  - id: journald-storage-usrlib-dropin-volatile
+    os: [el]
+    rules: [rules/logging/journald-storage-persistent.yml]
+    setup: |
+      rm -rf /etc/systemd/journald.conf.d /run/systemd/journald.conf.d
+      printf '[Journal]\nStorage=persistent\n' > /etc/systemd/journald.conf
+      mkdir -p /usr/lib/systemd/journald.conf.d
+      printf '[Journal]\nStorage=volatile\n' > /usr/lib/systemd/journald.conf.d/60-site.conf
+    expect:
+      root: {journald-storage-persistent: FAIL}
+  - id: journald-storage-etc-masks-usrlib
+    os: [el]
+    rules: [rules/logging/journald-storage-persistent.yml]
+    setup: |
+      rm -rf /etc/systemd/journald.conf.d /run/systemd/journald.conf.d
+      printf '[Journal]\n' > /etc/systemd/journald.conf
+      mkdir -p /etc/systemd/journald.conf.d /usr/lib/systemd/journald.conf.d
+      printf '[Journal]\nStorage=persistent\n' > /etc/systemd/journald.conf.d/60-site.conf
+      printf '[Journal]\nStorage=volatile\n' > /usr/lib/systemd/journald.conf.d/60-site.conf
+    expect:
+      root: {journald-storage-persistent: PASS}
+  - id: journald-storage-spaced-header
+    os: [el]
+    rules: [rules/logging/journald-storage-persistent.yml]
+    setup: |
+      rm -rf /etc/systemd/journald.conf.d /run/systemd/journald.conf.d
+      printf '[ Journal ]\nStorage=persistent\n' > /etc/systemd/journald.conf
+    expect:
+      root: {journald-storage-persistent: FAIL}
+  - id: journald-storage-continued-line
+    os: [el]
+    rules: [rules/logging/journald-storage-persistent.yml]
+    setup: |
+      rm -rf /etc/systemd/journald.conf.d /run/systemd/journald.conf.d
+      printf '[Journal]\nSplitMode=uid \\\nStorage=persistent\n' > /etc/systemd/journald.conf
+    expect:
+      root: {journald-storage-persistent: ERROR}
+  - id: journald-storage-usrlib-main-first-found
+    os: [el10]
+    rules: [rules/logging/journald-storage-persistent.yml]
+    setup: |
+      rm -rf /etc/systemd/journald.conf /etc/systemd/journald.conf.d /run/systemd/journald.conf.d
+      printf '[Journal]\nStorage=persistent\n' > /usr/lib/systemd/journald.conf
+    expect:
+      root: {journald-storage-persistent: PASS}
+  - id: journald-storage-usrlib-main-not-read
+    os: [el8, el9]
+    rules: [rules/logging/journald-storage-persistent.yml]
+    setup: |
+      rm -rf /etc/systemd/journald.conf /etc/systemd/journald.conf.d /run/systemd/journald.conf.d
+      printf '[Journal]\nStorage=persistent\n' > /usr/lib/systemd/journald.conf
+    expect:
+      root: {journald-storage-persistent: FAIL}
+  - id: journald-no-forward-syslog-run-dropin
+    os: [el]
+    rules: [rules/logging/journald-no-forward-syslog.yml]
+    setup: |
+      rm -rf /etc/systemd/journald.conf.d /run/systemd/journald.conf.d
+      printf '[Journal]\nForwardToSyslog=no\n' > /etc/systemd/journald.conf
+      mkdir -p /run/systemd/journald.conf.d
+      printf '[Journal]\nForwardToSyslog=yes\n' > /run/systemd/journald.conf.d/syslog.conf
+    expect:
+      root: {journald-no-forward-syslog: FAIL}
+  - id: journald-no-forward-syslog-masked
+    os: [el]
+    rules: [rules/logging/journald-no-forward-syslog.yml]
+    setup: |
+      rm -rf /etc/systemd/journald.conf.d /run/systemd/journald.conf.d
+      printf '[Journal]\nForwardToSyslog=no\n' > /etc/systemd/journald.conf
+      mkdir -p /etc/systemd/journald.conf.d
+      ln -s /dev/null /etc/systemd/journald.conf.d/syslog.conf
+    expect:
+      root: {journald-no-forward-syslog: PASS}
+  - id: journald-upload-empty-url
+    os: [el]
+    rules: [rules/logging/journald-upload-configured.yml]
+    setup: |
+      rm -rf /etc/systemd/journal-upload.conf.d
+      printf '[Upload]\nURL=\n' > /etc/systemd/journal-upload.conf
+    expect:
+      root: {journald-upload-configured: FAIL}
+  - id: journald-upload-dropin-url
+    os: [el]
+    rules: [rules/logging/journald-upload-configured.yml]
+    setup: |
+      rm -f /etc/systemd/journal-upload.conf
+      mkdir -p /etc/systemd/journal-upload.conf.d
+      printf '[Upload]\nURL=https://logs.example.com:19532\n' > /etc/systemd/journal-upload.conf.d/10-url.conf
+    expect:
+      root: {journald-upload-configured: PASS}
+  - id: chrony-cmdport-later-nonzero
+    os: [el]
+    rules: [rules/services/chrony-network-management-disabled.yml]
+    setup: |
+      sed -i '/^[[:space:]]*cmdport\b/Id' /etc/chrony.conf
+      printf 'cmdport 0\ncmdport 323\n' >> /etc/chrony.conf
+    expect:
+      root: {chrony-network-management-disabled: FAIL}
+  - id: chrony-cmdport-upper-case
+    os: [el]
+    rules: [rules/services/chrony-network-management-disabled.yml]
+    setup: |
+      sed -i '/^[[:space:]]*cmdport\b/Id' /etc/chrony.conf
+      printf 'CMDPORT 0\n' >> /etc/chrony.conf
+    expect:
+      root: {chrony-network-management-disabled: PASS}
+  - id: chrony-cmdport-confdir
+    os: [el]
+    rules: [rules/services/chrony-network-management-disabled.yml]
+    setup: |
+      sed -i '/^[[:space:]]*cmdport\b/Id' /etc/chrony.conf
+      printf 'cmdport 0\nconfdir /etc/chrony.d\n' >> /etc/chrony.conf
+    expect:
+      root: {chrony-network-management-disabled: FAIL}
+  - id: chrony-makestep-later-default
+    os: [ubuntu]
+    rules: [rules/system/chrony-makestep-configured.yml]
+    setup: |
+      sed -i '/^[[:space:]]*makestep\b/Id' /etc/chrony/chrony.conf
+      printf 'makestep 1 -1\nmakestep 1 3\n' >> /etc/chrony/chrony.conf
+    expect:
+      root: {chrony-makestep-configured: FAIL}
+  - id: chrony-makestep-good
+    os: [ubuntu]
+    rules: [rules/system/chrony-makestep-configured.yml]
+    setup: |
+      sed -i '/^[[:space:]]*makestep\b/Id' /etc/chrony/chrony.conf
+      printf 'makestep 1 -1\n' >> /etc/chrony/chrony.conf
+    expect:
+      root: {chrony-makestep-configured: PASS}
+  - id: chrony-makestep-confdir-file-sets-it
+    os: [ubuntu]
+    rules: [rules/system/chrony-makestep-configured.yml]
+    setup: |
+      sed -i '/^[[:space:]]*makestep\b/Id' /etc/chrony/chrony.conf
+      printf 'makestep 1 -1\n' >> /etc/chrony/chrony.conf
+      mkdir -p /etc/chrony/conf.d
+      printf 'makestep 1 3\n' > /etc/chrony/conf.d/50-site.conf
+    expect:
+      root: {chrony-makestep-configured: FAIL}
+  - id: password-hashing-algorithm-dropin-md5
+    os: [all]
+    rules: [rules/access-control/password-hashing-algorithm.yml]
+    setup: |
+      sed -i '/^[[:space:]]*ENCRYPT_METHOD\b/Id' /etc/login.defs
+      echo 'ENCRYPT_METHOD SHA512' >> /etc/login.defs
+      mkdir -p /etc/login.defs.d
+      echo 'ENCRYPT_METHOD MD5' > /etc/login.defs.d/50-site.defs
+    expect:
+      root: {password-hashing-algorithm: FAIL}
+  - id: password-hashing-algorithm-lower-key-later
+    os: [all]
+    rules: [rules/access-control/password-hashing-algorithm.yml]
+    setup: |
+      sed -i '/^[[:space:]]*ENCRYPT_METHOD\b/Id' /etc/login.defs
+      printf 'ENCRYPT_METHOD SHA512\nencrypt_method MD5\n' >> /etc/login.defs
+    expect:
+      root: {password-hashing-algorithm: FAIL}
+  - id: password-hashing-algorithm-good
+    os: [all]
+    rules: [rules/access-control/password-hashing-algorithm.yml]
+    setup: |
+      sed -i '/^[[:space:]]*ENCRYPT_METHOD\b/Id' /etc/login.defs
+      echo 'ENCRYPT_METHOD SHA512' >> /etc/login.defs
+    expect:
+      root: {password-hashing-algorithm: PASS}
+  - id: password-encrypt-method-sha512-dropin-md5
+    os: [el10]
+    rules: [rules/access-control/password-encrypt-method-sha512.yml]
+    setup: |
+      sed -i '/^[[:space:]]*ENCRYPT_METHOD\b/Id' /etc/login.defs
+      echo 'ENCRYPT_METHOD SHA512' >> /etc/login.defs
+      mkdir -p /etc/login.defs.d
+      echo 'ENCRYPT_METHOD MD5' > /etc/login.defs.d/50-site.defs
+    expect:
+      root: {password-encrypt-method-sha512: FAIL}
+  - id: password-encrypt-method-sha512-good
+    os: [el10]
+    rules: [rules/access-control/password-encrypt-method-sha512.yml]
+    setup: |
+      sed -i '/^[[:space:]]*ENCRYPT_METHOD\b/Id' /etc/login.defs
+      echo 'ENCRYPT_METHOD SHA512' >> /etc/login.defs
+    expect:
+      root: {password-encrypt-method-sha512: PASS}
