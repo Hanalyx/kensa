@@ -306,6 +306,14 @@ usual meaning.
 Use it for a missing declaration, not for a broken check. A command that failed
 to run is an error and should stay one.
 
+Use `error_exit` when the command can distinguish a failed read from a
+completed check that found a problem. For example, a script can exit 0 for
+compliance, 1 for a finding and 2 for an incomplete read. With
+`error_exit: 2`, Kensa reports the last case as an error and ignores partial
+output. The value must be an integer from 1 to 255 and must differ from
+both `expected_exit` and `not_assessable_exit`. Omitting it preserves the
+existing exit code behavior.
+
 ## Comparing a host against a declared set
 
 Some controls are not a threshold or a boolean. They ask whether only the

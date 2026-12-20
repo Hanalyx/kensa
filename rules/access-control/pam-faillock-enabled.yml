@@ -26,41 +26,161 @@ platforms:
 implementations:
   - when: authselect
     check:
-      method: command
-      run: |
-        authselect current 2>/dev/null | grep -q with-faillock || {
-          echo "FAIL: faillock not enabled in authselect"
-          exit 1
-        }
-        dir=$(grep -E '^\s*dir\s*=' /etc/security/faillock.conf 2>/dev/null |
-          awk -F= '{print $2}' | tr -d ' ')
-        if [ -z "$dir" ]; then dir="/var/run/faillock"; fi
-        case "$dir" in
-          /var/log/*|/var/lib/*|/etc/*) echo "OK: faillock dir=$dir (persistent)"; exit 0 ;;
-          /var/run/*|/run/*|/tmp/*) echo "FAIL: faillock dir=$dir (not persistent)"; exit 1 ;;
-          *) echo "OK: faillock dir=$dir"; exit 0 ;;
-        esac
-      expected_exit: 0
+      checks:
+        - method: command
+          run: |
+            LC_ALL=C; export LC_ALL
+            profile=$(authselect current) || exit 2
+            [ -n "$profile" ] || exit 2
+            grep -E '^[[:space:]]*-[[:space:]]+with-faillock[[:space:]]*$' >/dev/null <<EOF
+            $profile
+            EOF
+            case $? in 0) ;; 1) exit 1 ;; *) exit 2 ;; esac
+            conf=/etc/security/faillock.conf
+            if [ ! -e "$conf" ]; then
+              # A missing file uses the volatile default. A denied lookup
+              # or a broken link gives no usable configuration.
+              parent=${conf%/*}
+              if [ ! -e "$parent" ] && [ ! -L "$parent" ] && [ -x "${parent%/*}" ]; then exit 1; fi
+              [ ! -L "$conf" ] && [ -d "$parent" ] && [ -x "$parent" ] || exit 2
+              exit 1
+            fi
+            [ -f "$conf" ] || exit 2
+            settings=$(grep -E '^[[:space:]]*dir[[:space:]]*=' "$conf")
+            case $? in
+              0) [ -n "$settings" ] || exit 2 ;;
+              1) [ -z "$settings" ] || exit 2; exit 1 ;;
+              *) exit 2 ;;
+            esac
+            dir=$(awk -F= '{d=$2} END {gsub(/[[:space:]]/, "", d); print d}' <<EOF
+            $settings
+            EOF
+            ) || exit 2
+            case "$dir" in
+              ""|/var/run/*|/run/*|/tmp/*) exit 1 ;;
+              *) exit 0 ;;
+            esac
+          expected_exit: 0
+          error_exit: 2
+        - method: pam_stack
+          service: system-auth
+          type: auth
+          module: pam_faillock.so
+          match: [preauth]
+          allow_args: [silent, audit, "deny=*", "unlock_time=*", "fail_interval=*", even_deny_root, "root_unlock_time=*", "dir=*"]
+          before: [pam_unix.so]
+        - method: pam_stack
+          service: system-auth
+          type: auth
+          module: pam_faillock.so
+          match: [authfail]
+          allow_args: [silent, audit, "deny=*", "unlock_time=*", "fail_interval=*", even_deny_root, "root_unlock_time=*", "dir=*"]
+          role: after_failure_of
+          failure_of: pam_unix.so
+          bypass: ["pam_sss.so:success"]
+        - method: pam_stack
+          service: system-auth
+          type: account
+          module: pam_faillock.so
+          allow_args: [silent, audit, "deny=*", "unlock_time=*", "fail_interval=*", even_deny_root, "root_unlock_time=*", "dir=*"]
+        - method: pam_stack
+          service: password-auth
+          type: auth
+          module: pam_faillock.so
+          match: [preauth]
+          allow_args: [silent, audit, "deny=*", "unlock_time=*", "fail_interval=*", even_deny_root, "root_unlock_time=*", "dir=*"]
+          before: [pam_unix.so]
+        - method: pam_stack
+          service: password-auth
+          type: auth
+          module: pam_faillock.so
+          match: [authfail]
+          allow_args: [silent, audit, "deny=*", "unlock_time=*", "fail_interval=*", even_deny_root, "root_unlock_time=*", "dir=*"]
+          role: after_failure_of
+          failure_of: pam_unix.so
+          bypass: ["pam_sss.so:success"]
+        - method: pam_stack
+          service: password-auth
+          type: account
+          module: pam_faillock.so
+          allow_args: [silent, audit, "deny=*", "unlock_time=*", "fail_interval=*", even_deny_root, "root_unlock_time=*", "dir=*"]
     remediation:
       mechanism: authselect_feature_enable
       feature: with-faillock
   - default: true
     check:
-      method: command
-      run: |
-        grep -qE '^\s*auth\s+required\s+pam_faillock\.so' /etc/pam.d/system-auth /etc/pam.d/password-auth 2>/dev/null || {
-          echo "FAIL: pam_faillock not in PAM config"
-          exit 1
-        }
-        dir=$(grep -E '^\s*dir\s*=' /etc/security/faillock.conf 2>/dev/null |
-          awk -F= '{print $2}' | tr -d ' ')
-        if [ -z "$dir" ]; then dir="/var/run/faillock"; fi
-        case "$dir" in
-          /var/log/*|/var/lib/*|/etc/*) echo "OK: faillock enabled, dir=$dir (persistent)"; exit 0 ;;
-          /var/run/*|/run/*|/tmp/*) echo "FAIL: faillock dir=$dir (not persistent)"; exit 1 ;;
-          *) echo "OK: faillock enabled, dir=$dir"; exit 0 ;;
-        esac
-      expected_exit: 0
+      checks:
+        - method: command
+          run: |
+            LC_ALL=C; export LC_ALL
+            conf=/etc/security/faillock.conf
+            if [ ! -e "$conf" ]; then
+              # A missing file uses the volatile default. A denied lookup
+              # or a broken link gives no usable configuration.
+              parent=${conf%/*}
+              if [ ! -e "$parent" ] && [ ! -L "$parent" ] && [ -x "${parent%/*}" ]; then exit 1; fi
+              [ ! -L "$conf" ] && [ -d "$parent" ] && [ -x "$parent" ] || exit 2
+              exit 1
+            fi
+            [ -f "$conf" ] || exit 2
+            settings=$(grep -E '^[[:space:]]*dir[[:space:]]*=' "$conf")
+            case $? in
+              0) [ -n "$settings" ] || exit 2 ;;
+              1) [ -z "$settings" ] || exit 2; exit 1 ;;
+              *) exit 2 ;;
+            esac
+            dir=$(awk -F= '{d=$2} END {gsub(/[[:space:]]/, "", d); print d}' <<EOF
+            $settings
+            EOF
+            ) || exit 2
+            case "$dir" in
+              ""|/var/run/*|/run/*|/tmp/*) exit 1 ;;
+              *) exit 0 ;;
+            esac
+          expected_exit: 0
+          error_exit: 2
+        - method: pam_stack
+          service: system-auth
+          type: auth
+          module: pam_faillock.so
+          match: [preauth]
+          allow_args: [silent, audit, "deny=*", "unlock_time=*", "fail_interval=*", even_deny_root, "root_unlock_time=*", "dir=*"]
+          before: [pam_unix.so]
+        - method: pam_stack
+          service: system-auth
+          type: auth
+          module: pam_faillock.so
+          match: [authfail]
+          allow_args: [silent, audit, "deny=*", "unlock_time=*", "fail_interval=*", even_deny_root, "root_unlock_time=*", "dir=*"]
+          role: after_failure_of
+          failure_of: pam_unix.so
+          bypass: ["pam_sss.so:success"]
+        - method: pam_stack
+          service: system-auth
+          type: account
+          module: pam_faillock.so
+          allow_args: [silent, audit, "deny=*", "unlock_time=*", "fail_interval=*", even_deny_root, "root_unlock_time=*", "dir=*"]
+        - method: pam_stack
+          service: password-auth
+          type: auth
+          module: pam_faillock.so
+          match: [preauth]
+          allow_args: [silent, audit, "deny=*", "unlock_time=*", "fail_interval=*", even_deny_root, "root_unlock_time=*", "dir=*"]
+          before: [pam_unix.so]
+        - method: pam_stack
+          service: password-auth
+          type: auth
+          module: pam_faillock.so
+          match: [authfail]
+          allow_args: [silent, audit, "deny=*", "unlock_time=*", "fail_interval=*", even_deny_root, "root_unlock_time=*", "dir=*"]
+          role: after_failure_of
+          failure_of: pam_unix.so
+          bypass: ["pam_sss.so:success"]
+        - method: pam_stack
+          service: password-auth
+          type: account
+          module: pam_faillock.so
+          allow_args: [silent, audit, "deny=*", "unlock_time=*", "fail_interval=*", even_deny_root, "root_unlock_time=*", "dir=*"]
     remediation:
       mechanism: pam_module_configure
       service: system-auth

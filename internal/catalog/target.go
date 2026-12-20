@@ -165,6 +165,11 @@ func ruleTarget(method string, params map[string]string) (kind, value string) {
 		return "path", params["path"]
 	case "config_value", "sshd_effective_config":
 		return "config", strings.ToLower(params["key"])
+	case "pam_stack":
+		// A module's place in a PAM stack has no target kind here. "path"
+		// stands for a file's permissions to the crosswalk, so mapping the
+		// service file to it would compare a PAM rule with chmod controls.
+		return "", ""
 	}
 	return "", ""
 }

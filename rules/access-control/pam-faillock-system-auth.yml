@@ -30,21 +30,55 @@ platforms:
 implementations:
   - when: authselect
     check:
-      method: command
-      run: >
-        grep -qE '^\s*auth\s+(required|sufficient)\s+pam_faillock\.so'
-        /etc/pam.d/system-auth 2>/dev/null
-      expected_exit: 0
+      checks:
+        - method: pam_stack
+          service: system-auth
+          type: auth
+          module: pam_faillock.so
+          match: [preauth]
+          allow_args: [silent, audit, "deny=*", "unlock_time=*", "fail_interval=*", even_deny_root, "root_unlock_time=*", "dir=*"]
+          before: [pam_unix.so]
+        - method: pam_stack
+          service: system-auth
+          type: auth
+          module: pam_faillock.so
+          match: [authfail]
+          allow_args: [silent, audit, "deny=*", "unlock_time=*", "fail_interval=*", even_deny_root, "root_unlock_time=*", "dir=*"]
+          role: after_failure_of
+          failure_of: pam_unix.so
+          bypass: ["pam_sss.so:success"]
+        - method: pam_stack
+          service: system-auth
+          type: account
+          module: pam_faillock.so
+          allow_args: [silent, audit, "deny=*", "unlock_time=*", "fail_interval=*", even_deny_root, "root_unlock_time=*", "dir=*"]
     remediation:
       mechanism: authselect_feature_enable
       feature: with-faillock
   - default: true
     check:
-      method: command
-      run: >
-        grep -qE '^\s*auth\s+(required|sufficient)\s+pam_faillock\.so'
-        /etc/pam.d/system-auth 2>/dev/null
-      expected_exit: 0
+      checks:
+        - method: pam_stack
+          service: system-auth
+          type: auth
+          module: pam_faillock.so
+          match: [preauth]
+          allow_args: [silent, audit, "deny=*", "unlock_time=*", "fail_interval=*", even_deny_root, "root_unlock_time=*", "dir=*"]
+          before: [pam_unix.so]
+        - method: pam_stack
+          service: system-auth
+          type: auth
+          module: pam_faillock.so
+          match: [authfail]
+          allow_args: [silent, audit, "deny=*", "unlock_time=*", "fail_interval=*", even_deny_root, "root_unlock_time=*", "dir=*"]
+          role: after_failure_of
+          failure_of: pam_unix.so
+          bypass: ["pam_sss.so:success"]
+        - method: pam_stack
+          service: system-auth
+          type: account
+          module: pam_faillock.so
+          allow_args: [silent, audit, "deny=*", "unlock_time=*", "fail_interval=*", even_deny_root, "root_unlock_time=*", "dir=*"]
     remediation:
       mechanism: pam_module_configure
       service: system-auth

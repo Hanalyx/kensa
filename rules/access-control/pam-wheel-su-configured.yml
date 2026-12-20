@@ -26,9 +26,14 @@ platforms:
 implementations:
   - default: true
     check:
-      method: command
-      run: "grep -qE '^[[:space:]]*auth[[:space:]]+required[[:space:]]+pam_wheel\\.so([[:space:]]|$).*use_uid|^[[:space:]]*auth[[:space:]]+required[[:space:]]+pam_wheel\\.so[[:space:]]+use_uid' /etc/pam.d/su"
-      expected_exit: 0
+      checks:
+        - method: pam_stack
+          service: su
+          type: auth
+          module: pam_wheel.so
+          args: [use_uid]
+          allow_args: [group=wheel]
+          bypass: ["pam_rootok.so:success"]
     remediation:
       mechanism: pam_module_configure
       service: su

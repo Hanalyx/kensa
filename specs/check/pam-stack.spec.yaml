@@ -1,0 +1,257 @@
+spec:
+    id: pam-stack
+    version: 0.1.0
+    status: draft
+    tier: 1
+
+    context:
+        system: kensa
+        feature: check-pam-stack
+        description: |
+            The pam_stack check decides whether a PAM module line sits where
+            Linux-PAM runs it. A grep for the line cannot decide this. Kensa
+            0.13 appended "auth required pam_faillock.so preauth silent" after
+            "auth sufficient pam_unix.so". Linux-PAM never ran that line for
+            a correct password, and the grep check still passed.
+
+            The check uses internal/pamstack. It parses /etc/pam.d/<service>
+            the way pam_handlers.c does:
+              - a "#" starts a comment, and a trailing "\" continues the line;
+              - the type is matched case-insensitively and may carry "-";
+              - a bracket control may contain blanks;
+              - "include" inlines a file;
+              - Debian's "@include" is parsed but not followed: stock
+                Linux-PAM fails every request to a service whose file has
+                one, so the stack cannot be evaluated;
+              - "substack" inlines a file in a scoped frame.
+            It then evaluates one type's chain the way _pam_dispatch_aux in
+            pam_dispatch.c does, tracking the impression and status and
+            saving the state on entry to a substack for "reset".
+
+            Exclude PAM_INCOMPLETE from dispatch. Model pam_permit as successful
+            and pam_deny as failing. The pam_localuser membership check cannot
+            require a token change. Exclude PAM_NEW_AUTHTOK_REQD for that
+            module and retain all other completed outcomes conservatively. Every path
+            through the chain is followed. The control table, from
+            pam_handlers.c:
+              - required: success, new_authtok_reqd -> ok; ignore -> ignore;
+                every other code -> bad.
+              - requisite: as required, but every other code -> die.
+              - optional: success, new_authtok_reqd -> ok; every other code
+                -> ignore.
+              - sufficient: success, new_authtok_reqd -> done; every other
+                code -> ignore.
+              - [code=action ...]: each named code takes its action. The
+                action is ignore, ok, done, bad, die, reset or a jump of N
+                modules. "default" fills the codes still unset when it is
+                read. Any code still unset at the end is bad.
+
+            The differential test replays recorded Linux-PAM results.
+
+            Known limits, by design:
+              - The password stack is evaluated as one dispatch pass. The
+                second pass of pam_chauthtok, which follows the chain frozen
+                by the first, is not modeled.
+              - Includes are read from /etc/pam.d only (no vendor directory)
+                and are followed to depth 4.
+              - A jump that runs past the end of its stack makes the stack
+                unevaluable, even if no module ever returns the code that
+                takes the jump.
+              - The pam_stack check reads files through symbolic links. It
+                does not refuse one, unlike the pam_module_configure handler.
+
+    objective:
+        summary: |
+            Pass only when the line exists exactly once in the evaluated
+            chain, carries the arguments and control the rule allows, and
+            plays its role on every path. A missing service or uncertain placement fails. A read or
+            transport error prevents a verdict.
+        scope:
+            includes:
+                - Parsing PAM service files, include, @include and substack
+                - Evaluating one type's chain on every path
+                - The verdict list and its reasons
+            excludes:
+                - Changing PAM files (see handler-pam-module-configure)
+                - Module semantics other than pam_permit, pam_deny and pam_localuser
+
+    constraints:
+        - id: C-01
+          description: |
+              Parameters:
+                - service, type and module are required.
+                - match lists arguments that pick out the line,
+                  for example preauth.
+                - args lists arguments the line must carry.
+                - allow_args lists other permitted arguments. "*" matches any
+                  run of characters. When allow_args is absent, other
+                  arguments are not checked.
+                - control, when set, must act the same as the line's control
+                  for every return code.
+                - role is gate (the default), after_failure_of (with
+                  failure_of) or grants.
+                - bypass lists "module" or "module:outcome", where outcome is
+                  success (PAM_SUCCESS or PAM_NEW_AUTHTOK_REQD), ignore, or
+                  fail (any other code).
+                - before lists modules that the target must run before.
+              A list parameter accepts a YAML list or one string of
+              blank-separated words. An empty list element, a blank inside a word
+              or a control character in a word is an error. So is a service name
+              holding "/", and an unknown role, outcome or control.
+          type: technical
+          enforcement: error
+        - id: C-02
+          description: |
+              The verdict is the first matching row:
+                1. A failed read, transport error or canceled read: error,
+                   no verdict.
+                2. The service file is missing: FAIL "cannot
+                   read".
+                3. A line of the type in the file or any file it includes
+                   cannot be evaluated: FAIL "cannot evaluate". This covers
+                   a NUL byte, an unknown control, action or type, an unbalanced bracket,
+                   a missing module path, and a jump past the end. It also
+                   covers an include that is missing, cycles or nests deeper
+                   than 4.
+                4. No line of the type matches module and match: FAIL "absent".
+                5. More than one matching line in the evaluated chain,
+                   counting a file included twice: FAIL "ambiguous".
+                6. control is set and the line's actions differ: FAIL
+                   "control".
+                7. The line repeats an argument key, lacks a required
+                   argument, or carries one outside args, match and
+                   allow_args when allow_args is set: FAIL "arguments".
+                8. Role gate: an unreachable target fails. A path ends in success without the target
+                   having returned success or ignore, and no bypass module
+                   routed that path past the target: FAIL "bypassed at"
+                   the line that routed it, or at the target itself.
+                9. Role gate with before: on such a path, a before module
+                   runs while the target has not run: FAIL "after".
+                10. Role after_failure_of requires a reachable failure of the
+                    named module. FAIL if it is missing. If failure_of returns a failure code
+                    (not success, ignore or new_authtok_reqd), and the path
+                    ends without the target running after it, unless a
+                    bypass routed it: FAIL "not reached when ... fails".
+                11. Role grants: no path ends in success with the target
+                    returning success: FAIL "cannot grant".
+                12. Otherwise PASS.
+          type: security
+          enforcement: error
+        - id: C-03
+          description: |
+              A bypass exempts a path only when the bypass module takes the
+              named outcome and that outcome's action is done or a jump.
+              The named outcomes are disjoint. PAM_NEW_AUTHTOK_REQD routes
+              as success only. It does not itself grant access.
+              The action must carry execution past the target before the
+              target has run. A bypass jump that lands before the target
+              exempts nothing.
+          type: security
+          enforcement: error
+
+    acceptance_criteria:
+        - id: AC-01
+          description: |
+              The keyword controls and bracket controls map return codes to
+              the actions above. An unknown key or action, a zero or signed
+              jump, an empty bracket and an unknown keyword are parse errors.
+          inputs: {cases: "Keyword and bracket controls with invalid return names, signed and zero jumps"}
+          expected_output: {result: "Map valid controls to the expected actions and reject malformed controls"}
+          references_constraints: [C-02]
+          priority: critical
+        - id: AC-02
+          description: |
+              Parsing handles comments, continuations, "-type", bracket
+              controls with blanks, include and @include. It records each
+              logical line's physical line range and marks malformed lines.
+          inputs: {cases: "PAM service lines with comments, continuations and bracket controls"}
+          expected_output: {result: "Preserve the expected line numbers and tokens and flag malformed lines"}
+          references_constraints: [C-02]
+          priority: high
+        - id: AC-03
+          description: |
+              Stacks of pam_permit, pam_deny and pam_debug measured with
+              pamtester on Rocky 9 (pam 1.5.1) give the same success or
+              failure under the evaluator. The later rows were also measured
+              on Rocky 8 (pam 1.3.1), with the same results. They cover
+              include, substack, jumps over modules and over a substack,
+              die, reset at the top level and inside a substack, done after
+              a failure, PAM_ABORT under required, ok and die, requisite
+              inside an include and a substack, a missing module with and
+              without "-", and malformed lines of another type. Services
+              Linux-PAM failed outright are refused: one with "@include",
+              one with an unknown type, and one that jumps past the end of
+              a substack.
+          inputs: {cases: "Recorded auth chains with include, substack, jump, reset, die and missing modules"}
+          expected_output: {result: "Match each measured outcome or reject an unsupported stack"}
+          references_constraints: [C-02]
+          priority: critical
+        - id: AC-04
+          description: |
+              Each verdict row is decided by its own fixture with its reason.
+              A reader failure and a canceled context return an error. Bad
+              parameters return an error, and a missing file is a FAIL.
+          inputs: {cases: "Missing file, unreadable file, malformed stack, unreachable gate, repeated deny arguments and missing failure anchor"}
+          expected_output: {result: "FAIL missing or ambiguous placement, report read errors and PASS the ordered control"}
+          references_constraints: [C-01, C-02]
+          priority: critical
+        - id: AC-05
+          description: |
+              A bypass of pam_rootok on success exempts su's sufficient
+              pam_rootok. The same module with the wrong outcome does not.
+              A bypass jump that lands before the target does not hide a
+              later sufficient pam_unix. An inverted pam_localuser jump on
+              success is not covered by a fail bypass.
+          inputs: {cases: "Every completed return code, a token-change jump, pam_rootok and pam_localuser with explicit bypass outcomes"}
+          expected_output: {result: "Match exactly one named outcome per code. FAIL a token-change jump with a fail bypass and PASS it with a success bypass."}
+          references_constraints: [C-03]
+          priority: critical
+        - id: AC-06
+          description: |
+              Calibration against host files:
+                - authselect sssd with faillock and pwhistory passes every
+                  entry.
+                - The stock Rocky 8 and 9 files fail faillock, pwhistory and
+                  wheel as absent, and pass pwquality and pam_unix.
+                - Kensa 0.13's appended preauth and pwhistory lines fail as
+                  bypassed at the sufficient pam_unix line.
+          inputs: {cases: "Stock EL8 and EL9 stacks, feature-enabled sssd and appended module lines"}
+          expected_output: {result: "PASS ordered gates and FAIL appended preauth and password history gates"}
+          references_constraints: [C-02]
+          priority: critical
+        - id: AC-07
+          description: |
+              Differential test: random auth stacks of pam_permit, pam_deny,
+              pam_debug returning success, auth_err, ignore, abort or
+              new_authtok_reqd, a missing module and a full module path,
+              with every control form, include and substack, from a
+              recorded seed. Replay all four recorded pamtester runs offline.
+          inputs: {cases: "Recorded pamtester outcomes for 6500 generated stacks across four seeds"}
+          expected_output: {result: "Match all 6500 decisions"}
+          references_constraints: [C-02]
+          priority: critical
+        - id: AC-08
+          description: |
+              The password history evaluator checks the actual PAM files.
+              It accepts the expected local-user bypass and rejects a
+              password history line placed after pam_unix.
+          inputs: {cases: "Password history with a valid local-user exception, a missing module or an appended history line"}
+          expected_output: {result: "PASS ordered history and FAIL history after sufficient pam_unix"}
+          references_constraints: [C-02, C-03]
+          priority: critical
+        - id: AC-09
+          description: |
+              For random stacks of up to five modules, every assignment of
+              six return codes is run concretely. The path search must also
+              find every gate violation, before violation and granting path
+              that this brute force finds. The test fails if the stacks do
+              not exercise all three.
+          inputs: {cases: "Seed 7, 400 generated stacks, concrete paths up to five modules"}
+          expected_output: {result: "Detect every concrete gate and ordering violation and every granting path"}
+          references_constraints: [C-02]
+          priority: high
+
+    depends_on:
+        - spec_id: check-param-contract
+          relationship: requires
+    tags: [check, pam, auth, tier-1]
