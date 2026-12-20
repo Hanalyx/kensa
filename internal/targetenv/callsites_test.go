@@ -40,7 +40,7 @@ var processStarts = map[string]string{
 	"internal/transport/ssh/ssh.go:Connect":                conn,
 	"internal/transport/ssh/ssh.go:checkOwnMaster":         conn,
 	"internal/transport/ssh/ssh.go:exitMaster":             conn,
-	"internal/transport/ssh/ssh.go:Run":                    wraps,
+	"internal/transport/ssh/ssh.go:run":                    wraps,
 	"internal/transport/ssh/ssh.go:Put":                    conn,
 	"internal/transport/ssh/ssh.go:Get":                    conn,
 	"internal/transport/sshtest/sshtest.go:StartMaster":    local,

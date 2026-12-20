@@ -46,7 +46,7 @@ var Contracts = map[string]Contract{
 	"crypto_policy_set":         {Required: []string{"policy"}},
 	"crypto_policy_subpolicy":   {Required: []string{"subpolicy"}, Optional: []string{"unless"}},
 	"dconf_set":                 {Required: []string{"schema", "key", "value", "file"}, Optional: []string{"lock", "db", "value_type"}},
-	"file_absent":               {Required: []string{"path"}},
+	"file_absent":               {Required: []string{"path"}, Optional: []string{"expected_content"}},
 	"file_content":              {Required: []string{"path", "content"}, Optional: []string{"owner", "group", "mode"}},
 	"file_permissions": {
 		OneOf:    [][]string{{"path", "find_paths"}},

@@ -99,12 +99,9 @@ kensa_h=$(sha256sum -- "$kensa_f") || kensa_refuse "cannot hash $kensa_f"
 printf 'kensa-digest %s\n' "${kensa_h%% *}"
 `
 
-// stageScript makes the private stage directory and gives it to the SSH
-// login user (C-05 step 1). Under sudo that user is SUDO_UID. Output:
-// "kensa-stage <dir>".
-const stageScript = hostHeader + hostLib + `kensa_u=${SUDO_UID:-$(id -u)}
-kensa_s=$(mktemp -d "$kensa_stage_parent/kensa-stage.XXXXXX") || kensa_refuse "cannot make a stage directory in $kensa_stage_parent"
-if ! chown -- "$kensa_u" "$kensa_s"; then rmdir -- "$kensa_s"; kensa_refuse "cannot give $kensa_s to uid $kensa_u"; fi
+// stageScript runs as the SSH login user that uploads the agent. mktemp
+// creates the directory private to that user without a change of owner.
+const stageScript = hostHeader + hostLib + `kensa_s=$(mktemp -d "$kensa_stage_parent/kensa-stage.XXXXXX") || kensa_refuse "cannot make a stage directory in $kensa_stage_parent"
 printf 'kensa-stage %s\n' "$kensa_s"
 `
 

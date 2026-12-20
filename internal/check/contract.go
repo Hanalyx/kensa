@@ -41,7 +41,7 @@ type CheckContract struct {
 }
 
 // CheckContracts maps each check method (api.Check.Method) to its parameter
-// contract. 24 functional methods; file_permission is an alias of
+// contract. 25 functional methods; file_permission is an alias of
 // file_permissions sharing one contract.
 var CheckContracts = map[string]CheckContract{
 	"config_value":          {Required: []string{"path", "key", "expected"}, Optional: []string{"delimiter", "scan_pattern", "comparator", "dropin_dir", "read_order", "match", "key_case", "section", "inline_comment", "delimiter_alternative", "dropin_suffix", "canonical_delimiter", "base_nonregular", "line_rules", "reader", "value_case", "value_min"}},
@@ -63,6 +63,7 @@ var CheckContracts = map[string]CheckContract{
 	"service_state":         {Required: []string{"name"}, Optional: []string{"enabled", "active"}},
 	"audit_rule_exists":     {Required: []string{"rule"}, Optional: []string{"key_required"}},
 	"sshd_effective_config": {Required: []string{"key", "expected"}},
+	"sudo_defaults":         {Required: []string{"option"}, Optional: []string{"max", "require_explicit"}},
 	"mount_option":          {Required: []string{"mount_point", "options"}},
 	"kernel_module_state":   {Required: []string{"name"}, Optional: []string{"state"}},
 	"grub_parameter":        {Required: []string{"key", "expected"}},

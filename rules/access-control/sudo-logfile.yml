@@ -35,13 +35,29 @@ platforms:
 implementations:
   - default: true
     check:
-      method: command
-      run: "grep -rPh '^\\s*Defaults\\s+logfile=' /etc/sudoers /etc/sudoers.d/ 2>/dev/null"
-      expected_exit: 0
+      checks:
+        - method: sudo_defaults
+          option: logfile
+        - method: command
+          run: |
+            f=/etc/sudoers.d/00-kensa-logfile
+            if [ -e "$f" ] || [ -L "$f" ]; then
+              m=$(stat -c %a "$f" 2>/dev/null)
+              if [ "$m" != 440 ]; then
+                echo "FAIL: $f, written by an earlier Kensa, has mode ${m:-unknown}; visudo -c rejects it"
+                exit 1
+              fi
+            fi
+            exit 0
+          expected_exit: 0
     remediation:
-      mechanism: config_set_dropin
-      dir: "/etc/sudoers.d"
-      file: "00-kensa-logfile"
-      key: "Defaults"
-      value: "logfile=\"/var/log/sudo.log\""
-      separator: " "
+      steps:
+        - mechanism: file_absent
+          path: "/etc/sudoers.d/00-kensa-logfile"
+          expected_content: "# Managed by Kensa.\nDefaults logfile=\"/var/log/sudo.log\"\n"
+        - mechanism: file_content
+          path: "/etc/sudoers.d/zz-kensa-logfile"
+          content: "Defaults logfile=\"/var/log/sudo.log\"\n"
+          owner: "root"
+          group: "root"
+          mode: "0440"
