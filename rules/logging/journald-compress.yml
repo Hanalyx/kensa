@@ -25,10 +25,16 @@ platforms:
 implementations:
   - default: true
     check:
+      # systemd reads the main file and the journald.conf.d drop-ins in /etc,
+      # /run, /usr/local/lib and /usr/lib; the last assignment in [Journal] wins.
       method: config_value
       path: "/etc/systemd/journald.conf"
+      reader: "systemd"
       key: "Compress"
       expected: "yes"
+      section: "Journal"
+      match: "last"
+      delimiter_alternative: "none"
     remediation:
       mechanism: config_set
       path: "/etc/systemd/journald.conf"

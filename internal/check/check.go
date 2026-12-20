@@ -39,6 +39,14 @@ func compareValue(got, expected, comparator string, eqInsensitive bool) bool {
 			return !strings.EqualFold(got, expected)
 		}
 		return got != expected
+	case "in":
+		// expected lists the accepted values, separated by "|".
+		for _, m := range strings.Split(expected, "|") {
+			if got == m || (eqInsensitive && strings.EqualFold(got, m)) {
+				return true
+			}
+		}
+		return false
 	case "<", "<=", ">", ">=":
 		g, gerr := strconv.ParseInt(strings.TrimSpace(got), 10, 64)
 		e, eerr := strconv.ParseInt(strings.TrimSpace(expected), 10, 64)

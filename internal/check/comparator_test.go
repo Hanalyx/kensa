@@ -5,6 +5,7 @@ import "testing"
 // @spec comparator-engine
 // @ac AC-01
 // @ac AC-02
+// @ac AC-04
 func TestCompareValue(t *testing.T) {
 	t.Run("comparator-engine/AC-01", func(t *testing.T) {})
 	t.Run("comparator-engine/AC-02", func(t *testing.T) {})
@@ -33,6 +34,26 @@ func TestCompareValue(t *testing.T) {
 		// unknown comparator -> false (defensive; validator rejects at load)
 		{"5", "5", "~=", true, false},
 	}
+	in := []struct {
+		got, exp    string
+		insensitive bool
+		want        bool
+	}{
+		{"single", "single|halt", true, true},
+		{"HALT", "single|halt", true, true},
+		{"HALT", "single|halt", false, false},
+		{"halt", "single|halt", false, true},
+		{"haltx", "single|halt", true, false},
+		{"single|halt", "single|halt", true, false},
+		{"", "single|halt", true, false},
+	}
+	t.Run("comparator-engine/AC-04", func(t *testing.T) {
+		for _, c := range in {
+			if got := compareValue(c.got, c.exp, "in", c.insensitive); got != c.want {
+				t.Errorf("compareValue(%q,%q,in,insensitive=%v)=%v want %v", c.got, c.exp, c.insensitive, got, c.want)
+			}
+		}
+	})
 	for _, c := range cases {
 		if got := compareValue(c.got, c.exp, c.cmp, c.insensitive); got != c.want {
 			t.Errorf("compareValue(%q,%q,%q,insensitive=%v)=%v want %v", c.got, c.exp, c.cmp, c.insensitive, got, c.want)

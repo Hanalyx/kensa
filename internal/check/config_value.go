@@ -46,7 +46,32 @@ var configValueEnums = map[string][]string{
 	//   ini: libdnf takes an indented line as a continuation of the line
 	//     before it, or refuses the file.
 	"line_rules": {"auditd", "ini"},
+	// reader systemd reproduces how a systemd daemon finds and reads its
+	// configuration: the main file, the drop-in directories, masking by
+	// file name, exact section headers and line continuation.
+	"reader": {"systemd"},
+	// value_case sensitive compares the value in exact case, for a program
+	// that ignores a value in another case (systemd's Storage=PERSISTENT).
+	"value_case": {"insensitive", "sensitive"},
 }
+
+// systemdRoots are the directories a systemd daemon searches, highest
+// priority first, for its main file NAME and its NAME.d drop-ins. A test
+// points them at a temporary tree.
+var systemdRoots = []string{"/etc/systemd", "/run/systemd", "/usr/local/lib/systemd", "/usr/lib/systemd"}
+
+// systemdVersionCommand prints the systemd version as its first line does
+// ("systemd 257 (257-33.el10)"). A test replaces it.
+var systemdVersionCommand = "systemctl --version"
+
+// systemd 255 and older read only the main file in the first root; systemd
+// 257 and newer read the first main file that exists in any root (measured
+// on systemd 239, 249, 252, 255, 257 and 259). Between them the reading is
+// not known.
+const (
+	systemdLastEtcOnly  = 255
+	systemdFirstAnyRoot = 257
+)
 
 // auditdMaxLine is the shortest line, in bytes without its newline, that
 // audit 3's get_line skips as too long (measured on audit 3.1.2 and 3.1.5).
@@ -72,6 +97,8 @@ type configValueSpec struct {
 	inlineComment       string
 	comparator          string
 	lineRules           string
+	systemd             bool
+	valueSensitive      bool
 }
 
 // ConfigValueParamProblems reports every invalid precedence parameter or
@@ -157,10 +184,52 @@ func ConfigValueParamProblems(params api.Params) []string {
 			problems = append(problems, "line_rules ini requires section")
 		}
 	}
+	if r, _ := params["reader"].(string); r == "systemd" {
+		problems = append(problems, systemdReaderProblems(params)...)
+	}
+	if c, _ := params["comparator"].(string); c == "in" {
+		if e, _ := params["expected"].(string); e == "" || strings.Contains("|"+e+"|", "||") {
+			problems = append(problems, "comparator in needs expected values separated by \"|\", none of them empty")
+		}
+	}
 	if _, ok := params["delimiter_alternative"]; ok {
 		if d, _ := params["delimiter"].(string); d == " " {
 			problems = append(problems, "delimiter_alternative is not allowed with delimiter \" \"")
 		}
+	}
+	return problems
+}
+
+// systemdReaderProblems reports what reader systemd can't be combined with.
+// The reader finds the files itself, so path must name the main file in the
+// first systemd root and no other file parameter may be given.
+func systemdReaderProblems(params api.Params) []string {
+	var problems []string
+	if p, _ := params["path"].(string); !strings.Contains(p, "{{") {
+		name := strings.TrimPrefix(p, systemdRoots[0]+"/")
+		if name == p || name == "" || strings.Contains(name, "/") {
+			problems = append(problems, fmt.Sprintf("reader systemd needs path %s/NAME, got %q", systemdRoots[0], p))
+		}
+	}
+	for _, name := range []string{"dropin_dir", "scan_pattern", "read_order", "dropin_suffix", "base_nonregular", "line_rules", "canonical_delimiter", "inline_comment"} {
+		if _, ok := params[name]; ok {
+			problems = append(problems, fmt.Sprintf("reader systemd can't be used with %s", name))
+		}
+	}
+	if _, ok := params["section"]; !ok {
+		problems = append(problems, "reader systemd requires section")
+	}
+	if m, _ := params["match"].(string); m != "last" {
+		problems = append(problems, "reader systemd requires match last")
+	}
+	if d, _ := params["delimiter_alternative"].(string); d != "none" {
+		problems = append(problems, "reader systemd requires delimiter_alternative none")
+	}
+	if d, ok := params["delimiter"].(string); ok && d != "=" {
+		problems = append(problems, "reader systemd requires delimiter \"=\"")
+	}
+	if k, _ := params["key_case"].(string); k == "insensitive" {
+		problems = append(problems, "reader systemd requires key_case sensitive: systemd ignores a key in another case")
 	}
 	return problems
 }
@@ -225,7 +294,12 @@ func parseConfigValueSpec(params api.Params) (*configValueSpec, error) {
 		inlineComment:  optionalStringParam(params, "inline_comment", ""),
 		comparator:     optionalStringParam(params, "comparator", "=="),
 		lineRules:      optionalStringParam(params, "line_rules", ""),
+		systemd:        optionalStringParam(params, "reader", "") == "systemd",
+		valueSensitive: optionalStringParam(params, "value_case", "insensitive") == "sensitive",
 	}
+	// An empty expected value means a bare key, except with "!=", where it
+	// means any value that is not empty.
+	s.bare = s.bare && s.comparator != "!="
 	// A delimiter of " " means the file is WHITESPACE-delimited ("KEY value"
 	// or "KEY\tvalue", e.g. /etc/login.defs).
 	s.whitespaceDelim = s.delimiter == " "
@@ -263,6 +337,10 @@ func (s *configValueSpec) keyPattern() string {
 		// Every indented line, so a continuation is seen.
 		pat += `|^[[:blank:]]+[^[:space:]]`
 	}
+	if s.systemd {
+		// Every line ending in a backslash, which systemd joins to the next.
+		pat += `|\\[[:blank:]]*$`
+	}
 	if s.matchAll {
 		// Every line of one word, which libeconf appends to the line before.
 		pat = "(" + pat + `)|^[[:blank:]]*[^[:space:]#][^[:space:]]*[[:blank:]]*$`
@@ -283,6 +361,7 @@ func (s *configValueSpec) keyPattern() string {
 //	!E path  failed: wrong type (a FIFO, socket or device drop-in too), or grep could not read it;
 //	         with dropin_suffix ".defs", also a dangling link (libeconf then reads no file)
 //	!U n     line_rules auditd: line n of the file just read is its last and has no newline
+//	!V v     reader systemd: the systemd version (empty if systemctl gave none)
 //	!C       a source name holds a control character; nothing was read
 //	!Z       end of output
 //
@@ -397,6 +476,40 @@ elif [ -e "$1" ] || [ -L "$1" ]; then printf '!E %s\n' "$1"
 else kv_absent "$1"; fi
 }
 `
+	// kvFuncSystemd reads a systemd daemon's files: the main file NAME in every
+	// root, then the NAME.d drop-ins. A drop-in name ending in ".conf" is read
+	// from the highest-priority root that holds it, and the same name in a
+	// lower root is skipped. A hidden name is skipped, as systemd skips it. A
+	// link to /dev/null, a directory or a dangling link holds the name and
+	// contributes nothing, as systemd masks with them. The roots follow the
+	// name as arguments.
+	kvFuncSystemd = `kv_sd() {
+kv_name=$1; shift
+for kv_r in "$@"; do kv_file "$kv_r/$kv_name"; done
+kv_v=$(kv_sdver 2>/dev/null) || kv_v=
+kv_v=${kv_v#systemd }; kv_v=${kv_v%%[!0-9]*}
+printf '!V %s\n' "$kv_v"
+kv_seen=/
+for kv_r in "$@"; do
+kv_dd=$kv_r/$kv_name.d
+if [ -d "$kv_dd" ]; then
+if [ -r "$kv_dd" ] && [ -x "$kv_dd" ]; then
+printf '!O %s\n' "$kv_dd"
+for kv_f in "$kv_dd"/*.conf; do
+if [ ! -e "$kv_f" ] && [ ! -L "$kv_f" ]; then continue; fi
+kv_safe "$kv_f" || continue
+kv_n=${kv_f##*/}
+case $kv_seen in */"$kv_n"/*) continue ;; esac
+kv_seen=$kv_seen$kv_n/
+if [ -L "$kv_f" ] && [ "$(readlink "$kv_f")" = /dev/null ]; then printf '!S %s\n' "$kv_f"; continue; fi
+kv_entry "$kv_f"
+done
+else printf '!D %s\n' "$kv_dd"; fi
+elif [ -e "$kv_dd" ] || [ -L "$kv_dd" ]; then printf '!E %s\n' "$kv_dd"
+else kv_absent "$kv_dd"; fi
+done
+}
+`
 	kvFuncScan = `kv_scan() {
 kv_safe "$1" || return 0
 if [ -d "$1" ]; then
@@ -445,6 +558,8 @@ func (s *configValueSpec) readerCommand() string {
 		file = kvFuncFileSkip
 	}
 	switch {
+	case s.systemd:
+		b.WriteString(file + entry + "kv_sdver() { " + systemdVersionCommand + "; }\n" + kvFuncSystemd)
 	case s.scanPattern != "":
 		b.WriteString(entry + kvFuncScan)
 	case s.dropinDir != "":
@@ -453,6 +568,12 @@ func (s *configValueSpec) readerCommand() string {
 		b.WriteString(file)
 	}
 	switch {
+	case s.systemd:
+		b.WriteString("kv_sd " + shellQuote(strings.TrimPrefix(s.path, systemdRoots[0]+"/")))
+		for _, r := range systemdRoots {
+			b.WriteString(" " + shellQuote(r))
+		}
+		b.WriteString("\n")
 	case s.scanPattern != "":
 		fmt.Fprintf(&b, "kv_scan %s %s\n", shellQuote(s.path), shellQuote(s.scanPattern))
 	case s.dropinDir != "" && s.dropinsFirst:
@@ -490,6 +611,8 @@ func (s *configValueSpec) parseReaderOutput(res *api.CommandResult) ([]configVal
 		dropins []configValueSource
 		cur     *configValueSource
 		ended   bool
+		version string
+		sawVer  bool
 	)
 	for _, ln := range strings.Split(strings.TrimSuffix(res.Stdout, "\n"), "\n") {
 		if ended {
@@ -501,6 +624,10 @@ func (s *configValueSpec) parseReaderOutput(res *api.CommandResult) ([]configVal
 		}
 		if ln == "!C" {
 			return nil, fmt.Errorf("check config_value: read failed: a source name holds a control character")
+		}
+		if s.systemd && len(ln) >= 3 && ln[:3] == "!V " {
+			version, sawVer, cur = ln[3:], true, nil
+			continue
 		}
 		if len(ln) >= 3 && ln[0] == '!' && ln[1] == 'U' && ln[2] == ' ' && s.lineRules == "auditd" {
 			n, err := strconv.Atoi(ln[3:])
@@ -541,12 +668,48 @@ func (s *configValueSpec) parseReaderOutput(res *api.CommandResult) ([]configVal
 	if !ended {
 		return nil, fmt.Errorf("check config_value: read failed: the reader output ended early")
 	}
+	if s.systemd {
+		if !sawVer {
+			return nil, fmt.Errorf("check config_value: read failed: the reader gave no systemd version line")
+		}
+		main, err := s.systemdMain(base, version)
+		if err != nil {
+			return nil, err
+		}
+		// systemd reads drop-ins in byte order of their file names, across
+		// every root.
+		sort.SliceStable(dropins, func(i, j int) bool { return baseName(dropins[i].path) < baseName(dropins[j].path) })
+		return append(main, dropins...), nil
+	}
 	// Drop-ins are read in byte order of their names, as strcmp sorts them.
 	sort.SliceStable(dropins, func(i, j int) bool { return dropins[i].path < dropins[j].path })
 	if s.dropinsFirst {
 		return append(dropins, base...), nil
 	}
 	return append(base, dropins...), nil
+}
+
+func baseName(p string) string { return p[strings.LastIndexByte(p, '/')+1:] }
+
+// systemdMain picks the main file systemd reads from the main files that
+// exist, which the reader returned in root order. The file in the first root
+// is read by every version. Without it, systemd 255 and older read no main
+// file and systemd 257 and newer read the first one found; for another
+// version, or no version, the check can't tell, which is ERROR.
+func (s *configValueSpec) systemdMain(base []configValueSource, version string) ([]configValueSource, error) {
+	if len(base) == 0 || base[0].path == s.path {
+		return base[:min(len(base), 1)], nil
+	}
+	v, err := strconv.Atoi(version)
+	switch {
+	case err != nil:
+		return nil, fmt.Errorf("check config_value: %s is absent and %s exists, and the systemd version (%q) that decides whether it is read is not known", s.path, base[0].path, version)
+	case v <= systemdLastEtcOnly:
+		return nil, nil
+	case v >= systemdFirstAnyRoot:
+		return base[:1], nil
+	}
+	return nil, fmt.Errorf("check config_value: %s is absent and %s exists, and whether systemd %d reads it has not been measured", s.path, base[0].path, v)
 }
 
 var sectionHeaderRe = regexp.MustCompile(`^\s*\[([^\]]*)\]`)
@@ -566,6 +729,19 @@ func (s *configValueSpec) sourceCandidates(src configValueSource) []string {
 	var out []string
 	current := ""
 	for _, ln := range src.lines {
+		if s.systemd {
+			// systemd takes a header only as "[NAME]" after stripping the
+			// line, and compares NAME exactly.
+			if t := strings.Trim(ln, " \t\r"); strings.HasPrefix(t, "[") {
+				current = strings.TrimSuffix(t[1:], "]")
+				continue
+			}
+			if current != s.section {
+				continue
+			}
+			out = append(out, ln)
+			continue
+		}
 		if s.section != "" {
 			if m := sectionHeaderRe.FindStringSubmatch(ln); m != nil {
 				current = strings.TrimSpace(m[1])
@@ -592,6 +768,9 @@ func (s *configValueSpec) sourceCandidates(src configValueSource) []string {
 // sets the option's default, or, after a blank line or a section header,
 // refuses the whole file (measured on dnf 4.7, 4.14 and 4.20).
 func (s *configValueSpec) applyLineRules(sources []configValueSource) ([]configValueSource, string, error) {
+	if s.systemd {
+		return sources, "", systemdLineProblem(sources)
+	}
 	switch s.lineRules {
 	case "auditd":
 		out := make([]configValueSource, len(sources))
@@ -626,6 +805,25 @@ func (s *configValueSpec) applyLineRules(sources []configValueSource) ([]configV
 		}
 	}
 	return sources, "", nil
+}
+
+// systemdLineProblem returns ERROR for a line systemd reads differently from
+// the check. systemd joins a line ending in a backslash to the next one, so a
+// later line may belong to another key, and systemd 239 joins a comment too;
+// and a header without its closing "]" is invalid.
+func systemdLineProblem(sources []configValueSource) error {
+	for _, src := range sources {
+		for j, ln := range src.lines {
+			t := strings.Trim(ln, " \t\r")
+			if strings.HasSuffix(t, "\\") {
+				return fmt.Errorf("check config_value: %s line %d ends in a backslash: systemd joins it to the next line", src.path, src.nums[j])
+			}
+			if strings.HasPrefix(t, "[") && !strings.HasSuffix(t, "]") {
+				return fmt.Errorf("check config_value: %s line %d is a section header without a closing \"]\"", src.path, src.nums[j])
+			}
+		}
+	}
+	return nil
 }
 
 // value extracts the value from the selected key line.
@@ -667,7 +865,15 @@ func (s *configValueSpec) value(line string) (string, bool) {
 		default:
 			return "", false
 		}
-		return strings.TrimSpace(t), true
+		got := strings.TrimSpace(t)
+		if s.lineRules == "auditd" {
+			// auditd takes "exec PATH" as the action exec with PATH as its
+			// option (measured on audit 3.1.2, 3.1.5 and 4.2.1).
+			if f := strings.Fields(got); len(f) == 2 && strings.EqualFold(f[0], "exec") {
+				got = f[0]
+			}
+		}
+		return got, true
 	}
 	// The original split: on the delimiter, or on a colon.
 	sep := s.delimiter
@@ -683,6 +889,8 @@ func (s *configValueSpec) value(line string) (string, bool) {
 
 func (s *configValueSpec) where() string {
 	switch {
+	case s.systemd:
+		return fmt.Sprintf("%s or the systemd main file and drop-ins it stands for", s.path)
 	case s.dropinDir != "":
 		return fmt.Sprintf("%s or %s/*%s", s.path, s.dropinDir, s.dropinSuffix)
 	case s.scanPattern != "":
@@ -736,7 +944,7 @@ func checkConfigValue(ctx context.Context, transport api.Transport, params api.P
 	if !ok {
 		return false, fmt.Sprintf("config_value: could not parse value from line %q", line), nil
 	}
-	if !compareValue(got, s.expected, s.comparator, true) {
+	if !compareValue(got, s.expected, s.comparator, !s.valueSensitive) {
 		return false, fmt.Sprintf("config_value: key %q: got %q, expected %s %q", s.key, got, s.comparator, s.expected), nil
 	}
 	return true, fmt.Sprintf("config_value: key %q = %q (%s %q)", s.key, got, s.comparator, s.expected), nil
@@ -787,7 +995,7 @@ func (s *configValueSpec) judgeAll(sources []configValueSource) (bool, string, e
 			if !ok {
 				return false, fmt.Sprintf("config_value: could not parse value from line %q in %s", line, src.path), nil
 			}
-			if !compareValue(got, s.expected, s.comparator, true) {
+			if !compareValue(got, s.expected, s.comparator, !s.valueSensitive) {
 				return false, fmt.Sprintf("config_value: key %q: %s holds %q, expected %s %q on every line", s.key, src.path, got, s.comparator, s.expected), nil
 			}
 		}
@@ -810,7 +1018,7 @@ func (s *configValueSpec) judgeAll(sources []configValueSource) (bool, string, e
 				last = m[1]
 			}
 		}
-		if last != "" && !compareValue(last, s.expected, s.comparator, true) {
+		if last != "" && !compareValue(last, s.expected, s.comparator, !s.valueSensitive) {
 			return false, fmt.Sprintf("config_value: key %q: the last line in %s that shadow reads has the value %q, which shadow can't use or which does not meet %s %q", s.key, src.path, last, s.comparator, s.expected), nil
 		}
 	}
@@ -821,7 +1029,7 @@ func (s *configValueSpec) judgeAll(sources []configValueSource) (bool, string, e
 		}
 		for _, line := range s.sourceCandidates(src) {
 			m := canon.FindStringSubmatch(line)
-			if m != nil && compareValue(m[1], s.expected, s.comparator, true) {
+			if m != nil && compareValue(m[1], s.expected, s.comparator, !s.valueSensitive) {
 				return true, fmt.Sprintf("config_value: key %q: all %d lines meet %s %q, and %s holds a canonical line", s.key, n, s.comparator, s.expected, src.path), nil
 			}
 		}

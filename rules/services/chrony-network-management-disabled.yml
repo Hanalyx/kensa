@@ -28,10 +28,29 @@ platforms:
 implementations:
   - default: true
     check:
-      method: command
-      run: >
-        grep -qE '^\s*cmdport\s+0\s*$' /etc/chrony.conf 2>/dev/null
-      expected_exit: 0
+      # chronyd matches directives in any case and the last cmdport line wins.
+      # include and confdir read other files at their own position, which
+      # config_value can't follow, so the rule fails when either is present.
+      checks:
+        - method: config_value
+          path: "/etc/chrony.conf"
+          key: "cmdport"
+          expected: "0"
+          delimiter: " "
+          match: "last"
+          key_case: "insensitive"
+        - method: command
+          run: |
+            # Fails only on an include or confdir line. The config_value
+            # check above reports a file it can't read as ERROR; failing
+            # here too would turn that ERROR into FAIL.
+            f=/etc/chrony.conf
+            if grep -Eiq '^[[:space:]]*(include|confdir)([[:space:]]|$)' "$f"; then
+              echo "FAIL: $f has an include or confdir directive; cmdport may be set in another file"
+              exit 1
+            fi
+            exit 0
+          expected_exit: 0
     remediation:
       mechanism: config_set
       path: "/etc/chrony.conf"

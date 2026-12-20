@@ -26,9 +26,17 @@ platforms:
 implementations:
   - default: true
     check:
-      method: command
-      run: "grep -E '^URL=' /etc/systemd/journal-upload.conf 2>/dev/null | grep -v '^#'"
-      expected_exit: 0
+      # Passes on a URL= in [Upload] that is not empty, read as systemd reads
+      # journal-upload.conf and its drop-ins.
+      method: config_value
+      path: "/etc/systemd/journal-upload.conf"
+      reader: "systemd"
+      key: "URL"
+      expected: ""
+      comparator: "!="
+      section: "Upload"
+      match: "last"
+      delimiter_alternative: "none"
     remediation:
       mechanism: manual
       note: >
