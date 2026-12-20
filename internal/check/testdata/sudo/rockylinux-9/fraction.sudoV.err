@@ -1,0 +1,1 @@
+/etc/sudoers.d/zz-frac:1:50: values for "logfile" must start with a '/'

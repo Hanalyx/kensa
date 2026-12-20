@@ -41,7 +41,7 @@ spec:
             validator, ratcheting the 23 known violators.
         scope:
             includes:
-                - internal/check.CheckContracts (24 methods + file_permission alias)
+                - internal/check.CheckContracts (25 methods + file_permission alias)
                 - "internal/check.ValidateCheckParams — closed-world; required + OneOf + reject unknown"
                 - internal/rule constraint (10) validateCheckParams + nested-check recursion
                 - knownNonConformingCheckRules ratchet allowlist (23 ids)

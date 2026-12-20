@@ -19,6 +19,7 @@ func TestCheckContractsCoverDispatch(t *testing.T) {
 		"file_permissions", "file_permission", "service_enabled", "service_active",
 		"service_state", "audit_rule_exists", "sshd_effective_config", "mount_option",
 		"kernel_module_state", "grub_parameter", "selinux_state", "systemd_target", "command",
+		"sudo_defaults",
 	}
 	for _, m := range dispatch {
 		if !KnownCheckMethod(m) {

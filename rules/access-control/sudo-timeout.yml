@@ -37,11 +37,13 @@ platforms:
 implementations:
   - default: true
     check:
-      method: command
-      run: "grep -rPh '^\\s*Defaults\\s+.*timestamp_timeout=' /etc/sudoers /etc/sudoers.d/ 2>/dev/null | grep -E 'timestamp_timeout=([0-5]|0)([^0-9]|$)'"
-      expected_exit: 0
+      method: sudo_defaults
+      option: timestamp_timeout
+      max: 5
     remediation:
       mechanism: file_content
-      path: "/etc/sudoers.d/00-kensa-timeout"
+      path: "/etc/sudoers.d/zz-kensa-timeout"
       content: "Defaults timestamp_timeout=5\n"
+      owner: "root"
+      group: "root"
       mode: "0440"
