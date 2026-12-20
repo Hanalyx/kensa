@@ -47,9 +47,38 @@ implementations:
   - default: true
     check:
       method: command
-      run: "stat -c '%a' /sbin/auditctl /sbin/aureport /sbin/ausearch /sbin/autrace /sbin/auditd /sbin/rsyslogd /sbin/augenrules 2>/dev/null | awk '{if ($1+0 > 755) exit 1}'"
+      run: |
+        export LC_ALL=C
+        failed=0
+        for tool in /sbin/auditctl /sbin/aureport /sbin/ausearch /sbin/autrace /sbin/auditd /sbin/rsyslogd /sbin/augenrules; do
+          info=$(stat -L -c '%a %F' -- "$tool") || {
+            [ "$?" -eq 1 ] || exit 2
+            # A failed lookup alone cannot distinguish absence from denial.
+            parent=${tool%/*}
+            [ -r "$parent" ] && [ -x "$parent" ] || exit 2
+            # All seven names are nonhidden. A listed entry whose stat
+            # failed is unreadable, including a link with a missing target.
+            set +f
+            for entry in "$parent"/*; do
+              [ "$entry" != "$tool" ] || exit 2
+            done
+            failed=1
+            continue
+          }
+          mode=${info%% *}
+          case "$mode" in
+            ''|*[!0-7]*|?????*) exit 2 ;;
+          esac
+          case "${info#* }" in
+            'regular file'|'regular empty file') ;;
+            directory|fifo|socket|'block special file'|'character special file') failed=1; continue ;;
+            *) exit 2 ;;
+          esac
+          [ "$((0$mode & 07022))" -eq 0 ] || failed=1
+        done
+        exit "$failed"
       expected_exit: 0
-      expected_stdout: ""
+      error_exit: 2
     remediation:
       mechanism: command_exec
       run: "chmod 755 /sbin/auditctl /sbin/aureport /sbin/ausearch /sbin/autrace /sbin/auditd /sbin/rsyslogd /sbin/augenrules"

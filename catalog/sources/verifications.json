@@ -490,14 +490,6 @@
       "notes": "read-only check (--sudo), PASS (command dirs group root). Net-new (V-270826)."
     },
     {
-      "rule_id": "audit-tools-permissions",
-      "os": "ubuntu24",
-      "scope": "check",
-      "host": "container:ubuntu24.04+auditd",
-      "verified_at": "2026-06-25",
-      "notes": "checked standalone (depends_on auditd-enabled filtered as external) on a disposable Ubuntu 24.04 container with the auditd package installed (tool binaries present). PASS at 0755; NEGATIVE test confirms real evaluation: chmod 0777 /sbin/auditctl -> FAIL, restore 0755 -> PASS. Extend (V-270821)."
-    },
-    {
       "rule_id": "audit-tools-owner",
       "os": "ubuntu24",
       "scope": "check",
@@ -1939,14 +1931,6 @@
     },
     {
       "rule_id": "audit-tools-owner",
-      "os": "rhel8",
-      "scope": "check",
-      "host": "fleet:192.168.1.202",
-      "verified_at": "2026-06-25",
-      "notes": "fleet backfill: read-only check (--sudo), definite verdict PASS on rhel8 (cites rhel8 benchmark)"
-    },
-    {
-      "rule_id": "audit-tools-permissions",
       "os": "rhel8",
       "scope": "check",
       "host": "fleet:192.168.1.202",
@@ -5370,14 +5354,6 @@
       "notes": "fleet backfill: read-only check (--sudo), definite verdict PASS on rhel9 (cites rhel9 benchmark)"
     },
     {
-      "rule_id": "audit-tools-permissions",
-      "os": "rhel9",
-      "scope": "check",
-      "host": "fleet:192.168.1.211",
-      "verified_at": "2026-06-25",
-      "notes": "fleet backfill: read-only check (--sudo), definite verdict PASS on rhel9 (cites rhel9 benchmark)"
-    },
-    {
       "rule_id": "audit-umount",
       "os": "rhel9",
       "scope": "check",
@@ -8530,14 +8506,6 @@
       "notes": "fleet backfill: read-only check (--sudo), definite verdict PASS on ubuntu22 (cites ubuntu22 benchmark)"
     },
     {
-      "rule_id": "audit-tools-permissions",
-      "os": "ubuntu22",
-      "scope": "check",
-      "host": "fleet:192.168.1.250",
-      "verified_at": "2026-06-25",
-      "notes": "fleet backfill: read-only check (--sudo), definite verdict PASS on ubuntu22 (cites ubuntu22 benchmark)"
-    },
-    {
       "rule_id": "audit-usergroup-group",
       "os": "ubuntu22",
       "scope": "check",
@@ -10267,14 +10235,6 @@
     },
     {
       "rule_id": "audit-tools-owner",
-      "os": "rhel10",
-      "scope": "check",
-      "host": "fleet:192.168.1.247",
-      "verified_at": "2026-06-28",
-      "notes": "fleet backfill: read-only check (--sudo) on RHEL 10.1, definite verdict PASS on rhel10 (cites rhel10 benchmark)"
-    },
-    {
-      "rule_id": "audit-tools-permissions",
       "os": "rhel10",
       "scope": "check",
       "host": "fleet:192.168.1.247",
