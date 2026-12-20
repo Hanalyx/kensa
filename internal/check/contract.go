@@ -41,7 +41,7 @@ type CheckContract struct {
 }
 
 // CheckContracts maps each check method (api.Check.Method) to its parameter
-// contract. 25 functional methods; file_permission is an alias of
+// contract. The file_permission method is an alias of
 // file_permissions sharing one contract.
 var CheckContracts = map[string]CheckContract{
 	"config_value":          {Required: []string{"path", "key", "expected"}, Optional: []string{"delimiter", "scan_pattern", "comparator", "dropin_dir", "read_order", "match", "key_case", "section", "inline_comment", "delimiter_alternative", "dropin_suffix", "canonical_delimiter", "base_nonregular", "line_rules", "reader", "value_case", "value_min"}},
@@ -69,8 +69,9 @@ var CheckContracts = map[string]CheckContract{
 	"grub_parameter":        {Required: []string{"key", "expected"}},
 	"selinux_state":         {Required: []string{"state"}},
 	"systemd_target":        {OneOf: [][]string{{"expected", "not_expected"}}},
-	"command":               {OneOf: [][]string{{"cmd", "run"}}, Optional: []string{"expected_output", "expected_stdout", "expected_exit", "not_assessable_exit"}},
+	"command":               {OneOf: [][]string{{"cmd", "run"}}, Optional: []string{"expected_output", "expected_stdout", "expected_exit", "not_assessable_exit", "error_exit"}},
 	"set_compare":           {Required: []string{"observed_command", "authorized"}, Optional: []string{"alias_separator"}},
+	"pam_stack":             {Required: []string{"service", "type", "module"}, Optional: []string{"match", "args", "allow_args", "control", "role", "failure_of", "bypass", "before"}},
 }
 
 // KnownCheckMethod reports whether method has a registered check contract.

@@ -3402,14 +3402,6 @@
       "notes": "fleet backfill: read-only check (--sudo), definite verdict PASS on rhel8 (cites rhel8 benchmark)"
     },
     {
-      "rule_id": "pam-faillock-enabled",
-      "os": "rhel8",
-      "scope": "check",
-      "host": "fleet:192.168.1.202",
-      "verified_at": "2026-06-25",
-      "notes": "fleet backfill: read-only check (--sudo), definite verdict PASS on rhel8 (cites rhel8 benchmark)"
-    },
-    {
       "rule_id": "pam-faillock-even-deny-root",
       "os": "rhel8",
       "scope": "check",
@@ -3426,23 +3418,7 @@
       "notes": "fleet backfill: read-only check (--sudo), definite verdict PASS on rhel8 (cites rhel8 benchmark)"
     },
     {
-      "rule_id": "pam-faillock-password-auth",
-      "os": "rhel8",
-      "scope": "check",
-      "host": "fleet:192.168.1.202",
-      "verified_at": "2026-06-25",
-      "notes": "fleet backfill: read-only check (--sudo), definite verdict PASS on rhel8 (cites rhel8 benchmark)"
-    },
-    {
       "rule_id": "pam-faillock-silent",
-      "os": "rhel8",
-      "scope": "check",
-      "host": "fleet:192.168.1.202",
-      "verified_at": "2026-06-25",
-      "notes": "fleet backfill: read-only check (--sudo), definite verdict PASS on rhel8 (cites rhel8 benchmark)"
-    },
-    {
-      "rule_id": "pam-faillock-system-auth",
       "os": "rhel8",
       "scope": "check",
       "host": "fleet:192.168.1.202",
@@ -3467,14 +3443,6 @@
     },
     {
       "rule_id": "pam-password-sha512",
-      "os": "rhel8",
-      "scope": "check",
-      "host": "fleet:192.168.1.202",
-      "verified_at": "2026-06-25",
-      "notes": "fleet backfill: read-only check (--sudo), definite verdict PASS on rhel8 (cites rhel8 benchmark)"
-    },
-    {
-      "rule_id": "pam-pwhistory-enabled",
       "os": "rhel8",
       "scope": "check",
       "host": "fleet:192.168.1.202",
@@ -3515,14 +3483,6 @@
     },
     {
       "rule_id": "pam-pwquality-difok",
-      "os": "rhel8",
-      "scope": "check",
-      "host": "fleet:192.168.1.202",
-      "verified_at": "2026-06-25",
-      "notes": "fleet backfill: read-only check (--sudo), definite verdict PASS on rhel8 (cites rhel8 benchmark)"
-    },
-    {
-      "rule_id": "pam-pwquality-enabled",
       "os": "rhel8",
       "scope": "check",
       "host": "fleet:192.168.1.202",
@@ -3578,23 +3538,7 @@
       "notes": "fleet backfill: read-only check (--sudo), definite verdict PASS on rhel8 (cites rhel8 benchmark)"
     },
     {
-      "rule_id": "pam-pwquality-password-auth",
-      "os": "rhel8",
-      "scope": "check",
-      "host": "fleet:192.168.1.202",
-      "verified_at": "2026-06-25",
-      "notes": "fleet backfill: read-only check (--sudo), definite verdict PASS on rhel8 (cites rhel8 benchmark)"
-    },
-    {
       "rule_id": "pam-pwquality-retry",
-      "os": "rhel8",
-      "scope": "check",
-      "host": "fleet:192.168.1.202",
-      "verified_at": "2026-06-25",
-      "notes": "fleet backfill: read-only check (--sudo), definite verdict PASS on rhel8 (cites rhel8 benchmark)"
-    },
-    {
-      "rule_id": "pam-pwquality-system-auth",
       "os": "rhel8",
       "scope": "check",
       "host": "fleet:192.168.1.202",
@@ -3608,22 +3552,6 @@
       "host": "fleet:192.168.1.202",
       "verified_at": "2026-06-25",
       "notes": "fleet backfill: read-only check (--sudo), definite verdict PASS on rhel8 (cites rhel8 benchmark)"
-    },
-    {
-      "rule_id": "pam-unix-enabled",
-      "os": "rhel8",
-      "scope": "check",
-      "host": "fleet:192.168.1.202",
-      "verified_at": "2026-06-25",
-      "notes": "fleet backfill: read-only check (--sudo), definite verdict PASS on rhel8 (cites rhel8 benchmark)"
-    },
-    {
-      "rule_id": "pam-wheel-su",
-      "os": "rhel8",
-      "scope": "check",
-      "host": "fleet:192.168.1.202",
-      "verified_at": "2026-06-25",
-      "notes": "fleet backfill: read-only check (--sudo), definite verdict FAIL on rhel8 (cites rhel8 benchmark)"
     },
     {
       "rule_id": "passwd-groups-exist",
@@ -6810,14 +6738,6 @@
       "notes": "fleet backfill: read-only check (--sudo), definite verdict PASS on rhel9 (cites rhel9 benchmark)"
     },
     {
-      "rule_id": "pam-faillock-enabled",
-      "os": "rhel9",
-      "scope": "check",
-      "host": "fleet:192.168.1.211",
-      "verified_at": "2026-06-25",
-      "notes": "fleet backfill: read-only check (--sudo), definite verdict PASS on rhel9 (cites rhel9 benchmark)"
-    },
-    {
       "rule_id": "pam-faillock-even-deny-root",
       "os": "rhel9",
       "scope": "check",
@@ -6827,22 +6747,6 @@
     },
     {
       "rule_id": "pam-faillock-fail-interval",
-      "os": "rhel9",
-      "scope": "check",
-      "host": "fleet:192.168.1.211",
-      "verified_at": "2026-06-25",
-      "notes": "fleet backfill: read-only check (--sudo), definite verdict PASS on rhel9 (cites rhel9 benchmark)"
-    },
-    {
-      "rule_id": "pam-faillock-password-auth",
-      "os": "rhel9",
-      "scope": "check",
-      "host": "fleet:192.168.1.211",
-      "verified_at": "2026-06-25",
-      "notes": "fleet backfill: read-only check (--sudo), definite verdict PASS on rhel9 (cites rhel9 benchmark)"
-    },
-    {
-      "rule_id": "pam-faillock-system-auth",
       "os": "rhel9",
       "scope": "check",
       "host": "fleet:192.168.1.211",
@@ -6867,14 +6771,6 @@
     },
     {
       "rule_id": "pam-password-sha512",
-      "os": "rhel9",
-      "scope": "check",
-      "host": "fleet:192.168.1.211",
-      "verified_at": "2026-06-25",
-      "notes": "fleet backfill: read-only check (--sudo), definite verdict PASS on rhel9 (cites rhel9 benchmark)"
-    },
-    {
-      "rule_id": "pam-pwhistory-enabled",
       "os": "rhel9",
       "scope": "check",
       "host": "fleet:192.168.1.211",
@@ -6930,14 +6826,6 @@
       "notes": "fleet backfill: read-only check (--sudo), definite verdict PASS on rhel9 (cites rhel9 benchmark)"
     },
     {
-      "rule_id": "pam-pwquality-enabled",
-      "os": "rhel9",
-      "scope": "check",
-      "host": "fleet:192.168.1.211",
-      "verified_at": "2026-06-25",
-      "notes": "fleet backfill: read-only check (--sudo), definite verdict PASS on rhel9 (cites rhel9 benchmark)"
-    },
-    {
       "rule_id": "pam-pwquality-lcredit",
       "os": "rhel9",
       "scope": "check",
@@ -6986,23 +6874,7 @@
       "notes": "fleet backfill: read-only check (--sudo), definite verdict PASS on rhel9 (cites rhel9 benchmark)"
     },
     {
-      "rule_id": "pam-pwquality-password-auth",
-      "os": "rhel9",
-      "scope": "check",
-      "host": "fleet:192.168.1.211",
-      "verified_at": "2026-06-25",
-      "notes": "fleet backfill: read-only check (--sudo), definite verdict PASS on rhel9 (cites rhel9 benchmark)"
-    },
-    {
       "rule_id": "pam-pwquality-retry",
-      "os": "rhel9",
-      "scope": "check",
-      "host": "fleet:192.168.1.211",
-      "verified_at": "2026-06-25",
-      "notes": "fleet backfill: read-only check (--sudo), definite verdict PASS on rhel9 (cites rhel9 benchmark)"
-    },
-    {
-      "rule_id": "pam-pwquality-system-auth",
       "os": "rhel9",
       "scope": "check",
       "host": "fleet:192.168.1.211",
@@ -7034,14 +6906,6 @@
       "notes": "fleet backfill: read-only check (--sudo), definite verdict PASS on rhel9 (cites rhel9 benchmark)"
     },
     {
-      "rule_id": "pam-unix-enabled",
-      "os": "rhel9",
-      "scope": "check",
-      "host": "fleet:192.168.1.211",
-      "verified_at": "2026-06-25",
-      "notes": "fleet backfill: read-only check (--sudo), definite verdict PASS on rhel9 (cites rhel9 benchmark)"
-    },
-    {
       "rule_id": "pam-unix-no-nullok",
       "os": "rhel9",
       "scope": "check",
@@ -7064,14 +6928,6 @@
       "host": "fleet:192.168.1.211",
       "verified_at": "2026-06-25",
       "notes": "fleet backfill: read-only check (--sudo), definite verdict PASS on rhel9 (cites rhel9 benchmark)"
-    },
-    {
-      "rule_id": "pam-wheel-su",
-      "os": "rhel9",
-      "scope": "check",
-      "host": "fleet:192.168.1.211",
-      "verified_at": "2026-06-25",
-      "notes": "fleet backfill: read-only check (--sudo), definite verdict FAIL on rhel9 (cites rhel9 benchmark)"
     },
     {
       "rule_id": "passwd-groups-exist",
@@ -11530,14 +11386,6 @@
       "notes": "fleet backfill: read-only check (--sudo) on RHEL 10.1, definite verdict FAIL on rhel10 (cites rhel10 benchmark)"
     },
     {
-      "rule_id": "pam-faillock-enabled",
-      "os": "rhel10",
-      "scope": "check",
-      "host": "fleet:192.168.1.247",
-      "verified_at": "2026-06-28",
-      "notes": "fleet backfill: read-only check (--sudo) on RHEL 10.1, definite verdict FAIL on rhel10 (cites rhel10 benchmark)"
-    },
-    {
       "rule_id": "pam-faillock-even-deny-root",
       "os": "rhel10",
       "scope": "check",
@@ -11563,14 +11411,6 @@
     },
     {
       "rule_id": "pam-password-sha512",
-      "os": "rhel10",
-      "scope": "check",
-      "host": "fleet:192.168.1.247",
-      "verified_at": "2026-06-28",
-      "notes": "fleet backfill: read-only check (--sudo) on RHEL 10.1, definite verdict FAIL on rhel10 (cites rhel10 benchmark)"
-    },
-    {
-      "rule_id": "pam-pwhistory-enabled",
       "os": "rhel10",
       "scope": "check",
       "host": "fleet:192.168.1.247",
@@ -11624,14 +11464,6 @@
       "host": "fleet:192.168.1.247",
       "verified_at": "2026-06-28",
       "notes": "fleet backfill: read-only check (--sudo) on RHEL 10.1, definite verdict FAIL on rhel10 (cites rhel10 benchmark)"
-    },
-    {
-      "rule_id": "pam-pwquality-enabled",
-      "os": "rhel10",
-      "scope": "check",
-      "host": "fleet:192.168.1.247",
-      "verified_at": "2026-06-28",
-      "notes": "fleet backfill: read-only check (--sudo) on RHEL 10.1, definite verdict PASS on rhel10 (cites rhel10 benchmark)"
     },
     {
       "rule_id": "pam-pwquality-lcredit",
@@ -11698,14 +11530,6 @@
       "notes": "fleet backfill: read-only check (--sudo) on RHEL 10.1, definite verdict FAIL on rhel10 (cites rhel10 benchmark)"
     },
     {
-      "rule_id": "pam-unix-enabled",
-      "os": "rhel10",
-      "scope": "check",
-      "host": "fleet:192.168.1.247",
-      "verified_at": "2026-06-28",
-      "notes": "fleet backfill: read-only check (--sudo) on RHEL 10.1, definite verdict PASS on rhel10 (cites rhel10 benchmark)"
-    },
-    {
       "rule_id": "pam-unix-no-nullok",
       "os": "rhel10",
       "scope": "check",
@@ -11728,14 +11552,6 @@
       "host": "fleet:192.168.1.247",
       "verified_at": "2026-06-28",
       "notes": "fleet backfill: read-only check (--sudo) on RHEL 10.1, definite verdict PASS on rhel10 (cites rhel10 benchmark)"
-    },
-    {
-      "rule_id": "pam-wheel-su",
-      "os": "rhel10",
-      "scope": "check",
-      "host": "fleet:192.168.1.247",
-      "verified_at": "2026-06-28",
-      "notes": "fleet backfill: read-only check (--sudo) on RHEL 10.1, definite verdict FAIL on rhel10 (cites rhel10 benchmark)"
     },
     {
       "rule_id": "passwd-groups-exist",

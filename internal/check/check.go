@@ -146,6 +146,8 @@ func dispatch(ctx context.Context, transport api.Transport, chk api.Check) (bool
 		return checkSystemdTarget(ctx, transport, chk.Params)
 	case "set_compare":
 		return checkSetCompare(ctx, transport, chk.Params)
+	case "pam_stack":
+		return checkPAMStack(ctx, transport, chk.Params)
 	case "command":
 		return checkCommand(ctx, transport, chk.Params)
 	default:
@@ -744,6 +746,17 @@ func checkCommand(ctx context.Context, transport api.Transport, params api.Param
 	// the case: shipping a default would decide it for the site, and failing
 	// would call an unconfigured host non-compliant.
 	notAssessableExit, hasNA := intParam(params, "not_assessable_exit")
+	// A completed shell command can still report that a required read failed.
+	// Reject ambiguous definitions before asking the host to run anything.
+	errorExit, valid := intParam(params, "error_exit")
+	raw, hasErrorExit := params["error_exit"]
+	if hasErrorExit {
+		n, floating := raw.(float64)
+		if !valid || errorExit < 1 || errorExit > 255 || (floating && n != float64(errorExit)) ||
+			errorExit == expectedExit || (hasNA && errorExit == notAssessableExit) {
+			return false, "", fmt.Errorf("check command: error_exit must be an integer from 1 to 255 distinct from expected_exit and not_assessable_exit")
+		}
+	}
 
 	res, err := transport.Run(ctx, rawCmd)
 	if err != nil {
@@ -751,6 +764,9 @@ func checkCommand(ctx context.Context, transport api.Transport, params api.Param
 	}
 	// Checked before the pass/fail comparison, because "I cannot tell" is not a
 	// verdict this code should then go on to interpret.
+	if hasErrorExit && res.ExitCode == errorExit {
+		return false, "", fmt.Errorf("check command: required read failed (exit %d)", errorExit)
+	}
 	if hasNA && res.ExitCode == notAssessableExit {
 		detail := strings.TrimSpace(res.Stdout)
 		if detail == "" {

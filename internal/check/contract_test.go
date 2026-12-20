@@ -14,7 +14,7 @@ func TestCheckContractsCoverDispatch(t *testing.T) {
 	// contract drifting from the implemented methods.
 	dispatch := []string{
 		"config_value", "sysctl_value", "package_installed", "package_absent",
-		"package_state", "dpkg_installed", "dpkg_absent", "apparmor_state",
+		"pam_stack", "package_state", "dpkg_installed", "dpkg_absent", "apparmor_state",
 		"file_exists", "file_absent", "file_content_match", "file_content",
 		"file_permissions", "file_permission", "service_enabled", "service_active",
 		"service_state", "audit_rule_exists", "sshd_effective_config", "mount_option",

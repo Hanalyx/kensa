@@ -33,21 +33,25 @@ platforms:
 implementations:
   - when: authselect
     check:
-      method: command
-      run: >
-        grep -qE '^\s*password\s+.*pam_pwquality\.so'
-        /etc/pam.d/system-auth 2>/dev/null
-      expected_exit: 0
+      checks:
+        - method: pam_stack
+          service: system-auth
+          type: password
+          module: pam_pwquality.so
+          allow_args: [local_users_only, try_first_pass, "retry=*", "authtok_type=*", enforce_for_root]
+          before: [pam_unix.so]
     remediation:
       mechanism: authselect_feature_enable
       feature: with-pwquality
   - default: true
     check:
-      method: command
-      run: >
-        grep -qE '^\s*password\s+.*pam_pwquality\.so'
-        /etc/pam.d/system-auth 2>/dev/null
-      expected_exit: 0
+      checks:
+        - method: pam_stack
+          service: system-auth
+          type: password
+          module: pam_pwquality.so
+          allow_args: [local_users_only, try_first_pass, "retry=*", "authtok_type=*", enforce_for_root]
+          before: [pam_unix.so]
     remediation:
       mechanism: pam_module_configure
       service: system-auth

@@ -38,14 +38,40 @@ implementations:
 - default: true
   check:
     checks:
-    - method: command
-      run: grep -qE '^\s*auth\s+required\s+pam_wheel\.so\s+use_uid' /etc/pam.d/su
-      expected_exit: 0
-    - method: command
-      run: "members=$(getent group wheel | cut -d: -f4)\nif [ -n \"$members\" ]; then\n\
-        \  echo \"FAIL: wheel group has members: $members\"\n  exit 1\nfi\necho \"\
-        OK: wheel group is empty\"\n"
-      expected_exit: 0
+      - method: pam_stack
+        service: su
+        type: auth
+        module: pam_wheel.so
+        args: [use_uid]
+        allow_args: [group=wheel]
+        bypass: ["pam_rootok.so:success"]
+      - method: command
+        run: |
+          # The marker preserves the record terminator in command substitution.
+          reply=$(getent group wheel && echo END) || {
+            echo "Cannot read the wheel group (getent exit $?)"
+            exit 2
+          }
+          state=$(printf '%s\n' "$reply" | LC_ALL=C awk -F: '
+            NR == 1 && NF == 4 && $1 == "wheel" && $3 ~ /^[0-9]+$/ && $3 < 4294967295 {
+              if ($4 == "") state = "empty"
+              else if ($4 ~ /^[^,[:space:]]+(,[^,[:space:]]+)*$/) state = "populated"
+            }
+            END {
+              if (NR != 2 || $0 != "END" || !state) exit 1
+              print state
+            }
+          ') || {
+            echo "Cannot parse the wheel group record"
+            exit 2
+          }
+          case "$state" in
+            empty) echo "OK: wheel group is empty" ;;
+            populated) echo "FAIL: wheel group has members"; exit 1 ;;
+            *) exit 2 ;;
+          esac
+        expected_exit: 0
+        error_exit: 2
   remediation:
     mechanism: pam_module_configure
     service: su

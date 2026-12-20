@@ -148,6 +148,11 @@ spec:
               - one of several sources the effective value depends on
                 couldn't be read.
               A check never judges the readable part of a partial read.
+              A command can signal a failed read with error_exit. The value
+              must be an integer from 1 to 255 distinct from expected_exit
+              and not_assessable_exit. Invalid definitions give ERROR before
+              execution. A matching exit gives ERROR without using command
+              output. Omitting error_exit leaves existing behavior unchanged.
 
               An absent reporting program gives one outcome, however the
               check is written. It gives ERROR, except for the check methods

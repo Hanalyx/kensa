@@ -27,17 +27,17 @@ platforms:
 implementations:
   - default: true
     check:
-      method: command
-      run: |
-        # Check for pam_unix in auth and password stacks
-        if grep -qE '^auth.*pam_unix\.so' /etc/pam.d/system-auth 2>/dev/null && \
-           grep -qE '^password.*pam_unix\.so' /etc/pam.d/system-auth 2>/dev/null; then
-          echo "OK: pam_unix enabled in system-auth"
-          exit 0
-        fi
-        echo "FAIL: pam_unix not properly configured"
-        exit 1
-      expected_exit: 0
+      checks:
+        - method: pam_stack
+          service: system-auth
+          type: auth
+          module: pam_unix.so
+          role: grants
+        - method: pam_stack
+          service: system-auth
+          type: password
+          module: pam_unix.so
+          role: grants
     remediation:
       steps:
         - mechanism: pam_module_configure
