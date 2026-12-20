@@ -1087,7 +1087,7 @@
       "scope": "check",
       "host": "fleet:192.168.1.249",
       "verified_at": "2026-07-12",
-      "notes": "W7 stig-ubuntu24 (V-270776 UBTU-24-900050): auditd installed on 249. Fail-observed ✓✓: PASS -> chown auditd.conf to non-root FAIL -> chown root PASS. auditd purged, host byte-perfect (f45f45eb)."
+      "notes": "W7 stig-ubuntu24 (V-270776 UBTU-24-900050): auditd installed on 249. Fail-observed: PASS -> chown auditd.conf to non-root FAIL -> chown root PASS. auditd purged, host byte-perfect (f45f45eb)."
     },
     {
       "rule_id": "audit-config-owner",
@@ -1151,7 +1151,7 @@
       "scope": "check",
       "host": "fleet:192.168.1.249",
       "verified_at": "2026-07-12",
-      "notes": "W7 stig-ubuntu24 (V-270775 UBTU-24-900040, 0640): auditd on 249. ✓✓ baseline PASS -> chmod auditd.conf 0644 FAIL -> chmod 0640 PASS. Purged, byte-perfect (f45f45eb)."
+      "notes": "W7 stig-ubuntu24 (V-270775 UBTU-24-900040, 0640): auditd on 249. baseline PASS -> chmod auditd.conf 0644 FAIL -> chmod 0640 PASS. Purged, byte-perfect (f45f45eb)."
     },
     {
       "rule_id": "audit-config-permissions",
@@ -1258,14 +1258,6 @@
       "notes": "W7 stig-ubuntu22 (V-260557 UBTU-22-431015): apparmor active on 250 = PASS."
     },
     {
-      "rule_id": "sudo-reauth-not-disabled",
-      "os": "ubuntu24",
-      "scope": "check",
-      "host": "fleet:192.168.1.249",
-      "verified_at": "2026-07-12",
-      "notes": "W7 stig-ubuntu24 (V-270707 UBTU-24-300021): rule checks no !authenticate in sudoers (+ non-negative timestamp_timeout). PASS on 249 (no !authenticate). u22 (V-260558) deferred — appears combined with NOPASSWD, needs disambiguation."
-    },
-    {
       "rule_id": "password-inactive",
       "os": "ubuntu24",
       "scope": "check",
@@ -1359,7 +1351,7 @@
       "scope": "check",
       "host": "fleet:192.168.1.249",
       "verified_at": "2026-07-12",
-      "notes": "W7 stig-ubuntu24 (V-270818 UBTU-24-900960): space_left_action notify at 75% (accepts email OR exec per STIG). auditd on 249, fail-observed ✓✓: default SYSLOG -> FAIL, space_left_action=exec -> PASS. u22 deferred (phrases differently). Byte-perfect (f45f45eb)."
+      "notes": "W7 stig-ubuntu24 (V-270818 UBTU-24-900960): space_left_action notify at 75% (accepts email OR exec per STIG). auditd on 249, fail-observed: default SYSLOG -> FAIL, space_left_action=exec -> PASS. u22 deferred (phrases differently). Byte-perfect (f45f45eb)."
     },
     {
       "rule_id": "var-log-files-permissions",
@@ -4498,23 +4490,7 @@
       "notes": "fleet backfill: read-only check (--sudo), definite verdict PASS on rhel8 (cites rhel8 benchmark)"
     },
     {
-      "rule_id": "sudo-logfile",
-      "os": "rhel8",
-      "scope": "check",
-      "host": "fleet:192.168.1.202",
-      "verified_at": "2026-06-25",
-      "notes": "fleet backfill: read-only check (--sudo), definite verdict FAIL on rhel8 (cites rhel8 benchmark)"
-    },
-    {
       "rule_id": "sudo-nopasswd-prohibited",
-      "os": "rhel8",
-      "scope": "check",
-      "host": "fleet:192.168.1.202",
-      "verified_at": "2026-06-25",
-      "notes": "fleet backfill: read-only check (--sudo), definite verdict FAIL on rhel8 (cites rhel8 benchmark)"
-    },
-    {
-      "rule_id": "sudo-reauth-not-disabled",
       "os": "rhel8",
       "scope": "check",
       "host": "fleet:192.168.1.202",
@@ -4539,22 +4515,6 @@
     },
     {
       "rule_id": "sudo-selinux-context",
-      "os": "rhel8",
-      "scope": "check",
-      "host": "fleet:192.168.1.202",
-      "verified_at": "2026-06-25",
-      "notes": "fleet backfill: read-only check (--sudo), definite verdict FAIL on rhel8 (cites rhel8 benchmark)"
-    },
-    {
-      "rule_id": "sudo-timeout",
-      "os": "rhel8",
-      "scope": "check",
-      "host": "fleet:192.168.1.202",
-      "verified_at": "2026-06-25",
-      "notes": "fleet backfill: read-only check (--sudo), definite verdict PASS on rhel8 (cites rhel8 benchmark)"
-    },
-    {
-      "rule_id": "sudo-use-pty",
       "os": "rhel8",
       "scope": "check",
       "host": "fleet:192.168.1.202",
@@ -8106,22 +8066,6 @@
       "notes": "fleet backfill: read-only check (--sudo), definite verdict FAIL on rhel9 (cites rhel9 benchmark)"
     },
     {
-      "rule_id": "sudo-logfile",
-      "os": "rhel9",
-      "scope": "check",
-      "host": "fleet:192.168.1.211",
-      "verified_at": "2026-06-25",
-      "notes": "fleet backfill: read-only check (--sudo), definite verdict FAIL on rhel9 (cites rhel9 benchmark)"
-    },
-    {
-      "rule_id": "sudo-reauth-not-disabled",
-      "os": "rhel9",
-      "scope": "check",
-      "host": "fleet:192.168.1.211",
-      "verified_at": "2026-06-25",
-      "notes": "fleet backfill: read-only check (--sudo), definite verdict FAIL on rhel9 (cites rhel9 benchmark)"
-    },
-    {
       "rule_id": "sudo-require-password",
       "os": "rhel9",
       "scope": "check",
@@ -8131,22 +8075,6 @@
     },
     {
       "rule_id": "sudo-selinux-context",
-      "os": "rhel9",
-      "scope": "check",
-      "host": "fleet:192.168.1.211",
-      "verified_at": "2026-06-25",
-      "notes": "fleet backfill: read-only check (--sudo), definite verdict FAIL on rhel9 (cites rhel9 benchmark)"
-    },
-    {
-      "rule_id": "sudo-timeout",
-      "os": "rhel9",
-      "scope": "check",
-      "host": "fleet:192.168.1.211",
-      "verified_at": "2026-06-25",
-      "notes": "fleet backfill: read-only check (--sudo), definite verdict PASS on rhel9 (cites rhel9 benchmark)"
-    },
-    {
-      "rule_id": "sudo-use-pty",
       "os": "rhel9",
       "scope": "check",
       "host": "fleet:192.168.1.211",
@@ -12466,23 +12394,7 @@
       "notes": "fleet backfill: read-only check (--sudo) on RHEL 10.1, definite verdict PASS on rhel10 (cites rhel10 benchmark)"
     },
     {
-      "rule_id": "sudo-logfile",
-      "os": "rhel10",
-      "scope": "check",
-      "host": "fleet:192.168.1.247",
-      "verified_at": "2026-06-28",
-      "notes": "fleet backfill: read-only check (--sudo) on RHEL 10.1, definite verdict FAIL on rhel10 (cites rhel10 benchmark)"
-    },
-    {
       "rule_id": "sudo-require-password",
-      "os": "rhel10",
-      "scope": "check",
-      "host": "fleet:192.168.1.247",
-      "verified_at": "2026-06-28",
-      "notes": "fleet backfill: read-only check (--sudo) on RHEL 10.1, definite verdict FAIL on rhel10 (cites rhel10 benchmark)"
-    },
-    {
-      "rule_id": "sudo-use-pty",
       "os": "rhel10",
       "scope": "check",
       "host": "fleet:192.168.1.247",
@@ -13336,14 +13248,6 @@
       "host": "fleet:192.168.1.250",
       "verified_at": "2026-07-20",
       "notes": "STIG ubuntu22 V-274862 (UBTU-22-654041) extend (when:apt cron.d + spool/cron watches); definite verdict FAIL (no cron audit watches loaded) on Ubuntu 22.04"
-    },
-    {
-      "rule_id": "sudo-reauth-not-disabled",
-      "os": "ubuntu22",
-      "scope": "check",
-      "host": "fleet:192.168.1.250",
-      "verified_at": "2026-07-20",
-      "notes": "STIG ubuntu22 V-260558 (UBTU-22-432010) cite-add (!authenticate control); definite verdict PASS (no !authenticate in sudoers) on Ubuntu 22.04"
     },
     {
       "rule_id": "sudo-restrict-privilege-escalation",
@@ -14755,14 +14659,8 @@
     },
     {"rule_id": "package-sudo-installed", "os": "ubuntu22", "scope": "check", "host": "fleet:192.168.1.250", "verified_at": "2026-07-23", "notes": "CIS ubuntu22 5.2.1 sudo config (command check, path-identical on Ubuntu); definite PASS verdict on Ubuntu 22.04"},
     {"rule_id": "package-sudo-installed", "os": "ubuntu24", "scope": "check", "host": "fleet:192.168.1.249", "verified_at": "2026-07-23", "notes": "CIS ubuntu24 5.2.1 sudo config (command check, path-identical on Ubuntu); definite PASS verdict on Ubuntu 24.04"},
-    {"rule_id": "sudo-use-pty", "os": "ubuntu22", "scope": "check", "host": "fleet:192.168.1.250", "verified_at": "2026-07-23", "notes": "CIS ubuntu22 5.2.2 sudo config (command check, path-identical on Ubuntu); definite PASS verdict on Ubuntu 22.04"},
-    {"rule_id": "sudo-use-pty", "os": "ubuntu24", "scope": "check", "host": "fleet:192.168.1.249", "verified_at": "2026-07-23", "notes": "CIS ubuntu24 5.2.2 sudo config (command check, path-identical on Ubuntu); definite PASS verdict on Ubuntu 24.04"},
-    {"rule_id": "sudo-logfile", "os": "ubuntu22", "scope": "check", "host": "fleet:192.168.1.250", "verified_at": "2026-07-23", "notes": "CIS ubuntu22 5.2.3 sudo config (command check, path-identical on Ubuntu); definite FAIL verdict on Ubuntu 22.04"},
-    {"rule_id": "sudo-logfile", "os": "ubuntu24", "scope": "check", "host": "fleet:192.168.1.249", "verified_at": "2026-07-23", "notes": "CIS ubuntu24 5.2.3 sudo config (command check, path-identical on Ubuntu); definite FAIL verdict on Ubuntu 24.04"},
     {"rule_id": "sudo-require-password", "os": "ubuntu22", "scope": "check", "host": "fleet:192.168.1.250", "verified_at": "2026-07-23", "notes": "CIS ubuntu22 5.2.4 sudo config (command check, path-identical on Ubuntu); definite FAIL verdict on Ubuntu 22.04"},
     {"rule_id": "sudo-require-password", "os": "ubuntu24", "scope": "check", "host": "fleet:192.168.1.249", "verified_at": "2026-07-23", "notes": "CIS ubuntu24 5.2.4 sudo config (command check, path-identical on Ubuntu); definite FAIL verdict on Ubuntu 24.04"},
-    {"rule_id": "sudo-reauth-not-disabled", "os": "ubuntu22", "scope": "check", "host": "fleet:192.168.1.250", "verified_at": "2026-07-23", "notes": "CIS ubuntu22 5.2.5 sudo config (command check, path-identical on Ubuntu); definite PASS verdict on Ubuntu 22.04"},
-    {"rule_id": "sudo-reauth-not-disabled", "os": "ubuntu24", "scope": "check", "host": "fleet:192.168.1.249", "verified_at": "2026-07-23", "notes": "CIS ubuntu24 5.2.5 sudo config (command check, path-identical on Ubuntu); definite PASS verdict on Ubuntu 24.04"},
     {"rule_id": "password-change-past", "os": "ubuntu22", "scope": "check", "host": "fleet:192.168.1.250", "verified_at": "2026-07-23", "notes": "CIS ubuntu22 5.4.1.6 account hardening (command check on /etc/passwd,shadow,root \u2014 path-identical on Ubuntu); definite PASS verdict on Ubuntu 22.04"},
     {"rule_id": "password-change-past", "os": "ubuntu24", "scope": "check", "host": "fleet:192.168.1.249", "verified_at": "2026-07-23", "notes": "CIS ubuntu24 5.4.1.6 account hardening (command check on /etc/passwd,shadow,root \u2014 path-identical on Ubuntu); definite PASS verdict on Ubuntu 24.04"},
     {"rule_id": "root-only-uid0", "os": "ubuntu22", "scope": "check", "host": "fleet:192.168.1.250", "verified_at": "2026-07-23", "notes": "CIS ubuntu22 5.4.2.1 account hardening (command check on /etc/passwd,shadow,root \u2014 path-identical on Ubuntu); definite PASS verdict on Ubuntu 22.04"},

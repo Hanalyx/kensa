@@ -132,6 +132,8 @@ func dispatch(ctx context.Context, transport api.Transport, chk api.Check) (bool
 		return checkAuditRuleExists(ctx, transport, chk.Params)
 	case "sshd_effective_config":
 		return checkSshdEffectiveConfig(ctx, transport, chk.Params)
+	case "sudo_defaults":
+		return checkSudoDefaults(ctx, transport, chk.Params)
 	case "mount_option":
 		return checkMountOption(ctx, transport, chk.Params)
 	case "kernel_module_state":

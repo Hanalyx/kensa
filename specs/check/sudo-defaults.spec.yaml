@@ -1,0 +1,173 @@
+spec:
+    id: check-sudo-defaults
+    version: 0.1.0
+    status: draft
+    tier: 2
+
+    context:
+        system: kensa
+        feature: check-sudo-defaults
+        description: |
+            sudoers applies the last matching Defaults entry, and the include
+            directive reads /etc/sudoers.d in sorted order after the main file.
+            The sudo rules used to grep for any matching line, so a later file
+            that overrode the value still passed, and a value set only by
+            sudo's compiled-in default failed or passed by accident. The
+            sudo_defaults check method judges one Defaults option by the value
+            sudo itself uses: `sudo -V`, run as root, prints the global value,
+            and `cvtsudoers -f json` (sudo's own parser) enumerates every entry
+            with its scope. sudo 1.9 recovers from a sudoers syntax error by
+            dropping the line and still exits 0, and it skips a world-writable
+            file; both are reported only on stderr.
+
+            Measured on sudo 1.9.5p2 (Rocky 8), 1.9.17p2 (Rocky 9 and 10),
+            1.9.9 (Ubuntu 22.04) and 1.9.15p5 (Ubuntu 24.04); the outputs are
+            the fixtures in internal/check/testdata/sudo.
+
+            Known limits: sudoers read from a directory service (nsswitch
+            sss or ldap) are not judged, so such hosts FAIL; a per-user,
+            per-host, runas or command Defaults entry for the option FAILs
+            whatever its value.
+
+    objective:
+        summary: |
+            PASS only when sudo's own view shows an explicit, unscoped entry
+            and a compliant effective value; every other case FAILs, and a
+            transport error is an error, never a verdict.
+        scope:
+            includes:
+                - internal/check/sudo_defaults.go
+                - the sudo-timestamp-timeout, sudo-timeout, sudo-use-pty, sudo-logfile and sudo-reauth-not-disabled rules
+            excludes:
+                - Defaults options other than timestamp_timeout, authenticate, use_pty and logfile
+                - sudo-rs, which prints no sudoers policy dump and FAILs by row R3
+
+    constraints:
+        - id: C-01
+          description: |
+              Parameters: option (required) is one of timestamp_timeout,
+              authenticate, use_pty, logfile. The optional max for timestamp_timeout is a finite non-negative
+              number of minutes. The flag require_explicit is a boolean, default true.
+              Any other value is a rule error returned before any host read.
+          type: technical
+          enforcement: error
+        - id: C-02
+          description: |
+              The verdict is the first matching row:
+              R2 sudo -V exits non-zero: FAIL, and nothing else is read.
+              R3 sudo -V prints no line starting "Authentication timestamp
+              timeout:" or no "Sudoers path:" line: FAIL.
+              R4 sudo -V's own stderr is not blank: FAIL with its first line.
+              R5 /etc/nsswitch.conf cannot be read, or names a sudoers source
+              other than files: FAIL.
+              R6 cvtsudoers did not run, exits non-zero, or does not print a JSON object: FAIL.
+              R7 any Defaults entry with a Binding names the option: FAIL.
+              R8 require_explicit and no unscoped entry names the option: FAIL.
+              R9 the sudo -V value fails the option's predicate: FAIL. For
+              timestamp_timeout the value must parse, be non-negative and be
+              at most max; use_pty needs the line "Always run commands in a
+              pseudo-tty"; logfile needs "Path to log file:" with an absolute
+              path. For authenticate, require "Require users to authenticate
+              by default" and reject any disabled or unrecognized authenticate
+              entry, including entries in files read through an include.
+              R10 otherwise PASS.
+          type: security
+          enforcement: error
+        - id: C-03
+          description: |
+              The reads are fixed commands run with LC_ALL=C: sudo -V with
+              stderr discarded; sudo -V with only its stderr on stdout, so the
+              transport's own stderr never counts; a grep of nsswitch.conf for
+              the sudoers line; and cvtsudoers -f json on the sudoers path
+              sudo -V printed, shell-quoted. A transport error on any read
+              returns an error.
+          type: security
+          enforcement: error
+        - id: C-04
+          description: |
+              In the corpus, every sudoers Defaults rule uses sudo_defaults; no
+              command check reads those options; every write under
+              /etc/sudoers.d is a file_content file named zz-kensa-* (no '.'
+              and no trailing '~', which the include directive skips) with
+              mode 0440 root:root and only Defaults lines; and the only file
+              removed there is one of Kensa's two legacy names,
+              00-kensa-use-pty and 00-kensa-logfile. Require the original managed
+              content byte for byte before removing either file.
+          type: security
+          enforcement: error
+
+    acceptance_criteria:
+        - id: AC-01
+          description: Invalid parameters are a rule error and the method reads nothing; valid ones parse to the intended option, bound and explicitness.
+          inputs: {params: "missing or empty option, option env_reset, max on use_pty or logfile, max \"5\" or -1, nonfinite bounds, require_explicit \"yes\"; and the valid forms used by the corpus plus max 2.5"}
+          expected_output: {result: "an error for every invalid form; the valid forms parse to option, max and require_explicit exactly"}
+          references_constraints: [C-01]
+          priority: critical
+        - id: AC-02
+          description: sudo -V exiting non-zero FAILs before any other read, and where several rows apply the earliest decides the reason.
+          inputs: {host: "sudo -V exit 1, 126 or 127; and the measured scoped fixture combined with stderr, an sss nsswitch line, a failed cvtsudoers, or a negative unscoped default"}
+          expected_output: {result: "FAIL naming sudo -V's exit with only the sudo -V command in evidence; the combinations report R4, R5, R6, R7 and R8 in that order"}
+          references_constraints: [C-02]
+          priority: critical
+        - id: AC-03
+          description: Output without the sudoers policy dump FAILs.
+          inputs: {host: "sudo -V run as a non-root user on all five measured images; the root output with the sentinel or sudoers path removed or indented; a sudo-rs version line"}
+          expected_output: {result: "FAIL: printed no policy defaults"}
+          references_constraints: [C-02]
+          priority: critical
+        - id: AC-04
+          description: Any stderr from sudo -V FAILs with its first line.
+          inputs: {host: "measured syntax-error, relative-logfile and world-writable fixtures on all five images; blank stderr on the explicit fixture"}
+          expected_output: {result: "FAIL quoting the syntax error, the 'must start with a /' message or the world-writable message; blank stderr PASSes"}
+          references_constraints: [C-02]
+          priority: critical
+        - id: AC-05
+          description: A sudoers source other than files, or an unreadable nsswitch.conf, FAILs.
+          inputs: {host: "sudoers lines 'files', 'files [NOTFOUND=return] # c', none, 'files sss', 'ldap files', a second sss line, a split action then sss; grep exit 2; the read not run"}
+          expected_output: {result: "PASS for files only and no line; FAIL naming sss or ldap; FAIL 'cannot read /etc/nsswitch.conf' for exit 2 and not run"}
+          references_constraints: [C-02]
+          priority: critical
+        - id: AC-06
+          description: The check fails if cvtsudoers fails or its output is not a JSON object.
+          inputs: {host: "cvtsudoers not run, exit 1, exit 127, plain text output, JSON null with an implicit timeout allowed, and the measured syntax-error output with sudo -V stderr blanked"}
+          expected_output: {result: "FAIL: cannot enumerate sudoers entries"}
+          references_constraints: [C-02]
+          priority: critical
+        - id: AC-07
+          description: Any scoped Defaults entry naming the option FAILs, even a stricter one; scoped entries for other options do not.
+          inputs: {host: "measured scoped fixture on all five images (user, host, runas, command and group bindings); a scoped timestamp_timeout=0; a scoped env_reset"}
+          expected_output: {result: "FAIL listing the bindings for timestamp_timeout, use_pty and logfile, and for the stricter value; PASS when only another option is scoped"}
+          references_constraints: [C-02]
+          priority: critical
+        - id: AC-08
+          description: With require_explicit, a value set only by sudo's compiled-in default FAILs; without it the default is judged.
+          inputs: {host: "measured stock fixtures on all five images"}
+          expected_output: {result: "timestamp_timeout and logfile FAIL 'not set explicitly' everywhere; use_pty FAILs on Rocky (compiled default on for 9 and 10, off for 8) and PASSes on Ubuntu, whose sudoers sets it; require_explicit false PASSes the 5 or 15 minute default"}
+          references_constraints: [C-02]
+          priority: critical
+        - id: AC-09
+          description: Values that fail the option's predicate FAIL; boundary values decide correctly.
+          inputs: {host: "measured negated fixture on all five images; timeout 5.0, 5.1, 6.0 with max 5; 0.0 and 0.5 with max 0; 60.0 and -0.5 without max; an unparseable value; a relative, empty or absent logfile; an indented use_pty line, disabled or unreadable authentication, and enabled unscoped authentication with and without an explicit entry"}
+          expected_output: {result: "-1.0 FAILs as never expiring; 5.0 and 0.0 PASS at their max, 5.1, 6.0 and 0.5 FAIL; 60.0 PASSes without max. Enabled authentication with no negation or scope PASSes. The rest FAIL"}
+          references_constraints: [C-02]
+          priority: critical
+        - id: AC-10
+          description: An explicit, compliant, unscoped setting PASSes on every measured sudo version.
+          inputs: {host: "measured explicit fixture on all five images"}
+          expected_output: {result: "PASS for timestamp_timeout max 5 and max 0, the non-negative form, use_pty and logfile /var/log/sudo.log"}
+          references_constraints: [C-02]
+          priority: critical
+        - id: AC-11
+          description: The method runs exactly the four fixed commands, ignores the transport's stderr, quotes the sudoers path, and returns an error on any transport failure.
+          inputs: {host: "fake transport answering the four commands; transport stderr set on sudo -V; a sudoers path containing a quote; a transport error on each command in turn"}
+          expected_output: {result: "the evidence lists the four commands in order; PASS despite transport stderr; the quoted cvtsudoers command runs; an error and no PASS for each failure"}
+          references_constraints: [C-03]
+          priority: critical
+        - id: AC-12
+          description: The corpus pairs every sudoers Defaults rule with sudo_defaults and every sudoers.d write with a 0440 root:root zz-kensa-* file_content.
+          inputs: {corpus: "every rule under rules/"}
+          expected_output: {result: "the five sudo rules carry the pinned sudo_defaults params; no command check reads sudo -V or a Defaults line for these options; exactly sudo-logfile, sudo-timeout, sudo-timestamp-timeout and sudo-use-pty write /etc/sudoers.d; only exact original content at the two legacy names permits removal"}
+          references_constraints: [C-04]
+          priority: critical
+
+    tags: [check, sudo, tier-2]

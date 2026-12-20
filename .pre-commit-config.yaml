@@ -21,7 +21,8 @@ repos:
       # These are preserved as-vendored, not subjected to our whitespace/EOL
       # rules (the .py derive scripts in the same tree stay enforced).
       - id: trailing-whitespace
-        exclude: ^catalog/sources/.*\.(xml|json)$
+        # Preserve the final space in the password prompt captured by sudo -V.
+        exclude: ^(catalog/sources/.*\.(xml|json)|internal/check/testdata/sudo/[^/]+/[^/]+\.sudoV\.stdout)$
       - id: end-of-file-fixer
         exclude: ^catalog/sources/.*\.(xml|json)$
       - id: check-yaml
