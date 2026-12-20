@@ -147,8 +147,8 @@ spec:
                  with `mktemp -d /var/tmp/kensa-stage.XXXXXX`, mode 0700.
                  Use the same connection and clean environment without
                  sudo or any identity supplied by the environment;
-              2. Put uploads the binary into that directory. If the upload
-                 fails, the login user removes the stage, even after
+              2. Put uploads the binary into that directory. If upload or
+                 installation fails, the login user removes the stage, even after
                  cancellation. Report any unconfirmed cleanup;
               3. as root: /var/cache/kensa is created with
                  `mkdir -m 0700` if absent; a failed mkdir refuses only
@@ -405,9 +405,9 @@ spec:
               The login user creates the upload directory. Cache checks
               and installation retain the configured elevation.
           inputs:
-              cases: [sudo with and without a password, canceled upload]
+              cases: [sudo with and without a password, canceled upload, cancellation after upload, failed install, failed cleanup]
           expected_output:
-              result: The login command uses a clean shell without sudo or password input. The private stage has mode 0700. A canceled upload returns an error and removes the partial upload and its directory.
+              result: The login command uses a clean shell without sudo or password input. The private stage has mode 0700. Upload and install failures return the original error and remove the stage or report unconfirmed cleanup.
           references_constraints: [C-05]
           priority: critical
     tags: [agent, bootstrap, binary-push, ssh, ll-phase-1, l-013]
@@ -418,7 +418,7 @@ spec:
           description: Create the stage as the SSH login user.
           changes:
               - type: modification
-                detail: C-05 and AC-15 cover login-owned staging and cleanup after upload failure.
+                detail: C-05 and AC-15 cover login-owned staging and cleanup after upload or install failure.
         - version: 0.3.0
           date: "2026-12-19"
           description: The cached agent binary is verified on the host before every start.

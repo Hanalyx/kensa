@@ -93,23 +93,10 @@ func ensure(ctx context.Context, transport api.Transport, localBinaryPath, sha, 
 	}
 	stagePath := stage + "/agent"
 	if err := transport.Put(ctx, localBinaryPath, stagePath, fs.FileMode(0o755)); err != nil {
-		// stage matched stageForm, so it is safe to quote into a command.
-		uploadErr := fmt.Errorf("bootstrap: stage %s → %s: %w", localBinaryPath, stagePath, err)
-		// A canceled transfer can leave a partial file. Bound the cleanup
-		// independently so cancellation does not prevent the attempt.
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-		defer cancel()
-		res, cleanupErr := runAsLogin(cleanup, transport, "rm -rf -- "+shellQuote(stage))
-		if cleanupErr != nil {
-			return "", fmt.Errorf("%w; cannot confirm cleanup of %s: %w", uploadErr, stage, cleanupErr)
-		}
-		if res == nil || !res.OK() {
-			return "", fmt.Errorf("%w; cannot confirm cleanup of %s", uploadErr, stage)
-		}
-		return "", uploadErr
+		return "", cleanupStage(ctx, transport, stage, fmt.Errorf("bootstrap: stage %s → %s: %w", localBinaryPath, stagePath, err))
 	}
 	if err := install(ctx, transport, sha, stage); err != nil {
-		return "", err
+		return "", cleanupStage(ctx, transport, stage, err)
 	}
 
 	hit, err = verify(ctx, transport, sha, arch)
@@ -188,12 +175,28 @@ func makeStage(ctx context.Context, transport api.Transport) (string, error) {
 	return stage, nil
 }
 
+// cleanupStage covers a partial upload and any install failure, including
+// a cancellation or sudo failure before the install script sets its trap.
+// The stage already matched stageForm. Removing it again is safe when the
+// trap ran. Bound cleanup independently from the failed operation.
+func cleanupStage(ctx context.Context, transport api.Transport, stage string, cause error) error {
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	res, err := runAsLogin(cleanup, transport, "rm -rf -- "+shellQuote(stage))
+	if err != nil {
+		return fmt.Errorf("%w; cannot confirm cleanup of %s: %w", cause, stage, err)
+	}
+	if res == nil || !res.OK() {
+		return fmt.Errorf("%w; cannot confirm cleanup of %s", cause, stage)
+	}
+	return cause
+}
+
 // install runs installScript, which also removes the stage directory.
 func install(ctx context.Context, transport api.Transport, sha, stage string) error {
 	cachePath := systemCacheDir + "/agent-" + sha
 	res, err := transport.Run(ctx, hostCommand(installScript, "kensa-install", sha, stage))
 	if err != nil {
-		_, _ = transport.Run(ctx, "rm -rf -- "+shellQuote(stage))
 		return fmt.Errorf("bootstrap: install %s → %s: %w", stage, cachePath, err)
 	}
 	if res.ExitCode == exitRefused {
