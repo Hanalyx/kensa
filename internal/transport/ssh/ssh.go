@@ -1030,7 +1030,17 @@ func (t *Transport) scpArgs(from, to string) []string {
 // — a password prompt fails immediately) or the same with `sudo -S -p ”`
 // and the password fed over stdin. The exact forms are in
 // [targetenv.Remote]. The password is never placed in argv; see [sudoWrap].
-func (t *Transport) Run(ctx context.Context, command string) (result *api.CommandResult, runErr error) {
+func (t *Transport) Run(ctx context.Context, command string) (*api.CommandResult, error) {
+	return t.run(ctx, command, t.cfg.Sudo, t.cfg.SudoPassword)
+}
+
+// RunAsLogin runs a bootstrap staging command as the user that scp runs
+// as. It reuses the same verified connection and clean target environment.
+func (t *Transport) RunAsLogin(ctx context.Context, command string) (*api.CommandResult, error) {
+	return t.run(ctx, command, false, "")
+}
+
+func (t *Transport) run(ctx context.Context, command string, sudo bool, password string) (result *api.CommandResult, runErr error) {
 	notSent := false
 	defer func() {
 		if notSent {
@@ -1047,7 +1057,7 @@ func (t *Transport) Run(ctx context.Context, command string) (result *api.Comman
 	}
 	t.mu.Unlock()
 
-	command, stdin := sudoWrap(command, t.cfg.Sudo, t.cfg.SudoPassword)
+	command, stdin := sudoWrap(command, sudo, password)
 
 	args := append(t.reuseArgs(), command)
 	cmd := exec.CommandContext(ctx, "ssh", args...)

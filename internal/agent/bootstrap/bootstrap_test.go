@@ -412,3 +412,63 @@ func TestEnsureAgent_VerifyAfterInstallFails(t *testing.T) {
 		t.Fatalf("expected one upload and verify, stage, install, verify; got %d Puts, %d commands", len(tr.putHistory), len(tr.runHistory))
 	}
 }
+
+// loginStage separates the SSH login command from commands elevated by sudo.
+type loginStage struct {
+	*treeTransport
+	login []string
+}
+
+func (tr *loginStage) RunAsLogin(ctx context.Context, cmd string) (*api.CommandResult, error) {
+	tr.login = append(tr.login, cmd)
+	return tr.treeTransport.Run(ctx, cmd)
+}
+
+// @spec agent-bootstrap
+// @ac AC-15
+func TestStageAsLogin(t *testing.T) {
+	t.Run("agent-bootstrap/AC-15", func(t *testing.T) {
+		local, sha := writeFixture(t, []byte("login stage"))
+		for _, fail := range []bool{false, true} {
+			t.Run(fmt.Sprintf("uploadFailure=%t", fail), func(t *testing.T) {
+				tr := &loginStage{treeTransport: newTree(t)}
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				uploadErr := errors.New("interrupted upload")
+				tr.put = func(src, dst string) error {
+					if len(tr.login) != 1 || !strings.Contains(tr.login[0], "mktemp -d") || strings.Contains(tr.login[0], "SUDO_UID") {
+						t.Fatal("stage must be created directly as the scp login")
+					}
+					fi, err := os.Stat(filepath.Dir(dst))
+					if err != nil || fi.Mode().Perm() != 0700 {
+						t.Fatalf("stage %v, %v", fi, err)
+					}
+					data, err := os.ReadFile(src)
+					if err != nil {
+						return err
+					}
+					if err := os.WriteFile(dst, data, 0600); err != nil {
+						return err
+					}
+					if fail {
+						cancel()
+						return uploadErr
+					}
+					return nil
+				}
+				got, err := EnsureAgent(ctx, tr, local)
+				cache, stage := tr.entries(t)
+				if len(stage) != 0 {
+					t.Fatalf("left stage %v", stage)
+				}
+				if fail {
+					if got != "" || !errors.Is(err, uploadErr) || len(cache) != 0 || len(tr.login) != 2 || !strings.HasPrefix(tr.login[1], "rm -rf -- ") {
+						t.Fatalf("upload failure: %q %v, cache %v, login calls %d", got, err, cache, len(tr.login))
+					}
+				} else if err != nil || got != systemCacheDir+"/agent-"+sha || len(tr.login) != 1 {
+					t.Fatalf("install: %q %v, login calls %d", got, err, len(tr.login))
+				}
+			})
+		}
+	})
+}
