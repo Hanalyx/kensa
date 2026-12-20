@@ -10,6 +10,7 @@ import (
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/agent/transport/local"
 	"github.com/Hanalyx/kensa/internal/handlers/mountoptionset"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 )
 
 // rooted runs every command under a real sh with every occurrence of a fixed system path rewritten
@@ -167,6 +168,7 @@ func TestDirect_RewriteKeepsFstabMode(t *testing.T) {
 		}
 	}
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 	ctx := context.Background()
 	file := filepath.Join(t.TempDir(), "fstab")
 	if err := os.WriteFile(file, []byte("/dev/sda1 /tmp xfs defaults 0 0\n"), 0o640); err != nil {

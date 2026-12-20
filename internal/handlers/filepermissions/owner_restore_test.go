@@ -11,6 +11,7 @@ import (
 
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/handlers/filepermissions"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 )
 
 // chownTrap puts a chown on PATH that records each call in a log and fails,
@@ -25,6 +26,7 @@ func chownTrap(t *testing.T) string {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 	return log
 }
 

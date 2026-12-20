@@ -10,6 +10,7 @@ import (
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/agent/transport/local"
 	"github.com/Hanalyx/kensa/internal/handlers/auditruleset"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 )
 
 // rooted runs every command under a real sh, through the shell path (it hides
@@ -39,6 +40,7 @@ func stubAudit(t *testing.T) {
 		}
 	}
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 }
 
 // printf > path follows a link at the rules.d drop-in; a dangling one was

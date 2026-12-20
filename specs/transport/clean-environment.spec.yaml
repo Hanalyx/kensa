@@ -1,0 +1,212 @@
+spec:
+    id: transport-clean-environment
+    version: 0.1.0
+    status: draft
+    tier: 1
+
+    context:
+        system: kensa
+        feature: transport-clean-environment
+        description: |
+            Without --sudo, the SSH transport sent each command as it was,
+            so sshd ran it in the login shell of the scan user. Bash reads
+            ~/.bashrc for such a command. Options set there (noglob,
+            failglob, nullglob, dotglob, nocaseglob, GLOBIGNORE, set -u,
+            set -e, noclobber) and shell functions defined there applied
+            to every check, remediation and rollback script. Running the
+            command under `sh -c` is not enough: bash started as sh
+            imports an exported SHELLOPTS, an exported BASHOPTS and
+            exported functions. With `set -f` in root's ~/.bashrc, a
+            config_value drop-in loop matched nothing and a weak drop-in
+            gave a false PASS on six supported releases.
+
+            The agent's local transport and its deadman recovery run
+            `sh -c` with the agent process's environment, which the agent
+            took from the shell that started it.
+
+    objective:
+        summary: |
+            Every command a transport runs on a target starts with an
+            empty environment plus a fixed PATH, in a new POSIX sh, so
+            nothing from a login shell or the agent's environment reaches
+            the script.
+        scope:
+            includes:
+                - The command the SSH transport sends, with and without --sudo
+                - The process the agent's local transport starts, with and without sudo
+                - The agent's deadman recovery commands
+                - The length the kernel sees for that command
+                - The list of places that start a process for a target script
+            excludes:
+                - A root user who replaces system binaries or edits /etc/profile to make the host lie; such a root controls every answer
+                - scp's remote side for Put and Get, which runs no script
+                - A login shell that can't parse a POSIX single-quoted string (csh, tcsh); that fails today
+                - The SSH connection itself (ControlMaster start, check and exit)
+                - Process state other than the environment and the umask (resource limits, working directory)
+
+    constraints:
+        - id: C-01
+          description: |
+              A target script runs under
+              `/usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin:/snap/bin`.
+              Its environment holds only that PATH, plus what sh itself
+              sets (PWD, and in bash SHLVL and _), so the locale is C. A
+              variable a script needs is added here by name with its
+              reason; there are none. Tests may add a PATH entry or a
+              variable through a seam that only test code may call.
+              The script starts with `umask 022`, because env -i keeps the
+              umask of the process that started it, and a login shell's
+              `umask 077` would make a directory a remediation creates
+              0700 instead of 0755.
+          type: security
+          enforcement: error
+        - id: C-02
+          description: |
+              The SSH transport sends one of these, where Q is
+              `umask 022; ` followed by the command, single-quoted with
+              each ' written as '\'':
+              - sudo off: exec E /bin/sh -c Q
+              - with sudo and no sudo password, exec E sudo -n E /bin/sh -c Q
+              - with sudo and --sudo-password, exec E sudo -S -p '' E
+                /bin/sh -c Q, with the password and a newline on stdin
+                only.
+              E is /usr/bin/env -i PATH=P. The environment is emptied
+              before sudo runs, so sudo starts clean whether or not
+              sudoers keeps env_reset, and again after it, because sudo
+              sets PATH from sudoers' secure_path, which differs between
+              releases and on Ubuntu puts /usr/local first.
+          type: security
+          enforcement: error
+        - id: C-03
+          description: |
+              With CMD being `umask 022; ` followed by the command, the
+              agent's local transport starts
+              /usr/bin/env -i PATH=P /bin/sh -c CMD, or with sudo
+              /usr/bin/env -i PATH=P sudo -n /usr/bin/env -i PATH=P
+              /bin/sh -c CMD. The deadman recovery
+              starts /usr/bin/env -i PATH=P /bin/sh -c CMD. The command
+              that verifies the cached agent and starts it over SSH is
+              sent in the C-02 form for its sudo setting, so the agent
+              also starts with only that PATH. The agent sets its own
+              umask to 022 when it starts, so a file or directory it
+              creates itself does not depend on the umask it inherited.
+          type: security
+          enforcement: error
+        - id: C-04
+          description: |
+              One function gives the length of the argument the target's
+              login shell receives for a command, for the longest of the
+              three SSH forms. Every command-length budget is computed
+              from it, and it stays under MAX_ARG_STRLEN (128 KiB).
+          type: technical
+          enforcement: error
+        - id: C-05
+          description: |
+              Every place in non-test Go code that starts a process is
+              listed with its class: wraps a target script through this
+              spec, runs a local tool, or starts the connection. A new
+              place fails the list's test until it is classified.
+          type: technical
+          enforcement: error
+
+    acceptance_criteria:
+        - id: AC-01
+          description: |
+              The SSH command for each of the three forms is exactly as
+              C-02 states, the password never appears in it, and the
+              quoting of Q round-trips every byte from 0x01 to 0xff
+              through /bin/sh.
+          inputs:
+              forms: [sudo off, sudo on NOPASSWD, sudo on with --sudo-password]
+              quoting: every byte from 0x01 to 0xff, and commands with single quotes
+          expected_output:
+              result: Each command equals its C-02 form, never contains the password, and /bin/sh reads Q back as the original bytes
+          references_constraints: [C-01, C-02]
+          priority: critical
+        - id: AC-02
+          description: |
+              Run with a login rc that sets each hostile state, a probe
+              script sees the same as with a clean rc: globbing on, no
+              failglob, nullglob, dotglob or nocaseglob, no GLOBIGNORE,
+              no set -u, set -e or noclobber, grep is the binary, and the
+              environment holds only PATH and what sh sets. The same probe
+              sent as it was before this change sees the hostile state.
+          references_constraints: [C-01, C-02]
+          priority: critical
+          inputs:
+              hostile_states: [set -f, set -u, set -e, set -C, shopt -s failglob, shopt -s nullglob, shopt -s dotglob, shopt -s nocaseglob, GLOBIGNORE, exported SHELLOPTS, exported BASHOPTS, exported function grep, expand_aliases with an alias]
+        - id: AC-03
+          description: |
+              The local transport and the deadman recovery, started with
+              SHELLOPTS=noglob and BASH_FUNC_grep%% in their environment,
+              run a probe that sees globbing on, the grep binary and only
+              PATH.
+          inputs:
+              callers: [local transport, local transport with sudo argv, deadman recovery]
+              environment: SHELLOPTS=noglob, BASHOPTS=failglob, BASH_FUNC_grep%%, GLOBIGNORE, an unrelated exported variable
+          expected_output:
+              result: The probe sees globbing on, grep resolved to the binary, PATH equal to the fixed PATH and none of the inherited variables
+          references_constraints: [C-01, C-03]
+          priority: critical
+        - id: AC-04
+          description: |
+              The length function equals the real length of the longest
+              form for commands with and without single quotes, and the
+              find-based file_permissions budgets keep every command
+              under MAX_ARG_STRLEN when measured with it.
+          inputs:
+              commands: [no single quotes, many single quotes]
+          expected_output:
+              result: The length function equals len of the sudo password form, which is the longest of the three, and every budgeted command stays under 128 KiB
+          references_constraints: [C-04]
+          priority: high
+        - id: AC-05
+          description: |
+              The list of process starts matches the code. A start that is
+              not in the list fails the test, and so does a listed one that
+              is gone.
+          inputs:
+              scan: every exec.Command, exec.CommandContext, ownedexec.Run, ownedexec.RunRecovery, os.StartProcess and exec syscall in non-test Go files
+          expected_output:
+              result: Every start is classified as wraps, conn, local or generic, and the table holds no entry the code lacks
+          references_constraints: [C-05]
+          priority: high
+        - id: AC-06
+          description: |
+              The exit status, stdout and stderr of the script reach the
+              caller unchanged through the wrapper: exit 7 gives 7, and
+              the sudo password path still answers.
+          inputs:
+              script: writes to stdout and stderr and exits 7
+          expected_output:
+              result: Exit 7, with stdout and stderr byte for byte as the script wrote them
+          references_constraints: [C-02, C-03]
+          priority: high
+
+        - id: AC-07
+          description: |
+              The SSH command that starts the agent is, for each of the
+              three sudo settings, the C-02 form of `exec` followed by the
+              start command, and never contains the sudo password.
+          inputs:
+              forms: [sudo off, sudo on NOPASSWD, sudo on with --sudo-password]
+          expected_output:
+              result: The remote argument equals the C-02 form for the setting, and the password is absent from argv
+          references_constraints: [C-02, C-03]
+          priority: critical
+
+        - id: AC-08
+          description: |
+              Started from a process whose umask is 077, a script run
+              through the local form, and through the SSH form by a login
+              shell that sets umask 077, sees umask 0022, and a directory
+              it creates with mkdir -p is 0755. The agent, started with
+              umask 077, creates a directory with os.MkdirAll as 0755.
+          inputs:
+              umask: 077 in the starting process and in the login shell
+          expected_output:
+              result: The script prints 0022, and every directory the script or the agent creates is mode 0755
+          references_constraints: [C-01, C-02, C-03]
+          priority: critical
+
+    tags: [transport, security, fail-closed, tier-1]

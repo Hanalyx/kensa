@@ -36,6 +36,7 @@ import (
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/agent/bootstrap"
 	"github.com/Hanalyx/kensa/internal/agent/client"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 	"github.com/Hanalyx/kensa/internal/transport/sshmux"
 )
 
@@ -337,21 +338,13 @@ func defaultSSHCommand(ctx context.Context, controlSocket, user, host, spawn str
 	// here would be without Kensa's own port, identity and host-key options
 	// (ssh_config still applied).
 	base := append([]string{"-o", "LogLevel=ERROR"}, append(sshmux.ClientOptions(controlSocket), target)...)
-	if sudo {
-		if sudoPassword != "" {
-			// `sudo -S -p ''` reads the password from the FIRST line
-			// of stdin (OpenAgent writes it before the wire protocol),
-			// then execs the agent which inherits the remaining stdin.
-			// `-p ''` suppresses the prompt so it never reaches the
-			// forwarded stderr; the empty arg is written as the literal
-			// two-character token `''` because ssh space-joins these
-			// args into one string that the REMOTE shell re-parses — a
-			// bare "" would collapse and `-p` would swallow the start
-			// command. The password is NOT in argv (it rides stdin). The
-			// start script reads no stdin before it runs the agent.
-			return exec.CommandContext(ctx, "ssh", append(base, "sudo", "-S", "-p", "''", spawn)...)
-		}
-		return exec.CommandContext(ctx, "ssh", append(base, "sudo", "-n", spawn)...)
-	}
-	return exec.CommandContext(ctx, "ssh", append(base, spawn)...)
+	// The start command runs in a clean environment (targetenv.Remote), so
+	// the login shell's options, functions and PATH don't reach the script
+	// that verifies and starts the agent, or the agent itself. With a sudo
+	// password, `sudo -S -p ''` reads it from the first line of stdin
+	// (OpenAgent writes it before the wire protocol) and the agent inherits
+	// the rest; the password is never in argv. The start script reads no
+	// stdin before it runs the agent.
+	remote := targetenv.Remote("exec "+spawn, sudo, sudo && sudoPassword != "")
+	return exec.CommandContext(ctx, "ssh", append(base, remote)...)
 }

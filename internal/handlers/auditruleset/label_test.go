@@ -13,6 +13,7 @@ import (
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/agent/transport/local"
 	"github.com/Hanalyx/kensa/internal/handlers/auditruleset"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 )
 
 // uutilsLabel is what uutils coreutils' stat -c %C prints, with exit 0, on
@@ -36,6 +37,7 @@ func labelStat(t *testing.T, out string, code int) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 }
 
 // labelRoot is an /etc/audit with both outputs, and a file that stands for

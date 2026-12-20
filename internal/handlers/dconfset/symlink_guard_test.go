@@ -10,6 +10,7 @@ import (
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/agent/transport/local"
 	"github.com/Hanalyx/kensa/internal/handlers/dconfset"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 )
 
 // rooted runs every command under a real sh, through the shell path, with
@@ -35,6 +36,7 @@ func TestDirect_SymlinkedLockRefusesBeforeAnyWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 	ctx := context.Background()
 	root := t.TempDir()
 	tr := rooted{Transport: local.New(), to: root}

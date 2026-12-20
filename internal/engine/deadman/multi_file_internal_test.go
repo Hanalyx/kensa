@@ -20,6 +20,7 @@ import (
 	_ "github.com/Hanalyx/kensa/internal/handlers/kernelmoduledisable"
 	_ "github.com/Hanalyx/kensa/internal/handlers/pammodulearg"
 	_ "github.com/Hanalyx/kensa/internal/handlers/sysctlset"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 )
 
 // runAgent arms the real agent deadman with the rollback commands recorded
@@ -87,6 +88,7 @@ func fakeTools(t *testing.T) string {
 		}
 	}
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 	return mark
 }
 

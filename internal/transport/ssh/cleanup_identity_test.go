@@ -16,6 +16,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/Hanalyx/kensa/internal/targetenv"
 	"github.com/Hanalyx/kensa/internal/transport/sshtest"
 )
 
@@ -124,6 +125,7 @@ func TestCloseBoundsStalledSocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin)
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 	mark, err := connectMark()
 	if err != nil {
 		t.Fatal(err)

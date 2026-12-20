@@ -12,6 +12,7 @@ import (
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/agent/transport/local"
 	"github.com/Hanalyx/kensa/internal/handlers/filepermissions"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 )
 
 // file_permissions runs chown and chmod through the shell in agent mode and
@@ -175,6 +176,7 @@ func fakeGetcap(t *testing.T, body string) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 }
 
 // chown makes the kernel clear a file capability, and rollback's chown cannot

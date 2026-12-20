@@ -16,6 +16,7 @@ import (
 
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/agent/bootstrap"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 	"github.com/Hanalyx/kensa/internal/transport/sshmux"
 )
 
@@ -438,4 +439,40 @@ func elfBinary(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return exe
+}
+
+// The agent's start command runs in the clean environment, in the same
+// form as every other target script, so a login shell's options,
+// functions and PATH reach neither the verification script nor the agent.
+//
+// @spec transport-clean-environment
+// @ac AC-07
+func TestDefaultSSHCommand_StartsAgentInCleanEnvironment(t *testing.T) {
+	const pw = "s3cr3t-agent-pw"
+	spawn := testSpawn(t)
+	for _, tc := range []struct {
+		name     string
+		sudo     bool
+		password string
+	}{
+		{"sudo off", false, ""},
+		{"sudo -n", true, ""},
+		{"sudo -S", true, pw},
+	} {
+		t.Run("transport-clean-environment/AC-07/"+tc.name, func(t *testing.T) {
+			cmd := defaultSSHCommand(context.Background(), "/run/kensa-test.sock", "owadmin", "host-x", spawn, tc.sudo, tc.password)
+			want := targetenv.Remote("exec "+spawn, tc.sudo, tc.password != "")
+			if got := cmd.Args[len(cmd.Args)-1]; got != want {
+				t.Errorf("remote command:\n got %q\nwant %q", got, want)
+			}
+			if tgt := cmd.Args[len(cmd.Args)-2]; tgt != "owadmin@host-x" {
+				t.Errorf("the remote command is not the one argument after the target: %q", cmd.Args)
+			}
+			for _, a := range cmd.Args {
+				if strings.Contains(a, pw) {
+					t.Fatalf("the sudo password is in argv: %q", cmd.Args)
+				}
+			}
+		})
+	}
 }

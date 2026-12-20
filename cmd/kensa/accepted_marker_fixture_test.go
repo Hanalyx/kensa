@@ -139,7 +139,7 @@ func (r *markRoute) preparesSent(t *testing.T) []string {
 	return strings.Split(string(b), targetid.ProbeTag+" prepare")[1:]
 }
 
-const standInHead = "#!/bin/sh\n" + sshtest.MasterShell + "kensa_master \"$@\"\nfor arg do last=$arg; done\n"
+const standInHead = "#!/bin/sh\n" + sshtest.MasterShell + "kensa_master \"$@\"\nfor arg do last=$arg; done\nkensa_unwrap\n"
 
 // installMarkRoutes makes the agent's connection, whose ControlPath carries
 // the "agent" socket tag, reach agent, and every other connection reach

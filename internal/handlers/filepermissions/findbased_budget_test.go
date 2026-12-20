@@ -12,6 +12,7 @@ import (
 	"github.com/Hanalyx/kensa/internal/agent/transport/local"
 	"github.com/Hanalyx/kensa/internal/engine"
 	"github.com/Hanalyx/kensa/internal/handlers/filepermissions"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 	"github.com/Hanalyx/kensa/internal/transport/ssh"
 )
 
@@ -220,6 +221,7 @@ func stubTools(t *testing.T) {
 		}
 	}
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 }
 
 // A restore command runs its files in order and stops at the first failure,
@@ -320,6 +322,7 @@ case "$2" in *fail-here*) echo "chmod: forced failure" >&2; exit 1 ;; esac; exit
 		}
 	}
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 	dir := t.TempDir()
 	files := make([]interface{}, 10)
 	for i := range files {

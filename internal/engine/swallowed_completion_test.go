@@ -12,6 +12,7 @@ import (
 	"github.com/Hanalyx/kensa/internal/handler"
 	"github.com/Hanalyx/kensa/internal/handlers/configappend"
 	"github.com/Hanalyx/kensa/internal/handlers/filecontent"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 	"github.com/Hanalyx/kensa/internal/transport/ssh"
 	"github.com/Hanalyx/kensa/internal/transport/sshtest"
 )
@@ -29,12 +30,13 @@ func TestAmbiguousSSHExitLatchesHandlerInvocation(t *testing.T) {
 	dir := t.TempDir()
 	// The fake ssh runs every command on this machine's real shell, so it
 	// answers the target-identity probe itself and refuses one it missed.
-	script := "#!/bin/sh\n" + sshtest.MasterShell + "kensa_master \"$@\"\nfor arg do\n command=$arg\ndone\ncase \"$command\" in 'grep -qxF '*) exit 255;; esac\n" +
+	script := "#!/bin/sh\n" + sshtest.MasterShell + "kensa_master \"$@\"\nfor arg do\n command=$arg\ndone\ncase \"$command\" in *\"/bin/sh -c 'umask 022; grep -qxF \"*) exit 255;; esac\n" +
 		probeAnswerScript() + guardScript(t, dir) + "exec /bin/sh -c \"$command\"\n"
 	if err := os.WriteFile(filepath.Join(dir, "ssh"), []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 	tr, err := ssh.Connect(context.Background(), ssh.Config{Host: "fixture.invalid", SocketDir: dir})
 	if err != nil {
 		t.Fatal(err)

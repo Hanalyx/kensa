@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Hanalyx/kensa/internal/completion"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 )
 
 // A call refused because the transport is closed starts no ssh or scp
@@ -28,6 +29,7 @@ func TestAClosedTransportRefusalIsNotSent(t *testing.T) {
 		}
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 	started := filepath.Join(dir, "started")
 	t.Setenv("KENSA_STARTED", started)
 	tr := &Transport{cfg: Config{Host: "fixture.invalid", Port: 22}, closed: true}
@@ -75,6 +77,7 @@ func TestAPutWhoseUploadRanIsUnknownWhenItsChmodIsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 	tr := &Transport{cfg: Config{Host: "fixture.invalid", Port: 22}}
 	go func() {
 		time.Sleep(100 * time.Millisecond)

@@ -91,10 +91,12 @@ spec:
 
         - id: C-07
           description: |
-              The shell transport passes a whole command to sh -c as one
-              argument, which Linux caps at 128 KiB (MAX_ARG_STRLEN); under
-              --sudo that argument is the command quoted into sudo -n sh -c
-              '...', where each single quote grows by three bytes. For a
+              The shell transport passes a whole command to the target's
+              login shell as one argument, which Linux caps at 128 KiB
+              (MAX_ARG_STRLEN). That argument is the command quoted into the
+              clean-environment form (transport-clean-environment C-02, at
+              most a fixed prefix plus sudo -S -p '' sh -c '...'), where each
+              single quote grows by three bytes. For a
               find-based rule the member re-checks MUST run as separate
               read-only commands, leaving the apply command unchanged, and
               Rollback MUST restore in separate commands. Every re-check and

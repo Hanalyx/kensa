@@ -12,6 +12,7 @@ import (
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/agent/transport/local"
 	"github.com/Hanalyx/kensa/internal/handlers/filepermissions"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 )
 
 // A find-based rollback that leaves members unrestored is a failed rollback:
@@ -32,6 +33,7 @@ func TestFindRollback_UnrestoredMembersClassifyAsFailed(t *testing.T) {
 		}
 	}
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 	dir := t.TempDir()
 	files := make([]interface{}, 4)
 	for i := range files {

@@ -18,6 +18,7 @@ import (
 	"github.com/Hanalyx/kensa/internal/engine"
 	"github.com/Hanalyx/kensa/internal/handlers/filecontent"
 	"github.com/Hanalyx/kensa/internal/store"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 	"github.com/Hanalyx/kensa/internal/targetid"
 	"github.com/Hanalyx/kensa/internal/transport/sshtest"
 )
@@ -28,7 +29,7 @@ import (
 // for fixtures without recorded deadman legs: their files live under the
 // test's temporary directory.
 func execShim(probeCase string) string {
-	return "#!/bin/sh\n" + sshtest.MasterShell + "kensa_master \"$@\"\nfor arg do last=$arg; done\n" + probeCase + "exec sh -c \"$last\"\n"
+	return "#!/bin/sh\n" + sshtest.MasterShell + "kensa_master \"$@\"\nfor arg do last=$arg; done\nkensa_unwrap\n" + probeCase + "exec sh -c \"$last\"\n"
 }
 
 // recordingShim is an ssh stand-in that answers the target-identity probe
@@ -39,7 +40,7 @@ func recordingShim(probeCase, logPath string) string {
 	if strings.ContainsAny(logPath, "'\"$`\\") {
 		panic("log path needs quoting: " + logPath)
 	}
-	return "#!/bin/sh\n" + sshtest.MasterShell + "kensa_master \"$@\"\nfor arg do last=$arg; done\n" + probeCase +
+	return "#!/bin/sh\n" + sshtest.MasterShell + "kensa_master \"$@\"\nfor arg do last=$arg; done\nkensa_unwrap\n" + probeCase +
 		"printf '%s\\n' \"$last\" >> '" + logPath + "'\nexit 97\n"
 }
 
@@ -63,6 +64,7 @@ func installShim(t *testing.T, dir, body string) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 	t.Setenv("KENSA_NO_AGENT", "1")
 	t.Setenv("KENSA_SIGNING_KEY", "")
 }
@@ -778,7 +780,7 @@ func installSplitRoute(t *testing.T, dir string, plain, agent api.TargetIdentity
 		}
 		_ = os.Remove(p)
 	}
-	body := "#!/bin/sh\n" + sshtest.MasterShell + "kensa_master \"$@\"\nfor arg do last=$arg; done\n" +
+	body := "#!/bin/sh\n" + sshtest.MasterShell + "kensa_master \"$@\"\nfor arg do last=$arg; done\nkensa_unwrap\n" +
 		"case \"$*\" in *'/m-agent '*)\n" + cliProbeCaseAs(agent) + "printf '%s\\n' \"$last\" >> '" + agentLog + "'; exit 97;;\nesac\n" +
 		cliProbeCaseAs(plain) + "printf '%s\\n' \"$last\" >> '" + plainLog + "'\nexit 97\n"
 	installShim(t, dir, body)

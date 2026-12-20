@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Hanalyx/kensa/internal/targetenv"
 	"github.com/Hanalyx/kensa/internal/transport/sshmux"
 )
 
@@ -133,6 +134,7 @@ func TestNoDirectConnectionWhenTheControlSocketIsGone(t *testing.T) {
 					t.Fatal(err)
 				}
 				t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+				targetenv.UseTestPath(t, os.Getenv("PATH"))
 				port, accepted := countingListener(t)
 				sock := filepath.Join(short, strconv.Itoa(n))
 				prep(t, sock)

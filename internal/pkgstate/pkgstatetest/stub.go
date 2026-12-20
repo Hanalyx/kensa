@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 )
 
 // DB selects how the package database answers.
@@ -181,13 +182,22 @@ func (s *Shell) env() []string {
 // The test must not run in parallel.
 func (s *Shell) UseInProcess(t *testing.T) {
 	t.Helper()
+	var extra []string
 	for _, kv := range s.env() {
 		k, v, _ := strings.Cut(kv, "=")
 		if k == "PATH" {
 			v += string(os.PathListSeparator) + os.Getenv("PATH")
 		}
 		t.Setenv(k, v)
+		if k == "PATH" {
+			// A transport starts scripts from a clean environment; pass
+			// the stand-ins' PATH and state into it.
+			targetenv.UseTestPath(t, v)
+		} else {
+			extra = append(extra, k+"="+v)
+		}
 	}
+	targetenv.UseTestEnv(t, extra...)
 }
 
 // Run runs cmd and returns its streams and exit status as a transport would.

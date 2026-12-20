@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Hanalyx/kensa/internal/targetenv"
 )
 
 // Close ends this Connect's master even when the control socket is gone and
@@ -61,6 +63,7 @@ func TestCloseWithoutAMarkEndsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 	socket := filepath.Join(bin, "m")
 	if err := os.WriteFile(socket, []byte("foreign socket stand-in"), 0o600); err != nil {
 		t.Fatal(err)

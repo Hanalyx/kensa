@@ -10,6 +10,7 @@ import (
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/agent/transport/local"
 	"github.com/Hanalyx/kensa/internal/handlers/fileabsent"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 )
 
 // Rollback sets the owner before the mode (2755 and 4755): chown clears setuid,
@@ -74,6 +75,7 @@ func TestAgentRollback_AttributeFailureIsAFailedRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 	path := filepath.Join(t.TempDir(), "target")
 	if err := os.WriteFile(path, []byte("applied\n"), 0o644); err != nil {
 		t.Fatal(err)

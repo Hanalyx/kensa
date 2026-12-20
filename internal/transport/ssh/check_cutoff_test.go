@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Hanalyx/kensa/internal/targetenv"
 )
 
 // An ssh -O check that its deadline cuts off is not an answer that no
@@ -22,6 +24,7 @@ func TestACutOffMasterCheckWrapsTheContextError(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
 	marked, err := checkOwnMaster(ctx, Config{Host: "h.invalid", User: "u"}, filepath.Join(bin, "m"), "kensa-connect-0016")
