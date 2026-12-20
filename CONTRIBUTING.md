@@ -199,7 +199,13 @@ request's: `scripts/verdict-ci-paths.sh`, `scripts/verdict-ci-leg.sh`,
 and the commit messages come from the pull request. A change to those tools
 or to the image pins takes effect for the pull requests after it merges.
 
-To see the same comparison locally (needs Docker):
+To compare verdicts locally, use Docker and a full Git checkout. The script
+reads trailers from `BASE..HEAD` and rejects shallow history. For the examples
+below, `main` must be an ancestor of `HEAD`. Check with
+`git merge-base --is-ancestor main HEAD` (exit 0 means yes).
+
+Use a new or empty output directory for each run. The script refuses to
+overwrite an earlier report.
 
 ```sh
 BASE=main scripts/verdict-ci-leg.sh rhel-9 /tmp/verdicts
@@ -212,7 +218,7 @@ checkout:
 
 ```sh
 git worktree add --detach /tmp/verdict-tools main
-VERDICT_SUBJECT="$PWD" BASE=main /tmp/verdict-tools/scripts/verdict-ci-leg.sh rhel-9 /tmp/verdicts
+VERDICT_SUBJECT="$PWD" BASE=main /tmp/verdict-tools/scripts/verdict-ci-leg.sh rhel-9 /tmp/verdicts-main
 ```
 
 ## Commit messages
