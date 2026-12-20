@@ -87,6 +87,8 @@ func TestAuditToolsPermissions(t *testing.T) {
 		{"setuid", mode(os.ModeSetuid | 0755), "", "fail"},
 		{"setgid", mode(os.ModeSetgid | 0755), "", "fail"},
 		{"sticky", mode(os.ModeSticky | 0755), "", "fail"},
+		{"missing-without-find", func(*testing.T, string) error { return nil }, "find() { return 127; }", "fail"},
+		{"failed-stat-without-find", mode(0755), "find() { return 127; }; stat() { return 1; }; set -f", "error"},
 		{"missing", func(*testing.T, string) error { return nil }, "", "fail"},
 		{"directory", func(_ *testing.T, path string) error { return os.Mkdir(path, 0755) }, "", "fail"},
 		{"missing-stat-and-file", func(*testing.T, string) error { return nil }, `stat() { case "$*" in *auditctl) return 127;; *) command stat "$@";; esac; }`, "error"},

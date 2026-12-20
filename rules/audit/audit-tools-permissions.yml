@@ -56,8 +56,12 @@ implementations:
             # A failed lookup alone cannot distinguish absence from denial.
             parent=${tool%/*}
             [ -r "$parent" ] && [ -x "$parent" ] || exit 2
-            found=$(find -H "$parent" -maxdepth 1 -name "${tool##*/}" -printf x) || exit 2
-            [ -z "$found" ] || exit 2
+            # All seven names are nonhidden. A listed entry whose stat
+            # failed is unreadable, including a link with a missing target.
+            set +f
+            for entry in "$parent"/*; do
+              [ "$entry" != "$tool" ] || exit 2
+            done
             failed=1
             continue
           }
