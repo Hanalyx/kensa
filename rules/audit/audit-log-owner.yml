@@ -44,9 +44,86 @@ implementations:
   - default: true
     check:
       method: command
-      run: 'find "$(dirname "$(awk -F= ''/^log_file/{print $2}'' /etc/audit/auditd.conf | tr -d '' '')")" -type f ! -user root 2>/dev/null | head -1'
+      run: |
+        export LC_ALL=C
+        set +f
+        # Confirm absence from the parent. Denied lookups are read errors.
+        require_path() {
+          [ ! -L "$1" ] || exit 1
+          [ ! -e "$1" ] || return 0
+          parent=${1%/*}
+          [ -n "$parent" ] || parent=/
+          [ -r "$parent" ] && [ -x "$parent" ] || exit 2
+          for entry in "$parent"/*; do
+            [ "${entry##*/}" != "${1##*/}" ] || exit 2
+          done
+          exit 1
+        }
+        conf=/etc/audit/auditd.conf
+        require_path "${conf%/*}"
+        require_path "$conf"
+        [ -f "$conf" ] || exit 1
+        # Read once. Preserve embedded NULs and the final newline for auditd
+        # line handling, and check the reader status before parsing any bytes.
+        bytes=$(od -An -v -tu1 -- "$conf") || exit 2
+        log=$(awk '
+          function process(line) {
+            if (tolower(line) !~ /^[ \t]*log_file([ \t=]|$)/) return
+            # Audit 3 skips long settings that audit 4 reads.
+            if (width >= 159 || !match(tolower(line), /^[ \t]*log_file[ \t]*=[ \t]*/)) {
+              invalid=1
+              return
+            }
+            path=substr(line, RLENGTH+1)
+            sub(/[ \t]+$/, "", path)
+            if (path !~ /^\/[a-zA-Z0-9_.\/-]+$/) invalid=1
+          }
+          {
+            for (i=1; i<=NF; i++) {
+              if ($i !~ /^[0-9]+$/ || $i > 255) exit 2
+              if ($i == 0) invalid=1
+              if ($i == 10) {
+                process(line)
+                line=""
+                width=0
+              } else {
+                # Count indentation, but keep the key even after 159 blanks.
+                width++
+                if (line == "" && ($i == 32 || $i == 9)) continue
+                if (length(line)<159) line=line sprintf("%c", $i)
+              }
+            }
+          }
+          # The last complete assignment wins. Ignore an unterminated line.
+          END { if (!invalid) print path }
+        ' <<EOF_BYTES
+        $bytes
+        EOF_BYTES
+        ) || exit 2
+        case "$log" in
+          *//*|*/|*/.*|/dev/*|/proc/*|/sys/*) exit 1 ;;
+          /*/*/*) ;;
+          *) exit 1 ;;
+        esac
+        case "${log%/*}" in
+          /var/log|/var/lib|/var/tmp|/var/cache|/usr/bin|/usr/sbin|/usr/lib|/usr/local) exit 1 ;;
+        esac
+        # Reject link components before looking below them.
+        rest=${log#/}
+        prefix=
+        while [ "${rest#*/}" != "$rest" ]; do
+          prefix=$prefix/${rest%%/*}
+          require_path "$prefix"
+          [ -d "$prefix" ] || exit 1
+          rest=${rest#*/}
+        done
+        require_path "$log"
+        [ -f "$log" ] || exit 1
+        bad=$(find "$prefix" -type f ! -uid 0 -printf x) || exit 2
+        [ -z "$bad" ] || exit 1
+        exit 0
       expected_exit: 0
-      expected_stdout: ""
+      error_exit: 2
     remediation:
       mechanism: file_permissions
       find_paths:
