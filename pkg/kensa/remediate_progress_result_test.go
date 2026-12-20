@@ -25,6 +25,7 @@ import (
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/detect"
 	"github.com/Hanalyx/kensa/internal/progress"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 	"github.com/Hanalyx/kensa/internal/transport/sshmux"
 	"github.com/Hanalyx/kensa/internal/transport/sshtest"
 )
@@ -82,7 +83,10 @@ func runRemediationSSH(path string, args []string) int {
 		!reflect.DeepEqual(args[:9], append(sshmux.ClientOptions(strings.TrimPrefix(args[3], "ControlPath=")), "-p", "22", "fixture-host")) {
 		return reject()
 	}
-	command := args[len(args)-1]
+	command, wrapped := targetenv.Unwrap(args[len(args)-1])
+	if !wrapped {
+		return reject()
+	}
 	result, ok := fixture.Commands[command]
 	if !ok {
 		return reject()
@@ -145,6 +149,7 @@ func installRemediationSSH(t *testing.T, rejectConnect bool) {
 	}
 	t.Setenv("KENSA_KN198_SSH_FIXTURE", path)
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 	t.Cleanup(func() {
 		data, err := os.ReadFile(fixture.Unexpected)
 		if err == nil {

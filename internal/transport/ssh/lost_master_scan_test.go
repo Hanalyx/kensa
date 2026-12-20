@@ -14,6 +14,7 @@ import (
 	"github.com/Hanalyx/kensa/internal/check"
 	"github.com/Hanalyx/kensa/internal/progress"
 	"github.com/Hanalyx/kensa/internal/scan"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 )
 
 type progressFunc func(progress.Update)
@@ -81,6 +82,7 @@ exec ` + realSSH + ` "$@"
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 	port, accepted := countingListener(t)
 	tr := &Transport{cfg: Config{Host: "127.0.0.1", Port: port, User: "kensa"}, socketPath: sock}
 	rule := func(id string, chk api.Check) *api.Rule {

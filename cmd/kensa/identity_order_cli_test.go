@@ -86,7 +86,7 @@ func TestCLIRollbackTxnRechecksOnTheWorkingConnection(t *testing.T) {
 	probe := "case \"$last\" in *'" + targetid.ProbeTag + "'*)\n" +
 		"n=$(cat '" + counter + "' 2>/dev/null || echo 0); n=$((n+1)); echo $n > '" + counter + "'\n" +
 		"if [ \"$n\" -le 1 ]; then\n" + answer(engine.FakeTargetIdentity) + "else\n" + answer(replacementMachine()) + "fi\nexit 0;;\nesac\n"
-	installShim(t, dir, "#!/bin/sh\n"+sshtest.MasterShell+"kensa_master \"$@\"\nfor arg do last=$arg; done\n"+
+	installShim(t, dir, "#!/bin/sh\n"+sshtest.MasterShell+"kensa_master \"$@\"\nfor arg do last=$arg; done\nkensa_unwrap\n"+
 		probe+"printf '%s\\n' \"$last\" >> '"+log+"'\nexit 97\n")
 	before := storeRows(t, dbPath)
 	var err error

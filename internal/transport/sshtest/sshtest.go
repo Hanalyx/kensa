@@ -58,8 +58,15 @@ kensa_start_holder() {
 // starts a holder with the master's arguments through kensa_start_holder,
 // which records the holder's pid at the ControlPath, and exits 0; it
 // answers -O check and -O exit as ssh does; for any other call it returns,
-// with $sock set to the ControlPath.
+// with $sock set to the ControlPath. It also defines kensa_unwrap, which
+// replaces $last, a command the transport sent, with the script inside it:
+// the transport starts every script as
+// exec /usr/bin/env -i PATH=... /bin/sh -c 'umask 022; <script>', and a
+// stand-in matches on the script.
 const MasterShell = HolderShell + `
+kensa_unwrap() {
+  case $last in "exec /usr/bin/env -i "*) eval "set -- ${last#exec }"; for last do :; done; last=${last#"umask 022; "};; esac
+}
 kensa_master() {
   sock=; for a do case "$a" in ControlPath=*) sock=${a#ControlPath=};; esac; done
   case "$1 $2" in

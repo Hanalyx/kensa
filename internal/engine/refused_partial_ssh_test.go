@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"os"
 	"strings"
 	"testing"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/Hanalyx/kensa/internal/completion"
 	"github.com/Hanalyx/kensa/internal/handlers/mountoptionset"
 	"github.com/Hanalyx/kensa/internal/rollbackoutcome"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 	"github.com/Hanalyx/kensa/internal/transport/ssh"
 )
 
@@ -80,6 +82,7 @@ func TestARealRollbackWhoseReadBackIsRefusedIsNotRuntimeResidue(t *testing.T) {
 
 	// Close with no ssh on PATH, so closing starts no process.
 	t.Setenv("PATH", t.TempDir())
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 	closed := &ssh.Transport{}
 	if err := closed.Close(); err != nil {
 		t.Fatal(err)

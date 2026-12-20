@@ -14,6 +14,7 @@ import (
 
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/detect"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 	"github.com/Hanalyx/kensa/internal/transport/sshtest"
 )
 
@@ -88,7 +89,11 @@ func runSocketSSH(dir string, args []string) int {
 		code, _ := sshtest.Control(args)
 		return code
 	}
-	cmd := args[len(args)-1]
+	cmd, wrapped := targetenv.Unwrap(args[len(args)-1])
+	if !wrapped {
+		fmt.Fprintf(os.Stderr, "command not in the clean form: %q\n", args[len(args)-1])
+		return 255
+	}
 	if strings.Contains(cmd, "second.key") {
 		// The second run's check waits until the first run has closed.
 		waitForSocketSSH(func() bool { return countLines(log, "exit") >= 1 })
@@ -133,6 +138,7 @@ func TestConcurrentRunsToOneHostKeepTheirOwnMasters(t *testing.T) {
 	t.Cleanup(func() { _ = os.RemoveAll(sockets) })
 	t.Setenv(socketSSHDir, dir)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 	t.Setenv("TMPDIR", sockets)
 	t.Setenv("KENSA_SIGNING_KEY", "")
 	t.Setenv("KENSA_NO_AGENT", "1")

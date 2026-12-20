@@ -19,6 +19,7 @@ import (
 	"github.com/Hanalyx/kensa/internal/agent/diagnostic"
 	"github.com/Hanalyx/kensa/internal/agent/ownedexec"
 	"github.com/Hanalyx/kensa/internal/agent/server"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 )
 
 // shutdownGracePeriod is how long the agent waits between ctx
@@ -29,6 +30,14 @@ import (
 // process exit promptly. Standard production pattern.
 const shutdownGracePeriod = 500 * time.Millisecond
 
+// setAgentUmask sets the agent's file-creation mask to targetenv.Umask. The
+// agent creates files and directories itself (os.MkdirAll for a sysctl or
+// modprobe drop-in directory), and the umask it inherited from the shell
+// that started it may be 077. It returns the previous mask.
+func setAgentUmask() int {
+	return syscall.Umask(targetenv.Umask)
+}
+
 // runAgent serves typed requests on stdio and drains admitted work on shutdown.
 func runAgent(args []string) error {
 	// Before anything else, so no command the agent runs inherits the
@@ -36,6 +45,7 @@ func runAgent(args []string) error {
 	if err := markAgentFDs(); err != nil {
 		return err
 	}
+	setAgentUmask()
 	args = rewriteLegacyLongForm(args, map[string]bool{
 		"stdio": true,
 	})

@@ -4,7 +4,6 @@ import (
 	"errors"
 	"io"
 	"os/exec"
-	"strings"
 )
 
 // isExitError unwraps an exec.Run error to determine if the
@@ -25,11 +24,4 @@ func copyAndClose(dst io.WriteCloser, src io.Reader) (int64, error) {
 		return n, copyErr
 	}
 	return n, closeErr
-}
-
-// shellQuote single-quote-escapes s for safe inclusion in a
-// sh -c invocation. Matches the bootstrap.shellQuote
-// pattern. Used only in the sudo-wrap path of Transport.Run.
-func shellQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Hanalyx/kensa/internal/targetenv"
 	"github.com/Hanalyx/kensa/internal/transport/sshtest"
 )
 
@@ -57,12 +58,13 @@ implementations:
 `), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	shim := "#!/bin/sh\n" + sshtest.MasterShell + "kensa_master \"$@\"\nfor arg do last=$arg; done\n" +
+	shim := "#!/bin/sh\n" + sshtest.MasterShell + "kensa_master \"$@\"\nfor arg do last=$arg; done\nkensa_unwrap\n" +
 		"case \"$last\" in *os-release*) exec sh -c \"$last\";; *kensa-lost-probe*) exit 255;; esac\nexit 1\n"
 	if err := os.WriteFile(filepath.Join(dir, "ssh"), []byte(shim), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 	t.Setenv("KENSA_NO_AGENT", "1")
 	t.Setenv("KENSA_SIGNING_KEY", "")
 	t.Setenv("HOME", t.TempDir())

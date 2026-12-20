@@ -18,6 +18,7 @@ import (
 
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/engine"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 	"github.com/Hanalyx/kensa/internal/transport/sshtest"
 )
 
@@ -174,13 +175,14 @@ func TestACutRecoveryDoesNotReportAnUnconfirmedStepAsUnrestored(t *testing.T) {
 		t.Fatal(err)
 	}
 	shim := filepath.Join(dir, "ssh")
-	body := "#!/bin/sh\n" + sshtest.MasterShell + "kensa_master \"$@\"\nfor arg do last=$arg; done\n" + cliProbeCase() +
+	body := "#!/bin/sh\n" + sshtest.MasterShell + "kensa_master \"$@\"\nfor arg do last=$arg; done\nkensa_unwrap\n" + cliProbeCase() +
 		"case \"$last\" in \"printf \"*'" + path + "'*|*\"\nprintf '%s' \"*'" + path + "'*) if [ -e '" + cut + "' ]; then rm -f '" + cut + "'; sh -c \"$last\"; exit 255; fi;; esac\n" +
 		"exec sh -c \"$last\"\n"
 	if err := os.WriteFile(shim, []byte(body), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 	t.Setenv("KENSA_NO_AGENT", "1")
 	t.Setenv("KENSA_SIGNING_KEY", "")
 	oldErr := os.Stderr
@@ -244,11 +246,12 @@ func TestAManualRollbackRefusalNamesTheHostsUnfinishedTransaction(t *testing.T) 
 		t.Fatal(err)
 	}
 	shim := filepath.Join(dir, "ssh")
-	body := "#!/bin/sh\n" + sshtest.MasterShell + "kensa_master \"$@\"\nfor arg do last=$arg; done\n" + cliProbeCase() + "exec sh -c \"$last\"\n"
+	body := "#!/bin/sh\n" + sshtest.MasterShell + "kensa_master \"$@\"\nfor arg do last=$arg; done\nkensa_unwrap\n" + cliProbeCase() + "exec sh -c \"$last\"\n"
 	if err := os.WriteFile(shim, []byte(body), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 	t.Setenv("KENSA_NO_AGENT", "1")
 	t.Setenv("KENSA_SIGNING_KEY", "")
 	code, _, stderr := runCLIAll(t, "--db="+dbPath, "rollback", "--host=fixture.invalid", "--txn="+target.String())

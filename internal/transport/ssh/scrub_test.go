@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Hanalyx/kensa/internal/targetenv"
 	"github.com/Hanalyx/kensa/internal/transport/sshtest"
 )
 
@@ -65,6 +66,7 @@ exit $(cat ` + filepath.Join(bin, "runexit") + `)
 		}
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 	return set
 }
 

@@ -6,11 +6,19 @@ package ssh
 
 import (
 	"context"
+	"os"
 	"strings"
 	"testing"
 
 	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 )
+
+// cleanHead starts every command the transport sends; see
+// transport-clean-environment C-02.
+const cleanEnv = "/usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin:/snap/bin "
+
+const cleanHead = "exec " + cleanEnv
 
 // @spec cli-sudo-password-flag
 // @ac AC-01
@@ -21,10 +29,10 @@ func TestSudoWrap(t *testing.T) {
 	const pw = "s3cr3t-sudo-pw"
 
 	t.Run("cli-sudo-password-flag/AC-01", func(t *testing.T) {
-		// sudo off → passthrough, no stdin.
+		// sudo off → the command in a clean sh, no stdin.
 		wrapped, stdin := sudoWrap(cmd, false, "")
-		if wrapped != cmd {
-			t.Errorf("sudo off should pass command through; got %q", wrapped)
+		if wrapped != cleanHead+"/bin/sh -c "+shellQuote("umask 022; "+cmd) {
+			t.Errorf("sudo off should run the command in a clean sh; got %q", wrapped)
 		}
 		if stdin != "" {
 			t.Errorf("sudo off should have no stdin payload; got %q", stdin)
@@ -38,9 +46,9 @@ func TestSudoWrap(t *testing.T) {
 	})
 
 	t.Run("cli-sudo-password-flag/AC-02", func(t *testing.T) {
-		// sudo on, no password → unchanged `sudo -n` path.
+		// sudo on, no password → `sudo -n`, started from a clean environment.
 		wrapped, stdin := sudoWrap(cmd, true, "")
-		if wrapped != "sudo -n sh -c "+shellQuote(cmd) {
+		if wrapped != cleanHead+"sudo -n "+cleanEnv+"/bin/sh -c "+shellQuote("umask 022; "+cmd) {
 			t.Errorf("NOPASSWD path drifted; got %q", wrapped)
 		}
 		if stdin != "" {
@@ -51,7 +59,7 @@ func TestSudoWrap(t *testing.T) {
 	t.Run("cli-sudo-password-flag/AC-03", func(t *testing.T) {
 		// sudo on, with password → `sudo -S -p ''`, password on stdin.
 		wrapped, stdin := sudoWrap(cmd, true, pw)
-		if wrapped != "sudo -S -p '' sh -c "+shellQuote(cmd) {
+		if wrapped != cleanHead+"sudo -S -p '' "+cleanEnv+"/bin/sh -c "+shellQuote("umask 022; "+cmd) {
 			t.Errorf("password path wrap drifted; got %q", wrapped)
 		}
 		// THE INVARIANT: the password must never appear in the command
@@ -120,8 +128,43 @@ func TestConnect_SudoPasswordRequiresSudo(t *testing.T) {
 func TestFactoryForwardsSudoPassword(t *testing.T) {
 	t.Log("// @spec cli-sudo-password-flag\n// @ac AC-04")
 	t.Setenv("PATH", t.TempDir())
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 	_, err := (Factory{}).Connect(t.Context(), api.HostConfig{Hostname: "unused.invalid", SudoPassword: "test-only"})
 	if err == nil || !strings.Contains(err.Error(), "SudoPassword set without Sudo") {
 		t.Fatalf("factory did not reach the sudo configuration guard: %v", err)
+	}
+}
+
+// remoteScript returns the script a wrapped remote command runs: the
+// sudo-off form of sudoWrap with its quoting undone. A test that fakes the
+// ssh client reads the script through it.
+func remoteScript(t *testing.T, arg string) string {
+	t.Helper()
+	if !strings.HasPrefix(arg, cleanHead+"/bin/sh -c ") {
+		t.Fatalf("remote command is not in the clean form: %q", arg)
+	}
+	script, ok := targetenv.Unwrap(arg)
+	if !ok {
+		t.Fatalf("remote script is not in the clean form: %q", arg)
+	}
+	return script
+}
+
+// SudoArgument, which the file_permissions budget tests measure commands
+// with, is the longest form the transport sends.
+//
+// @spec transport-clean-environment
+// @ac AC-04
+func TestSudoArgumentIsTheLongestForm(t *testing.T) {
+	for _, c := range []string{"true", "a'b", strings.Repeat("'x", 500)} {
+		t.Run("transport-clean-environment/AC-04/"+c[:min(len(c), 6)], func(t *testing.T) {
+			off, _ := sudoWrap(c, false, "")
+			n, _ := sudoWrap(c, true, "")
+			pw, _ := sudoWrap(c, true, "p")
+			got := len(SudoArgument(c))
+			if got != targetenv.ArgumentLength(c) || got < len(off) || got < len(n) || got < len(pw) {
+				t.Errorf("SudoArgument length %d; ArgumentLength %d; forms %d %d %d", got, targetenv.ArgumentLength(c), len(off), len(n), len(pw))
+			}
+		})
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Hanalyx/kensa/internal/targetenv"
 	"github.com/Hanalyx/kensa/internal/transport/sshmux"
 	"github.com/Hanalyx/kensa/internal/transport/sshtest"
 )
@@ -91,7 +92,10 @@ func runTargetSSH(path string, args []string) int {
 	h := &targetHost{name: st.Name, sysctl: st.Sysctl, files: st.Files}
 	h.fail = func(format string, a ...any) { st.Unexpected = append(st.Unexpected, fmt.Sprintf(format, a...)) }
 	h.answers = h.enumerate()
-	command := args[len(args)-1]
+	command, wrapped := targetenv.Unwrap(args[len(args)-1])
+	if !wrapped {
+		return reject()
+	}
 	res, err := h.Run(context.Background(), command)
 	st.Commands = append(st.Commands, command)
 	if err != nil {
@@ -126,6 +130,7 @@ func installTargetSSH(t *testing.T, name string) func() targetSSHFile {
 	}
 	t.Setenv(targetSSHState, state)
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 	read := func() targetSSHFile {
 		var st targetSSHFile
 		data, err := os.ReadFile(state)

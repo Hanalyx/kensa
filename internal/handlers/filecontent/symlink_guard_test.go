@@ -11,6 +11,7 @@ import (
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/agent/transport/local"
 	"github.com/Hanalyx/kensa/internal/handlers/filecontent"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 )
 
 // shellOnly hides the local transport's fsatomic methods, so the handler takes
@@ -140,6 +141,7 @@ func fakeGetcap(t *testing.T, body string) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 }
 
 // Over the shell, writing a file makes the kernel clear its file capability,

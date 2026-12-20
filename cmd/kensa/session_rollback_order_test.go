@@ -19,6 +19,7 @@ import (
 	"github.com/Hanalyx/kensa/internal/agent/transport/local"
 	"github.com/Hanalyx/kensa/internal/engine"
 	"github.com/Hanalyx/kensa/internal/handlers/filepermissions"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 	"github.com/Hanalyx/kensa/pkg/kensa"
 )
 
@@ -131,6 +132,7 @@ func unrestoredFindRollback(t *testing.T) *api.RollbackResult {
 	}
 	oldPath := os.Getenv("PATH")
 	t.Setenv("PATH", bin+":"+oldPath)
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 	defer func() { _ = os.Setenv("PATH", oldPath) }()
 	dir := t.TempDir()
 	files := make([]interface{}, 4)
@@ -462,6 +464,7 @@ esac
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 	return func() {
 		if err := os.WriteFile(filepath.Join(state, "fail"), nil, 0o600); err != nil {
 			t.Fatal(err)

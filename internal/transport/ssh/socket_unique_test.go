@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Hanalyx/kensa/internal/targetenv"
 	"github.com/Hanalyx/kensa/internal/transport/sshtest"
 )
 
@@ -164,6 +165,7 @@ fi
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 	log = func() string { b, _ := os.ReadFile(logPath); return string(b) }
 	orphan = func() int {
 		b, _ := os.ReadFile(orphanPath)

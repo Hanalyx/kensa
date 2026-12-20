@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Hanalyx/kensa/internal/targetenv"
 	"github.com/Hanalyx/kensa/internal/transport/sshtest"
 )
 
@@ -61,6 +62,7 @@ func TestEveryRefusalLeavesNothingBehind(t *testing.T) {
 	})
 	t.Run("sshpass not on PATH", func(t *testing.T) {
 		t.Setenv("PATH", t.TempDir())
+		targetenv.UseTestPath(t, os.Getenv("PATH"))
 		dir := shortSocketDir(t)
 		cfg := Config{Host: "h.invalid", User: "u", Password: "pw", Port: 22, SocketDir: dir, ConnectTimeout: 5 * time.Second} // pragma: allowlist secret
 		if tr, err := Connect(context.Background(), cfg); err == nil || !strings.Contains(err.Error(), "sshpass") {

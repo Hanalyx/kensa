@@ -34,6 +34,7 @@ import (
 	"github.com/Hanalyx/kensa/internal/agent/kernelio"
 	"github.com/Hanalyx/kensa/internal/agent/ownedexec"
 	"github.com/Hanalyx/kensa/internal/agent/systemd"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 )
 
 // Transport is the local-syscall implementation of
@@ -100,25 +101,23 @@ func NewAuto() *Transport {
 	return New(WithSudo(os.Geteuid() != 0))
 }
 
-// Run executes cmd via `sh -c` locally. Captures stdout and
-// stderr separately, returns CommandResult with the trimmed
-// outputs + exit code + duration.
+// Run executes cmd via `sh -c` locally, started from env -i with a fixed
+// PATH so nothing in the agent's own environment reaches it
+// ([targetenv.Argv]). Captures stdout and stderr separately, returns
+// CommandResult with the trimmed outputs + exit code + duration.
 //
-// Sudo wrapping: when useSudo is set, the command becomes
-// `sudo -n sh -c '...'` (non-interactive sudo — matches the
-// SSH transport's convention). Handlers that need privilege
+// Sudo wrapping: when useSudo is set, the command runs under
+// non-interactive `sudo -n`, which starts the shell from env -i again
+// with umask 022, as the SSH transport does ([targetenv.SudoArgv]). Handlers that need privilege
 // escalation work transparently.
 func (t *Transport) Run(ctx context.Context, cmd string) (*api.CommandResult, error) {
-	shellCmd := cmd
+	argv := targetenv.Argv(cmd)
 	if t.useSudo {
-		// Quote the command for sudo -n sh -c '...'. The
-		// quoting is single-quote-with-internal-escaping
-		// (same pattern as bootstrap.shellQuote).
-		shellCmd = "sudo -n sh -c " + shellQuote(cmd)
+		argv = targetenv.SudoArgv(cmd)
 	}
 	if ownedexec.IsOwned(ctx) {
 		start := time.Now()
-		stdout, stderr, err := ownedexec.Run(ctx, "sh", "-c", shellCmd)
+		stdout, stderr, err := ownedexec.Run(ctx, argv[0], argv[1:]...)
 		result := &api.CommandResult{Stdout: strings.TrimRight(stdout, "\n"), Stderr: strings.TrimRight(stderr, "\n"), Duration: time.Since(start)}
 		if err != nil {
 			// Only an ordinary settled command exit is a CommandResult. Joined
@@ -134,7 +133,7 @@ func (t *Transport) Run(ctx context.Context, cmd string) (*api.CommandResult, er
 	if err := ownedexec.NativeError(ctx); err != nil {
 		return nil, err
 	}
-	c := exec.CommandContext(ctx, "sh", "-c", shellCmd)
+	c := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	var stdout, stderr bytes.Buffer
 	c.Stdout = &stdout
 	c.Stderr = &stderr

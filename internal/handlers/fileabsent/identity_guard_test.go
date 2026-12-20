@@ -11,6 +11,7 @@ import (
 	"github.com/Hanalyx/kensa/api"
 	"github.com/Hanalyx/kensa/internal/agent/transport/local"
 	"github.com/Hanalyx/kensa/internal/handlers/fileabsent"
+	"github.com/Hanalyx/kensa/internal/targetenv"
 )
 
 // shellOnly hides the local transport's fsatomic methods, so the handler takes
@@ -32,6 +33,7 @@ func fakeTools(t *testing.T, getfattr, getcap string) {
 		}
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	targetenv.UseTestPath(t, os.Getenv("PATH"))
 }
 
 const selinuxOnly = `printf '# file: %s\nsecurity.selinux="system_u:object_r:etc_t:s0"\n' "$6"`
