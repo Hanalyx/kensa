@@ -412,3 +412,131 @@ func TestEnsureAgent_VerifyAfterInstallFails(t *testing.T) {
 		t.Fatalf("expected one upload and verify, stage, install, verify; got %d Puts, %d commands", len(tr.putHistory), len(tr.runHistory))
 	}
 }
+
+// loginStage separates the SSH login command from commands elevated by sudo.
+type loginStage struct {
+	*treeTransport
+	login []string
+}
+
+func (tr *loginStage) RunAsLogin(ctx context.Context, cmd string) (*api.CommandResult, error) {
+	tr.login = append(tr.login, cmd)
+	return tr.Run(ctx, cmd)
+}
+
+// @spec agent-bootstrap
+// @ac AC-15
+func TestStageAsLogin(t *testing.T) {
+	t.Run("agent-bootstrap/AC-15", func(t *testing.T) {
+		local, sha := writeFixture(t, []byte("login stage"))
+		for _, fail := range []bool{false, true} {
+			t.Run(fmt.Sprintf("uploadFailure=%t", fail), func(t *testing.T) {
+				tr := &loginStage{treeTransport: newTree(t)}
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				uploadErr := errors.New("interrupted upload")
+				tr.put = func(src, dst string) error {
+					if len(tr.login) != 1 || !strings.Contains(tr.login[0], "mktemp -d") || strings.Contains(tr.login[0], "SUDO_UID") {
+						t.Fatal("stage must be created directly as the scp login")
+					}
+					fi, err := os.Stat(filepath.Dir(dst))
+					if err != nil || fi.Mode().Perm() != 0700 {
+						t.Fatalf("stage %v, %v", fi, err)
+					}
+					data, err := os.ReadFile(src)
+					if err != nil {
+						return err
+					}
+					if err := os.WriteFile(dst, data, 0600); err != nil {
+						return err
+					}
+					if fail {
+						cancel()
+						return uploadErr
+					}
+					return nil
+				}
+				got, err := EnsureAgent(ctx, tr, local)
+				cache, stage := tr.entries(t)
+				if len(stage) != 0 {
+					t.Fatalf("left stage %v", stage)
+				}
+				if fail {
+					if got != "" || !errors.Is(err, uploadErr) || len(cache) != 0 || len(tr.login) != 2 || !strings.HasPrefix(tr.login[1], "rm -rf -- ") {
+						t.Fatalf("upload failure: %q %v, cache %v, login calls %d", got, err, cache, len(tr.login))
+					}
+				} else if err != nil || got != systemCacheDir+"/agent-"+sha || len(tr.login) != 1 {
+					t.Fatalf("install: %q %v, login calls %d", got, err, len(tr.login))
+				}
+			})
+		}
+	})
+}
+
+// @spec agent-bootstrap
+// @ac AC-15
+func TestCanceledAfterUploadRemovesStage(t *testing.T) {
+	tr := &loginStage{treeTransport: newTree(t)}
+	local, _ := writeFixture(t, []byte("canceled after upload"))
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	tr.put = func(src, dst string) error {
+		content, err := os.ReadFile(src)
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(dst, content, 0600); err != nil {
+			return err
+		}
+		cancel()
+		return nil
+	}
+	got, err := EnsureAgent(ctx, tr, local)
+	cache, stage := tr.entries(t)
+	if got != "" || !errors.Is(err, context.Canceled) || len(cache) != 0 || len(stage) != 0 || len(tr.login) != 2 || !strings.HasPrefix(tr.login[1], "rm -rf -- ") {
+		t.Fatalf("canceled install: path %q, error %v, cache %v, stage %v, login calls %d", got, err, cache, stage, len(tr.login))
+	}
+}
+
+type failedCleanup struct {
+	*cannedTransport
+	cleanupErr error
+}
+
+func (tr *failedCleanup) RunAsLogin(ctx context.Context, cmd string) (*api.CommandResult, error) {
+	if strings.HasPrefix(cmd, "rm -rf -- ") {
+		if _, bounded := ctx.Deadline(); !bounded {
+			return nil, errors.New("unbounded cleanup")
+		}
+		if tr.cleanupErr != nil {
+			return nil, tr.cleanupErr
+		}
+		return &api.CommandResult{ExitCode: 1}, nil
+	}
+	return tr.Run(ctx, cmd)
+}
+
+// @spec agent-bootstrap
+// @ac AC-15
+func TestInstallFailureReportsCleanup(t *testing.T) {
+	local, _ := writeFixture(t, []byte("failed cleanup"))
+	_, arch := hostMachine(t)
+	for _, tc := range []struct {
+		code       int
+		reason     string
+		cleanupErr error
+	}{
+		{1, "sudo unavailable", nil},
+		{exitRefused, refusePrefix + "cannot install", errors.New("cleanup interrupted")},
+	} {
+		tr := &failedCleanup{cannedTransport: &cannedTransport{answers: map[string][]*api.CommandResult{
+			"kensa-verify":  {ok("kensa-arch " + arch + "\nkensa-miss\n")},
+			"kensa-stage":   {ok("kensa-stage /var/tmp/kensa-stage.Ab12Cd\n")},
+			"kensa-install": {{ExitCode: tc.code, Stderr: tc.reason}},
+		}}, cleanupErr: tc.cleanupErr}
+		got, err := EnsureAgent(t.Context(), tr, local)
+		if got != "" || err == nil || !strings.Contains(err.Error(), strings.TrimPrefix(tc.reason, refusePrefix)) || !strings.Contains(err.Error(), "cannot confirm cleanup of /var/tmp/kensa-stage.Ab12Cd") || (tc.cleanupErr != nil && !errors.Is(err, tc.cleanupErr)) {
+			t.Fatalf("install failed: path %q, error %v", got, err)
+		}
+	}
+}

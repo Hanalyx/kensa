@@ -168,3 +168,23 @@ func TestSudoArgumentIsTheLongestForm(t *testing.T) {
 		})
 	}
 }
+
+// @spec agent-bootstrap
+// @ac AC-15
+func TestLoginCommandDoesNotElevate(t *testing.T) {
+	fakeSSH(t, `for arg do :; done
+printf '%s\n' "$arg"
+if read -r line; then echo unexpected-stdin; fi
+exit 0`)
+	for _, pw := range []string{"", testPW} {
+		tr := &Transport{cfg: Config{Host: "unused.invalid", User: "login", Sudo: true, SudoPassword: pw}, socketPath: "test-socket"}
+		res, err := tr.RunAsLogin(t.Context(), "true")
+		if err != nil || res.Stdout != targetenv.Remote("true", false, false) {
+			t.Fatalf("login command %+v %v", res, err)
+		}
+		res, err = tr.Run(t.Context(), "true")
+		if err != nil || !strings.HasPrefix(res.Stdout, targetenv.Remote("true", true, pw != "")) {
+			t.Fatalf("elevated command %+v %v", res, err)
+		}
+	}
+}
