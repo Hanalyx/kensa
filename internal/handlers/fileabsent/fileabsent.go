@@ -26,6 +26,8 @@ const mechanism = "file_absent"
 type Params struct {
 	// Path is the absolute target path on the host. Required.
 	Path string
+	// ExpectedContent optionally restricts removal to an exact byte sequence.
+	ExpectedContent *string
 }
 
 // errMissingPath is returned when params lacks the required path field.
@@ -44,7 +46,15 @@ func decodeParams(p api.Params) (*Params, error) {
 	if !ok || path == "" {
 		return nil, errMissingPath
 	}
-	return &Params{Path: path}, nil
+	params := &Params{Path: path}
+	if raw, ok := p["expected_content"]; ok {
+		content, valid := raw.(string)
+		if !valid {
+			return nil, errors.New("file_absent: expected_content must be a string")
+		}
+		params.ExpectedContent = &content
+	}
+	return params, nil
 }
 
 // Handler implements the file_absent mechanism.
@@ -70,7 +80,7 @@ func (h *Handler) Capturable() bool { return true }
 // idempotent success — `rm -f` is silently idempotent on absent
 // paths; `AtomicRemove` returns `ErrNotExist` which the handler
 // must convert to success here.
-func (h *Handler) Apply(ctx context.Context, transport api.Transport, params api.Params, _ *api.PreState) (*api.StepResult, error) {
+func (h *Handler) Apply(ctx context.Context, transport api.Transport, params api.Params, pre *api.PreState) (*api.StepResult, error) {
 	p, err := decodeParams(params)
 	if err != nil {
 		return nil, err
@@ -80,6 +90,22 @@ func (h *Handler) Apply(ctx context.Context, transport api.Transport, params api
 			Success: false,
 			Detail:  fmt.Sprintf("file_absent: %v", vErr),
 		}, nil
+	}
+
+	// The earlier capture cannot authorize deleting a later site edit.
+	// Recheck both transports before removal. If nothing was captured,
+	// deleting a newly appeared file would leave rollback unable to restore it.
+	if p.ExpectedContent != nil {
+		live, readErr := h.Capture(ctx, transport, params)
+		if readErr != nil {
+			return nil, fmt.Errorf("file_absent: cannot confirm %s: %v: %w", p.Path, readErr, api.ErrRefused)
+		}
+		if live.Data["file_existed"] == false {
+			return &api.StepResult{Success: true, Detail: fmt.Sprintf("file_absent: %s already absent", p.Path)}, nil
+		}
+		if pre == nil || pre.Data["path"] != p.Path || pre.Data["file_existed"] != true || pre.Data["content"] != *p.ExpectedContent {
+			return nil, fmt.Errorf("file_absent: no matching capture for %s: %w", p.Path, api.ErrRefused)
+		}
 	}
 
 	if afs, ok := transport.(fsatomic.Transport); ok {
@@ -150,6 +176,10 @@ func (h *Handler) Capture(ctx context.Context, transport api.Transport, params a
 	// capture refuses a file that has any. (In agent mode the pre-apply
 	// restorability gate makes the same refusal.)
 	guards := []string{pathguard.Leaf(p.Path)}
+	if p.ExpectedContent != nil {
+		// Reading a FIFO could block, and a device has no restorable file content.
+		guards = append(guards, fmt.Sprintf("if [ -e %[1]s ] && [ ! -f %[1]s ]; then exit 1; fi", shellEscape(p.Path)))
+	}
 	if _, agent := transport.(fsatomic.Transport); !agent {
 		guards = append(guards, pathguard.IdentityKept(p.Path))
 	}
@@ -197,6 +227,9 @@ func (h *Handler) Capture(ctx context.Context, transport api.Transport, params a
 	content, decErr := shellcapture.DecodeContent(content)
 	if decErr != nil {
 		return nil, fmt.Errorf("file_absent: capture decode failed for %s: %w", p.Path, decErr)
+	}
+	if p.ExpectedContent != nil && content != *p.ExpectedContent {
+		return nil, fmt.Errorf("file_absent: %s differs from expected_content: %w", p.Path, api.ErrCaptureIncomplete)
 	}
 	return &api.PreState{
 		Mechanism:  mechanism,

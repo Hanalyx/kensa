@@ -1,6 +1,6 @@
 spec:
     id: handler-file-absent
-    version: 0.5.1
+    version: 0.6.0
     status: draft
     tier: 1
 
@@ -110,6 +110,15 @@ spec:
           type: security
           enforcement: error
 
+        - id: C-08
+          description: |
+              With expected_content, Capture and Apply MUST compare the full file
+              bytes, including final newlines. Refuse a mismatch before removal.
+              An absent file needs no removal. A new file that appeared after an
+              absent capture MUST survive Apply.
+          type: security
+          enforcement: error
+
     acceptance_criteria:
         - id: AC-01
           description: |
@@ -199,6 +208,15 @@ spec:
               command: it reports a failure naming the link, and the file the link
               points to keeps its mode.
           references_constraints: [C-05]
+          priority: critical
+
+        - id: AC-13
+          description: |
+              On both transports an exact match can be removed and restored.
+              Reject a changed file at Capture and again at Apply.
+          inputs: {request: "An exact drop-in, an extra line, a missing header or final newline, a trailing NUL and an absent path"}
+          expected_output: {result: "Only the exact match is removed and restored. Absence succeeds. Mismatches and new files remain intact."}
+          references_constraints: [C-08]
           priority: critical
 
     depends_on:

@@ -181,6 +181,14 @@ Each implementation has a `check` and a `remediation`:
   covered. To keep such a rule decidable, give it an arch; the listing then
   names its field. Each method declares its own required and
   optional fields; the canonical rule schema holds the full method table.
+- **`sudo_defaults`** judges one sudoers Defaults option (`option`:
+  `timestamp_timeout`, `authenticate`, `use_pty` or `logfile`) by the value sudo uses, read
+  from `sudo -V` and `cvtsudoers -f json`. It FAILs unless the option has an
+  explicit entry that applies to everyone and no per-user, per-host, runas or
+  command entry sets it. Set `require_explicit: false` to accept sudo's
+  compiled-in value. The `max` parameter bounds `timestamp_timeout` in minutes.
+  The `authenticate` check also rejects any negation in included files. It FAILs
+  when sudoers come from a directory service.
 - **`set_compare`** answers "only authorized members are present". It takes
   `observed_command`, run on the host, one member per line of output, and
   `authorized`, normally a list variable. See below.

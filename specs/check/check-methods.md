@@ -33,5 +33,6 @@ Generated from [CheckContracts](../../internal/check/contract.go). Regenerate fr
 | `service_state` | `name` | - | `enabled`, `active` |
 | `set_compare` | `observed_command`, `authorized` | - | `alias_separator` |
 | `sshd_effective_config` | `key`, `expected` | - | - |
+| `sudo_defaults` | `option` | - | `max`, `require_explicit` |
 | `sysctl_value` | `key`, `expected` | - | `comparator` |
 | `systemd_target` | - | `expected` or `not_expected` | - |
