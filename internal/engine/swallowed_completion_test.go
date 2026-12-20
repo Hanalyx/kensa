@@ -30,7 +30,7 @@ func TestAmbiguousSSHExitLatchesHandlerInvocation(t *testing.T) {
 	dir := t.TempDir()
 	// The fake ssh runs every command on this machine's real shell, so it
 	// answers the target-identity probe itself and refuses one it missed.
-	script := "#!/bin/sh\n" + sshtest.MasterShell + "kensa_master \"$@\"\nfor arg do\n command=$arg\ndone\ncase \"$command\" in *\"/bin/sh -c 'grep -qxF \"*) exit 255;; esac\n" +
+	script := "#!/bin/sh\n" + sshtest.MasterShell + "kensa_master \"$@\"\nfor arg do\n command=$arg\ndone\ncase \"$command\" in *\"/bin/sh -c 'umask 022; grep -qxF \"*) exit 255;; esac\n" +
 		probeAnswerScript() + guardScript(t, dir) + "exec /bin/sh -c \"$command\"\n"
 	if err := os.WriteFile(filepath.Join(dir, "ssh"), []byte(script), 0700); err != nil {
 		t.Fatal(err)

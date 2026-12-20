@@ -31,7 +31,7 @@ func TestSudoWrap(t *testing.T) {
 	t.Run("cli-sudo-password-flag/AC-01", func(t *testing.T) {
 		// sudo off → the command in a clean sh, no stdin.
 		wrapped, stdin := sudoWrap(cmd, false, "")
-		if wrapped != cleanHead+"/bin/sh -c "+shellQuote(cmd) {
+		if wrapped != cleanHead+"/bin/sh -c "+shellQuote("umask 022; "+cmd) {
 			t.Errorf("sudo off should run the command in a clean sh; got %q", wrapped)
 		}
 		if stdin != "" {
@@ -48,7 +48,7 @@ func TestSudoWrap(t *testing.T) {
 	t.Run("cli-sudo-password-flag/AC-02", func(t *testing.T) {
 		// sudo on, no password → `sudo -n`, started from a clean environment.
 		wrapped, stdin := sudoWrap(cmd, true, "")
-		if wrapped != cleanHead+"sudo -n "+cleanEnv+"/bin/sh -c "+shellQuote(cmd) {
+		if wrapped != cleanHead+"sudo -n "+cleanEnv+"/bin/sh -c "+shellQuote("umask 022; "+cmd) {
 			t.Errorf("NOPASSWD path drifted; got %q", wrapped)
 		}
 		if stdin != "" {
@@ -59,7 +59,7 @@ func TestSudoWrap(t *testing.T) {
 	t.Run("cli-sudo-password-flag/AC-03", func(t *testing.T) {
 		// sudo on, with password → `sudo -S -p ''`, password on stdin.
 		wrapped, stdin := sudoWrap(cmd, true, pw)
-		if wrapped != cleanHead+"sudo -S -p '' "+cleanEnv+"/bin/sh -c "+shellQuote(cmd) {
+		if wrapped != cleanHead+"sudo -S -p '' "+cleanEnv+"/bin/sh -c "+shellQuote("umask 022; "+cmd) {
 			t.Errorf("password path wrap drifted; got %q", wrapped)
 		}
 		// THE INVARIANT: the password must never appear in the command
@@ -140,15 +140,14 @@ func TestFactoryForwardsSudoPassword(t *testing.T) {
 // ssh client reads the script through it.
 func remoteScript(t *testing.T, arg string) string {
 	t.Helper()
-	prefix := cleanHead + "/bin/sh -c "
-	if !strings.HasPrefix(arg, prefix) {
+	if !strings.HasPrefix(arg, cleanHead+"/bin/sh -c ") {
 		t.Fatalf("remote command is not in the clean form: %q", arg)
 	}
-	q := strings.TrimPrefix(arg, prefix)
-	if len(q) < 2 || q[0] != '\'' || q[len(q)-1] != '\'' {
-		t.Fatalf("remote script is not single-quoted: %q", q)
+	script, ok := targetenv.Unwrap(arg)
+	if !ok {
+		t.Fatalf("remote script is not in the clean form: %q", arg)
 	}
-	return strings.ReplaceAll(q[1:len(q)-1], `'\''`, "'")
+	return script
 }
 
 // SudoArgument, which the file_permissions budget tests measure commands

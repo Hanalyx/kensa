@@ -42,7 +42,7 @@ spec:
                 - scp's remote side for Put and Get, which runs no script
                 - A login shell that can't parse a POSIX single-quoted string (csh, tcsh); that fails today
                 - The SSH connection itself (ControlMaster start, check and exit)
-                - Process state that is not the environment (umask, resource limits, working directory); handlers set file modes explicitly
+                - Process state other than the environment and the umask (resource limits, working directory)
 
     constraints:
         - id: C-01
@@ -54,12 +54,17 @@ spec:
               variable a script needs is added here by name with its
               reason; there are none. Tests may add a PATH entry or a
               variable through a seam that only test code may call.
+              The script starts with `umask 022`, because env -i keeps the
+              umask of the process that started it, and a login shell's
+              `umask 077` would make a directory a remediation creates
+              0700 instead of 0755.
           type: security
           enforcement: error
         - id: C-02
           description: |
-              The SSH transport sends one of these, where Q is the command
-              single-quoted with each ' written as '\'':
+              The SSH transport sends one of these, where Q is
+              `umask 022; ` followed by the command, single-quoted with
+              each ' written as '\'':
               - sudo off: exec E /bin/sh -c Q
               - with sudo and no sudo password, exec E sudo -n E /bin/sh -c Q
               - with sudo and --sudo-password, exec E sudo -S -p '' E
@@ -74,14 +79,17 @@ spec:
           enforcement: error
         - id: C-03
           description: |
-              The agent's local transport starts
+              With CMD being `umask 022; ` followed by the command, the
+              agent's local transport starts
               /usr/bin/env -i PATH=P /bin/sh -c CMD, or with sudo
               /usr/bin/env -i PATH=P sudo -n /usr/bin/env -i PATH=P
               /bin/sh -c CMD. The deadman recovery
               starts /usr/bin/env -i PATH=P /bin/sh -c CMD. The command
               that verifies the cached agent and starts it over SSH is
               sent in the C-02 form for its sudo setting, so the agent
-              also starts with only that PATH.
+              also starts with only that PATH. The agent sets its own
+              umask to 022 when it starts, so a file or directory it
+              creates itself does not depend on the umask it inherited.
           type: security
           enforcement: error
         - id: C-04
@@ -185,6 +193,20 @@ spec:
           expected_output:
               result: The remote argument equals the C-02 form for the setting, and the password is absent from argv
           references_constraints: [C-02, C-03]
+          priority: critical
+
+        - id: AC-08
+          description: |
+              Started from a process whose umask is 077, a script run
+              through the local form, and through the SSH form by a login
+              shell that sets umask 077, sees umask 0022, and a directory
+              it creates with mkdir -p is 0755. The agent, started with
+              umask 077, creates a directory with os.MkdirAll as 0755.
+          inputs:
+              umask: 077 in the starting process and in the login shell
+          expected_output:
+              result: The script prints 0022, and every directory the script or the agent creates is mode 0755
+          references_constraints: [C-01, C-02, C-03]
           priority: critical
 
     tags: [transport, security, fail-closed, tier-1]

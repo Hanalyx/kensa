@@ -17,7 +17,7 @@ const head = "exec " + env
 // @ac AC-01
 func TestRemoteForms(t *testing.T) {
 	const script = "grep -c x '/etc/a b'"
-	q := `'grep -c x '\''/etc/a b'\'''`
+	q := `'umask 022; grep -c x '\''/etc/a b'\'''`
 	for _, tc := range []struct {
 		name           string
 		sudo, password bool
@@ -34,11 +34,11 @@ func TestRemoteForms(t *testing.T) {
 		})
 	}
 	t.Run("transport-clean-environment/AC-01/argv forms", func(t *testing.T) {
-		want := []string{"/usr/bin/env", "-i", "PATH=" + Path, "/bin/sh", "-c", script}
+		want := []string{"/usr/bin/env", "-i", "PATH=" + Path, "/bin/sh", "-c", "umask 022; " + script}
 		if got := Argv(script); strings.Join(got, "\x00") != strings.Join(want, "\x00") {
 			t.Errorf("Argv = %q", got)
 		}
-		want = []string{"/usr/bin/env", "-i", "PATH=" + Path, "sudo", "-n", "/usr/bin/env", "-i", "PATH=" + Path, "/bin/sh", "-c", script}
+		want = []string{"/usr/bin/env", "-i", "PATH=" + Path, "sudo", "-n", "/usr/bin/env", "-i", "PATH=" + Path, "/bin/sh", "-c", "umask 022; " + script}
 		if got := SudoArgv(script); strings.Join(got, "\x00") != strings.Join(want, "\x00") {
 			t.Errorf("SudoArgv = %q", got)
 		}

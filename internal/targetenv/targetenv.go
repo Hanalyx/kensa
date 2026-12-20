@@ -24,6 +24,14 @@ var (
 	testEnv []string
 )
 
+// Umask is the file-creation mask every target script starts with. env -i
+// does not reset the umask, so a login shell's `umask 077` would otherwise
+// make a directory a remediation creates 0700 instead of 0755.
+const Umask = 0o022
+
+// umaskPrefix sets Umask at the start of every script the builders wrap.
+const umaskPrefix = "umask 022; "
+
 // envPrefix empties the environment and sets path. env(1) is at
 // /usr/bin/env on every supported release.
 func envPrefix() []string {
@@ -63,9 +71,9 @@ func Quote(s string) string {
 }
 
 // Argv returns the argv that runs script locally in a clean environment:
-// /usr/bin/env -i PATH=... /bin/sh -c script.
+// /usr/bin/env -i PATH=... /bin/sh -c 'umask 022; script'.
 func Argv(script string) []string {
-	return append(envPrefix(), "/bin/sh", "-c", script)
+	return append(envPrefix(), "/bin/sh", "-c", umaskPrefix+script)
 }
 
 // SudoArgv returns the argv that runs script as root through sudo -n in a
@@ -74,16 +82,16 @@ func Argv(script string) []string {
 // between releases and may put /usr/local first.
 func SudoArgv(script string) []string {
 	argv := append(envPrefix(), "sudo", "-n")
-	return append(append(argv, envPrefix()...), "/bin/sh", "-c", script)
+	return append(append(argv, envPrefix()...), "/bin/sh", "-c", umaskPrefix+script)
 }
 
 // Remote returns the one argument a target's login shell receives to run
 // script. The login shell only parses it and execs env, so its own options
 // and functions don't reach the script:
 //
-//   - sudo off:               exec E /bin/sh -c '<script>'
-//   - sudo on, no password:   exec E sudo -n E /bin/sh -c '<script>'
-//   - sudo on, with password: exec E sudo -S -p <empty> E /bin/sh -c '<script>'
+//   - sudo off:               exec E /bin/sh -c 'umask 022; <script>'
+//   - sudo on, no password:   exec E sudo -n E /bin/sh -c 'umask 022; <script>'
+//   - sudo on, with password: exec E sudo -S -p <empty> E /bin/sh -c 'umask 022; <script>'
 //
 // where E is /usr/bin/env -i PATH=<Path>. The second E runs after sudo,
 // which sets PATH from sudoers' secure_path.
@@ -95,13 +103,14 @@ func Remote(script string, sudo, password bool) string {
 		words[i] = Quote(words[i])
 	}
 	env := strings.Join(words, " ") + " "
+	q := Quote(umaskPrefix + script)
 	switch {
 	case !sudo:
-		return "exec " + env + "/bin/sh -c " + Quote(script)
+		return "exec " + env + "/bin/sh -c " + q
 	case password:
-		return "exec " + env + "sudo -S -p '' " + env + "/bin/sh -c " + Quote(script)
+		return "exec " + env + "sudo -S -p '' " + env + "/bin/sh -c " + q
 	default:
-		return "exec " + env + "sudo -n " + env + "/bin/sh -c " + Quote(script)
+		return "exec " + env + "sudo -n " + env + "/bin/sh -c " + q
 	}
 }
 
@@ -145,7 +154,7 @@ func Unwrap(s string) (string, bool) {
 			if quotedEnd(q) != len(q) {
 				return "", false
 			}
-			return strings.ReplaceAll(q[1:len(q)-1], `'\''`, "'"), true
+			return strings.CutPrefix(strings.ReplaceAll(q[1:len(q)-1], `'\''`, "'"), umaskPrefix)
 		}
 	}
 	return "", false
