@@ -1,6 +1,6 @@
 spec:
     id: handler-selinux-boolean-set
-    version: 0.2.1
+    version: 0.2.2
     status: draft
     tier: 1
 
@@ -154,12 +154,14 @@ spec:
         - id: AC-07
           description: |
               When the target had no local record, Capture verifies the
-              isolated Python seobject binding is importable. It prefers
+              isolated Python seobject binding can construct booleanRecords,
+              perform a read-only local-record query, and exposes callable
+              get_all/delete methods. It prefers
               `/usr/bin/python3`, falls back to EL8's
               `/usr/libexec/platform-python`, and records the selected path.
               If neither trusted path works, Capture returns
               ErrCaptureIncomplete before mutation.
-          inputs: {prior_local_record: absent, trusted_interpreters: ["/usr/bin/python3", "/usr/libexec/platform-python"], cases: [preferred_works, preferred_missing_fallback_works, neither_works]}
+          inputs: {prior_local_record: absent, trusted_interpreters: ["/usr/bin/python3", "/usr/libexec/platform-python"], cases: [preferred_works, preferred_missing_fallback_works, preferred_api_incompatible_fallback_works, fallback_api_incompatible, neither_works]}
           expected_output: {selection_order: ["/usr/bin/python3", "/usr/libexec/platform-python"], fallback_recorded: "/usr/libexec/platform-python", no_binding_error_wraps: ErrCaptureIncomplete, mutation_calls: 0}
           references_constraints: [C-02, C-05]
           priority: critical

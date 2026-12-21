@@ -184,7 +184,11 @@ func selectSeobjectPython(ctx context.Context, transport api.Transport) (string,
 }
 
 func seobjectProbeCommand(path string) string {
-	return "LC_ALL=C " + shellEscape(path) + " -I -c 'import seobject'"
+	// Construct the same record API rollback needs and perform a read-only
+	// local-customization query. Import success alone does not prove that a
+	// platform's binding exposes the target-delete contract.
+	const script = `import seobject,sys; r=seobject.booleanRecords(); g=getattr(r,"get_all",None); d=getattr(r,"delete",None); sys.exit(0 if callable(g) and callable(d) and isinstance(g(True),dict) else 1)`
+	return "LC_ALL=C " + shellEscape(path) + " -I -c " + shellEscape(script)
 }
 
 func boundedDetail(s string) string {
