@@ -279,6 +279,7 @@ func (h *Handler) Rollback(ctx context.Context, transport api.Transport, pre *ap
 	}
 
 	persistentRestored := localRestored
+	persistentMutated := false
 	if priorCustomized {
 		if !localRestored {
 			res, err := transport.Run(ctx, fmt.Sprintf("setsebool -P %s %s", shellEscape(boolean), priorLocalValue))
@@ -289,8 +290,7 @@ func (h *Handler) Rollback(ctx context.Context, transport api.Transport, pre *ap
 				return rollbackFailure(fmt.Sprintf("persistent restore failed (exit %d): %s", res.ExitCode,
 					strings.TrimSpace(res.Stderr)), false), nil
 			}
-			persistentRestored = true
-			runtimeRestored = priorValue == priorLocalValue
+			persistentMutated = true
 		}
 	} else if currentCustomized {
 		res, err := transport.Run(ctx, deleteLocalCustomizationCommand(boolean, appliedValue))
@@ -301,7 +301,24 @@ func (h *Handler) Rollback(ctx context.Context, transport api.Transport, pre *ap
 			return rollbackFailure(fmt.Sprintf("local customization removal failed (exit %d): %s", res.ExitCode,
 				strings.TrimSpace(res.Stderr)), false), nil
 		}
+		persistentMutated = true
+	}
+
+	if persistentMutated {
+		// Exit zero is not proof that setsebool/libsemanage changed the local
+		// policy store. Confirm the persistent axis before changing runtime or
+		// classifying any later runtime failure as RunningStateOnly.
+		gotCustomized, gotLocalValue, verifyErr := readLocalCustomization(ctx, transport, boolean)
+		if verifyErr != nil {
+			return rollbackFailure("persistent local customization could not be read back: "+verifyErr.Error(), false), nil
+		}
+		if gotCustomized != priorCustomized || gotLocalValue != priorLocalValue {
+			return rollbackFailure(fmt.Sprintf("persistent local customization not restored: present=%t value=%q, want present=%t value=%q",
+				gotCustomized, gotLocalValue, priorCustomized, priorLocalValue), false), nil
+		}
 		persistentRestored = true
+		// Both persistent operations may load/reset active policy. Always
+		// restore the independently captured runtime value after confirmation.
 		runtimeRestored = false
 	}
 

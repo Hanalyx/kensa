@@ -78,8 +78,12 @@ spec:
           description: |
               Rollback MUST inspect the current target record before any
               mutation and refuse an unexpected same-target value. If the
-              persistent axis is restored but active-value restoration fails,
-              the result is a RunningStateOnly partial restore.
+              persistent mutation command exits zero, Rollback MUST read the
+              target record back and require the exact captured presence/value
+              before changing runtime or claiming persistence restored. An
+              unreadable or mismatching readback is a non-partial rollback
+              failure. Only a confirmed persistent axis followed by failed
+              active-value restoration is a RunningStateOnly partial restore.
           type: security
           enforcement: error
 
@@ -175,8 +179,11 @@ spec:
               fails, Rollback reports Success=false and PartialRestore=true.
               Replay from persistent-correct/runtime-wrong state changes only
               runtime and converges; an already-restored state is inspection-only.
-          inputs: {first_attempt: "persistent restored, runtime command fails", replay: "persistent correct, runtime wrong", final_replay: exact_state}
-          expected_output: {first_result: "Success=false, PartialRestore=true, RunningStateOnly", replay_mutation: runtime_only, final_replay_mutations: 0}
+              A persistent write/delete that exits zero without changing the
+              target, or whose immediate readback fails, stops before runtime
+              restoration with PartialRestore=false.
+          inputs: {first_attempt: "persistent restored and confirmed, runtime command fails", replay: "persistent correct, runtime wrong", final_replay: exact_state, false_success_cases: ["persistent write exits 0 without effect", "target delete exits 0 without effect", "post-persistent local readback fails"]}
+          expected_output: {first_result: "Success=false, PartialRestore=true, RunningStateOnly", replay_mutation: runtime_only, final_replay_mutations: 0, false_success_result: "Success=false, PartialRestore=false, no runtime mutation"}
           references_constraints: [C-03, C-06]
           priority: critical
         - id: AC-11

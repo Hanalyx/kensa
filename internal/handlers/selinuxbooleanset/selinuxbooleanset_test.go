@@ -268,7 +268,11 @@ func TestRollback_AC05_RestoresPriorValue(t *testing.T) {
 	t.Log("// @spec handler-selinux-boolean-set")
 	t.Log("// @ac AC-05")
 	tp := rollbackTransport(
-		[]string{"httpd_can_network_connect (on, on) current\n", "httpd_can_network_connect (off, off) restored\n"},
+		[]string{
+			"httpd_can_network_connect (on, on) current\n",
+			"httpd_can_network_connect (off, off) persistent restored\n",
+			"httpd_can_network_connect (off, off) restored\n",
+		},
 		[]string{"on", "off"},
 	)
 	h := selinuxbooleanset.New()
@@ -288,7 +292,7 @@ func TestRollback_AC05_RestoresPriorValue(t *testing.T) {
 	if !res.Success {
 		t.Errorf("Success=false: %s", res.Detail)
 	}
-	if len(tp.Runs) != 5 {
+	if len(tp.Runs) != 7 {
 		t.Fatalf("got %d Run calls, want inspect + persistent restore + readback: %q", len(tp.Runs), tp.Runs)
 	}
 	cmd := tp.Runs[2]
@@ -304,7 +308,7 @@ func TestRollback_AC05_RestoresPriorValue(t *testing.T) {
 // @ac AC-08
 func TestRollback_RemovesNewLocalCustomizationAndRestoresRuntime(t *testing.T) {
 	tp := rollbackTransport(
-		[]string{"httpd_can_network_connect (on, on) current\n", ""},
+		[]string{"httpd_can_network_connect (on, on) current\n", "", ""},
 		[]string{"on", "off"},
 	)
 	pre := completePreState(false, "", "off", "on")
@@ -316,16 +320,16 @@ func TestRollback_RemovesNewLocalCustomizationAndRestoresRuntime(t *testing.T) {
 	if !res.Success {
 		t.Fatalf("Success=false: %s", res.Detail)
 	}
-	if len(tp.Runs) != 6 {
+	if len(tp.Runs) != 7 {
 		t.Fatalf("got %d Run calls, want inspect + delete + runtime + readback: %q", len(tp.Runs), tp.Runs)
 	}
 	if !strings.Contains(tp.Runs[2], "r.delete(sys.argv[1])") ||
 		!strings.HasSuffix(tp.Runs[2], " 'httpd_can_network_connect' 'on'") {
 		t.Fatalf("target-local deletion command=%q", tp.Runs[2])
 	}
-	if strings.Contains(tp.Runs[3], " -P ") || !strings.Contains(tp.Runs[3], "setsebool") ||
-		!strings.Contains(tp.Runs[3], " off") {
-		t.Fatalf("runtime restoration command=%q", tp.Runs[3])
+	if strings.Contains(tp.Runs[4], " -P ") || !strings.Contains(tp.Runs[4], "setsebool") ||
+		!strings.Contains(tp.Runs[4], " off") {
+		t.Fatalf("runtime restoration command=%q", tp.Runs[4])
 	}
 	if strings.Contains(strings.Join(tp.Runs, "\n"), "semanage boolean -D") {
 		t.Fatalf("rollback used global customization deletion: %q", tp.Runs)
@@ -355,7 +359,11 @@ func TestRollback_AbsentCustomizationReplaySkipsDeletion(t *testing.T) {
 // @ac AC-05
 func TestRollback_RestoresPersistentThenDistinctRuntimeValue(t *testing.T) {
 	tp := rollbackTransport(
-		[]string{"httpd_can_network_connect (on, on) current\n", "httpd_can_network_connect (on, off) restored\n"},
+		[]string{
+			"httpd_can_network_connect (on, on) current\n",
+			"httpd_can_network_connect (off, off) persistent restored\n",
+			"httpd_can_network_connect (on, off) restored\n",
+		},
 		[]string{"on", "on"},
 	)
 	pre := completePreState(true, "off", "on", "on")
@@ -367,14 +375,14 @@ func TestRollback_RestoresPersistentThenDistinctRuntimeValue(t *testing.T) {
 	if !res.Success {
 		t.Fatalf("Success=false: %s", res.Detail)
 	}
-	if len(tp.Runs) != 6 {
+	if len(tp.Runs) != 7 {
 		t.Fatalf("got %d Run calls, want inspect + persistent + runtime + readback: %q", len(tp.Runs), tp.Runs)
 	}
 	if !strings.Contains(tp.Runs[2], "setsebool -P") || !strings.Contains(tp.Runs[2], " off") {
 		t.Fatalf("persistent restoration command=%q", tp.Runs[2])
 	}
-	if strings.Contains(tp.Runs[3], " -P ") || !strings.Contains(tp.Runs[3], " on") {
-		t.Fatalf("runtime restoration command=%q", tp.Runs[3])
+	if strings.Contains(tp.Runs[4], " -P ") || !strings.Contains(tp.Runs[4], " on") {
+		t.Fatalf("runtime restoration command=%q", tp.Runs[4])
 	}
 }
 
@@ -419,7 +427,10 @@ func TestRollback_RefusesLegacyPreStateBeforeMutation(t *testing.T) {
 // @ac AC-10
 func TestRollback_RuntimeFailureAfterPersistentRestoreIsPartialAndReplayConverges(t *testing.T) {
 	tp := rollbackTransport(
-		[]string{"httpd_can_network_connect (on, on) current\n"},
+		[]string{
+			"httpd_can_network_connect (on, on) current\n",
+			"httpd_can_network_connect (off, off) persistent restored\n",
+		},
 		[]string{"on"},
 	)
 	tp.Results["setsebool 'httpd_can_network_connect' on"] = &api.CommandResult{
@@ -449,10 +460,99 @@ func TestRollback_RuntimeFailureAfterPersistentRestoreIsPartialAndReplayConverge
 	}
 }
 
+// @spec handler-selinux-boolean-set
+// @ac AC-10
+func TestRollback_PersistentWriteExitZeroWithoutEffectStopsBeforeRuntime(t *testing.T) {
+	tp := rollbackTransport(
+		[]string{
+			"httpd_can_network_connect (on, on) current\n",
+			"httpd_can_network_connect (on, on) unchanged\n",
+		},
+		[]string{"on"},
+	)
+	tp.Results["setsebool 'httpd_can_network_connect' on"] = &api.CommandResult{
+		ExitCode: 1,
+		Stderr:   "runtime write refused",
+	}
+	res, err := selinuxbooleanset.New().Rollback(
+		context.Background(), tp, completePreState(true, "off", "on", "on"),
+	)
+	if err != nil {
+		t.Fatalf("Rollback: %v", err)
+	}
+	if res.Success || res.PartialRestore || !strings.Contains(res.Detail, "persistent local customization not restored") {
+		t.Fatalf("result=%+v, want unconfirmed-persistence failure without partial classification", res)
+	}
+	if len(tp.Runs) != 4 || tp.Runs[2] != "setsebool -P 'httpd_can_network_connect' off" {
+		t.Fatalf("runs=%q, want inspect, persistent attempt, local readback only", tp.Runs)
+	}
+}
+
+// @spec handler-selinux-boolean-set
+// @ac AC-10
+func TestRollback_TargetDeleteExitZeroWithoutEffectStopsBeforeRuntime(t *testing.T) {
+	tp := rollbackTransport(
+		[]string{
+			"httpd_can_network_connect (on, on) current\n",
+			"httpd_can_network_connect (on, on) unchanged\n",
+		},
+		[]string{"on"},
+	)
+	tp.Results["setsebool 'httpd_can_network_connect' off"] = &api.CommandResult{
+		ExitCode: 1,
+		Stderr:   "runtime write refused",
+	}
+	res, err := selinuxbooleanset.New().Rollback(
+		context.Background(), tp, completePreState(false, "", "off", "on"),
+	)
+	if err != nil {
+		t.Fatalf("Rollback: %v", err)
+	}
+	if res.Success || res.PartialRestore || !strings.Contains(res.Detail, "persistent local customization not restored") {
+		t.Fatalf("result=%+v, want unconfirmed-delete failure without partial classification", res)
+	}
+	if len(tp.Runs) != 4 || !strings.Contains(tp.Runs[2], "r.delete(sys.argv[1])") {
+		t.Fatalf("runs=%q, want inspect, target delete, local readback only", tp.Runs)
+	}
+}
+
+// @spec handler-selinux-boolean-set
+// @ac AC-10
+func TestRollback_PersistentMutationReadbackErrorStopsBeforeRuntime(t *testing.T) {
+	tp := engine.NewFakeTransport()
+	localReads := 0
+	tp.Respond = func(cmd string) (*api.CommandResult, bool) {
+		switch cmd {
+		case "LC_ALL=C semanage boolean -l -C -n":
+			localReads++
+			if localReads == 1 {
+				return &api.CommandResult{Stdout: "httpd_can_network_connect (on, on) current\n"}, true
+			}
+			return &api.CommandResult{ExitCode: 1, Stderr: "policy store unavailable"}, true
+		case "getsebool 'httpd_can_network_connect'":
+			return &api.CommandResult{Stdout: "httpd_can_network_connect --> on\n"}, true
+		default:
+			return nil, false
+		}
+	}
+	res, err := selinuxbooleanset.New().Rollback(
+		context.Background(), tp, completePreState(true, "off", "on", "on"),
+	)
+	if err != nil {
+		t.Fatalf("Rollback: %v", err)
+	}
+	if res.Success || res.PartialRestore || !strings.Contains(res.Detail, "could not be read back") {
+		t.Fatalf("result=%+v, want unreadable-persistence failure without partial classification", res)
+	}
+	if len(tp.Runs) != 4 {
+		t.Fatalf("runs=%q, want inspect, persistent attempt, failed local readback only", tp.Runs)
+	}
+}
+
 func TestRollback_DeleteSucceededRuntimeLostReplayConverges(t *testing.T) {
 	pre := completePreState(false, "", "off", "on")
 	first := rollbackTransport(
-		[]string{"httpd_can_network_connect (on, on) current\n"},
+		[]string{"httpd_can_network_connect (on, on) current\n", ""},
 		[]string{"on"},
 	)
 	first.Results["setsebool 'httpd_can_network_connect' off"] = &api.CommandResult{
@@ -466,7 +566,7 @@ func TestRollback_DeleteSucceededRuntimeLostReplayConverges(t *testing.T) {
 	if partial.Success || !partial.PartialRestore || !strings.Contains(partial.Detail, "persistent local customization restored") {
 		t.Fatalf("first result=%+v, want delete-complete/runtime-only partial", partial)
 	}
-	if len(first.Runs) != 4 || !strings.Contains(first.Runs[2], "r.delete(sys.argv[1])") {
+	if len(first.Runs) != 5 || !strings.Contains(first.Runs[2], "r.delete(sys.argv[1])") {
 		t.Fatalf("first rollback did not complete target delete before runtime loss: %q", first.Runs)
 	}
 
@@ -486,15 +586,15 @@ func TestRollback_DeleteSucceededRuntimeLostReplayConverges(t *testing.T) {
 
 func TestRollback_ActiveAlreadyRestoredStillRemovesNewCustomization(t *testing.T) {
 	tp := rollbackTransport(
-		[]string{"httpd_can_network_connect (off, on) current\n", ""},
+		[]string{"httpd_can_network_connect (off, on) current\n", "", ""},
 		[]string{"off", "off"},
 	)
 	res, err := selinuxbooleanset.New().Rollback(context.Background(), tp, completePreState(false, "", "off", "on"))
 	if err != nil || !res.Success {
 		t.Fatalf("Rollback: result=%+v err=%v", res, err)
 	}
-	if len(tp.Runs) != 6 || !strings.Contains(tp.Runs[2], "r.delete(sys.argv[1])") ||
-		tp.Runs[3] != "setsebool 'httpd_can_network_connect' off" {
+	if len(tp.Runs) != 7 || !strings.Contains(tp.Runs[2], "r.delete(sys.argv[1])") ||
+		tp.Runs[4] != "setsebool 'httpd_can_network_connect' off" {
 		t.Fatalf("active-before-delete must not skip local and post-delete runtime restoration: %q", tp.Runs)
 	}
 }
@@ -518,7 +618,7 @@ func TestRollback_AlreadyRestoredIsInspectionOnly(t *testing.T) {
 func TestRollback_TargetArgumentIsNotInterpolatedIntoPython(t *testing.T) {
 	const hostile = "target;touch${IFS}/tmp/pwned"
 	tp := rollbackTransportFor(hostile,
-		[]string{hostile + " (on, on) current\n", ""},
+		[]string{hostile + " (on, on) current\n", "", ""},
 		[]string{"on", "off"},
 	)
 	pre := completePreState(false, "", "off", "on")

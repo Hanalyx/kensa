@@ -128,7 +128,7 @@ func newSELinuxReadbackTransport(lingerOnRecapture bool) *FakeTransport {
 			return &api.CommandResult{Stdout: fmt.Sprintf("httpd_can_network_connect --> %s\n", runtimeValue)}, true
 		case cmd == "LC_ALL=C semanage boolean -l -C -n":
 			localReads++
-			if lingerOnRecapture && localReads >= 3 {
+			if lingerOnRecapture && localReads >= 4 {
 				localPresent, localValue = true, "on"
 			}
 			if !localPresent {
