@@ -471,7 +471,7 @@ func TestAKeptPartialBesideAStepNoRollbackRestoresIsNotOffered(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })
-	audit := &FakeHandler{HandlerName: "audit_rule_set", IsCapturable: true}
+	audit := &FakeHandler{HandlerName: "audit_rule_set", IsCapturable: true, CapturePreState: partialFixture("audit_rule_set", "original")}
 	reg := handler.NewRegistry()
 	reg.Register(audit)
 	reg.Register(&FakeHandler{HandlerName: "command_exec", IsCapturable: false})

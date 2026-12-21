@@ -259,6 +259,19 @@ func (a *netlinkAgent) ArmDeadman(context.Context, string, int64, []string) (int
 
 func (a *netlinkAgent) CancelDeadman(context.Context, string) (bool, error) { return false, nil }
 
+func auditWithRestoredDropIn() *engine.FakeHandler {
+	return &engine.FakeHandler{
+		HandlerName: "audit_rule_set", IsCapturable: true,
+		CapturePreState: &api.PreState{
+			Mechanism: "audit_rule_set", Capturable: true,
+			Data: map[string]any{
+				"path":          "/etc/audit/rules.d/test.rules",
+				"file_existed":  true,
+				"prior_content": "original",
+			}},
+	}
+}
+
 // --start in agent mode stops at a newer transaction whose rollback over
 // direct SSH kept the audit outputs: its rollback is refused before any
 // change, it counts as failed, the older transaction is listed as not
@@ -277,7 +290,7 @@ func TestRollbackStart_StopsAtAKeptPartialInAgentMode(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = s.Close() })
 	reg := handler.NewRegistry()
-	audit := &engine.FakeHandler{HandlerName: "audit_rule_set", IsCapturable: true}
+	audit := auditWithRestoredDropIn()
 	reg.Register(&engine.FakeHandler{HandlerName: "fake_cap", IsCapturable: true})
 	reg.Register(audit)
 	shell := engine.New(engine.WithStore(s), engine.WithRegistry(reg))
@@ -613,7 +626,7 @@ func keptOutputsCLIFixture(t *testing.T, probeCase string, unidentified bool) (s
 		t.Fatal(err)
 	}
 	reg := handler.NewRegistry()
-	audit := &engine.FakeHandler{HandlerName: "audit_rule_set", IsCapturable: true}
+	audit := auditWithRestoredDropIn()
 	reg.Register(audit)
 	e := engine.New(engine.WithStore(s), engine.WithRegistry(reg))
 	txn := &api.Transaction{ID: uuid.New(), HostID: "fixture.invalid", RuleID: "rule-audit", Transactional: true, StartedAt: time.Now().UTC(), Steps: []api.Step{{Index: 0, Mechanism: "audit_rule_set"}}}

@@ -1,6 +1,6 @@
 spec:
     id: engine-transaction
-    version: 0.17.0
+    version: 0.18.0
     status: draft
     tier: 1
 
@@ -393,7 +393,8 @@ spec:
               (7) The handler reported a success: restored.
               (8) The transport observes its calls and none of them started: not sent.
               (9) Otherwise: ran and did not restore.
-              In (6) to (9) the handler's own detail is kept as it is; (5) carries it
+              In (6) to (9) keep the handler detail unless C-27 rejects the file claim.
+              In that case report the failed comparison. Outcome (5) carries the detail
               inside the forms listed there. A call started when
               it was acknowledged or lost its answer; a call refused before it was sent
               did not start. Refused before it was sent means no byte of it left the
@@ -404,7 +405,8 @@ spec:
               refuses before its handler runs reads ran and did not restore, since its
               frame was sent and answered. A lost connection reads completion unknown.
               A partly restored step reads files restored, running state pending when its
-              handler said only running state is left, on a mechanism that can say so;
+              handler said only running state is left on an eligible mechanism and, for a
+              manual rollback, the file comparison in C-27 passed. In all cases
               the store records runtime_pending only for a transaction recorded as
               runtime residue (transaction-log C-12). A refusal before sending is not
               sent only in a rollback or compensation call; in an Apply call it is
@@ -473,11 +475,23 @@ spec:
               transaction keeps its status. While the transaction is unresolved its journal
               entry is kept, so a journal that cannot be read, or a store that cannot read
               it, makes each step the rollback reports restored unobserved, and the result a
-              failure. A manual rollback of a step whose parameters are no longer kept (the
-              journal entry of a resolved transaction is removed) is not read back, and its
-              result keeps the handler's report and does not describe it as verified. A step
+              failure. When a resolved transaction has lost its journal entry, a manual
+              rollback skips read-back for a step reporting full success. Its result
+              keeps the handler's report and does not describe it as verified. A step
               the resolution marker still lists as pending is never counted as restored by
               the store, whatever a RollbackResult or a manual rollback row reports for it.
+
+              For a manual rollback, a partial step marked as leaving only running state
+              or only kept audit outputs also requires a read-back. Use its captured
+              pre-state even when the journal no longer holds the step's parameters.
+              For sysctl_set, audit_rule_set and kernel_module_disable compare the
+              path, existence and contents of the persistence file or drop-in. For
+              mount_option_set compare the mount point and its captured fstab line.
+              Running values and the generated audit outputs are outside this comparison.
+              If the capture is incomplete, the read fails or the file state differs,
+              classify the step as failed. The rollback must neither record
+              runtime residue nor offer or accept kept outputs. This also applies when
+              the operator retries with --accept-kept-outputs.
           type: security
           enforcement: error
           evidence_required: true
@@ -1936,6 +1950,26 @@ spec:
                   still differs; the plan keys are dropped from both sides; each Detail holds
                   "kensa rollback --host web1 --txn ID" with the transaction's ID and no token.
           references_constraints: [C-29]
+          priority: critical
+
+        - id: AC-79
+          description: |
+              A manual rollback verifies the captured file state before reporting
+              only running state or kept audit outputs outstanding.
+          inputs:
+              fixture: |
+                  Roll back a sysctl_set step whose handler reports only running state
+                  pending and an audit_rule_set step that reports only kept outputs.
+                  Leave different bytes on disk, deny the read or restore the original
+                  file while the running state differs. Repeat the audit check during
+                  acceptance of previously kept outputs.
+          expected_output:
+              assertions: |
+                  Different bytes or a failed read produce a failed step and no final
+                  outcome or new offer. An acceptance attempt cannot override the
+                  failure. Matching files allow the ordinary partial outcome when
+                  the safety record is clear and no other step failed.
+          references_constraints: [C-25, C-27]
           priority: critical
 
     depends_on:

@@ -310,6 +310,7 @@ func (e *Engine) rollbackTransaction(ctx context.Context, transport api.Transpor
 	}
 
 	rbResults, runningOnly, keptOnly, classes := e.rollbackSteps(withRollbackTarget(ctx, record.ID.String(), record.HostID), transport, applyResults, preStates, "manual")
+	e.verifyPartialFiles(ctx, transport, preStates, rbResults, classes, keptOnly)
 	e.verifyManualRestoration(ctx, transport, record, rbResults, classes, resolution != nil && !resolution.Resolved)
 	unrestored := notRestorable(record)
 	// The caller's report, if any, learns what became of every step,

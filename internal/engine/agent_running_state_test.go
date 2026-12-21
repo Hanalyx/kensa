@@ -29,7 +29,10 @@ func partialAgent(t *testing.T, rollback *wirev1.WireRollbackResult) agent.Handl
 		resp := &wirev1.Response{SchemaVersion: req.GetSchemaVersion(), CorrelationId: req.GetCorrelationId()}
 		switch p := req.GetPayload().(type) {
 		case *wirev1.Request_Capture:
-			pre, err := wirev1.APIPreStateToWire(api.PreState{Mechanism: p.Capture.GetMechanism(), Capturable: true, Data: map[string]any{"v": "x"}, CapturedAt: time.Now().UTC()})
+			pre, err := wirev1.APIPreStateToWire(api.PreState{Mechanism: p.Capture.GetMechanism(), Capturable: true, Data: map[string]any{
+				"key": "kernel.fixture", "persist_file": "/etc/sysctl.d/test.conf",
+				"persist_file_existed": true, "persist_file_content": "original",
+			}, CapturedAt: time.Now().UTC()})
 			if err != nil {
 				t.Errorf("capture: %v", err)
 			}

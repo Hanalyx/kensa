@@ -140,6 +140,14 @@ func TestAStepWithOnlyRunningStateLeftBesideAFailedStepStopsStart(t *testing.T) 
 		}
 		return txn.ID
 	}
+	fakes["sysctl_set"].CapturePreState = &api.PreState{
+		Mechanism: "sysctl_set", Capturable: true,
+		Data: map[string]any{
+			"key":                  "vm.swappiness",
+			"persist_file":         "/etc/sysctl.d/test.conf",
+			"persist_file_existed": true,
+			"persist_file_content": "vm.swappiness = 10\n",
+		}}
 	older := commit("rule-old", "fake_old")
 	mixed := commit("rule-mixed", "sysctl_set", "fake_b")
 	fakes["sysctl_set"].RollbackResult = &api.RollbackResult{Success: false, PartialRestore: true, Detail: "persist file restored; running value not set"}
