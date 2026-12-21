@@ -33,9 +33,17 @@ implementations:
   - default: true
     check:
       method: command
-      run: "firewall-cmd --zone=trusted --list-interfaces 2>/dev/null | grep -q lo"
+      run: &trusted_loopback |
+        interfaces=$(firewall-cmd --zone=trusted --list-interfaces) || exit 2
+        # Split interface names on whitespace without expanding shell patterns.
+        set -f
+        for interface in $interfaces; do
+          [ "$interface" = lo ] && exit 0
+        done
+        exit 1
       expected_exit: 0
+      error_exit: 2
     remediation:
       mechanism: command_exec
       run: "firewall-cmd --permanent --zone=trusted --add-interface=lo && firewall-cmd --reload"
-      unless: "firewall-cmd --zone=trusted --list-interfaces 2>/dev/null | grep -q lo"
+      unless: *trusted_loopback

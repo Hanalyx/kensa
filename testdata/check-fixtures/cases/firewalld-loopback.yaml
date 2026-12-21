@@ -1,0 +1,67 @@
+# Each disposable target supplies the trusted zone response without a live daemon.
+cases:
+  - id: firewalld-loopback-substring
+    os: [el]
+    rules: [rules/network/firewalld-loopback.yml]
+    setup: |
+      cat > /usr/bin/firewall-cmd <<'EOF'
+      #!/bin/sh
+      [ "$*" = "--zone=trusted --list-interfaces" ] || exit 64
+      printf 'wlo1\n'
+      exit 0
+      EOF
+      chmod 755 /usr/bin/firewall-cmd
+    expect:
+      root: {firewalld-loopback: FAIL}
+  - id: firewalld-loopback-punctuation
+    os: [el]
+    rules: [rules/network/firewalld-loopback.yml]
+    setup: |
+      cat > /usr/bin/firewall-cmd <<'EOF'
+      #!/bin/sh
+      [ "$*" = "--zone=trusted --list-interfaces" ] || exit 64
+      printf 'lo.1 br-lo\n'
+      exit 0
+      EOF
+      chmod 755 /usr/bin/firewall-cmd
+    expect:
+      root: {firewalld-loopback: FAIL}
+  - id: firewalld-loopback-present
+    os: [el]
+    rules: [rules/network/firewalld-loopback.yml]
+    setup: |
+      cat > /usr/bin/firewall-cmd <<'EOF'
+      #!/bin/sh
+      [ "$*" = "--zone=trusted --list-interfaces" ] || exit 64
+      printf 'wlo1\tlo eth0\n'
+      exit 0
+      EOF
+      chmod 755 /usr/bin/firewall-cmd
+    expect:
+      root: {firewalld-loopback: PASS}
+  - id: firewalld-loopback-empty
+    os: [el]
+    rules: [rules/network/firewalld-loopback.yml]
+    setup: |
+      cat > /usr/bin/firewall-cmd <<'EOF'
+      #!/bin/sh
+      [ "$*" = "--zone=trusted --list-interfaces" ] || exit 64
+      printf '\n'
+      exit 0
+      EOF
+      chmod 755 /usr/bin/firewall-cmd
+    expect:
+      root: {firewalld-loopback: FAIL}
+  - id: firewalld-loopback-failed-query
+    os: [el]
+    rules: [rules/network/firewalld-loopback.yml]
+    setup: |
+      cat > /usr/bin/firewall-cmd <<'EOF'
+      #!/bin/sh
+      [ "$*" = "--zone=trusted --list-interfaces" ] || exit 64
+      printf 'lo\n'
+      exit 1
+      EOF
+      chmod 755 /usr/bin/firewall-cmd
+    expect:
+      root: {firewalld-loopback: ERROR}

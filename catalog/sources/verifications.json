@@ -7530,14 +7530,6 @@
       "notes": "fleet backfill: read-only check (--sudo), definite verdict PASS on rhel9 (cites rhel9 benchmark)"
     },
     {
-      "rule_id": "firewalld-loopback",
-      "os": "rhel9",
-      "scope": "check",
-      "host": "fleet:192.168.1.211",
-      "verified_at": "2026-06-25",
-      "notes": "fleet backfill: read-only check (--sudo), definite verdict PASS on rhel9 (cites rhel9 benchmark)"
-    },
-    {
       "rule_id": "nftables-service-disabled",
       "os": "rhel9",
       "scope": "check",
