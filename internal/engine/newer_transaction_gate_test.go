@@ -28,6 +28,23 @@ type gateFixture struct {
 	handlers map[string]*FakeHandler
 }
 
+func partialFixture(mechanism, value string) *api.PreState {
+	var data map[string]any
+	switch mechanism {
+	case "sysctl_set":
+		data = map[string]any{"key": "vm.swappiness", "persist_file": "/etc/sysctl.d/test.conf", "persist_file_existed": true, "persist_file_content": value}
+	case "mount_option_set":
+		data = map[string]any{"mount_point": "/mnt", "option": "noexec", "prior_line": value}
+	case "kernel_module_disable":
+		data = map[string]any{"module": "test", "path": "/etc/modprobe.d/kensa-disable-test.conf", "file_existed": true, "prior_content": value}
+	case "audit_rule_set":
+		data = map[string]any{"path": "/etc/audit/rules.d/test.rules", "file_existed": true, "prior_content": value}
+	default:
+		return nil
+	}
+	return &api.PreState{Mechanism: mechanism, Capturable: true, Data: data}
+}
+
 func newGateFixture(t *testing.T, mechanisms ...string) *gateFixture {
 	t.Helper()
 	ctx := context.Background()
@@ -40,7 +57,7 @@ func newGateFixture(t *testing.T, mechanisms ...string) *gateFixture {
 	f := &gateFixture{ctx: ctx, path: path, s: s, handlers: map[string]*FakeHandler{}}
 	reg := handler.NewRegistry()
 	for _, m := range mechanisms {
-		h := &FakeHandler{HandlerName: m, IsCapturable: true}
+		h := &FakeHandler{HandlerName: m, IsCapturable: true, CapturePreState: partialFixture(m, "original")}
 		f.handlers[m] = h
 		reg.Register(h)
 	}
@@ -232,7 +249,7 @@ func (h *sharedValue) Name() string     { return h.mechanism }
 func (h *sharedValue) Capturable() bool { return true }
 
 func (h *sharedValue) Capture(context.Context, api.Transport, api.Params) (*api.PreState, error) {
-	return &api.PreState{Data: map[string]interface{}{"prior": h.value}}, nil
+	return partialFixture(h.mechanism, h.value), nil
 }
 
 func (h *sharedValue) Apply(context.Context, api.Transport, api.Params, *api.PreState) (*api.StepResult, error) {
@@ -243,7 +260,11 @@ func (h *sharedValue) Apply(context.Context, api.Transport, api.Params, *api.Pre
 func (h *sharedValue) Rollback(ctx context.Context, _ api.Transport, pre *api.PreState) (*api.RollbackResult, error) {
 	h.rollbacks++
 	restoration.RunningStateOnly(ctx)
-	h.value, _ = pre.Data["prior"].(string)
+	key := "persist_file_content"
+	if h.mechanism == "mount_option_set" {
+		key = "prior_line"
+	}
+	h.value, _ = pre.Data[key].(string)
 	return &api.RollbackResult{Success: false, PartialRestore: true, Detail: "file restored; running state not reconciled"}, nil
 }
 

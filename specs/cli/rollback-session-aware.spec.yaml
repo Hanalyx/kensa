@@ -1,6 +1,6 @@
 spec:
     id: cli-rollback-session-aware
-    version: 0.4.0
+    version: 0.5.0
     status: draft
     tier: 3
 
@@ -335,11 +335,11 @@ spec:
               steps are none, and whose partial steps all
               belong to
               audit_rule_set, sysctl_set, mount_option_set
-              or kernel_module_disable (mechanisms that
-              report a partial only after restoring the
-              files the change wrote; what is left is
-              running state and files rebuilt from them at
-              boot) is recorded as runtime residue. The transaction keeps its status,
+              or kernel_module_disable is recorded as runtime
+              residue only if every partial marks running
+              state alone pending and the captured files
+              match on read-back (engine-transaction C-27).
+              A failed comparison counts as a failed step. The transaction keeps its status,
               and a rollback of an older transaction on the
               host goes ahead. The outcome is final: a later
               rollback of that transaction is refused
@@ -579,8 +579,10 @@ spec:
               files the earlier partial named. A rerun that ends
               as runtime residue is recorded as final as it would
               be without the flag, and nothing is accepted. The
-              acceptance rests on the handler's own mark, never on
-              the partial flag or the detail text: a step that
+              acceptance requires the handler's mark and a matching
+              read-back of the drop-in on that rerun (engine-transaction
+              C-27). The partial flag and detail text cannot establish
+              either condition. A step that
               also marked other state on disk unrestored is not
               accepted. It MUST be refused before any change
               without --txn, with --start, without
@@ -629,6 +631,10 @@ spec:
               `kensa rollback --list` prints sessions
               with committed transactions. Locked by
               TestRunRollback_ListMode.
+          inputs:
+              fixture: Run --list with one committed remediation session.
+          expected_output:
+              assertions: The session appears in the list.
           references_constraints: [C-01]
           priority: critical
         - id: AC-02
@@ -637,6 +643,10 @@ spec:
               prints session detail (txns +
               statuses). Locked by
               TestRunRollback_InfoMode.
+          inputs:
+              fixture: Give --info the UUID of a stored session.
+          expected_output:
+              assertions: Each transaction appears with its status.
           references_constraints: [C-01, C-02]
           priority: critical
         - id: AC-03
@@ -646,6 +656,10 @@ spec:
               etc.) rejected with usage error.
               Locked by
               TestRunRollback_ModeMutualExclusion.
+          inputs:
+              fixture: Combine --list with --info or --start with --txn.
+          expected_output:
+              assertions: The command returns a usage error.
           references_constraints: [C-01]
           priority: high
         - id: AC-04
@@ -654,6 +668,10 @@ spec:
               usage error pointing at the
               available modes. Locked by
               TestRunRollback_NoMode.
+          inputs:
+              fixture: Invoke rollback without a mode or transaction.
+          expected_output:
+              assertions: The usage error lists available modes.
           references_constraints: [C-01]
           priority: high
         - id: AC-05
@@ -662,6 +680,10 @@ spec:
               session_id exits 1 (runtime),
               not 2 (usage). Locked by
               TestRunRollback_MissingSessionExitCode.
+          inputs:
+              fixture: Supply an unknown session UUID to --info and --start.
+          expected_output:
+              assertions: Both invocations exit 1.
           references_constraints: [C-05]
           priority: critical
         - id: AC-06
@@ -669,6 +691,10 @@ spec:
               --info SESSION_ID requires UUID;
               bad UUID rejected. Locked by
               TestRunRollback_InfoBadUUID.
+          inputs:
+              fixture: Run --info with a malformed UUID.
+          expected_output:
+              assertions: The command rejects the identifier.
           references_constraints: [C-02]
           priority: high
         - id: AC-07
@@ -677,6 +703,10 @@ spec:
               Hostname mismatch (session vs --host)
               rejected. Locked by
               TestRunRollback_StartHostnameGuard.
+          inputs:
+              fixture: Run --start without a host or with a different host.
+          expected_output:
+              assertions: Both invocations reject the target.
           references_constraints: [C-03, C-04]
           priority: critical
         - id: AC-08
@@ -686,6 +716,10 @@ spec:
               with --start (rejected as usage).
               Locked by
               TestRunRollback_DetailFlagComposition.
+          inputs:
+              fixture: Use --detail with --list and then with --start.
+          expected_output:
+              assertions: The list includes step counts and the start command returns a usage error.
           references_constraints: [C-07]
           priority: medium
         - id: AC-09
@@ -694,6 +728,10 @@ spec:
               --format json. Locked by
               TestRunRollback_ListJSONShape and
               TestRunRollback_InfoJSONShape.
+          inputs:
+              fixture: Select JSON output for --list and --info.
+          expected_output:
+              assertions: The output field names use snake_case.
           references_constraints: [C-06]
           priority: high
         - id: AC-10
@@ -704,6 +742,10 @@ spec:
               TestRunRollback_LegacyTxnFlow (skipped
               if no live host; flag-validation
               parts run unconditionally).
+          inputs:
+              fixture: Use --txn with a valid transaction UUID and the original flags.
+          expected_output:
+              assertions: The command selects single-transaction rollback.
           references_constraints: []
           priority: high
         - id: AC-11
@@ -714,6 +756,10 @@ spec:
               show the session read-only. --start is
               NOT live-tested (would actually mutate
               the host).
+          inputs:
+              fixture: List a persisted live remediation session and request its details.
+          expected_output:
+              assertions: Both read-only operations show the session.
           references_constraints: [C-01, C-02]
           priority: critical
         - id: AC-12
@@ -724,6 +770,10 @@ spec:
               the runner. Locked by
               TestRunRollback_ListExcludesCheckSessions
               and TestRunRollback_StartRejectsCheckSession.
+          inputs:
+              fixture: List and try to start a session created by check --store.
+          expected_output:
+              assertions: The list omits the session and the runner rejects it.
           references_constraints: [C-08]
           priority: critical
         - id: AC-13
@@ -731,6 +781,10 @@ spec:
               `--start` against a session with empty
               recorded hostname rejected. Locked by
               TestRunRollback_StartRejectsEmptyHostname.
+          inputs:
+              fixture: Run --start for a session with an empty recorded host.
+          expected_output:
+              assertions: The command rejects the session.
           references_constraints: [C-03]
           priority: high
         - id: AC-14
@@ -739,6 +793,10 @@ spec:
               (session_id, attempted, succeeded,
               failed, per_txn). Locked by
               TestRunRollback_StartJSONShape.
+          inputs:
+              fixture: Request JSON from --start.
+          expected_output:
+              assertions: The result includes session_id, attempted, succeeded, failed and per_txn.
           references_constraints: [C-06]
           priority: high
         - id: AC-15
@@ -752,6 +810,10 @@ spec:
               NOT on a partial rollback). Locked by
               TestPersistRollback_MarksStatusAndDropsSession
               and TestRollbackTransaction_PersistsOutcome.
+          inputs:
+              fixture: Complete a manual rollback and compare with a partial rollback.
+          expected_output:
+              assertions: Only full success sets rolled_back and its timestamp and drops the session from the rollback list.
           references_constraints: [C-09]
           priority: critical
 
@@ -762,6 +824,10 @@ spec:
               rollback carries the agent wherever remediate would. An
               unreachable host failing rather than silently returning no options
               is what distinguishes "attempted" from "skipped".
+          inputs:
+              fixture: Open rollback options with KENSA_NO_AGENT=1 and then with an unreachable agent.
+          expected_output:
+              assertions: Disabled mode supplies cleanup and no options. The unreachable agent returns an error.
           references_constraints: [C-10]
           priority: critical
         - id: AC-16
@@ -769,12 +835,20 @@ spec:
               `rollback --start` rejects a non-remediate session, a session with
               no recorded hostname, and a hostname mismatch WITHOUT opening a
               connection to the host.
+          inputs:
+              fixture: Start a check session or a remediation with an empty or mismatched host.
+          expected_output:
+              assertions: The runner refuses before opening a host connection.
           references_constraints: [C-11]
           priority: critical
         - id: AC-17
           description: |
               A session with zero committed transactions returns its result
               without connecting to the host.
+          inputs:
+              fixture: Start a session with zero committed transactions.
+          expected_output:
+              assertions: The runner returns its result without a host connection.
           references_constraints: [C-11]
           priority: critical
         - id: AC-19
@@ -784,6 +858,10 @@ spec:
               original, the second B over A): --start
               leaves the original bytes. Locked by
               TestRollbackStart_SameFileTwoRulesEndsAtTheOriginal.
+          inputs:
+              fixture: Roll back a session that wrote A and then B to the same file.
+          expected_output:
+              assertions: The file contains its original bytes.
           references_constraints: [C-04]
           priority: critical
         - id: AC-20
@@ -801,6 +879,10 @@ spec:
               TestSessionRollbackPlan_LegacySessionWithASurvivingJournalEntry,
               TestSessionRollbackPlan_LegacyRefusals and
               TestSessionRollbackPlan_ByStartOrder.
+          inputs:
+              fixture: Plan a session with ordered starts and a legacy session with tied start times.
+          expected_output:
+              assertions: The ordered plan runs newest first. The legacy tie is refused.
           references_constraints: [C-04]
           priority: critical
         - id: AC-21
@@ -812,7 +894,8 @@ spec:
               partial one recorded as runtime residue it
               continues and exits non-zero. A partial is
               runtime residue only when its handler said the
-              step's state on disk is restored and only
+              step's state on disk is restored, the file
+              comparison confirms it, and only
               running state is left, over the agent wire as
               well, and its mechanism is one of the four that
               can say so: an audit_rule_set rollback on the
@@ -843,6 +926,10 @@ spec:
               TestRollbackStart_AFilesRestoredTransactionIsNotRestoredAgain,
               TestSessionRollbackPlan_LeavesOutFilesRestored
               and TestRollbackStart_NothingLeftPrintsNoOrder.
+          inputs:
+              fixture: Start a session with a newer marked runtime partial and an older change.
+          expected_output:
+              assertions: Only a verified runtime residue lets the older rollback run. The session exits nonzero.
           references_constraints: [C-04, C-12]
           priority: critical
         - id: AC-22
@@ -901,6 +988,10 @@ spec:
               TestAnUnrecordedRollbackKeepsOlderOnesWaiting,
               TestTheGateCountsEveryNewerTransactionThatMayHoldAChange
               and TestNewerRevertibleOn.
+          inputs:
+              fixture: Try manual rollback with a newer reversible change on the same host.
+          expected_output:
+              assertions: The newer change blocks rollback before mutation.
           references_constraints: [C-12]
           priority: critical
         - id: AC-23
@@ -993,6 +1084,10 @@ spec:
               TestEveryHandlerKensaCannotRestoreIsCounted,
               TestEveryCapturableHandlerHasAFailedStepScope
               and TestAFailedStepAManualRollbackRestoredNoLongerHoldsAnOlderOne.
+          inputs:
+              fixture: Roll back beneath a newer command_exec change without acceptance.
+          expected_output:
+              assertions: The refusal leaves the host unchanged.
           references_constraints: [C-13]
           priority: critical
         - id: AC-24
@@ -1078,12 +1173,17 @@ spec:
               TestAStepARollbackLeftStillHoldsOlderRollbacks,
               TestANotRestoredRowLeavesAFailedStepCounted
               and TestWriteHistoryStatsText_LegendSaysCommittedMayBePartlyRestored.
+          inputs:
+              fixture: Start a session whose only member uses command_exec.
+          expected_output:
+              assertions: The member remains partial and the session exits nonzero.
           references_constraints: [C-13, C-14]
           priority: critical
         - id: AC-25
           description: |
               A v0.13 audit_rule_set pre-state with no record of
-              the augenrules outputs, rolled back over direct SSH,
+              the augenrules outputs, rolled back over direct SSH
+              with the original drop-in verified,
               is a partial that names both outputs and the accept
               command, which begins with KENSA_NO_AGENT=1, and an
               older rollback is refused; --accept-kept-outputs
@@ -1147,6 +1247,10 @@ spec:
               TestAKeptOutputsOutcomeIsAcceptedOnlyForTheTransactionNamed,
               TestTheKeptOutputsAcceptCommandKeepsTheStoreAndToken
               and TestALibraryCallerCannotAcceptKeptOutputs.
+          inputs:
+              fixture: Retry a direct SSH audit rollback with --accept-kept-outputs and a matching drop-in.
+          expected_output:
+              assertions: Only a fresh kept-only result with the required mark can be accepted.
           references_constraints: [C-15]
           priority: critical
         - id: AC-26
@@ -1170,7 +1274,8 @@ spec:
                   of a two-step transaction whose newer step fails names both steps on
                   stderr and exits non-zero. The
                   recover text names the step not sent and the step that failed in those
-                  words. A step whose handler said only running state is left, beside a
+                  words. A step with matching file state whose handler said only running
+                  state is left, beside a
                   step that fails, reads "files restored, running state pending"; the
                   transaction is failed, is not recorded as runtime residue and keeps its
                   status, --start does not roll back the older transaction, and the JSON
