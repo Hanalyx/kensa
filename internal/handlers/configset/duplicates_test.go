@@ -136,3 +136,44 @@ func TestAbsentRollbackRefusesAnAdditionalOccurrence(t *testing.T) {
 		})
 	}
 }
+
+// @spec handler-config-set
+// @ac AC-13
+func TestAbsentRollbackIsReplaySafe(t *testing.T) {
+	for _, mode := range []string{"agent", "shell"} {
+		t.Run("handler-config-set/AC-13/"+mode+"/already restored", func(t *testing.T) {
+			var transport api.Transport = local.New()
+			if mode == "shell" {
+				transport = shellOnly{transport}
+			}
+			path := filepath.Join(t.TempDir(), "bashrc")
+			const before = "# no setting\n"
+			if err := os.WriteFile(path, []byte(before), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			params := api.Params{"path": path, "key": "umask", "value": "027", "separator": " "}
+			handler := configset.New()
+			state, err := handler.Capture(t.Context(), transport, params)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result, err := handler.Apply(t.Context(), transport, params, state)
+			if err != nil || !result.Success {
+				t.Fatalf("apply: %+v %v", result, err)
+			}
+			for attempt := 1; attempt <= 2; attempt++ {
+				rollback, err := handler.Rollback(t.Context(), transport, state)
+				if err != nil || !rollback.Success {
+					t.Fatalf("rollback %d: %+v %v", attempt, rollback, err)
+				}
+				got, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(got) != before {
+					t.Fatalf("rollback %d got %q, want %q", attempt, got, before)
+				}
+			}
+		})
+	}
+}

@@ -61,7 +61,10 @@ spec:
               changed or the saved list is inconsistent. A record with only
               prior_line can restore a single occurrence. It cannot restore
               several by copying the first. When line_existed is false, rollback
-              removes the appended line.
+              removes exactly one appended line, succeeds without writing when
+              no active occurrence remains, and refuses before editing when two
+              or more active occurrences make removal ambiguous. This inverse
+              MUST be safe to replay after restoration completed.
           type: security
           enforcement: error
         - id: C-04
@@ -238,6 +241,9 @@ spec:
                   The two original lines return in order with their indentation.
                   An intervening comment edit survives. A missing occurrence or
                   an ambiguous old record causes rollback to fail without editing.
+                  For an originally absent key, the first rollback removes the
+                  sole appended occurrence, a replay succeeds without writing,
+                  and two occurrences refuse without editing.
           references_constraints: [C-02, C-03]
           priority: critical
 

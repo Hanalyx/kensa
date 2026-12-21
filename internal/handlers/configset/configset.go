@@ -475,10 +475,20 @@ func (h *Handler) Rollback(ctx context.Context, transport api.Transport, pre *ap
 			// the file doesn't grow blank-lines on each
 			// Apply/Rollback cycle.
 			removeRe, removeErr := regexp.Compile(`(?m)^[\t ]*` + regexp.QuoteMeta(key) + `[\t =].*\n?`)
+			matchCount := 0
+			if removeErr == nil {
+				matchCount = len(removeRe.FindAllIndex(original, 2))
+			}
 			switch {
 			case removeErr != nil:
 				rewriteErr = removeErr
-			case len(removeRe.FindAllIndex(original, 2)) != 1:
+			case matchCount == 0:
+				return &api.RollbackResult{
+					Success:    true,
+					Detail:     fmt.Sprintf("config_set: %s was already absent", key),
+					ExecutedAt: time.Now().UTC(),
+				}, nil
+			case matchCount > 1:
 				return &api.RollbackResult{Success: false, Detail: "config_set: appended line count differs from capture", ExecutedAt: time.Now().UTC()}, nil
 			default:
 				newContent = removeRe.ReplaceAllString(string(original), "")
@@ -527,7 +537,11 @@ func (h *Handler) Rollback(ctx context.Context, transport api.Transport, pre *ap
 		}
 	} else {
 		cmd = fmt.Sprintf(
-			`count=$(LC_ALL=C grep -acE %s %s) && [ "$count" = 1 ] && LC_ALL=C sed -i -E %s %s`,
+			`count=$(LC_ALL=C grep -acE %s %s); status=$?; `+
+				`if [ "$status" -gt 1 ]; then exit "$status"; `+
+				`elif [ "$count" = 0 ]; then :; `+
+				`elif [ "$count" = 1 ]; then LC_ALL=C sed -i -E %s %s; `+
+				`else exit 1; fi`,
 			shellEscape(sedPattern), shellEscape(file),
 			shellEscape(fmt.Sprintf("/%s/d", sedPattern)), shellEscape(file),
 		)
