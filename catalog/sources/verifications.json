@@ -1106,22 +1106,6 @@
       "notes": "W7 stig-ubuntu22 (V-260603 UBTU-22-653075): auditd on 250, PASS."
     },
     {
-      "rule_id": "audit-log-owner",
-      "os": "ubuntu24",
-      "scope": "check",
-      "host": "fleet:192.168.1.249",
-      "verified_at": "2026-07-12",
-      "notes": "W7 stig-ubuntu24 (V-270828 UBTU-24-901310): auditd on 249, PASS (log files root-owned)."
-    },
-    {
-      "rule_id": "audit-log-owner",
-      "os": "ubuntu22",
-      "scope": "check",
-      "host": "fleet:192.168.1.250",
-      "verified_at": "2026-07-12",
-      "notes": "W7 stig-ubuntu22 (V-260598 UBTU-22-653050): auditd on 250, PASS."
-    },
-    {
       "rule_id": "kdump-disabled",
       "os": "ubuntu24",
       "scope": "check",
@@ -1811,14 +1795,6 @@
     },
     {
       "rule_id": "audit-log-group",
-      "os": "rhel8",
-      "scope": "check",
-      "host": "fleet:192.168.1.202",
-      "verified_at": "2026-06-25",
-      "notes": "fleet backfill: read-only check (--sudo), definite verdict PASS on rhel8 (cites rhel8 benchmark)"
-    },
-    {
-      "rule_id": "audit-log-owner",
       "os": "rhel8",
       "scope": "check",
       "host": "fleet:192.168.1.202",
@@ -5235,14 +5211,6 @@
     },
     {
       "rule_id": "audit-log-group",
-      "os": "rhel9",
-      "scope": "check",
-      "host": "fleet:192.168.1.211",
-      "verified_at": "2026-06-25",
-      "notes": "fleet backfill: read-only check (--sudo), definite verdict PASS on rhel9 (cites rhel9 benchmark)"
-    },
-    {
-      "rule_id": "audit-log-owner",
       "os": "rhel9",
       "scope": "check",
       "host": "fleet:192.168.1.211",
@@ -10131,14 +10099,6 @@
     },
     {
       "rule_id": "audit-log-group",
-      "os": "rhel10",
-      "scope": "check",
-      "host": "fleet:192.168.1.247",
-      "verified_at": "2026-06-28",
-      "notes": "fleet backfill: read-only check (--sudo) on RHEL 10.1, definite verdict PASS on rhel10 (cites rhel10 benchmark)"
-    },
-    {
-      "rule_id": "audit-log-owner",
       "os": "rhel10",
       "scope": "check",
       "host": "fleet:192.168.1.247",

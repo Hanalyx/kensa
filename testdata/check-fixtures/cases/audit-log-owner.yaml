@@ -1,0 +1,61 @@
+# The configured directory is separate from the SSH user's working directory.
+cases:
+  - id: audit-log-owner-custom-directory
+    os: [all]
+    rules: [rules/audit/audit-log-owner.yml]
+    setup: |
+      mkdir -p /var/log/kfx-audit
+      touch /var/log/kfx-audit/events.log /root/unrelated
+      chown 12345 /root/unrelated
+      printf 'log_file = /var/log/kfx-audit/events.log\n' > /etc/audit/auditd.conf
+    expect:
+      root: {audit-log-owner: PASS}
+  - id: audit-log-owner-custom-rotation
+    os: [all]
+    rules: [rules/audit/audit-log-owner.yml]
+    setup: |
+      mkdir -p /var/log/kfx-audit
+      touch /var/log/kfx-audit/events.log /var/log/kfx-audit/events.log.1
+      chown 12345 /var/log/kfx-audit/events.log.1
+      printf '  LOG_FILE = /var/log/kfx-audit/events.log\n' > /etc/audit/auditd.conf
+    expect:
+      root: {audit-log-owner: FAIL}
+  - id: audit-log-owner-missing-key
+    os: [all]
+    rules: [rules/audit/audit-log-owner.yml]
+    setup: |
+      printf '# no active path\n' > /etc/audit/auditd.conf
+    expect:
+      root: {audit-log-owner: FAIL}
+  - id: audit-log-owner-relative-path
+    os: [all]
+    rules: [rules/audit/audit-log-owner.yml]
+    setup: |
+      touch /root/events.log
+      printf 'log_file = events.log\n' > /etc/audit/auditd.conf
+    expect:
+      root: {audit-log-owner: FAIL}
+  - id: audit-log-owner-unreadable-config
+    os: [all]
+    rules: [rules/audit/audit-log-owner.yml]
+    setup: |
+      chmod 600 /etc/audit/auditd.conf
+    expect:
+      kfx: {audit-log-owner: ERROR}
+  - id: audit-log-owner-outside-var-log
+    os: [all]
+    rules: [rules/audit/audit-log-owner.yml]
+    setup: |
+      mkdir -p /data/compliance
+      touch /data/compliance/events.log
+      printf 'log_file = /data/compliance/events.log\n' > /etc/audit/auditd.conf
+    expect:
+      root: {audit-log-owner: PASS}
+  - id: audit-log-owner-missing-log
+    os: [all]
+    rules: [rules/audit/audit-log-owner.yml]
+    setup: |
+      mkdir -p /var/log/kfx-audit
+      printf 'log_file = /var/log/kfx-audit/absent.log\n' > /etc/audit/auditd.conf
+    expect:
+      root: {audit-log-owner: FAIL}
