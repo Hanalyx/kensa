@@ -116,7 +116,7 @@ func TestCapture_AC05_RecordsExistingLine(t *testing.T) {
 	tp := engine.NewFakeTransport()
 	// The capture command is a multi-part pipeline; we program the result
 	// by matching the key pattern the handler will send.
-	pattern := "^[[:space:]]*SELINUX[[:space:]=]"
+	pattern := "^[[:blank:]]*SELINUX[[:blank:]=]"
 	path := "/etc/selinux/config"
 
 	// The capture one-liner tests existence, grep, and returns the match.
@@ -146,7 +146,7 @@ func TestCapture_AC06_RecordsAbsentKey(t *testing.T) {
 	t.Log("// @spec handler-config-set")
 	t.Log("// @ac AC-06")
 	tp := engine.NewFakeTransport()
-	pattern := "^[[:space:]]*NEWKEY[[:space:]=]"
+	pattern := "^[[:blank:]]*NEWKEY[[:blank:]=]"
 	path := "/etc/config"
 	cmd := buildCaptureCmd(path, pattern)
 	tp.Results[cmd] = &api.CommandResult{Stdout: "__KENSA_ABSENT__\n"}
@@ -169,7 +169,7 @@ func TestCapture_AC07_NonExistentFileReturnsErrCaptureIncomplete(t *testing.T) {
 	t.Log("// @spec handler-config-set")
 	t.Log("// @ac AC-07")
 	tp := engine.NewFakeTransport()
-	pattern := "^[[:space:]]*KEY[[:space:]=]"
+	pattern := "^[[:blank:]]*KEY[[:blank:]=]"
 	path := "/no/such/file"
 	cmd := buildCaptureCmd(path, pattern)
 	tp.Results[cmd] = &api.CommandResult{Stdout: "__KENSA_NOFILE__\n"}
@@ -264,7 +264,7 @@ func buildCaptureCmd(file, pattern string) string {
 	qPat := "'" + strings.ReplaceAll(pattern, "'", `'\''`) + "'"
 	// The direct-SSH capture runs after the symlink-leaf guard.
 	return pathguard.Wrap(fmt.Sprintf(
-		`if [ ! -e %[1]s ]; then printf '__KENSA_NOFILE__\n'; elif grep -aqE %[2]s %[1]s 2>/dev/null; then grep -aEm1 %[2]s %[1]s; else printf '__KENSA_ABSENT__\n'; fi`,
+		`if [ ! -e %[1]s ]; then printf '__KENSA_NOFILE__\n'; else LC_ALL=C grep -aE %[2]s %[1]s || { [ "$?" = 1 ] && printf '__KENSA_ABSENT__\n'; }; fi`,
 		qFile, qPat,
 	), pathguard.Leaf(file), pathguard.IdentityKept(file))
 }

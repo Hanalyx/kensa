@@ -189,17 +189,6 @@ handler-config-set-dropin:AC-05
 handler-config-set-dropin:AC-06
 handler-config-set-dropin:AC-07
 handler-config-set-dropin:AC-08
-handler-config-set:AC-01
-handler-config-set:AC-02
-handler-config-set:AC-03
-handler-config-set:AC-04
-handler-config-set:AC-05
-handler-config-set:AC-06
-handler-config-set:AC-07
-handler-config-set:AC-08
-handler-config-set:AC-09
-handler-config-set:AC-10
-handler-config-set:AC-11
 handler-cron-job:AC-01
 handler-cron-job:AC-02
 handler-cron-job:AC-03
