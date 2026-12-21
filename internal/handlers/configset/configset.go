@@ -475,11 +475,12 @@ func (h *Handler) Rollback(ctx context.Context, transport api.Transport, pre *ap
 			// the file doesn't grow blank-lines on each
 			// Apply/Rollback cycle.
 			removeRe, removeErr := regexp.Compile(`(?m)^[\t ]*` + regexp.QuoteMeta(key) + `[\t =].*\n?`)
-			if removeErr != nil {
+			switch {
+			case removeErr != nil:
 				rewriteErr = removeErr
-			} else if len(removeRe.FindAllIndex(original, 2)) != 1 {
+			case len(removeRe.FindAllIndex(original, 2)) != 1:
 				return &api.RollbackResult{Success: false, Detail: "config_set: appended line count differs from capture", ExecutedAt: time.Now().UTC()}, nil
-			} else {
+			default:
 				newContent = removeRe.ReplaceAllString(string(original), "")
 			}
 		}
