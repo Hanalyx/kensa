@@ -26,8 +26,16 @@ type keptOutputsHandler struct {
 
 func (*keptOutputsHandler) Name() string     { return "audit_rule_set" }
 func (*keptOutputsHandler) Capturable() bool { return true }
-func (*keptOutputsHandler) Capture(context.Context, api.Transport, api.Params) (*api.PreState, error) {
-	return &api.PreState{Data: map[string]interface{}{"fake": true}}, nil
+func (h *keptOutputsHandler) Capture(context.Context, api.Transport, api.Params) (*api.PreState, error) {
+	return &api.PreState{
+		Mechanism:  h.Name(),
+		Capturable: true,
+		Data: map[string]any{
+			"path":          "/etc/audit/rules.d/test.rules",
+			"file_existed":  true,
+			"prior_content": "# original\n",
+		},
+	}, nil
 }
 func (h *keptOutputsHandler) Apply(context.Context, api.Transport, api.Params, *api.PreState) (*api.StepResult, error) {
 	h.results[check.SysctlReadCommand("net.ipv4.ip_forward")] = api.CommandResult{Stdout: "0"}
