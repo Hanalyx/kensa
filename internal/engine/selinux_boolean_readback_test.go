@@ -24,6 +24,7 @@ import (
 // @spec handler-selinux-boolean-set
 // @ac AC-10
 func TestSELinuxBooleanRollbackReadbackRejectsLingeringLocalRecord(t *testing.T) {
+	t.Log("// @spec handler-selinux-boolean-set\n// @ac AC-10")
 	for _, tc := range []struct {
 		name                string
 		lingerOnRecapture   bool

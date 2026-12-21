@@ -230,6 +230,7 @@ func TestCapture_RejectsOversizedCustomizationOutput(t *testing.T) {
 // @spec handler-selinux-boolean-set
 // @ac AC-07
 func TestCapture_RejectsMissingTargetDeleteBindingWhenRecordAbsent(t *testing.T) {
+	t.Log("// @spec handler-selinux-boolean-set\n// @ac AC-07")
 	tp := engine.NewFakeTransport()
 	tp.Results["getsebool 'httpd_can_network_connect'"] = &api.CommandResult{
 		Stdout: "httpd_can_network_connect --> off\n",
@@ -402,6 +403,7 @@ func TestRollback_AC05_RestoresPriorValue(t *testing.T) {
 // @spec handler-selinux-boolean-set
 // @ac AC-08
 func TestRollback_RemovesNewLocalCustomizationAndRestoresRuntime(t *testing.T) {
+	t.Log("// @spec handler-selinux-boolean-set\n// @ac AC-08")
 	tp := rollbackTransport(
 		[]string{"httpd_can_network_connect (on, on) current\n", "", ""},
 		[]string{"on", "off"},
@@ -484,6 +486,7 @@ func TestRollback_RestoresPersistentThenDistinctRuntimeValue(t *testing.T) {
 // @spec handler-selinux-boolean-set
 // @ac AC-09
 func TestRollback_RefusesUnexpectedCurrentCustomizationBeforeMutation(t *testing.T) {
+	t.Log("// @spec handler-selinux-boolean-set\n// @ac AC-09")
 	tp := engine.NewFakeTransport()
 	tp.Results["LC_ALL=C semanage boolean -l -C -n"] = &api.CommandResult{
 		Stdout: "httpd_can_network_connect      (off  ,   off)  concurrent change\n",
@@ -711,6 +714,7 @@ func TestRollback_AlreadyRestoredIsInspectionOnly(t *testing.T) {
 // @spec handler-selinux-boolean-set
 // @ac AC-11
 func TestRollback_TargetArgumentIsNotInterpolatedIntoPython(t *testing.T) {
+	t.Log("// @spec handler-selinux-boolean-set\n// @ac AC-11")
 	const hostile = "target;touch${IFS}/tmp/pwned"
 	tp := rollbackTransportFor(hostile,
 		[]string{hostile + " (on, on) current\n", "", ""},
