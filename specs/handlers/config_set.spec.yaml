@@ -1,6 +1,6 @@
 spec:
     id: handler-config-set
-    version: 0.2.2
+    version: 0.3.0
     status: draft
     tier: 1
 
@@ -14,7 +14,7 @@ spec:
             (no spaces), "key = value" (spaces), and "key value"
             (space-separated). The handler edits the file in place,
             updating an existing key or appending a new one. Capture
-            records the prior line (or absence) for exact rollback.
+            records all matching lines in order, or their absence, for rollback.
         related_specs:
             - handler-interface
             - handler-config-set-dropin
@@ -23,13 +23,13 @@ spec:
         summary: |
             Set a key-value pair in a configuration file, respecting
             the file's native separator style. Rollback restores the
-            prior line verbatim or removes the appended line.
+            prior lines verbatim or removes the appended line.
         scope:
             includes:
                 - In-place line edit (sed-style)
                 - Append when key absent
                 - 'Three separator styles: "=", " = ", " "'
-                - Capture of prior line (or absent flag)
+                - Capture of prior lines (or absent flag)
                 - Rollback restoring exact prior state
             excludes:
                 - INI [section] scoping (config_set_dropin)
@@ -45,16 +45,23 @@ spec:
           enforcement: error
         - id: C-02
           description: |
-              Capture MUST record line_existed (bool), prior_line
-              (the full matching line verbatim), and file_path. When
-              line_existed=false, prior_line is empty.
+              Capture MUST record file, key, separator, line_existed and prior_line.
+              The first active match supplies prior_line verbatim. When the key
+              is absent, line_existed is false and prior_line is empty. With two
+              or more active matches, prior_lines MUST contain every matching
+              line in file order, including the first. Preserve indentation and
+              repeated values. Omit prior_lines for zero or one match.
           type: security
           enforcement: error
         - id: C-03
           description: |
-              Rollback MUST restore line_existed=true lines verbatim
-              using sed. Rollback MUST remove the appended line when
-              line_existed=false.
+              Rollback MUST restore each active occurrence from its corresponding
+              saved line, leaving intervening lines unchanged. For a previously
+              present key, refuse before editing when the number of matches has
+              changed or the saved list is inconsistent. A record with only
+              prior_line can restore a single occurrence. It cannot restore
+              several by copying the first. When line_existed is false, rollback
+              removes the appended line.
           type: security
           enforcement: error
         - id: C-04
@@ -96,57 +103,97 @@ spec:
               Apply with key="SELINUX" value="enforcing" separator="="
               writes "SELINUX=enforcing" replacing any prior SELINUX
               line in the target file.
+          inputs:
+              fixture: Set SELINUX to enforcing with "=" in a file containing SELINUX=permissive.
+          expected_output:
+              assertions: The active line reads SELINUX=enforcing.
           references_constraints: [C-01]
           priority: critical
         - id: AC-02
           description: |
               Apply with separator=" = " writes "SELINUX = enforcing".
+          inputs:
+              fixture: Set SELINUX to enforcing with a space on both sides of the equals sign.
+          expected_output:
+              assertions: The active line reads SELINUX = enforcing.
           references_constraints: [C-04]
           priority: high
         - id: AC-03
           description: |
               Apply with separator=" " writes "SELINUX enforcing".
+          inputs:
+              fixture: Set SELINUX to enforcing with one space as the separator.
+          expected_output:
+              assertions: The active line reads SELINUX enforcing.
           references_constraints: [C-04]
           priority: high
         - id: AC-04
           description: |
               Apply is idempotent (second run produces same file state).
+          inputs:
+              fixture: Apply the same key, value and separator twice.
+          expected_output:
+              assertions: The second application leaves the file unchanged.
           references_constraints: [C-01]
           priority: high
         - id: AC-05
           description: |
               Capture against an existing file with a matching key
               records line_existed=true and the verbatim prior line.
+          inputs:
+              fixture: Capture a file containing an indented active setting.
+          expected_output:
+              assertions: line_existed is true and prior_line retains the indentation.
           references_constraints: [C-02]
           priority: critical
         - id: AC-06
           description: |
               Capture against an existing file where the key is absent
               records line_existed=false.
+          inputs:
+              fixture: Capture a file with only a commented occurrence of the key.
+          expected_output:
+              assertions: line_existed is false and prior_line is empty.
           references_constraints: [C-02]
           priority: critical
         - id: AC-07
           description: |
               Capture returns ErrCaptureIncomplete when the file does
               not exist.
+          inputs:
+              fixture: Capture a path that does not exist.
+          expected_output:
+              assertions: Capture returns ErrCaptureIncomplete.
           references_constraints: [C-05]
           priority: critical
         - id: AC-08
           description: |
               Rollback with line_existed=true replaces the current line
               with the prior_line verbatim.
+          inputs:
+              fixture: Roll back a changed single setting with line_existed true.
+          expected_output:
+              assertions: The original line replaces the active setting verbatim.
           references_constraints: [C-03]
           priority: critical
         - id: AC-09
           description: |
               Rollback with line_existed=false removes the line that
               was appended by apply.
+          inputs:
+              fixture: Roll back a setting appended to a file that lacked the key.
+          expected_output:
+              assertions: The appended setting is removed.
           references_constraints: [C-03]
           priority: critical
         - id: AC-10
           description: |
               Over a real shell on the direct-SSH path, a linked config file refuses
               Capture, Apply and Rollback, and is left a link to an unchanged file.
+          inputs:
+              fixture: Attempt capture, apply and rollback on a symbolic link over direct SSH.
+          expected_output:
+              assertions: All three refuse and the link and its target are unchanged.
           references_constraints: [C-06]
           priority: critical
         - id: AC-11
@@ -154,6 +201,10 @@ spec:
               Over a real shell on the direct-SSH path, a hard-linked file and a file
               with a user.* attribute each refuse Capture and Apply, and keep their
               inode, link and attribute.
+          inputs:
+              fixture: Attempt capture and apply on a hard link and on a file with a user attribute.
+          expected_output:
+              assertions: Both operations refuse and preserve the inode, links and attribute.
           references_constraints: [C-07]
           priority: critical
         - id: AC-12
@@ -170,6 +221,24 @@ spec:
               assertions: |
                   The guard refuses with its exit status and runs nothing after it.
           references_constraints: [C-07]
+          priority: critical
+
+        - id: AC-13
+          description: |
+              Preserve separate values for repeated settings on both the agent and
+              direct SSH paths. Refuse ambiguous restoration before editing.
+          inputs:
+              fixture: |
+                  Capture two indented umask settings, 002 and 022, in different
+                  branches. Serialize and reload the capture, apply umask=027 and
+                  roll back. Repeat after editing an intervening comment, removing
+                  a match or dropping prior_lines from the saved record.
+          expected_output:
+              assertions: |
+                  The two original lines return in order with their indentation.
+                  An intervening comment edit survives. A missing occurrence or
+                  an ambiguous old record causes rollback to fail without editing.
+          references_constraints: [C-02, C-03]
           priority: critical
 
     depends_on:

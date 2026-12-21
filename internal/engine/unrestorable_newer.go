@@ -329,9 +329,9 @@ func moduleKey(d map[string]interface{}) string {
 }
 
 // lineKeyOf names the line of a file a step of the mechanism writes and its
-// rollback restores, for mechanisms whose rollback restores that line only:
-// config_set restores its key's line, mount_option_set its mount point's
-// /etc/fstab line.
+// rollback restores, for mechanisms whose rollback restores those settings only:
+// config_set restores every occurrence of its key, and mount_option_set restores
+// its mount point's /etc/fstab line.
 var lineKeyOf = map[string]func(map[string]interface{}) string{
 	"config_set": func(d map[string]interface{}) string {
 		file, _ := d["file"].(string)
@@ -383,7 +383,7 @@ func resourceKeys(m string, data map[string]interface{}) []string {
 // hold a path the step does not write (a mount point names a mount, whose
 // options are a [resourceKeys] key). keysOnly maps paths to content.
 var (
-	contentFields = map[string]bool{"content": true, "prior_content": true, "prior_line": true, "lock_content": true, "persist_file_content": true, "prior_output": true}
+	contentFields = map[string]bool{"content": true, "prior_content": true, "prior_line": true, "prior_lines": true, "lock_content": true, "persist_file_content": true, "prior_output": true}
 	notPaths      = map[string]bool{"mount_point": true}
 	keysOnly      = map[string]bool{"files_content": true, "files_existed": true}
 )

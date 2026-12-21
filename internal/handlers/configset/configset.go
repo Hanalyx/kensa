@@ -1,6 +1,6 @@
 // Package configset implements the config_set handler: set a key-value
 // pair in a configuration file, supporting three separator styles
-// ("=", " = ", " "). Capture records the prior line for exact rollback.
+// ("=", " = ", " "). Capture records the prior lines for exact rollback.
 // Spec: specs/handlers/config_set.spec.yaml.
 package configset
 
@@ -209,12 +209,12 @@ func (h *Handler) Apply(ctx context.Context, transport api.Transport, params api
 	}
 
 	// Direct-SSH fallback: shell pipeline.
-	sedPattern := fmt.Sprintf("^[[:space:]]*%s[[:space:]=]", sedEscape(p.Key))
-	sedReplace := fmt.Sprintf("s|%s.*|%s|", sedPattern, sedEscape(targetLine))
+	sedPattern := shellPattern(p.Key)
+	sedReplace := fmt.Sprintf("s|%s.*|%s|", sedPattern, replacement(targetLine))
 	cmd := fmt.Sprintf(
-		`if grep -qE %s %s 2>/dev/null; then `+
-			`sed -i -E %s %s; `+
-			`else echo %s >> %s; fi`,
+		`if LC_ALL=C grep -aqE %s %s; then `+
+			`LC_ALL=C sed -i -E %s %s; `+
+			`elif [ "$?" = 1 ]; then printf '%%s\n' %s >> %s; else exit 2; fi`,
 		shellEscape(sedPattern),
 		shellEscape(p.File),
 		shellEscape(sedReplace),
@@ -302,7 +302,7 @@ func setKeyInContent(content, key, targetLine string) (string, bool, error) {
 // Capture records the prior state of the key in the file. Returns
 // ErrCaptureIncomplete if the file does not exist.
 // When the key is present, line_existed=true and prior_line contains the
-// first matching active line. When absent, line_existed=false.
+// first match. For repeated keys prior_lines holds every match in order.
 func (h *Handler) Capture(ctx context.Context, transport api.Transport, params api.Params) (*api.PreState, error) {
 	p, err := decodeParams(params)
 	if err != nil {
@@ -318,11 +318,10 @@ func (h *Handler) Capture(ctx context.Context, transport api.Transport, params a
 	// (engine-transaction spec C-24).
 	cmd := fmt.Sprintf(
 		`if [ ! -e %[1]s ]; then printf '__KENSA_NOFILE__\n'; `+
-			`elif grep -aqE %[2]s %[1]s 2>/dev/null; then `+
-			`grep -aEm1 %[2]s %[1]s; `+
-			`else printf '__KENSA_ABSENT__\n'; fi`,
+			`else LC_ALL=C grep -aE %[2]s %[1]s || `+
+			`{ [ "$?" = 1 ] && printf '__KENSA_ABSENT__\n'; }; fi`,
 		shellEscape(p.File),
-		shellEscape(fmt.Sprintf("^[[:space:]]*%s[[:space:]=]", sedEscape(p.Key))),
+		shellEscape(shellPattern(p.Key)),
 	)
 	if _, agent := transport.(fsatomic.Transport); !agent {
 		// sed -i replaces a symbolic link with a regular file and leaves the
@@ -357,18 +356,22 @@ func (h *Handler) Capture(ctx context.Context, transport api.Transport, params a
 			},
 		}, nil
 	default:
-		return &api.PreState{
-			Mechanism:  mechanism,
-			Capturable: true,
-			CapturedAt: time.Now().UTC(),
-			Data: map[string]interface{}{
-				"file":         p.File,
-				"key":          p.Key,
-				"separator":    p.Separator,
-				"line_existed": true,
-				"prior_line":   stdout,
-			},
-		}, nil
+		if len(stdout) > rollbackBudget || strings.ContainsRune(stdout, 0) {
+			return nil, fmt.Errorf("config_set: invalid or oversized prior lines: %w", api.ErrCaptureIncomplete)
+		}
+		lines := strings.Split(stdout, "\n")
+		if _, err := restoreCommand(p.File, p.Key, lines); err != nil {
+			return nil, fmt.Errorf("config_set: %w: %v", api.ErrCaptureIncomplete, err)
+		}
+		data := map[string]any{"file": p.File, "key": p.Key, "separator": p.Separator, "line_existed": true, "prior_line": lines[0]}
+		if len(lines) > 1 {
+			values := make([]any, len(lines))
+			for i, line := range lines {
+				values[i] = line
+			}
+			data["prior_lines"] = values
+		}
+		return &api.PreState{Mechanism: mechanism, Capturable: true, CapturedAt: time.Now().UTC(), Data: data}, nil
 	}
 }
 
@@ -415,8 +418,20 @@ func (h *Handler) Rollback(ctx context.Context, transport api.Transport, pre *ap
 	}
 	file, _ := pre.Data["file"].(string)
 	key, _ := pre.Data["key"].(string)
-	lineExisted, _ := pre.Data["line_existed"].(bool)
-	priorLine, _ := pre.Data["prior_line"].(string)
+	lineExisted, known := pre.Data["line_existed"].(bool)
+	if !known {
+		return nil, errors.New("config_set: missing line_existed")
+	}
+	var lines []string
+	if lineExisted {
+		var err error
+		lines, err = savedLines(pre.Data, key)
+		if err != nil {
+			return nil, fmt.Errorf("config_set: %w", err)
+		}
+	} else if _, present := pre.Data["prior_lines"]; present {
+		return nil, errors.New("config_set: unexpected prior lines")
+	}
 
 	if file == "" || key == "" {
 		return nil, errors.New("config_set: pre-state missing 'file' or 'key'")
@@ -445,7 +460,11 @@ func (h *Handler) Rollback(ctx context.Context, transport api.Transport, pre *ap
 			if reErr != nil {
 				rewriteErr = reErr
 			} else {
-				newContent = re.ReplaceAllLiteralString(string(original), priorLine)
+				if len(re.FindAllIndex(original, len(lines)+1)) != len(lines) {
+					return &api.RollbackResult{Success: false, Detail: "config_set: active line count differs from capture", ExecutedAt: time.Now().UTC()}, nil
+				}
+				i := 0
+				newContent = re.ReplaceAllStringFunc(string(original), func(string) string { line := lines[i]; i++; return line })
 			}
 		} else {
 			// Remove the line that Apply appended. The
@@ -458,6 +477,8 @@ func (h *Handler) Rollback(ctx context.Context, transport api.Transport, pre *ap
 			removeRe, removeErr := regexp.Compile(`(?m)^[\t ]*` + regexp.QuoteMeta(key) + `[\t =].*\n?`)
 			if removeErr != nil {
 				rewriteErr = removeErr
+			} else if len(removeRe.FindAllIndex(original, 2)) != 1 {
+				return &api.RollbackResult{Success: false, Detail: "config_set: appended line count differs from capture", ExecutedAt: time.Now().UTC()}, nil
 			} else {
 				newContent = removeRe.ReplaceAllString(string(original), "")
 			}
@@ -494,20 +515,23 @@ func (h *Handler) Rollback(ctx context.Context, transport api.Transport, pre *ap
 	}
 
 	// Direct-SSH fallback: shell pipeline.
-	sedPattern := fmt.Sprintf("^[[:space:]]*%s[[:space:]=]", sedEscape(key))
+	sedPattern := shellPattern(key)
 
 	var cmd string
 	if lineExisted {
-		sedReplace := fmt.Sprintf("s|%s.*|%s|", sedPattern, sedEscape(priorLine))
-		cmd = fmt.Sprintf("sed -i -E %s %s", shellEscape(sedReplace), shellEscape(file))
+		var err error
+		cmd, err = restoreCommand(file, key, lines)
+		if err != nil {
+			return nil, fmt.Errorf("config_set: %w", err)
+		}
 	} else {
 		cmd = fmt.Sprintf(
-			"sed -i -E %s %s",
-			shellEscape(fmt.Sprintf("/%s/d", sedPattern)),
-			shellEscape(file),
+			`count=$(LC_ALL=C grep -acE %s %s) && [ "$count" = 1 ] && LC_ALL=C sed -i -E %s %s`,
+			shellEscape(sedPattern), shellEscape(file),
+			shellEscape(fmt.Sprintf("/%s/d", sedPattern)), shellEscape(file),
 		)
+		cmd = pathguard.Wrap(cmd, pathguard.Leaf(file))
 	}
-	cmd = pathguard.Wrap(cmd, pathguard.Leaf(file))
 
 	res, err := transport.Run(ctx, cmd)
 	if err != nil {
