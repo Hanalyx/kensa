@@ -1,6 +1,6 @@
 spec:
     id: handler-selinux-boolean-set
-    version: 0.1.0
+    version: 0.2.2
     status: draft
     tier: 1
 
@@ -10,20 +10,22 @@ spec:
         description: |
             The selinux_boolean_set handler sets an SELinux boolean both
             at runtime and persistently (setsebool -P). Capture records
-            the prior boolean value via getsebool so rollback restores
-            the exact prior state.
+            both the active value and the target's local semanage record
+            so rollback restores the exact prior logical SELinux state.
         related_specs:
             - handler-interface
 
     objective:
         summary: |
             Set an SELinux boolean persistently. Capture records the
-            prior on/off value. Rollback restores the prior value.
+            prior active value and the presence/value of the target's
+            local customization. Rollback restores both axes exactly.
         scope:
             includes:
                 - setsebool -P (persistent + runtime)
-                - getsebool for capture
-                - rollback with captured prior value
+                - getsebool and semanage local-customization capture
+                - target-specific local-record rollback
+                - independent restoration of the active runtime value
             excludes:
                 - SELinux module management
                 - SELinux policy recompilation
@@ -39,16 +41,26 @@ spec:
           enforcement: error
         - id: C-02
           description: |
-              Capture MUST record the prior boolean value as "on" or
-              "off" via `getsebool`. If getsebool fails (SELinux not
-              enforcing, boolean unknown), Capture returns
-              ErrCaptureIncomplete.
+              Capture MUST record the prior active value as "on" or
+              "off" and whether the target has a local semanage boolean
+              record, including that record's value when present. The
+              local listing MUST use a fixed locale and bounded parsing.
+              If either query fails, is malformed/duplicated, or a
+              required target-delete binding is unavailable, Capture
+              returns ErrCaptureIncomplete before Apply can mutate state.
+              For an absent target record, Capture MUST select and record a
+              working interpreter only from the ordered absolute-path
+              allowlist `/usr/bin/python3`, then
+              `/usr/libexec/platform-python`; it MUST NOT search PATH.
           type: security
           enforcement: error
         - id: C-03
           description: |
-              Rollback MUST restore the prior boolean value with
-              `setsebool -P`. Idempotent.
+              Rollback MUST restore the captured target-local record
+              presence/value first, then restore the captured active value
+              independently. It MUST read back both axes and be idempotent
+              across recovery replay. Legacy pre-state without the local
+              axis MUST be refused before mutation.
           type: security
           enforcement: error
         - id: C-04
@@ -57,6 +69,30 @@ spec:
               is a params error returned before transport is called.
           type: technical
           enforcement: error
+        - id: C-05
+          description: |
+              Removing a local customization MUST delete only the named
+              boolean through the supported libsemanage binding. The target
+              is passed as a quoted positional argument, never interpolated
+              into helper source. Rollback MUST validate the captured
+              interpreter against the same absolute-path allowlist and use
+              that exact path, so PATH or pre-state tampering cannot redirect
+              execution. Rollback MUST NOT use the global `semanage boolean
+              -D` operation.
+          type: security
+          enforcement: error
+        - id: C-06
+          description: |
+              Rollback MUST inspect the current target record before any
+              mutation and refuse an unexpected same-target value. If the
+              persistent mutation command exits zero, Rollback MUST read the
+              target record back and require the exact captured presence/value
+              before changing runtime or claiming persistence restored. An
+              unreadable or mismatching readback is a non-partial rollback
+              failure. Only a confirmed persistent axis followed by failed
+              active-value restoration is a RunningStateOnly partial restore.
+          type: security
+          enforcement: error
 
     acceptance_criteria:
         - id: AC-01
@@ -64,38 +100,115 @@ spec:
               Apply with boolean="httpd_can_network_connect" value="on"
               runs `setsebool -P httpd_can_network_connect on` and
               reports Success.
+          inputs: {boolean: httpd_can_network_connect, value: "on"}
+          expected_output: {command: "setsebool -P 'httpd_can_network_connect' on", success: true}
           references_constraints: [C-01]
           priority: critical
         - id: AC-02
           description: |
               Apply is idempotent. Second invocation with same value
               succeeds (setsebool -P is itself idempotent).
+          inputs: {boolean: httpd_can_network_connect, value: "on", invocations: 2}
+          expected_output: {success_each_invocation: true}
           references_constraints: [C-01]
           priority: high
         - id: AC-03
           description: |
-              Capture records prior_value "on" or "off" from getsebool
-              output.
+              With getsebool output
+              `httpd_can_network_connect --> off` and a local semanage
+              record whose local value is `on`, Capture records
+              prior_value="off", prior_local_customized=true, and
+              prior_local_value="on". With no target record it records
+              prior_local_customized=false and prior_local_value="".
+          inputs: {boolean: httpd_can_network_connect, runtime: "off", local_record_cases: ["present:on", absent]}
+          expected_output: {present_case: "prior_value=off, prior_local_customized=true, prior_local_value=on", absent_case: "prior_local_customized=false, prior_local_value=''"}
           references_constraints: [C-02]
           priority: critical
         - id: AC-04
           description: |
-              Capture returns ErrCaptureIncomplete when getsebool fails
-              (boolean unknown or SELinux disabled).
+              Capture returns ErrCaptureIncomplete when getsebool fails,
+              semanage listing fails, or the target line is malformed,
+              duplicated, or larger than the accepted output bound.
+          inputs: {failure_cases: [getsebool_exit_nonzero, semanage_exit_nonzero, malformed_target, duplicate_target, output_over_1MiB]}
+          expected_output: {error_wraps: ErrCaptureIncomplete, mutation_calls: 0}
           references_constraints: [C-02]
           priority: critical
         - id: AC-05
           description: |
-              Rollback runs `setsebool -P <boolean> <prior_value>` and
-              restores the captured state.
+              For prior local value `off` and prior active value `on`,
+              Rollback runs persistent target restoration first, then
+              non-persistent active restoration, reads back both values,
+              and reports Success only when both match.
+          inputs: {boolean: httpd_can_network_connect, prior_local: "off", prior_runtime: "on", applied: "on"}
+          expected_output: {order: [persistent_local_off, runtime_only_on, local_readback, runtime_readback], success_after_exact_readback: true}
           references_constraints: [C-03]
           priority: critical
         - id: AC-06
           description: |
               Apply returns a params error (not a transport error) when
               value is not "on" or "off".
+          inputs: {boolean: httpd_can_network_connect, value: invalid}
+          expected_output: {error_type: params, transport_calls: 0}
           references_constraints: [C-04]
           priority: high
+        - id: AC-07
+          description: |
+              When the target had no local record, Capture verifies the
+              isolated Python seobject binding can construct booleanRecords,
+              perform a read-only local-record query, and exposes callable
+              get_all/delete methods. It prefers
+              `/usr/bin/python3`, falls back to EL8's
+              `/usr/libexec/platform-python`, and records the selected path.
+              If neither trusted path works, Capture returns
+              ErrCaptureIncomplete before mutation.
+          inputs: {prior_local_record: absent, trusted_interpreters: ["/usr/bin/python3", "/usr/libexec/platform-python"], cases: [preferred_works, preferred_missing_fallback_works, preferred_api_incompatible_fallback_works, fallback_api_incompatible, neither_works]}
+          expected_output: {selection_order: ["/usr/bin/python3", "/usr/libexec/platform-python"], fallback_recorded: "/usr/libexec/platform-python", no_binding_error_wraps: ErrCaptureIncomplete, mutation_calls: 0}
+          references_constraints: [C-02, C-05]
+          priority: critical
+        - id: AC-08
+          description: |
+              For an absent prior target record, Rollback removes only that
+              target through a positional-argument libsemanage helper,
+              restores prior active value `off` without `-P`, and never runs
+              `semanage boolean -D`. The helper executable is the captured,
+              allowlisted absolute interpreter path.
+          inputs: {boolean: httpd_can_network_connect, prior_local_record: absent, prior_runtime: "off", current_local: "on", captured_interpreter: "/usr/libexec/platform-python"}
+          expected_output: {order: [target_only_delete_with_captured_interpreter, persistent_readback, runtime_only_off, local_readback, runtime_readback], global_delete_calls: 0, success: true}
+          references_constraints: [C-03, C-05]
+          priority: critical
+        - id: AC-09
+          description: |
+              If current target local value is neither the captured applied
+              value nor an already-restored prior value, Rollback reports
+              failure after the local inspection and performs no mutation.
+              Legacy pre-state without the local axis and absent-record state
+              carrying an interpreter outside the absolute allowlist are
+              likewise refused.
+          inputs: {cases: ["current_local=off, applied=on, prior_absent", legacy_prior_value_only, "seobject_python=/tmp/attacker-python"]}
+          expected_output: {success: false, mutation_calls: 0}
+          references_constraints: [C-03, C-06]
+          priority: critical
+        - id: AC-10
+          description: |
+              If persistent restoration succeeds but active restoration
+              fails, Rollback reports Success=false and PartialRestore=true.
+              Replay from persistent-correct/runtime-wrong state changes only
+              runtime and converges; an already-restored state is inspection-only.
+              A persistent write/delete that exits zero without changing the
+              target, or whose immediate readback fails, stops before runtime
+              restoration with PartialRestore=false.
+          inputs: {first_attempt: "persistent restored and confirmed, runtime command fails", replay: "persistent correct, runtime wrong", final_replay: exact_state, false_success_cases: ["persistent write exits 0 without effect", "target delete exits 0 without effect", "post-persistent local readback fails"]}
+          expected_output: {first_result: "Success=false, PartialRestore=true, RunningStateOnly", replay_mutation: runtime_only, final_replay_mutations: 0, false_success_result: "Success=false, PartialRestore=false, no runtime mutation"}
+          references_constraints: [C-03, C-06]
+          priority: critical
+        - id: AC-11
+          description: |
+              A target containing shell metacharacters appears only as a
+              separately quoted helper argv value, never in Python source.
+          inputs: {boolean: "target;touch${IFS}/tmp/pwned", prior_local_record: absent}
+          expected_output: {helper_target_location: separately_quoted_argv, python_source_contains_target: false}
+          references_constraints: [C-05]
+          priority: critical
 
     depends_on:
         - spec_id: handler-interface

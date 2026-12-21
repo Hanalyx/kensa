@@ -288,12 +288,6 @@ handler-pam-module-configure:AC-02
 handler-pam-module-configure:AC-03
 handler-pam-module-configure:AC-04
 handler-pam-module-configure:AC-05
-handler-selinux-boolean-set:AC-01
-handler-selinux-boolean-set:AC-02
-handler-selinux-boolean-set:AC-03
-handler-selinux-boolean-set:AC-04
-handler-selinux-boolean-set:AC-05
-handler-selinux-boolean-set:AC-06
 handler-service-disabled:AC-01
 handler-service-disabled:AC-02
 handler-service-disabled:AC-03
