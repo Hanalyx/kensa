@@ -112,6 +112,9 @@ func TestCapture_RecordsAbsentLocalCustomization(t *testing.T) {
 	if got := pre.Data["applied_value"]; got != "on" {
 		t.Fatalf("applied_value=%v, want on", got)
 	}
+	if got := pre.Data["seobject_python"]; got != "/usr/bin/python3" {
+		t.Fatalf("seobject_python=%v, want trusted preferred interpreter", got)
+	}
 }
 
 // @spec handler-selinux-boolean-set
@@ -137,6 +140,9 @@ func TestCapture_RecordsLocalCustomizationValue(t *testing.T) {
 	}
 	if got := pre.Data["prior_local_value"]; got != "on" {
 		t.Fatalf("prior_local_value=%v, want on", got)
+	}
+	if got := pre.Data["seobject_python"]; got != "" {
+		t.Fatalf("seobject_python=%v, want empty when target deletion is unnecessary", got)
 	}
 }
 
@@ -222,9 +228,13 @@ func TestCapture_RejectsMissingTargetDeleteBindingWhenRecordAbsent(t *testing.T)
 	tp.Results["getsebool 'httpd_can_network_connect'"] = &api.CommandResult{
 		Stdout: "httpd_can_network_connect --> off\n",
 	}
-	tp.Results["LC_ALL=C python3 -I -c 'import seobject'"] = &api.CommandResult{
+	tp.Results["LC_ALL=C '/usr/bin/python3' -I -c 'import seobject'"] = &api.CommandResult{
 		ExitCode: 1,
 		Stderr:   "ModuleNotFoundError: No module named 'seobject'",
+	}
+	tp.Results["LC_ALL=C '/usr/libexec/platform-python' -I -c 'import seobject'"] = &api.CommandResult{
+		ExitCode: 127,
+		Stderr:   "/usr/libexec/platform-python: not found",
 	}
 
 	_, err := selinuxbooleanset.New().Capture(context.Background(), tp, api.Params{
@@ -234,8 +244,36 @@ func TestCapture_RejectsMissingTargetDeleteBindingWhenRecordAbsent(t *testing.T)
 	if err == nil || !errors.Is(err, api.ErrCaptureIncomplete) {
 		t.Fatalf("Capture error=%v, want ErrCaptureIncomplete", err)
 	}
-	if len(tp.Runs) != 3 {
+	if len(tp.Runs) != 4 {
 		t.Fatalf("capture runs=%q, want runtime/local/binding pre-mutation checks", tp.Runs)
+	}
+}
+
+// @spec handler-selinux-boolean-set
+// @ac AC-07
+func TestCapture_FallsBackToTrustedEL8PlatformPython(t *testing.T) {
+	tp := engine.NewFakeTransport()
+	tp.Results["getsebool 'httpd_can_network_connect'"] = &api.CommandResult{
+		Stdout: "httpd_can_network_connect --> off\n",
+	}
+	tp.Results["LC_ALL=C '/usr/bin/python3' -I -c 'import seobject'"] = &api.CommandResult{
+		ExitCode: 127,
+		Stderr:   "/usr/bin/python3: not found",
+	}
+
+	pre, err := selinuxbooleanset.New().Capture(context.Background(), tp, api.Params{
+		"boolean": "httpd_can_network_connect",
+		"value":   "on",
+	})
+	if err != nil {
+		t.Fatalf("Capture: %v", err)
+	}
+	if got := pre.Data["seobject_python"]; got != "/usr/libexec/platform-python" {
+		t.Fatalf("seobject_python=%v, want EL8 trusted fallback", got)
+	}
+	if len(tp.Runs) != 4 || tp.Runs[2] != "LC_ALL=C '/usr/bin/python3' -I -c 'import seobject'" ||
+		tp.Runs[3] != "LC_ALL=C '/usr/libexec/platform-python' -I -c 'import seobject'" {
+		t.Fatalf("probe order=%q, want preferred then EL8 fallback", tp.Runs)
 	}
 }
 
@@ -283,6 +321,7 @@ func TestRollback_AC05_RestoresPriorValue(t *testing.T) {
 			"prior_local_customized": true,
 			"prior_local_value":      "off",
 			"applied_value":          "on",
+			"seobject_python":        "",
 		},
 	}
 	res, err := h.Rollback(context.Background(), tp, pre)
@@ -638,6 +677,41 @@ func TestRollback_TargetArgumentIsNotInterpolatedIntoPython(t *testing.T) {
 	}
 }
 
+// @spec handler-selinux-boolean-set
+// @ac AC-08
+func TestRollback_UsesCapturedTrustedEL8Interpreter(t *testing.T) {
+	tp := rollbackTransport(
+		[]string{"httpd_can_network_connect (on, on) current\n", "", ""},
+		[]string{"on", "off"},
+	)
+	pre := completePreState(false, "", "off", "on")
+	pre.Data["seobject_python"] = "/usr/libexec/platform-python"
+
+	res, err := selinuxbooleanset.New().Rollback(context.Background(), tp, pre)
+	if err != nil || !res.Success {
+		t.Fatalf("Rollback: result=%+v err=%v", res, err)
+	}
+	if !strings.HasPrefix(tp.Runs[2], "LC_ALL=C '/usr/libexec/platform-python' -I -c ") {
+		t.Fatalf("delete did not use captured trusted interpreter: %q", tp.Runs[2])
+	}
+}
+
+// @spec handler-selinux-boolean-set
+// @ac AC-09
+func TestRollback_RejectsTamperedInterpreterBeforeTransport(t *testing.T) {
+	tp := engine.NewFakeTransport()
+	pre := completePreState(false, "", "off", "on")
+	pre.Data["seobject_python"] = "/tmp/attacker-python"
+
+	_, err := selinuxbooleanset.New().Rollback(context.Background(), tp, pre)
+	if err == nil || !strings.Contains(err.Error(), "seobject_python") {
+		t.Fatalf("Rollback error=%v, want untrusted interpreter refusal", err)
+	}
+	if len(tp.Runs) != 0 {
+		t.Fatalf("tampered interpreter reached transport: %q", tp.Runs)
+	}
+}
+
 func TestRollback_AgentWireAndDirectUseIdenticalPreMutationChecks(t *testing.T) {
 	pre := completePreState(false, "", "off", "on")
 	wire, err := wirev1.APIPreStateToWire(*pre)
@@ -670,12 +744,17 @@ func TestRollback_AgentWireAndDirectUseIdenticalPreMutationChecks(t *testing.T) 
 }
 
 func completePreState(customized bool, localValue, runtimeValue, appliedValue string) *api.PreState {
+	python := ""
+	if !customized {
+		python = "/usr/bin/python3"
+	}
 	return &api.PreState{Data: map[string]interface{}{
 		"boolean":                "httpd_can_network_connect",
 		"prior_value":            runtimeValue,
 		"prior_local_customized": customized,
 		"prior_local_value":      localValue,
 		"applied_value":          appliedValue,
+		"seobject_python":        python,
 	}}
 }
 

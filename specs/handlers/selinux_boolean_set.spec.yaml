@@ -1,6 +1,6 @@
 spec:
     id: handler-selinux-boolean-set
-    version: 0.2.0
+    version: 0.2.1
     status: draft
     tier: 1
 
@@ -48,6 +48,10 @@ spec:
               If either query fails, is malformed/duplicated, or a
               required target-delete binding is unavailable, Capture
               returns ErrCaptureIncomplete before Apply can mutate state.
+              For an absent target record, Capture MUST select and record a
+              working interpreter only from the ordered absolute-path
+              allowlist `/usr/bin/python3`, then
+              `/usr/libexec/platform-python`; it MUST NOT search PATH.
           type: security
           enforcement: error
         - id: C-03
@@ -70,8 +74,11 @@ spec:
               Removing a local customization MUST delete only the named
               boolean through the supported libsemanage binding. The target
               is passed as a quoted positional argument, never interpolated
-              into helper source. Rollback MUST NOT use the global
-              `semanage boolean -D` operation.
+              into helper source. Rollback MUST validate the captured
+              interpreter against the same absolute-path allowlist and use
+              that exact path, so PATH or pre-state tampering cannot redirect
+              execution. Rollback MUST NOT use the global `semanage boolean
+              -D` operation.
           type: security
           enforcement: error
         - id: C-06
@@ -147,10 +154,13 @@ spec:
         - id: AC-07
           description: |
               When the target had no local record, Capture verifies the
-              isolated Python seobject binding is importable. A missing
-              binding returns ErrCaptureIncomplete before mutation.
-          inputs: {prior_local_record: absent, python_seobject_import_exit: 1}
-          expected_output: {error_wraps: ErrCaptureIncomplete, mutation_calls: 0}
+              isolated Python seobject binding is importable. It prefers
+              `/usr/bin/python3`, falls back to EL8's
+              `/usr/libexec/platform-python`, and records the selected path.
+              If neither trusted path works, Capture returns
+              ErrCaptureIncomplete before mutation.
+          inputs: {prior_local_record: absent, trusted_interpreters: ["/usr/bin/python3", "/usr/libexec/platform-python"], cases: [preferred_works, preferred_missing_fallback_works, neither_works]}
+          expected_output: {selection_order: ["/usr/bin/python3", "/usr/libexec/platform-python"], fallback_recorded: "/usr/libexec/platform-python", no_binding_error_wraps: ErrCaptureIncomplete, mutation_calls: 0}
           references_constraints: [C-02, C-05]
           priority: critical
         - id: AC-08
@@ -158,9 +168,10 @@ spec:
               For an absent prior target record, Rollback removes only that
               target through a positional-argument libsemanage helper,
               restores prior active value `off` without `-P`, and never runs
-              `semanage boolean -D`.
-          inputs: {boolean: httpd_can_network_connect, prior_local_record: absent, prior_runtime: "off", current_local: "on"}
-          expected_output: {order: [target_only_delete, runtime_only_off, local_readback, runtime_readback], global_delete_calls: 0, success: true}
+              `semanage boolean -D`. The helper executable is the captured,
+              allowlisted absolute interpreter path.
+          inputs: {boolean: httpd_can_network_connect, prior_local_record: absent, prior_runtime: "off", current_local: "on", captured_interpreter: "/usr/libexec/platform-python"}
+          expected_output: {order: [target_only_delete_with_captured_interpreter, persistent_readback, runtime_only_off, local_readback, runtime_readback], global_delete_calls: 0, success: true}
           references_constraints: [C-03, C-05]
           priority: critical
         - id: AC-09
@@ -168,8 +179,10 @@ spec:
               If current target local value is neither the captured applied
               value nor an already-restored prior value, Rollback reports
               failure after the local inspection and performs no mutation.
-              Legacy pre-state without the local axis is likewise refused.
-          inputs: {cases: ["current_local=off, applied=on, prior_absent", legacy_prior_value_only]}
+              Legacy pre-state without the local axis and absent-record state
+              carrying an interpreter outside the absolute allowlist are
+              likewise refused.
+          inputs: {cases: ["current_local=off, applied=on, prior_absent", legacy_prior_value_only, "seobject_python=/tmp/attacker-python"]}
           expected_output: {success: false, mutation_calls: 0}
           references_constraints: [C-03, C-06]
           priority: critical

@@ -74,6 +74,7 @@ func TestSELinuxBooleanRollbackReadbackRejectsLingeringLocalRecord(t *testing.T)
 					"prior_local_customized": false,
 					"prior_local_value":      "",
 					"applied_value":          "on",
+					"seobject_python":        "/usr/bin/python3",
 				},
 			}}
 			if err := e.prepare(ctx, txn, pre, store.HostKeys{}, nil); err != nil {
@@ -137,11 +138,12 @@ func newSELinuxReadbackTransport(lingerOnRecapture bool) *FakeTransport {
 			return &api.CommandResult{Stdout: fmt.Sprintf("httpd_can_network_connect (%s, %s) fixture\n", runtimeValue, localValue)}, true
 		case strings.Contains(cmd, "r.delete(sys.argv[1])"):
 			localPresent, localValue = false, ""
-			// The real binding reloads policy during commit. The handler always
+			// Some binding versions reload/reset active policy on commit and
+			// others do not. The handler cannot assume either behavior and always
 			// follows target deletion with a non-persistent runtime restore.
 			runtimeValue = "off"
 			return &api.CommandResult{}, true
-		case cmd == "LC_ALL=C python3 -I -c 'import seobject'":
+		case cmd == "LC_ALL=C '/usr/bin/python3' -I -c 'import seobject'":
 			return &api.CommandResult{}, true
 		default:
 			return nil, false

@@ -21,9 +21,16 @@ const mechanism = "selinux_boolean_set"
 
 const (
 	localCustomizationCommand = "LC_ALL=C semanage boolean -l -C -n"
-	seobjectProbeCommand      = "LC_ALL=C python3 -I -c 'import seobject'"
 	maxCustomizationOutput    = 1 << 20
 )
+
+// seobjectPythonPaths is an ordered trust boundary, not a PATH search.
+// Enterprise Linux 9/10 ship /usr/bin/python3; stock EL8 exposes its system
+// SELinux bindings through platform-python instead.
+var seobjectPythonPaths = [...]string{
+	"/usr/bin/python3",
+	"/usr/libexec/platform-python",
+}
 
 var localCustomizationLine = regexp.MustCompile(
 	`^(\S+)[[:space:]]+\([[:space:]]*(on|off)[[:space:]]*,[[:space:]]*(on|off)[[:space:]]*\)([[:space:]]|$)`,
@@ -138,15 +145,12 @@ func (h *Handler) Capture(ctx context.Context, transport api.Transport, params a
 		return nil, fmt.Errorf("selinux_boolean_set: capture local customization for %s: %w",
 			p.Boolean, errors.Join(api.ErrCaptureIncomplete, err))
 	}
+	seobjectPython := ""
 	if !customized {
-		probe, probeErr := transport.Run(ctx, seobjectProbeCommand)
-		if probeErr != nil {
+		seobjectPython, err = selectSeobjectPython(ctx, transport)
+		if err != nil {
 			return nil, fmt.Errorf("selinux_boolean_set: capture local-delete capability: %w",
-				errors.Join(api.ErrCaptureIncomplete, probeErr))
-		}
-		if !probe.OK() {
-			return nil, fmt.Errorf("selinux_boolean_set: capture local-delete capability: %w (exit %d: %s)",
-				api.ErrCaptureIncomplete, probe.ExitCode, strings.TrimSpace(probe.Stderr))
+				errors.Join(api.ErrCaptureIncomplete, err))
 		}
 	}
 	return &api.PreState{
@@ -159,8 +163,37 @@ func (h *Handler) Capture(ctx context.Context, transport api.Transport, params a
 			"prior_local_customized": customized,
 			"prior_local_value":      localValue,
 			"applied_value":          p.Value,
+			"seobject_python":        seobjectPython,
 		},
 	}, nil
+}
+
+func selectSeobjectPython(ctx context.Context, transport api.Transport) (string, error) {
+	var failures []string
+	for _, path := range seobjectPythonPaths {
+		res, err := transport.Run(ctx, seobjectProbeCommand(path))
+		if err != nil {
+			return "", fmt.Errorf("probe %s transport error: %w", path, err)
+		}
+		if res.OK() {
+			return path, nil
+		}
+		failures = append(failures, fmt.Sprintf("%s exit %d: %s", path, res.ExitCode, boundedDetail(res.Stderr)))
+	}
+	return "", fmt.Errorf("no trusted SELinux Python binding (%s)", strings.Join(failures, "; "))
+}
+
+func seobjectProbeCommand(path string) string {
+	return "LC_ALL=C " + shellEscape(path) + " -I -c 'import seobject'"
+}
+
+func boundedDetail(s string) string {
+	const limit = 512
+	s = strings.TrimSpace(s)
+	if len(s) <= limit {
+		return s
+	}
+	return s[:limit] + "..."
 }
 
 // DescribePreState renders the boolean and its prior value.
@@ -254,6 +287,10 @@ func (h *Handler) Rollback(ctx context.Context, transport api.Transport, pre *ap
 	if appliedValue != "on" && appliedValue != "off" {
 		return nil, fmt.Errorf("selinux_boolean_set: pre-state 'applied_value' is %q, want on/off", appliedValue)
 	}
+	seobjectPython, ok := pre.Data["seobject_python"].(string)
+	if !ok || (priorCustomized && seobjectPython != "") || (!priorCustomized && !trustedSeobjectPython(seobjectPython)) {
+		return nil, fmt.Errorf("selinux_boolean_set: pre-state 'seobject_python' is %q, inconsistent or untrusted", seobjectPython)
+	}
 
 	currentCustomized, currentLocalValue, inspectErr := readLocalCustomization(ctx, transport, boolean)
 	if inspectErr != nil {
@@ -293,7 +330,7 @@ func (h *Handler) Rollback(ctx context.Context, transport api.Transport, pre *ap
 			persistentMutated = true
 		}
 	} else if currentCustomized {
-		res, err := transport.Run(ctx, deleteLocalCustomizationCommand(boolean, appliedValue))
+		res, err := transport.Run(ctx, deleteLocalCustomizationCommand(seobjectPython, boolean, appliedValue))
 		if err != nil {
 			return nil, fmt.Errorf("selinux_boolean_set: rollback local-delete transport error: %w", err)
 		}
@@ -365,7 +402,16 @@ func readRuntimeValue(ctx context.Context, transport api.Transport, boolean stri
 	return parseGetsebool(res.Stdout, boolean)
 }
 
-func deleteLocalCustomizationCommand(boolean, expectedValue string) string {
+func trustedSeobjectPython(path string) bool {
+	for _, allowed := range seobjectPythonPaths {
+		if path == allowed {
+			return true
+		}
+	}
+	return false
+}
+
+func deleteLocalCustomizationCommand(python, boolean, expectedValue string) string {
 	const script = `import seobject,sys
 r=seobject.booleanRecords()
 v=r.get_all(True).get(sys.argv[1])
@@ -373,7 +419,7 @@ want=1 if sys.argv[2] == "on" else 0
 if v is None or v[0] != want:
     raise SystemExit("SELinux boolean local customization changed before delete")
 r.delete(sys.argv[1])`
-	return "LC_ALL=C python3 -I -c " + shellEscape(script) + " " + shellEscape(boolean) + " " + shellEscape(expectedValue)
+	return "LC_ALL=C " + shellEscape(python) + " -I -c " + shellEscape(script) + " " + shellEscape(boolean) + " " + shellEscape(expectedValue)
 }
 
 func runtimeRestoreFailure(ctx context.Context, detail string, persistentRestored bool) *api.RollbackResult {
