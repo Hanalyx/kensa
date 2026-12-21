@@ -3,10 +3,13 @@ package selinuxbooleanset_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/Hanalyx/kensa/api"
+	"github.com/Hanalyx/kensa/internal/agent/wirev1"
 	"github.com/Hanalyx/kensa/internal/engine"
 	"github.com/Hanalyx/kensa/internal/handlers/selinuxbooleanset"
 )
@@ -83,6 +86,160 @@ func TestCapture_AC03_RecordsPriorValue(t *testing.T) {
 }
 
 // @spec handler-selinux-boolean-set
+// @ac AC-03
+func TestCapture_RecordsAbsentLocalCustomization(t *testing.T) {
+	tp := engine.NewFakeTransport()
+	tp.Results["getsebool 'httpd_can_network_connect'"] = &api.CommandResult{
+		Stdout: "httpd_can_network_connect --> off\n",
+	}
+	tp.Results["LC_ALL=C semanage boolean -l -C -n"] = &api.CommandResult{
+		Stdout: "other_boolean                 (on   ,   on)  another setting\n",
+	}
+
+	pre, err := selinuxbooleanset.New().Capture(context.Background(), tp, api.Params{
+		"boolean": "httpd_can_network_connect",
+		"value":   "on",
+	})
+	if err != nil {
+		t.Fatalf("Capture: %v", err)
+	}
+	if got := pre.Data["prior_local_customized"]; got != false {
+		t.Fatalf("prior_local_customized=%v, want false", got)
+	}
+	if got := pre.Data["prior_local_value"]; got != "" {
+		t.Fatalf("prior_local_value=%v, want empty", got)
+	}
+	if got := pre.Data["applied_value"]; got != "on" {
+		t.Fatalf("applied_value=%v, want on", got)
+	}
+}
+
+// @spec handler-selinux-boolean-set
+// @ac AC-03
+func TestCapture_RecordsLocalCustomizationValue(t *testing.T) {
+	tp := engine.NewFakeTransport()
+	tp.Results["getsebool 'httpd_can_network_connect'"] = &api.CommandResult{
+		Stdout: "httpd_can_network_connect --> off\n",
+	}
+	tp.Results["LC_ALL=C semanage boolean -l -C -n"] = &api.CommandResult{
+		Stdout: "httpd_can_network_connect      (off  ,   on)  allow network connections\n",
+	}
+
+	pre, err := selinuxbooleanset.New().Capture(context.Background(), tp, api.Params{
+		"boolean": "httpd_can_network_connect",
+		"value":   "on",
+	})
+	if err != nil {
+		t.Fatalf("Capture: %v", err)
+	}
+	if got := pre.Data["prior_local_customized"]; got != true {
+		t.Fatalf("prior_local_customized=%v, want true", got)
+	}
+	if got := pre.Data["prior_local_value"]; got != "on" {
+		t.Fatalf("prior_local_value=%v, want on", got)
+	}
+}
+
+// @spec handler-selinux-boolean-set
+// @ac AC-04
+func TestCapture_RejectsUnreadableLocalCustomization(t *testing.T) {
+	tp := engine.NewFakeTransport()
+	tp.Results["getsebool 'httpd_can_network_connect'"] = &api.CommandResult{
+		Stdout: "httpd_can_network_connect --> off\n",
+	}
+	tp.Results["LC_ALL=C semanage boolean -l -C -n"] = &api.CommandResult{
+		ExitCode: 127,
+		Stderr:   "semanage: command not found",
+	}
+
+	_, err := selinuxbooleanset.New().Capture(context.Background(), tp, api.Params{
+		"boolean": "httpd_can_network_connect",
+		"value":   "on",
+	})
+	if err == nil || !errors.Is(err, api.ErrCaptureIncomplete) {
+		t.Fatalf("Capture error=%v, want ErrCaptureIncomplete", err)
+	}
+}
+
+func TestCapture_RejectsMalformedTargetCustomization(t *testing.T) {
+	tp := engine.NewFakeTransport()
+	tp.Results["getsebool 'httpd_can_network_connect'"] = &api.CommandResult{
+		Stdout: "httpd_can_network_connect --> off\n",
+	}
+	tp.Results["LC_ALL=C semanage boolean -l -C -n"] = &api.CommandResult{
+		Stdout: "httpd_can_network_connect malformed\n",
+	}
+
+	_, err := selinuxbooleanset.New().Capture(context.Background(), tp, api.Params{
+		"boolean": "httpd_can_network_connect",
+		"value":   "on",
+	})
+	if err == nil || !errors.Is(err, api.ErrCaptureIncomplete) {
+		t.Fatalf("Capture error=%v, want ErrCaptureIncomplete", err)
+	}
+}
+
+func TestCapture_RejectsDuplicateTargetCustomization(t *testing.T) {
+	tp := engine.NewFakeTransport()
+	tp.Results["getsebool 'httpd_can_network_connect'"] = &api.CommandResult{
+		Stdout: "httpd_can_network_connect --> off\n",
+	}
+	tp.Results["LC_ALL=C semanage boolean -l -C -n"] = &api.CommandResult{
+		Stdout: strings.Repeat("httpd_can_network_connect (off, on) duplicate\n", 2),
+	}
+
+	_, err := selinuxbooleanset.New().Capture(context.Background(), tp, api.Params{
+		"boolean": "httpd_can_network_connect",
+		"value":   "on",
+	})
+	if err == nil || !errors.Is(err, api.ErrCaptureIncomplete) {
+		t.Fatalf("Capture error=%v, want ErrCaptureIncomplete", err)
+	}
+}
+
+func TestCapture_RejectsOversizedCustomizationOutput(t *testing.T) {
+	tp := engine.NewFakeTransport()
+	tp.Results["getsebool 'httpd_can_network_connect'"] = &api.CommandResult{
+		Stdout: "httpd_can_network_connect --> off\n",
+	}
+	tp.Results["LC_ALL=C semanage boolean -l -C -n"] = &api.CommandResult{
+		Stdout: strings.Repeat("x", (1<<20)+1),
+	}
+
+	_, err := selinuxbooleanset.New().Capture(context.Background(), tp, api.Params{
+		"boolean": "httpd_can_network_connect",
+		"value":   "on",
+	})
+	if err == nil || !errors.Is(err, api.ErrCaptureIncomplete) {
+		t.Fatalf("Capture error=%v, want ErrCaptureIncomplete", err)
+	}
+}
+
+// @spec handler-selinux-boolean-set
+// @ac AC-07
+func TestCapture_RejectsMissingTargetDeleteBindingWhenRecordAbsent(t *testing.T) {
+	tp := engine.NewFakeTransport()
+	tp.Results["getsebool 'httpd_can_network_connect'"] = &api.CommandResult{
+		Stdout: "httpd_can_network_connect --> off\n",
+	}
+	tp.Results["LC_ALL=C python3 -I -c 'import seobject'"] = &api.CommandResult{
+		ExitCode: 1,
+		Stderr:   "ModuleNotFoundError: No module named 'seobject'",
+	}
+
+	_, err := selinuxbooleanset.New().Capture(context.Background(), tp, api.Params{
+		"boolean": "httpd_can_network_connect",
+		"value":   "on",
+	})
+	if err == nil || !errors.Is(err, api.ErrCaptureIncomplete) {
+		t.Fatalf("Capture error=%v, want ErrCaptureIncomplete", err)
+	}
+	if len(tp.Runs) != 3 {
+		t.Fatalf("capture runs=%q, want runtime/local/binding pre-mutation checks", tp.Runs)
+	}
+}
+
+// @spec handler-selinux-boolean-set
 // @ac AC-04
 func TestCapture_AC04_ReturnsErrCaptureIncompleteOnFailure(t *testing.T) {
 	t.Log("// @spec handler-selinux-boolean-set")
@@ -110,12 +267,18 @@ func TestCapture_AC04_ReturnsErrCaptureIncompleteOnFailure(t *testing.T) {
 func TestRollback_AC05_RestoresPriorValue(t *testing.T) {
 	t.Log("// @spec handler-selinux-boolean-set")
 	t.Log("// @ac AC-05")
-	tp := engine.NewFakeTransport()
+	tp := rollbackTransport(
+		[]string{"httpd_can_network_connect (on, on) current\n", "httpd_can_network_connect (off, off) restored\n"},
+		[]string{"on", "off"},
+	)
 	h := selinuxbooleanset.New()
 	pre := &api.PreState{
 		Data: map[string]interface{}{
-			"boolean":     "httpd_can_network_connect",
-			"prior_value": "off",
+			"boolean":                "httpd_can_network_connect",
+			"prior_value":            "off",
+			"prior_local_customized": true,
+			"prior_local_value":      "off",
+			"applied_value":          "on",
 		},
 	}
 	res, err := h.Rollback(context.Background(), tp, pre)
@@ -125,16 +288,326 @@ func TestRollback_AC05_RestoresPriorValue(t *testing.T) {
 	if !res.Success {
 		t.Errorf("Success=false: %s", res.Detail)
 	}
-	if len(tp.Runs) != 1 {
-		t.Fatalf("got %d Run calls, want 1", len(tp.Runs))
+	if len(tp.Runs) != 5 {
+		t.Fatalf("got %d Run calls, want inspect + persistent restore + readback: %q", len(tp.Runs), tp.Runs)
 	}
-	cmd := tp.Runs[0]
+	cmd := tp.Runs[2]
 	if !strings.Contains(cmd, "setsebool -P") {
 		t.Errorf("expected setsebool -P; got %q", cmd)
 	}
 	if !strings.Contains(cmd, " off") {
 		t.Errorf("expected prior value 'off'; got %q", cmd)
 	}
+}
+
+// @spec handler-selinux-boolean-set
+// @ac AC-08
+func TestRollback_RemovesNewLocalCustomizationAndRestoresRuntime(t *testing.T) {
+	tp := rollbackTransport(
+		[]string{"httpd_can_network_connect (on, on) current\n", ""},
+		[]string{"on", "off"},
+	)
+	pre := completePreState(false, "", "off", "on")
+
+	res, err := selinuxbooleanset.New().Rollback(context.Background(), tp, pre)
+	if err != nil {
+		t.Fatalf("Rollback: %v", err)
+	}
+	if !res.Success {
+		t.Fatalf("Success=false: %s", res.Detail)
+	}
+	if len(tp.Runs) != 6 {
+		t.Fatalf("got %d Run calls, want inspect + delete + runtime + readback: %q", len(tp.Runs), tp.Runs)
+	}
+	if !strings.Contains(tp.Runs[2], "r.delete(sys.argv[1])") ||
+		!strings.HasSuffix(tp.Runs[2], " 'httpd_can_network_connect' 'on'") {
+		t.Fatalf("target-local deletion command=%q", tp.Runs[2])
+	}
+	if strings.Contains(tp.Runs[3], " -P ") || !strings.Contains(tp.Runs[3], "setsebool") ||
+		!strings.Contains(tp.Runs[3], " off") {
+		t.Fatalf("runtime restoration command=%q", tp.Runs[3])
+	}
+	if strings.Contains(strings.Join(tp.Runs, "\n"), "semanage boolean -D") {
+		t.Fatalf("rollback used global customization deletion: %q", tp.Runs)
+	}
+}
+
+func TestRollback_AbsentCustomizationReplaySkipsDeletion(t *testing.T) {
+	tp := rollbackTransport([]string{""}, []string{"off"})
+	pre := completePreState(false, "", "off", "on")
+
+	res, err := selinuxbooleanset.New().Rollback(context.Background(), tp, pre)
+	if err != nil {
+		t.Fatalf("Rollback replay: %v", err)
+	}
+	if !res.Success {
+		t.Fatalf("Success=false: %s", res.Detail)
+	}
+	if len(tp.Runs) != 2 {
+		t.Fatalf("got %d Run calls, want inspection-only replay: %q", len(tp.Runs), tp.Runs)
+	}
+	if strings.Contains(strings.Join(tp.Runs, "\n"), "delete") {
+		t.Fatalf("replay attempted deletion: %q", tp.Runs)
+	}
+}
+
+// @spec handler-selinux-boolean-set
+// @ac AC-05
+func TestRollback_RestoresPersistentThenDistinctRuntimeValue(t *testing.T) {
+	tp := rollbackTransport(
+		[]string{"httpd_can_network_connect (on, on) current\n", "httpd_can_network_connect (on, off) restored\n"},
+		[]string{"on", "on"},
+	)
+	pre := completePreState(true, "off", "on", "on")
+
+	res, err := selinuxbooleanset.New().Rollback(context.Background(), tp, pre)
+	if err != nil {
+		t.Fatalf("Rollback: %v", err)
+	}
+	if !res.Success {
+		t.Fatalf("Success=false: %s", res.Detail)
+	}
+	if len(tp.Runs) != 6 {
+		t.Fatalf("got %d Run calls, want inspect + persistent + runtime + readback: %q", len(tp.Runs), tp.Runs)
+	}
+	if !strings.Contains(tp.Runs[2], "setsebool -P") || !strings.Contains(tp.Runs[2], " off") {
+		t.Fatalf("persistent restoration command=%q", tp.Runs[2])
+	}
+	if strings.Contains(tp.Runs[3], " -P ") || !strings.Contains(tp.Runs[3], " on") {
+		t.Fatalf("runtime restoration command=%q", tp.Runs[3])
+	}
+}
+
+// @spec handler-selinux-boolean-set
+// @ac AC-09
+func TestRollback_RefusesUnexpectedCurrentCustomizationBeforeMutation(t *testing.T) {
+	tp := engine.NewFakeTransport()
+	tp.Results["LC_ALL=C semanage boolean -l -C -n"] = &api.CommandResult{
+		Stdout: "httpd_can_network_connect      (off  ,   off)  concurrent change\n",
+	}
+	pre := completePreState(false, "", "off", "on")
+
+	res, err := selinuxbooleanset.New().Rollback(context.Background(), tp, pre)
+	if err != nil {
+		t.Fatalf("Rollback: %v", err)
+	}
+	if res.Success || !strings.Contains(res.Detail, "changed since apply") {
+		t.Fatalf("result=%+v, want refusal for concurrent customization", res)
+	}
+	if len(tp.Runs) != 1 {
+		t.Fatalf("rollback mutated before refusal: %q", tp.Runs)
+	}
+}
+
+func TestRollback_RefusesLegacyPreStateBeforeMutation(t *testing.T) {
+	tp := engine.NewFakeTransport()
+	pre := &api.PreState{Data: map[string]interface{}{
+		"boolean":     "httpd_can_network_connect",
+		"prior_value": "off",
+	}}
+
+	_, err := selinuxbooleanset.New().Rollback(context.Background(), tp, pre)
+	if err == nil || !strings.Contains(err.Error(), "prior_local_customized") {
+		t.Fatalf("Rollback error=%v, want missing local-customization state", err)
+	}
+	if len(tp.Runs) != 0 {
+		t.Fatalf("legacy rollback mutated host: %q", tp.Runs)
+	}
+}
+
+// @spec handler-selinux-boolean-set
+// @ac AC-10
+func TestRollback_RuntimeFailureAfterPersistentRestoreIsPartialAndReplayConverges(t *testing.T) {
+	tp := rollbackTransport(
+		[]string{"httpd_can_network_connect (on, on) current\n"},
+		[]string{"on"},
+	)
+	tp.Results["setsebool 'httpd_can_network_connect' on"] = &api.CommandResult{
+		ExitCode: 1,
+		Stderr:   "runtime write refused",
+	}
+	pre := completePreState(true, "off", "on", "on")
+
+	res, err := selinuxbooleanset.New().Rollback(context.Background(), tp, pre)
+	if err != nil {
+		t.Fatalf("Rollback: %v", err)
+	}
+	if res.Success || !res.PartialRestore || !strings.Contains(res.Detail, "persistent local customization restored") {
+		t.Fatalf("result=%+v, want persistent-restored/runtime-only partial", res)
+	}
+
+	replay := rollbackTransport(
+		[]string{"httpd_can_network_connect (off, off) persistent restored\n", "httpd_can_network_connect (on, off) restored\n"},
+		[]string{"off", "on"},
+	)
+	res, err = selinuxbooleanset.New().Rollback(context.Background(), replay, pre)
+	if err != nil || !res.Success {
+		t.Fatalf("Rollback replay: result=%+v err=%v", res, err)
+	}
+	if len(replay.Runs) != 5 || strings.Contains(replay.Runs[2], " -P ") {
+		t.Fatalf("replay should restore only runtime then read back: %q", replay.Runs)
+	}
+}
+
+func TestRollback_DeleteSucceededRuntimeLostReplayConverges(t *testing.T) {
+	pre := completePreState(false, "", "off", "on")
+	first := rollbackTransport(
+		[]string{"httpd_can_network_connect (on, on) current\n"},
+		[]string{"on"},
+	)
+	first.Results["setsebool 'httpd_can_network_connect' off"] = &api.CommandResult{
+		ExitCode: 1,
+		Stderr:   "runtime write lost",
+	}
+	partial, err := selinuxbooleanset.New().Rollback(context.Background(), first, pre)
+	if err != nil {
+		t.Fatalf("first Rollback: %v", err)
+	}
+	if partial.Success || !partial.PartialRestore || !strings.Contains(partial.Detail, "persistent local customization restored") {
+		t.Fatalf("first result=%+v, want delete-complete/runtime-only partial", partial)
+	}
+	if len(first.Runs) != 4 || !strings.Contains(first.Runs[2], "r.delete(sys.argv[1])") {
+		t.Fatalf("first rollback did not complete target delete before runtime loss: %q", first.Runs)
+	}
+
+	tp := rollbackTransport([]string{"", ""}, []string{"on", "off"})
+
+	res, err := selinuxbooleanset.New().Rollback(context.Background(), tp, pre)
+	if err != nil || !res.Success {
+		t.Fatalf("Rollback replay after delete: result=%+v err=%v", res, err)
+	}
+	if len(tp.Runs) != 5 {
+		t.Fatalf("got %d runs, want local/runtime inspect + runtime-only restore + readback: %q", len(tp.Runs), tp.Runs)
+	}
+	if strings.Contains(strings.Join(tp.Runs, "\n"), "r.delete") {
+		t.Fatalf("replay repeated target deletion: %q", tp.Runs)
+	}
+}
+
+func TestRollback_ActiveAlreadyRestoredStillRemovesNewCustomization(t *testing.T) {
+	tp := rollbackTransport(
+		[]string{"httpd_can_network_connect (off, on) current\n", ""},
+		[]string{"off", "off"},
+	)
+	res, err := selinuxbooleanset.New().Rollback(context.Background(), tp, completePreState(false, "", "off", "on"))
+	if err != nil || !res.Success {
+		t.Fatalf("Rollback: result=%+v err=%v", res, err)
+	}
+	if len(tp.Runs) != 6 || !strings.Contains(tp.Runs[2], "r.delete(sys.argv[1])") ||
+		tp.Runs[3] != "setsebool 'httpd_can_network_connect' off" {
+		t.Fatalf("active-before-delete must not skip local and post-delete runtime restoration: %q", tp.Runs)
+	}
+}
+
+func TestRollback_AlreadyRestoredIsInspectionOnly(t *testing.T) {
+	tp := rollbackTransport(
+		[]string{"httpd_can_network_connect (off, off) restored\n"},
+		[]string{"off"},
+	)
+	res, err := selinuxbooleanset.New().Rollback(context.Background(), tp, completePreState(true, "off", "off", "on"))
+	if err != nil || !res.Success {
+		t.Fatalf("Rollback: result=%+v err=%v", res, err)
+	}
+	if len(tp.Runs) != 2 {
+		t.Fatalf("already-restored rollback mutated host: %q", tp.Runs)
+	}
+}
+
+// @spec handler-selinux-boolean-set
+// @ac AC-11
+func TestRollback_TargetArgumentIsNotInterpolatedIntoPython(t *testing.T) {
+	const hostile = "target;touch${IFS}/tmp/pwned"
+	tp := rollbackTransportFor(hostile,
+		[]string{hostile + " (on, on) current\n", ""},
+		[]string{"on", "off"},
+	)
+	pre := completePreState(false, "", "off", "on")
+	pre.Data["boolean"] = hostile
+
+	res, err := selinuxbooleanset.New().Rollback(context.Background(), tp, pre)
+	if err != nil || !res.Success {
+		t.Fatalf("Rollback: result=%+v err=%v", res, err)
+	}
+	deleteCmd := tp.Runs[2]
+	pythonEnd := strings.Index(deleteCmd, " '"+hostile+"'")
+	if pythonEnd < 0 {
+		t.Fatalf("hostile target is not a separate quoted argv: %q", deleteCmd)
+	}
+	if strings.Contains(deleteCmd[:pythonEnd], hostile) {
+		t.Fatalf("hostile target interpolated into Python source: %q", deleteCmd)
+	}
+}
+
+func TestRollback_AgentWireAndDirectUseIdenticalPreMutationChecks(t *testing.T) {
+	pre := completePreState(false, "", "off", "on")
+	wire, err := wirev1.APIPreStateToWire(*pre)
+	if err != nil {
+		t.Fatalf("APIPreStateToWire: %v", err)
+	}
+	agentPre, err := wirev1.WirePreStateToAPI(wire)
+	if err != nil {
+		t.Fatalf("WirePreStateToAPI: %v", err)
+	}
+	if present, ok := agentPre.Data["prior_local_customized"].(bool); !ok || present {
+		t.Fatalf("agent wire prior_local_customized=%v (%T), want bool(false)",
+			agentPre.Data["prior_local_customized"], agentPre.Data["prior_local_customized"])
+	}
+
+	direct := rollbackTransport([]string{"", ""}, []string{"on", "off"})
+	agent := rollbackTransport([]string{"", ""}, []string{"on", "off"})
+	directResult, directErr := selinuxbooleanset.New().Rollback(context.Background(), direct, pre)
+	agentResult, agentErr := selinuxbooleanset.New().Rollback(context.Background(), agent, &agentPre)
+	if directErr != nil || agentErr != nil || !directResult.Success || !agentResult.Success {
+		t.Fatalf("direct=(%+v,%v) agent=(%+v,%v)", directResult, directErr, agentResult, agentErr)
+	}
+	if !reflect.DeepEqual(direct.Runs, agent.Runs) {
+		t.Fatalf("direct commands=%q, agent-wire commands=%q", direct.Runs, agent.Runs)
+	}
+	if len(direct.Runs) < 2 || direct.Runs[0] != "LC_ALL=C semanage boolean -l -C -n" ||
+		direct.Runs[1] != "getsebool 'httpd_can_network_connect'" {
+		t.Fatalf("pre-mutation checks are not local-count/value then active value: %q", direct.Runs)
+	}
+}
+
+func completePreState(customized bool, localValue, runtimeValue, appliedValue string) *api.PreState {
+	return &api.PreState{Data: map[string]interface{}{
+		"boolean":                "httpd_can_network_connect",
+		"prior_value":            runtimeValue,
+		"prior_local_customized": customized,
+		"prior_local_value":      localValue,
+		"applied_value":          appliedValue,
+	}}
+}
+
+func rollbackTransport(localOutputs, runtimeOutputs []string) *engine.FakeTransport {
+	return rollbackTransportFor("httpd_can_network_connect", localOutputs, runtimeOutputs)
+}
+
+func rollbackTransportFor(boolean string, localOutputs, runtimeOutputs []string) *engine.FakeTransport {
+	tp := engine.NewFakeTransport()
+	localIndex := 0
+	runtimeIndex := 0
+	tp.Respond = func(cmd string) (*api.CommandResult, bool) {
+		switch {
+		case cmd == "LC_ALL=C semanage boolean -l -C -n":
+			if localIndex >= len(localOutputs) {
+				return &api.CommandResult{ExitCode: 1, Stderr: "unexpected local read"}, true
+			}
+			out := localOutputs[localIndex]
+			localIndex++
+			return &api.CommandResult{Stdout: out}, true
+		case cmd == fmt.Sprintf("getsebool '%s'", boolean):
+			if runtimeIndex >= len(runtimeOutputs) {
+				return &api.CommandResult{ExitCode: 1, Stderr: "unexpected runtime read"}, true
+			}
+			out := runtimeOutputs[runtimeIndex]
+			runtimeIndex++
+			return &api.CommandResult{Stdout: fmt.Sprintf("%s --> %s\n", boolean, out)}, true
+		default:
+			return nil, false
+		}
+	}
+	return tp
 }
 
 // @spec handler-selinux-boolean-set
